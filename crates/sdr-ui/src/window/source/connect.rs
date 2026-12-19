@@ -139,7 +139,14 @@ pub(super) fn apply_rtl_tcp_connect(
     state: &Rc<AppState>,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
-    if state.satellite_tune_pending() {
+    if state.satellite_owns_receiver() {
+        if let Some(overlay) = rows
+            .device_row
+            .ancestor(adw::ToastOverlay::static_type())
+            .and_then(|widget| widget.downcast::<adw::ToastOverlay>().ok())
+        {
+            overlay.add_toast(super::super::plain_toast(super::SATELLITE_SOURCE_BUSY));
+        }
         return;
     }
     let &RtlTcpConnectRows {

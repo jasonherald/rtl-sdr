@@ -20,6 +20,9 @@ pub(super) type StarButtonsMap =
 
 use super::{AppState, DiscoveredServer, Rc, RefCell, SidebarPanels, adw, glib, sidebar};
 
+const SATELLITE_SOURCE_BUSY: &str =
+    "Stop playback or wait for the satellite pass to finish before switching sources.";
+
 mod connect;
 mod discovery;
 mod favorites;

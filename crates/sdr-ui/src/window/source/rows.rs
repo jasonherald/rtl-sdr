@@ -275,21 +275,21 @@ fn wire_converter_offset_row(
         });
 }
 
-/// A pending satellite tune belongs to the current device. Reverting
-/// the selection keeps a delayed confirmation tied to that source.
+/// Keep the accepted tune, recorded data and eventual restore on
+/// the same source until the pass ends or playback stops.
 fn revert_conflicting_device_change(
     row: &adw::ComboRow,
-    satellite_pending: bool,
+    satellite_owns_receiver: bool,
     server_running: bool,
     toast_overlay_weak: &glib::WeakRef<adw::ToastOverlay>,
     reverting: &Rc<std::cell::Cell<bool>>,
     last_legal_selection: &Rc<std::cell::Cell<u32>>,
 ) -> bool {
-    let reason = if satellite_pending {
+    let reason = if satellite_owns_receiver {
         if row.selected() == last_legal_selection.get() {
             return true;
         }
-        "Wait for the satellite tune to finish before switching sources."
+        super::SATELLITE_SOURCE_BUSY
     } else if row.selected() == DEVICE_RTLSDR && server_running {
         "Stop the network server first before switching to local RTL-SDR."
     } else {
@@ -358,7 +358,7 @@ pub(super) fn wire_source_type_guard(
             let selected = row.selected();
             if revert_conflicting_device_change(
                 row,
-                state_source.satellite_tune_pending(),
+                state_source.satellite_owns_receiver(),
                 server_running.get(),
                 &toast_overlay_weak,
                 &reverting,

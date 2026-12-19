@@ -133,7 +133,7 @@ fn recording_without_wefax_does_not_reset_or_enable_it() {
 #[ignore = "requires a GTK display (can use gtk4-broadwayd)"]
 fn gtk_wefax_source_stop_and_satellite_handoff() {
     adw::init().expect("GTK display");
-    check_pending_manual_wefax_controls();
+    check_manual_wefax_controls();
     let (state, rx) = receiver();
     let panels = crate::sidebar::build_panels();
     let handles = &panels.wefax.handles;
@@ -175,7 +175,7 @@ fn gtk_wefax_source_stop_and_satellite_handoff() {
     ));
 }
 
-fn check_pending_manual_wefax_controls() {
+fn check_manual_wefax_controls() {
     use crate::state::SatelliteHandoff;
     use crate::window::{connect_scanner_panel, connect_source_panel};
     let (state, rx) = receiver();
@@ -203,19 +203,37 @@ fn check_pending_manual_wefax_controls() {
         .satellite_handoff
         .replace(SatelliteHandoff::Waiting(Vec::new()));
     assert!(!state.wefax_enabled.get());
-    let row = &panels.source.device_row;
+    panels.scanner.master_switch.set_active(true);
+    assert!(!panels.scanner.master_switch.is_active());
+    assert!(
+        !rx.try_iter()
+            .any(|cmd| matches!(cmd, UiToDsp::SetScannerEnabled(true)))
+    );
+    check_source_switch_on_stop(&state, &panels.source.device_row, &rx);
+}
+
+fn check_source_switch_on_stop(
+    state: &AppState,
+    row: &adw::ComboRow,
+    rx: &mpsc::Receiver<UiToDsp>,
+) {
     let original = row.selected();
     let file = crate::sidebar::source_panel::DEVICE_FILE;
     assert_ne!(original, file);
-    row.set_selected(file);
-    panels.scanner.master_switch.set_active(true);
-    assert_eq!(row.selected(), original);
-    assert!(!panels.scanner.master_switch.is_active());
-    assert!(!rx.try_iter().any(|cmd| matches!(
-        cmd,
-        UiToDsp::SetSourceType(_) | UiToDsp::SetScannerEnabled(true)
-    )));
-    state.satellite_handoff.replace(SatelliteHandoff::Idle);
+    for phase in [
+        crate::state::SatelliteHandoff::Waiting(Vec::new()),
+        crate::state::SatelliteHandoff::Active,
+    ] {
+        state.satellite_handoff.replace(phase);
+        row.set_selected(file);
+        assert_eq!(row.selected(), original);
+        assert!(
+            !rx.try_iter()
+                .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+        );
+    }
+    state.is_running.set(false);
+    crate::window::satellites::interrupt_on_stop(state, None);
     row.set_selected(file);
     assert_eq!(row.selected(), file);
     assert!(
