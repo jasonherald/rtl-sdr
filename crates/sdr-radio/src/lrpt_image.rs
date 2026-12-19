@@ -28,13 +28,21 @@
 //! decoder feed and using the existing snapshot for export.
 
 use sdr_lrpt::image::{ChannelBuffer, ImageAssembler};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 /// Cloneable handle over a shared [`ImageAssembler`]. All clones
 /// read and write the same underlying buffer.
 #[derive(Clone)]
 pub struct LrptImage {
-    inner: Arc<Mutex<ImageAssembler>>,
+    inner: Arc<Mutex<Canvas>>,
+}
+
+#[derive(Default)]
+struct Canvas {
+    live: ImageAssembler,
+    // The stop event owns the detached image. A simultaneous LOS tick
+    // can still snapshot it until GTK consumes the event.
+    pending_stop: Weak<Mutex<Canvas>>,
 }
 
 impl Default for LrptImage {
@@ -70,7 +78,7 @@ impl std::fmt::Debug for LrptImage {
 /// a single panic anywhere in the decoder would permanently mute
 /// the live viewer; recovering keeps the pipeline alive at the
 /// cost of one warn log.
-fn lock_or_recover(inner: &Mutex<ImageAssembler>) -> MutexGuard<'_, ImageAssembler> {
+fn lock_or_recover(inner: &Mutex<Canvas>) -> MutexGuard<'_, Canvas> {
     inner.lock().unwrap_or_else(|e: PoisonError<_>| {
         tracing::warn!("LrptImage mutex poisoned, recovering — a decoder thread panicked");
         e.into_inner()
@@ -82,7 +90,7 @@ impl LrptImage {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(ImageAssembler::new())),
+            inner: Arc::default(),
         }
     }
 
@@ -90,7 +98,7 @@ impl LrptImage {
     /// that already have a row buffered.
     pub fn push_line(&self, apid: u16, line: &[u8]) {
         let mut a = lock_or_recover(&self.inner);
-        a.push_line(apid, line);
+        a.live.push_line(apid, line);
     }
 
     /// Snapshot of channel `apid` as it stands right now, or
@@ -100,7 +108,7 @@ impl LrptImage {
     #[must_use]
     pub fn snapshot_channel(&self, apid: u16) -> Option<ChannelBuffer> {
         let a = lock_or_recover(&self.inner);
-        a.channel(apid).cloned()
+        a.live.channel(apid).cloned()
     }
 
     /// All channel APIDs the assembler has seen at least one
@@ -108,7 +116,7 @@ impl LrptImage {
     #[must_use]
     pub fn channel_apids(&self) -> Vec<u16> {
         let a = lock_or_recover(&self.inner);
-        a.channels().map(|(&apid, _)| apid).collect()
+        a.live.channels().map(|(&apid, _)| apid).collect()
     }
 
     /// Borrow the assembler under lock for save / composite ops
@@ -116,24 +124,41 @@ impl LrptImage {
     /// other threads block on the mutex while it runs.
     pub fn with_assembler<R>(&self, f: impl FnOnce(&ImageAssembler) -> R) -> R {
         let a = lock_or_recover(&self.inner);
-        f(&a)
+        f(&a.live)
+    }
+
+    /// Snapshot all channels and composites under the same lock. If stop
+    /// detached the pixels first, the queued event still holds them.
+    /// Live viewers never consult this fallback.
+    pub fn with_export_assembler<R>(&self, f: impl FnOnce(&ImageAssembler) -> R) -> R {
+        let canvas = lock_or_recover(&self.inner);
+        if canvas.live.channels().next().is_none()
+            && let Some(stopped) = canvas.pending_stop.upgrade()
+        {
+            drop(canvas);
+            return f(&lock_or_recover(&stopped).live);
+        }
+        f(&canvas.live)
     }
 
     /// Detach the pass for export before resetting the decoder. All live
     /// handles immediately see a fresh canvas, with no pixel copies.
     #[must_use]
     pub fn take_for_export(&self) -> Option<Self> {
-        let mut live = lock_or_recover(&self.inner);
-        live.channels().next()?;
-        Some(Self {
-            inner: Arc::new(Mutex::new(std::mem::take(&mut *live))),
-        })
+        let mut canvas = lock_or_recover(&self.inner);
+        canvas.live.channels().next()?;
+        let inner = Arc::new(Mutex::new(Canvas {
+            live: std::mem::take(&mut canvas.live),
+            pending_stop: Weak::new(),
+        }));
+        canvas.pending_stop = Arc::downgrade(&inner);
+        Some(Self { inner })
     }
 
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
         let mut a = lock_or_recover(&self.inner);
-        a.clear();
+        a.live.clear();
     }
 }
 

@@ -133,6 +133,7 @@ fn recording_without_wefax_does_not_reset_or_enable_it() {
 #[ignore = "requires a GTK display (can use gtk4-broadwayd)"]
 fn gtk_wefax_source_stop_and_satellite_handoff() {
     adw::init().expect("GTK display");
+    check_pending_manual_wefax_controls();
     let (state, rx) = receiver();
     let panels = crate::sidebar::build_panels();
     let handles = &panels.wefax.handles;
@@ -172,6 +173,55 @@ fn gtk_wefax_source_stop_and_satellite_handoff() {
             UiToDsp::SetVfoOffset(-1_250.0),
         ]
     ));
+}
+
+fn check_pending_manual_wefax_controls() {
+    use crate::state::SatelliteHandoff;
+    use crate::window::{connect_scanner_panel, connect_source_panel};
+    let (state, rx) = receiver();
+    let panels = crate::sidebar::build_panels();
+    let overlay = adw::ToastOverlay::new();
+    let (deps, _) = widget_deps(&state, &panels, &overlay);
+    connect_scanner_panel(
+        &panels,
+        &state,
+        &state.config,
+        &deps.tune.spectrum_handle,
+        &overlay,
+    );
+    connect_source_panel(
+        &panels,
+        &state,
+        &overlay,
+        Rc::default(),
+        &state.config,
+        &Rc::default(),
+    );
+    let _ = rx.try_iter().count();
+    state.demod_mode.set(DemodMode::Wefax);
+    state
+        .satellite_handoff
+        .replace(SatelliteHandoff::Waiting(Vec::new()));
+    assert!(!state.wefax_enabled.get());
+    let row = &panels.source.device_row;
+    let original = row.selected();
+    let file = crate::sidebar::source_panel::DEVICE_FILE;
+    assert_ne!(original, file);
+    row.set_selected(file);
+    panels.scanner.master_switch.set_active(true);
+    assert_eq!(row.selected(), original);
+    assert!(!panels.scanner.master_switch.is_active());
+    assert!(!rx.try_iter().any(|cmd| matches!(
+        cmd,
+        UiToDsp::SetSourceType(_) | UiToDsp::SetScannerEnabled(true)
+    )));
+    state.satellite_handoff.replace(SatelliteHandoff::Idle);
+    row.set_selected(file);
+    assert_eq!(row.selected(), file);
+    assert!(
+        rx.try_iter()
+            .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+    );
 }
 
 fn exercise_satellite_tune(

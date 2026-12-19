@@ -139,6 +139,9 @@ pub(super) fn apply_rtl_tcp_connect(
     state: &Rc<AppState>,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
+    if state.satellite_tune_pending() {
+        return;
+    }
     let &RtlTcpConnectRows {
         hostname_row,
         port_row,

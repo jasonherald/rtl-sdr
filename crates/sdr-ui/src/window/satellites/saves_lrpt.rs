@@ -60,10 +60,23 @@ struct LrptPassSnapshot {
 
 impl LrptPassSnapshot {
     fn capture(image: &LrptImage, composites_enabled: bool) -> Self {
-        Self {
-            channels: snapshot_lrpt_channels(image),
-            composites: snapshot_lrpt_composites(image, composites_enabled),
-        }
+        image.with_export_assembler(|assembler| {
+            let mut channels: Vec<_> = assembler
+                .channels()
+                .filter(|(_, channel)| channel.lines > 0)
+                .map(|(&apid, channel)| (apid, channel.clone()))
+                .collect();
+            channels.sort_unstable_by_key(|(apid, _)| *apid);
+            let composites = if composites_enabled {
+                snapshot_lrpt_composites(assembler)
+            } else {
+                Vec::new()
+            };
+            Self {
+                channels,
+                composites,
+            }
+        })
     }
 
     async fn save(self, dir: std::path::PathBuf) -> (String, bool) {
@@ -227,39 +240,15 @@ pub(in crate::window) fn on_save_lrpt_pass(
     });
 }
 
-/// Snapshot the per-APID channel buffers out of the shared LRPT
-/// assembler (cheap memcpys under the lock; encode happens later on
-/// a worker).
-fn snapshot_lrpt_channels(image: &LrptImage) -> Vec<(u16, sdr_lrpt::image::ChannelBuffer)> {
-    let mut sorted = image.channel_apids();
-    sorted.sort_unstable();
-    sorted
-        .into_iter()
-        .filter_map(|apid| {
-            image
-                .snapshot_channel(apid)
-                .filter(|s| s.lines > 0)
-                .map(|s| (apid, s))
+fn snapshot_lrpt_composites(assembler: &sdr_lrpt::image::ImageAssembler) -> Vec<Composite> {
+    crate::lrpt_viewer::COMPOSITE_CATALOG
+        .iter()
+        .filter_map(|recipe| {
+            assembler
+                .clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
+                .map(|snap| (*recipe, snap))
         })
         .collect()
-}
-
-/// Snapshot the enabled composite recipes' channel triples — empty
-/// when the composites switch is off.
-fn snapshot_lrpt_composites(image: &LrptImage, enabled: bool) -> Vec<Composite> {
-    if enabled {
-        image.with_assembler(|a| {
-            crate::lrpt_viewer::COMPOSITE_CATALOG
-                .iter()
-                .filter_map(|recipe| {
-                    a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
-                        .map(|snap| (*recipe, snap))
-                })
-                .collect()
-        })
-    } else {
-        Vec::new()
-    }
 }
 
 /// Save one LRPT pass to disk: per-pass directory, one greyscale PNG
@@ -418,6 +407,21 @@ fn save_lrpt_composites(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_lrpt_export_can_read_pixels_while_stop_is_queued() {
+        let live = LrptImage::new();
+        live.push_line(64, &[73; sdr_lrpt::image::IMAGE_WIDTH]);
+        let queued = live
+            .take_for_export()
+            .expect("source stop detached the pass");
+        live.clear();
+        assert!(live.snapshot_channel(64).is_none());
+        let snapshot = LrptPassSnapshot::capture(&live, false);
+        drop(queued);
+        assert_eq!(snapshot.channels[0].1.pixels[0], 73);
+        assert_eq!(LrptPassSnapshot::capture(&live, false).channels.len(), 0);
+    }
 
     #[test]
     fn stopped_lrpt_pass_exports_channels_and_composite_after_live_canvas_reuse()

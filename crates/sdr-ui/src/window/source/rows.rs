@@ -275,29 +275,28 @@ fn wire_converter_offset_row(
         });
 }
 
-/// Exclusivity guard for the source-type selector: reverts the
-/// combo when the user tries to re-select local RTL-SDR while the
-/// `rtl_tcp` server still has the dongle claimed. Returns `true`
-/// when it reverted (caller should stop processing this notify).
-/// Split out of `wire_source_type_guard` per the 50-NLOC gate
-/// (#846).
-fn revert_device_row_if_server_running(
+/// A pending satellite tune belongs to the current device. Reverting
+/// the selection keeps a delayed confirmation tied to that source.
+fn revert_conflicting_device_change(
     row: &adw::ComboRow,
-    selected: u32,
-    server_running: &Rc<std::cell::Cell<bool>>,
+    satellite_pending: bool,
+    server_running: bool,
     toast_overlay_weak: &glib::WeakRef<adw::ToastOverlay>,
     reverting: &Rc<std::cell::Cell<bool>>,
     last_legal_selection: &Rc<std::cell::Cell<u32>>,
 ) -> bool {
-    // Exclusivity guard: can't re-enter the local-source world
-    // while the rtl_tcp server has the dongle claimed.
-    if selected != DEVICE_RTLSDR || !server_running.get() {
+    let reason = if satellite_pending {
+        if row.selected() == last_legal_selection.get() {
+            return true;
+        }
+        "Wait for the satellite tune to finish before switching sources."
+    } else if row.selected() == DEVICE_RTLSDR && server_running {
+        "Stop the network server first before switching to local RTL-SDR."
+    } else {
         return false;
-    }
+    };
     if let Some(overlay) = toast_overlay_weak.upgrade() {
-        overlay.add_toast(plain_toast(
-            "Stop the network server first before switching to local RTL-SDR.",
-        ));
+        overlay.add_toast(plain_toast(reason));
     }
     reverting.set(true);
     row.set_selected(last_legal_selection.get());
@@ -357,10 +356,10 @@ pub(super) fn wire_source_type_guard(
                 return;
             }
             let selected = row.selected();
-            if revert_device_row_if_server_running(
+            if revert_conflicting_device_change(
                 row,
-                selected,
-                &server_running,
+                state_source.satellite_tune_pending(),
+                server_running.get(),
                 &toast_overlay_weak,
                 &reverting,
                 &last_legal_selection,

@@ -1083,6 +1083,11 @@ pub(super) fn try_satellite_tune(
     }
     let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
     source.tune_now(freq)?;
+    // Manual WEFAX can coexist with an already active scanner. Stop
+    // its dwell timer before another hop can supersede the pass tune.
+    if state.scanner.is_enabled() {
+        super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
+    }
     commit_tune(state, dsp_tx, freq);
     super::reset_wefax_decoder(state);
     // LOS and source cleanup both reset the decoder and release this gate.
