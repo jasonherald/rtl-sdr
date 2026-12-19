@@ -21,9 +21,12 @@ fn private_tray_lifecycle() {
     // Start this integration binary again with its own session address.
     // Changing the parent process environment could affect unrelated tests.
     if std::env::var_os("SDR_TRAY_TEST_SESSION").is_none() {
+        // On Linux the live parent's proc entry pins the running image even
+        // if a concurrent build replaces the executable in the target dir.
+        let test_binary = format!("/proc/{}/exe", std::process::id());
         let child = Command::new("dbus-run-session")
             .arg("--")
-            .arg(std::env::current_exe().expect("integration binary"))
+            .arg(test_binary)
             .args(["--exact", "private_tray_lifecycle"])
             .env("SDR_TRAY_TEST_SESSION", "1")
             .output()
