@@ -3,307 +3,253 @@
 [![Codacy grade](https://app.codacy.com/project/badge/Grade/fe36c440330540af973f0d4bc408026a)](https://app.codacy.com/gh/jasonherald/rtl-sdr/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![Codacy coverage](https://app.codacy.com/project/badge/Coverage/fe36c440330540af973f0d4bc408026a)](https://app.codacy.com/gh/jasonherald/rtl-sdr/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_coverage)
 
-Software-defined radio application in Rust -- a port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) with a native **GTK4 / libadwaita** UI. **Linux only.** (A macOS SwiftUI frontend was prototyped and later removed to keep the tree focused; it lives on the [`mac-archive`](https://github.com/jasonherald/rtl-sdr/tree/mac-archive) branch.)
+SDR-RS is a **Linux software-defined radio receiver** written in Rust with GTK4 and libadwaita. Tune an RTL-SDR or Airspy, connect to a remote receiver, or replay an IQ recording. Scan bookmarked channels with live captions, or let the radio automatically capture satellite images and weather charts.
 
-![SDR-RS](screenshots/sdr-rs.png)
+[Build and install](#build-and-install) · [Try it without a radio](#try-it-without-a-radio) · [First station](#tune-your-first-station) · [Capture gallery](images/README.md) · [Keyboard shortcuts](#keyboard-shortcuts) · [Architecture](#architecture)
 
-## Features
+![SDR-RS playing a synthetic FM recording at 100 MHz with the Radio panel, spectrum, waterfall and signal history visible](screenshots/sdr-rs.png)
 
-### Radio
+## Build and install
 
-- 8 demodulation modes: WFM, NFM, AM, DSB, USB, LSB, CW, RAW
-- RTL-SDR hardware support — pure Rust port of `librtlsdr` (all 5 tuner families) over `rusb` (libusb wrapper)
-- TCP/UDP network IQ source and sink
-- WAV file IQ playback with looping
-- Audio notch filter (biquad IIR, 20-20,000 Hz)
-- Auto-squelch with noise floor tracking
-- CTCSS tone squelch — 51 standard sub-audible tones (67.0–254.1 Hz), Goertzel-filter detection with neighbor-dominance gating and sustained-hit debouncing; per-bookmark tone selection and threshold tuning
-- Voice-activity squelch — syllabic envelope detector (2–10 Hz speech cadence) and SNR-ratio detector (voice-band vs out-of-band power), gates the speaker path alongside CTCSS and power squelch
-- Bookmark tuning profiles with full state capture/restore (including CTCSS + voice squelch per-channel)
-- **Scanner** — classic sequential scanner (scan-enabled bookmarks, priority channels, configurable dwell/hang, session lockout, empty-rotation recovery). Mutex with recording + transcription so only one is active at a time. F8 toggles the master switch. Manual tune / bookmark recall / demod change auto-stops the scanner.
+Install Rust with [rustup](https://rustup.rs/). The [toolchain file](rust-toolchain.toml) selects **Rust 1.100.1** with Clippy and rustfmt. The workspace uses the 2024 edition.
 
-### Networking
+The desktop app needs GTK 4.10+, libadwaita 1.5+, PipeWire, libusb and D-Bus. The commands below include the build tools for the default **Whisper CPU** backend. A GPU is optional.
 
-- **rtl_tcp server** — stream the local RTL-SDR over TCP to other machines on your LAN. Single-client model (one user at a time; second connection rejected with FIN). mDNS `_rtl_tcp._tcp.local.` announce so clients find you without typing `host:port`. Compatible with GQRX / SDR++ / any rtl_tcp client.
-- **rtl_tcp client** — connect to a remote rtl_tcp server (ours, or stock `rtl_tcp`, SpyServer TCP, etc.). Live mDNS browser lists servers on the LAN; pin favorites for one-click reconnect with last-connection metadata (tuner, gains) shown in the favorites menu. Auto-reconnect on transient network blips.
-- **Optional LZ4 stream compression** — between two sdr-rs peers, the rtl_tcp server and client negotiate LZ4 on the data stream via a backwards-compatible `RTLX` handshake. Wire-compatible with every vanilla client (default off; opt in per-server from the "Share over network" panel). Useful on Wi-Fi / hotel / congested links where uncompressed 2.4 Msps saturates the pipe; mDNS advertises `codecs=` so compression-capable clients know when to send the extended hello.
-
-### Display
-
-- Cairo-rendered FFT spectrum plot and scrolling waterfall
-- Frequency axis with smart Hz/kHz/MHz/GHz labels
-- Spectrum zoom (scroll to zoom, clamped to FFT bandwidth)
-- VFO overlay with drag-to-tune and bandwidth handles
-- Floating "Reset VFO" button when bandwidth or offset drifts from defaults; per-field bandwidth reset icon on the spin row for one-dimension undo
-- Configurable FFT size, window function, colormap, and dB range
-
-### Recording
-
-- Audio WAV recording (48 kHz stereo, IEEE float 32-bit)
-- IQ WAV recording (raw pre-decimation samples)
-- Waterfall PNG export with desktop notification and click-to-open
-
-### Weather satellites
-
-- **NOAA APT** reception on 137 MHz — pass prediction (SGP4 + Celestrak TLEs), live image viewer, PNG export, auto-record-on-pass that tunes the radio at AOS, opens the viewer, saves the image at LOS, and restores your previous tune
-- Walkthrough: [`docs/guides/apt-reception.md`](docs/guides/apt-reception.md) — antenna setup, FM-broadcast notch advice, your first pass, troubleshooting
-- Built-in catalog covers NOAA 15 / 18 / 19 (APT), Meteor-M 2 / Meteor-M2 3 (LRPT placeholder — decoder pending #469), and ISS (SSTV placeholder — pending #472)
-
-### Transcription
-
-Two mutually exclusive backends, selected at build time (see the install section below):
-
-**Whisper backend** — OpenAI's Whisper via `whisper-rs`, multilingual, mature GPU support
-- 6 model sizes: tiny (75 MB), base (142 MB), small (466 MB), medium (1.5 GB), large-v3 (3.1 GB), and **large-v3-turbo** (1.6 GB, ~8× faster than large-v3 with near-equivalent English accuracy)
-- Optional GPU acceleration: CUDA (NVIDIA), ROCm/HIP (AMD), Vulkan, Metal
-- RMS-gated chunked inference with configurable silence threshold
-
-**Sherpa-onnx backend** — k2-fsa's sherpa-onnx, English-first (Cohere Transcribe covers 14 languages), streaming + offline
-- **Streaming Zipformer** — true real-time transcription with word-by-word live captions
-- **Moonshine Tiny / Base** — UsefulSensors' edge-optimized offline models (27M / 61M params)
-- **Parakeet-TDT 0.6b v3** — NVIDIA, #1 on the OpenASR leaderboard (600M params, highest accuracy)
-- **Nemotron Speech Streaming 0.6b** — NVIDIA cache-aware streaming transducer, four lookahead variants (80/160/560/1120 ms)
-- **Canary 180M Flash / Parakeet Unified 0.6b** — additional NVIDIA offline models
-- **Cohere Transcribe** — offline, 14 languages; the one model supported on the experimental ROCm backend
-- **Runtime model swap** — change models from the dropdown without restarting the app
-- **Live captions with display mode toggle** — streaming models render an in-place italic line below the commit log; user can switch to "Final only" mode
-- **Silero VAD** — offline models use Silero voice activity detection with a user-tunable threshold slider for noisy RF audio (NFM/scanner)
-- **Auto Break segmentation** — with an offline transcription model on an NFM channel, Auto Break segments long recordings on squelch-closed edges so each transmission becomes its own transcript commit instead of a wall of text. The toggle appears automatically when both conditions are met.
-- Auto-downloads models and VAD on first use with a bundled progress splash
-
-**Both backends share:**
-- Slide-out transcript panel with timestamped commit log
-- FFT-based spectral noise gate preprocessor for cleaner recognition
-- Volume-independent audio tap (transcription unaffected by volume knob)
-- Settings lock during active session to prevent mid-session configuration races
-
-### Integration
-
-- [RadioReference.com](https://www.radioreference.com) frequency database browser — search by ZIP code, browse by category/agency, import as bookmarks (requires RadioReference premium account)
-- Secure credential storage via OS keyring (GNOME Keyring)
-- Preferences window with directory settings and account management
-- PipeWire audio output
-- Desktop notifications (GNotification) with click-to-open
-
-### Under the Hood
-
-- 22-member workspace (root binary + 21 library crates) with clear dependency boundaries
-- Pure DSP functions (no threading, no I/O, no side effects)
-- Zero per-frame heap allocations on hot paths
-- Lock-based SPSC audio ring buffer between DSP and audio threads
-- `mallopt(M_ARENA_MAX)` + periodic `malloc_trim` for glibc arena management
-- JSON-based configuration with auto-save
-
-## Build
-
-### Dependencies
-
-**Always required:**
-- **Rust** — stable 1.99.1 is pinned via [`rust-toolchain.toml`](rust-toolchain.toml); `rustup` picks it up automatically on first `cargo` invocation. The workspace is 2024 edition.
-- **GTK 4.10+** and **libadwaita 1.5+**
-- **PipeWire** development libraries (Linux audio)
-- **libusb** (for RTL-SDR USB access)
-- **libdbus** (for secure credential storage)
-
-**Whisper backend only** (not needed for Sherpa builds):
-- **cmake** + **C++ compiler** (build-time, for whisper.cpp)
-- **libclang** (build-time, for bindgen)
-
-#### Arch Linux
+**Arch Linux**
 
 ```bash
-sudo pacman -S gtk4 libadwaita pipewire libusb dbus
-# Whisper builds also need:
-sudo pacman -S clang cmake
+sudo pacman -S base-devel git gtk4 libadwaita pipewire libusb dbus clang cmake
 ```
 
-#### Ubuntu / Debian
+**Ubuntu or Debian** with the GTK and libadwaita versions above
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev \
-  libusb-1.0-0-dev libdbus-1-dev
-# Whisper builds also need:
-sudo apt install libclang-dev cmake g++
+sudo apt install build-essential git pkg-config cmake libclang-dev \
+  libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libusb-1.0-0-dev libdbus-1-dev
 ```
 
-### Compile
+From the repository root, build and run directly with Cargo.
 
 ```bash
-cargo build --release
+cargo run --release --locked -p sdr
 ```
 
-### Install
+To install a desktop launcher, run the installer as your regular user.
 
 ```bash
 make install
-```
-
-Installs the binary, desktop entry, and icon for app launcher integration.
-
-### Transcription backend (pick one)
-
-Whisper and Sherpa-onnx are mutually exclusive cargo features — you build with exactly one backend. Default is `whisper-cpu`. **Whisper** GPU builds require the corresponding toolkit installed on the build host (CUDA, ROCm, Vulkan SDK), because `whisper-rs` compiles its own kernels at build time. **Sherpa-cuda** resolves the CUDA runtime from system packages (Arch: `pacman -S cuda cudnn` plus the NVIDIA driver) — see the Sherpa CUDA notes below. **Sherpa-rocm** is the AMD equivalent: system `onnxruntime-rocm` (MIGraphX EP) plus a one-time local build of the sherpa-onnx C libraries, cached under `~/.cache/sdr-rs/sherpa-rocm/`.
-
-```bash
-# Whisper backend (default) — multilingual, mature GPU acceleration
-make install CARGO_FLAGS="--release"                               # Whisper CPU (default)
-make install CARGO_FLAGS="--release --features whisper-cuda"       # NVIDIA GPU
-make install CARGO_FLAGS="--release --features whisper-hipblas"    # AMD ROCm
-make install CARGO_FLAGS="--release --features whisper-vulkan"     # Cross-vendor GPU
-
-# Sherpa-onnx backend — Zipformer / Moonshine / Parakeet / Nemotron / Canary / Cohere (English-first; Cohere adds 14 languages)
-make install CARGO_FLAGS="--release --no-default-features --features sherpa-cpu"   # Sherpa CPU
-make install CARGO_FLAGS="--release --no-default-features --features sherpa-cuda"  # Sherpa + NVIDIA GPU
-make install CARGO_FLAGS="--release --no-default-features --features sherpa-rocm"  # Sherpa + AMD GPU (MIGraphX; needs onnxruntime-rocm; Cohere Transcribe only)
-```
-
-With a Sherpa build, you pick the specific model (Zipformer, Moonshine Tiny/Base, Parakeet, Nemotron, Canary, or Cohere) at runtime from the transcript panel dropdown — no rebuild required, and switching is an in-place recognizer swap. The exception is `sherpa-rocm`, which is experimental and supports **Cohere Transcribe only**: the gfx1103 bring-up (issue #858) found the MIGraphX execution provider miscompiling or aborting on every other catalog model, so other selections are coerced to Cohere at startup and rejected with a clear error when picked from the dropdown.
-
-**Sherpa CUDA notes:**
-
-- `sherpa-cuda` is currently linux-x86_64 only. It builds against the k2-fsa sherpa-onnx prebuilt (v1.13.6, bundling onnxruntime 1.27.1), compiled against CUDA 13.x + cuDNN 9.x.
-- **System packages required:** `pacman -S cuda cudnn` on Arch (CUDA 13 + cuDNN 9), plus the NVIDIA driver (`nvidia` / `nvidia-utils`) you already need for the GPU. `make install` runs a preflight (`make check-cuda-system-libs`) that verifies every required library resolves via `ldconfig` before building and prints the exact install command if anything is missing.
-- **First-build cost:** the one-time ~230 MB sherpa-onnx CUDA prebuilt from k2-fsa under `target/sherpa-onnx-prebuilt/`. (The former ~1.9 GB NVIDIA redist sideload is retired — issue #855; upgrades prune its leftovers from `sdr-rs-libs/` automatically.)
-- **Install layout:** the binary lives at `~/.cargo/bin/sdr-rs`; the sherpa-onnx/onnxruntime libraries live in the adjacent `~/.cargo/bin/sdr-rs-libs/` (resolved via the binary's `DT_RPATH`); the CUDA runtime resolves from the system loader.
-- The sherpa-onnx crate is pulled from the [jasonherald/sherpa-onnx](https://github.com/jasonherald/sherpa-onnx) fork (branch `feat/rust-sys-cuda-support`), which adds a `cuda` cargo feature to the upstream sys crate; a crates.io pin remains the exit ramp if the feature is ever upstreamed.
-- **Deep dive:** see [`docs/cuda-runtime.md`](docs/cuda-runtime.md) for the verified `NEEDED` list, the preflight behavior, why the sideload existed and why it's gone, and the rolling-release trade-off.
-
-### Run tests
-
-```bash
-cargo test --workspace
-```
-
-### Lint
-
-```bash
-make lint
-```
-
-Runs `cargo fmt --check`, `cargo clippy`, `cargo test`, `cargo deny`, and `cargo audit`.
-
-## Usage
-
-```bash
 sdr-rs
 ```
 
-1. Select a source (RTL-SDR device, network, or file)
-2. Set center frequency using the digit selector (scroll or click digits)
-3. Choose demodulation mode (WFM, NFM, AM, USB, LSB, etc.)
-4. Press **Play**
+Cargo builds `target/release/sdr`. The installer puts it at `~/.cargo/bin/sdr-rs` and adds the desktop entries and icon. When updating a running copy, the installer stops it after compilation and relaunches it after the install. Finish any active recording first.
 
-### New to SDR?
+See [transcription builds](#transcription-builds) for Sherpa-ONNX and GPU options.
 
-- [`docs/guides/getting-started.md`](docs/guides/getting-started.md) — first-time-user walkthrough: tour of the activity bar, your first FM-broadcast signal in under five minutes, concrete next things to try.
-- [`docs/guides/sdr-concepts.md`](docs/guides/sdr-concepts.md) — IQ, sample rate, decimation, FFT, why bandwidth matters — explained against this app's UI. Reading this lets you reason about *why* something isn't working, not just what to try.
-- [`docs/guides/apt-reception.md`](docs/guides/apt-reception.md) / [`lrpt-reception.md`](docs/guides/lrpt-reception.md) / [`sstv-reception.md`](docs/guides/sstv-reception.md) — receive your first weather satellite image / Meteor LRPT pass / ISS SSTV photograph end-to-end.
+## Try it without a radio
 
-### Keyboard Shortcuts
+The repository includes real recordings you can decode with Rust alone. Run either example from the repository root and open the resulting PNG in `target/`.
 
-| Key | Action |
-|-----|--------|
-| Space | Play / Stop |
-| M | Cycle demod mode |
-| F8 | Toggle scanner |
-| F9 | Toggle sidebar |
-| Ctrl+B | Toggle bookmarks flyout |
-| Ctrl+, | Preferences |
-| Ctrl+/ | Keyboard shortcuts |
+```bash
+# NOAA 19 satellite image from an archived APT pass
+cargo run --locked -p sdr-dsp --example apt_decode_wav -- \
+  crates/sdr-dsp/tests/data/noaa19_apt_11025hz.wav target/noaa19.png
+
+# Marine weather chart from an HF radiofax broadcast
+cargo run --locked -p sdr-dsp --example wefax_decode_wav -- \
+  crates/sdr-dsp/tests/data/wefax_surface_48hr_11025hz.wav target/wefax.png --sync
+```
+
+Expect a 2080 × 1635 satellite image and an 1809 × 893 weather chart. The weatherfax recording ends early, so the decoder warns about a truncated WAV and writes the chart from the available audio. See the [recording notes](crates/sdr-dsp/tests/data/README.md) for details.
+
+These examples take demodulated **audio**. To replay a capture in the desktop app, choose **General → Source → Device → File** and enter the path to a two-channel **IQ** WAV. The first channel carries I and the second carries Q. Both 16-bit PCM and 32-bit float work.
+
+## Tune your first station
+
+1. Open **General** with `Ctrl+1`. Under **Source**, select your RTL-SDR or **Airspy R2 / Mini**. Use **Airspy Unit** to choose between connected Airspy receivers.
+2. Select **WFM** in the header. Scroll over the frequency digits to tune a local FM broadcast station.
+3. Press **Play**. A signal appears as a peak in the spectrum and a bright vertical band in the waterfall. Drag the highlighted channel to fine-tune it, or drag its edges to adjust the bandwidth.
+4. Open **Audio** with `Ctrl+3` to select a PipeWire output device and set the volume.
+
+For a remote radio, select **RTL-TCP (network)** and pick a discovered server or enter its host and port. Choose **Network** for a raw TCP or UDP IQ stream.
+
+The [getting started guide](docs/guides/getting-started.md) walks through reception, and [SDR concepts](docs/guides/sdr-concepts.md) explains IQ, sample rate, decimation and bandwidth.
+
+## Features
+
+### Radio and display
+
+- Choose from ten modes — WFM, NFM, AM, USB, LSB, DSB, CW, RAW, LRPT and WEFAX.
+- Configure gain, AGC, frequency correction, bias tee, direct sampling and upconverter offset where supported by the receiver.
+- Use WFM stereo, FM de-emphasis, noise blanking, FM noise reduction and an audio notch filter. Gate audio by signal level, automatic noise-floor tracking, CTCSS tone or voice activity.
+- Zoom the spectrum, reset the tuned channel and monitor signal history. The status bar shows antenna lengths for the tuned frequency.
+- Adjust FFT size, window, refresh rate, averaging, color map and dB range. Turn off **Show waterfall** to suspend FFT processing while listening or recording.
+- Export the waterfall as a PNG. In **Preferences → General**, you can also enable close-to-tray and start at login.
+
+### Bookmarks and scanning
+
+Save a tuning profile with each bookmark, including mode, bandwidth and squelch settings. Open **Bookmarks** with `Ctrl+B` to search and recall channels. Mark channels for scanning, set priority and adjust dwell and hang times in **Scanner**. Press `F8` to start or stop the rotation. You can skip a channel for the rest of the session.
+
+**Scanning and transcription can run together.** Channel markers identify the source of each conversation in the transcript. Manual tuning, recalling a bookmark or changing modes stops the scanner.
+
+To import frequencies from [RadioReference](https://www.radioreference.com), sign in with a premium account under **Preferences → Accounts** and choose **Test & Save**. Open the frequency browser in the header, search by US ZIP code and select channels to import. The desktop keyring stores your credentials.
+
+### Recording and audio output
+
+- **Audio → Record Audio** saves 48 kHz stereo float WAV. Speaker volume has no effect on the recording or transcript.
+- **General → Record IQ** saves the raw input before decimation as a two-channel float WAV. Start playback first.
+- **Audio → Sink Type** switches between local PipeWire playback and TCP or UDP audio output.
+
+Starting a WAV recording stops scanning and transcription. Starting either of those stops active WAV recording. Recordings and automatically saved images go under `~/sdr-recordings/`.
+
+### Networking
+
+Open **Share** to serve a local RTL-SDR over `rtl_tcp`. One **Control** client tunes the receiver. Multiple **Listen** clients can follow the same IQ stream, with a configurable listener limit. The server owns the dongle while sharing is active.
+
+SDR-RS supports mDNS discovery, pinned favorites, automatic reconnect, optional LZ4 compression and an optional pre-shared key. Compression is negotiated per client. Use a trusted LAN because the key checks access and the stream remains unencrypted.
+
+To run a headless server, start by checking the standalone command's options.
+
+```bash
+cargo run --locked -p sdr-server-rtltcp --bin sdr-rtl-tcp -- --help
+```
+
+### Satellite images and passes
+
+Open **Satellites** (`Ctrl+7`) and set your ground station by coordinates or US ZIP code. SDR-RS refreshes orbital elements from CelesTrak, predicts passes with SGP4 and can notify you before a pass. Enable **Auto-record satellite passes** and choose a minimum pass quality. For eligible imaging passes the app tunes the radio, opens the viewer, saves received images and restores your previous tuning.
+
+| Signal | What to expect |
+| --- | --- |
+| [Meteor-M LRPT](docs/guides/lrpt-reception.md) | The catalog includes Meteor-M2 3 and 4 at 137.900 MHz. LRPT produces a live image for each decoded channel and optional color composites. Silence from the speakers is normal. |
+| [ISS SSTV](docs/guides/sstv-reception.md) | During ARISS events the app receives slow-scan TV over NFM. The ISS preset uses 437.550 MHz and an 18 kHz channel. The decoder can recover some frames after a missed header. Save each completed image and optionally the pass audio. |
+| Amateur satellites | Tune AO-7, SO-50 and PO-101 from the pass list. These are listening targets and do not trigger image recording. |
+| NOAA APT | The decoder and viewer remain available for archived captures. NOAA 15, 18 and 19 are absent from the [pass catalog](crates/sdr-sat/src/catalog.rs). |
+
+Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS pass prediction tells you when the station is in range. SSTV transmissions depend on the event schedule.
+
+### HF weatherfax
+
+With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fax stations** to stay on that frequency, or enable **Auto-catch WEFAX** to scan. The station list covers Boston, New Orleans, Point Reyes and Kodiak. Auto-catch prioritizes scheduled broadcasts and nearby stations.
+
+Tune the published frequency directly. WEFAX mode applies the audio offset, aligns the image using the phasing signal and saves separate charts as PNGs.
+
+**Received with SDR-RS** · [View the full gallery](images/README.md)
+
+| Meteor-M2 4 · LRPT | ISS · SSTV | NMF Boston · WEFAX |
+| :---: | :---: | :---: |
+| [![Daytime satellite image from Meteor-M2 4](images/lrpt/lrpt-METEOR-M2-4-2026-10-01-154655/apid64.png)](images/lrpt/lrpt-METEOR-M2-4-2026-10-01-154655/apid64.png) | [![Sputnik slide transmitted from the ISS](images/sstv/sstv-ISS-ZARYA-2026-10-02-182949/img0.png)](images/sstv/sstv-ISS-ZARYA-2026-10-02-182949/img0.png) | [![Marine surface analysis received by HF radiofax](images/wefax/wefax-2026-09-27-041340.png)](images/wefax/wefax-2026-09-27-041340.png) |
+
+### Aircraft and satellite messages
+
+- **Aviation** (`Ctrl+8`) decodes ACARS with a local RTL-SDR or Airspy. Pick the six-channel US or European preset, or enter up to eight custom channels within a 2.4 MHz span. Browse messages by aircraft, log JSON Lines or enable forwarding to a UDP feeder.
+- **Orbcomm** (`Ctrl+9`) monitors nine downlinks in the 137 MHz band. View channel activity, packet types, messages, spacecraft positions and upcoming passes. SDR-RS uses orbital data to match decoded positions to spacecraft names.
+
+Stop the scanner before enabling either decoder.
+
+### Transcription
+
+Open **Transcript** (`Ctrl+Shift+1`) to select a model and enable local speech recognition. Choose voice-band or broadband enhancement, or turn it off. The panel shows timestamped text and locks session settings while recognition runs.
+
+| Backend | Models and behavior |
+| --- | --- |
+| Whisper | Tiny, Base, Small, Medium, Large v3 and Large v3 Turbo. Earshot voice activity detection groups speech into segments. |
+| Sherpa-ONNX streaming | Zipformer and Nemotron show live partial captions or just the final text. |
+| Sherpa-ONNX offline | Moonshine Tiny/Base, Parakeet TDT/Unified, Canary Flash and Cohere Transcribe use Silero voice detection. On NFM, **Auto Break** can split transmissions when the squelch closes. |
+
+The app is configured for English recognition. Models download on first use. Sherpa builds can switch models between sessions without restarting. The experimental ROCm build supports Cohere Transcribe only.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `Space` / `M` | Play or stop / cycle modes |
+| `F8` / `F9` | Toggle the scanner / left panel |
+| `Ctrl+1` through `Ctrl+4` | General, Radio, Audio, Display |
+| `Ctrl+5` through `Ctrl+7` | Scanner, Share, Satellites |
+| `Ctrl+8`, `Ctrl+9`, `Ctrl+0` | Aviation, Orbcomm, WEFAX |
+| `Ctrl+Shift+O` | Open the Orbcomm panel |
+| `Ctrl+Shift+1` / `Ctrl+Shift+2` | Transcript / Bookmarks |
+| `Ctrl+B` | Bookmarks |
+| `Ctrl+Shift+A`, `Ctrl+Shift+L`, `Ctrl+Shift+V`, `Ctrl+Shift+F` | APT, LRPT, SSTV and WEFAX viewers |
+| `Ctrl+,` / `Ctrl+/` | Preferences / keyboard shortcuts |
+| `F1` / `Ctrl+Q` | About / quit |
+
+## Transcription builds
+
+Choose one backend at build time. The default is `whisper-cpu`. Sherpa builds require `--no-default-features`. The backends are mutually exclusive, so `--all-features` fails.
+
+| Build | Install command |
+| --- | --- |
+| Whisper CPU | `make install` |
+| Whisper NVIDIA | `make install CARGO_FLAGS="--release --features whisper-cuda"` |
+| Whisper AMD | `make install CARGO_FLAGS="--release --features whisper-hipblas"` |
+| Whisper Vulkan | `make install CARGO_FLAGS="--release --features whisper-vulkan"` |
+| Sherpa CPU | `make install CARGO_FLAGS="--release --no-default-features --features sherpa-cpu"` |
+| Sherpa NVIDIA | `make install CARGO_FLAGS="--release --no-default-features --features sherpa-cuda"` |
+| Sherpa AMD | `make install CARGO_FLAGS="--release --no-default-features --features sherpa-rocm"` |
+
+Whisper builds compile whisper.cpp with CMake, a C++ compiler and libclang. Install the corresponding GPU toolkit for accelerated builds.
+
+**Sherpa CUDA** requires Linux x86-64, the NVIDIA driver, CUDA 13 and cuDNN 9. On Arch, install `cuda` and `cudnn`. The installer runs `make check-cuda-system-libs` before building. The first build downloads the Sherpa prebuilt. The installer puts Sherpa and ONNX Runtime libraries in `~/.cargo/bin/sdr-rs-libs/`. See [CUDA runtime details](docs/cuda-runtime.md).
+
+**Sherpa ROCm** requires the HIP runtime, ONNX Runtime with MIGraphX (Arch package `onnxruntime-rocm`) and a local checkout of the [Sherpa fork](https://github.com/jasonherald/sherpa-onnx) at the revision pinned in [Cargo.toml](Cargo.toml). Put it in `~/source/sherpa-onnx` or pass `SHERPA_ONNX_SRC=/path/to/checkout` to Make. The installer builds the C libraries with CMake and caches them in `~/.cache/sdr-rs/sherpa-rocm/`.
 
 ## Architecture
 
-22-member Rust workspace (root binary + 21 library crates):
+The [GTK window](crates/sdr-ui/src/window.rs) sends commands to the [engine](crates/sdr-core/src/engine.rs) and receives events over Rust channels. The DSP thread writes spectrum frames into a shared buffer that the UI reads on its render tick. The engine runs independently of GTK.
 
-```text
-sdr (binary)              Linux entry point
-sdr-ui                    GTK4/libadwaita UI (Linux-only)
-sdr-core                  Headless engine facade over the pipeline/radio stack
-sdr-radio                 Radio decoder, demod, IF/AF chains
-sdr-lrpt                  Meteor-M LRPT decode pipeline (QPSK → Viterbi → RS → JPEG)
-sdr-pipeline              Threading, streaming, signal path
-sdr-dsp                   Pure DSP: math, filters, FFT, demod, resampling
-sdr-types                 Foundation types, errors, constants
-sdr-config                JSON config persistence + OS keyring access
-sdr-radioreference        RadioReference.com SOAP API client
-sdr-transcription         Whisper / Sherpa-onnx backends + spectral denoiser + Silero VAD
-sdr-splash                Cross-platform splash controller (subprocess driver)
-sdr-splash-gtk            Linux GTK4 splash window implementation
-sdr-source-rtlsdr         RTL-SDR source module
-sdr-source-network        TCP/UDP IQ source (including rtl_tcp client)
-sdr-source-file           WAV file playback source
-sdr-sink-audio            PipeWire audio output
-sdr-sink-network          TCP/UDP audio output
-sdr-server-rtltcp         rtl_tcp server — stream local dongle over TCP + CLI binary
-sdr-scanner               Classic sequential scanner state machine (pure, no I/O)
-sdr-sat                   Satellite pass prediction (SGP4) + TLE cache + ground-station catalog
-sdr-tray                  StatusNotifierItem tray-icon sidecar (Linux-only)
+Follow one block of samples through [`process_iq_block`](crates/sdr-core/src/controller.rs).
+
+1. The source supplies complex IQ samples. IQ recording and the spectrum FFT use the input sample rate. The desktop receiver uses RustFFT. The DSP crate also includes a wgpu FFT implementation.
+2. The IQ front end corrects and decimates the samples. ACARS and Orbcomm read the wideband signal before channel selection.
+3. The variable frequency oscillator (VFO) shifts the selected channel to baseband. The receiver resamples and filters the channel. The LRPT decoder takes complex samples here at 144 kHz.
+4. The radio applies IF processing, demodulates the channel and filters the audio. Image decoders can read audio before squelch. Audio recording and speech recognition receive the gated signal before volume control. The selected sink receives the final output.
+
+The [Cargo workspace](Cargo.toml) contains 24 packages.
+
+| Area | Packages |
+| --- | --- |
+| Desktop | `sdr`, `sdr-ui`, `sdr-tray`, `sdr-splash`, `sdr-splash-gtk` |
+| Engine and signal processing | `sdr-core`, `sdr-pipeline`, `sdr-dsp`, `sdr-radio`, `sdr-types` |
+| Input | `sdr-source-rtlsdr`, `sdr-source-airspy`, `sdr-source-network`, `sdr-source-file` |
+| Output and sharing | `sdr-sink-audio`, `sdr-sink-network`, `sdr-server-rtltcp` |
+| Settings and channel management | `sdr-config`, `sdr-scanner`, `sdr-radioreference` |
+| Pass prediction, decoding and speech | `sdr-sat`, `sdr-lrpt`, `sdr-orbcomm`, `sdr-transcription` |
+
+The USB drivers ([librtlsdr-rs](https://crates.io/crates/librtlsdr-rs) and [libairspy-rs](https://crates.io/crates/libairspy-rs)), [rtl_tcp discovery](https://crates.io/crates/sdr-rtltcp-discovery), [ACARS](https://crates.io/crates/sdr-acars) and [SSTV](https://crates.io/crates/slowrx) are separate crates. The former macOS prototype lives on the [mac-archive branch](https://github.com/jasonherald/rtl-sdr/tree/mac-archive).
+
+## Development
+
+```bash
+# Exercise the signal path with synthetic signals, without a radio
+cargo test --locked -p sdr-radio --test pipeline_test
+
+# Run the workspace tests with the default backend
+cargo test --locked --workspace
+
+# Run formatting, Clippy, tests, dependency policy checks and the advisory scan
+cargo install --locked cargo-deny cargo-audit
+make lint
 ```
 
-The RTL-SDR USB driver ([`librtlsdr-rs`](https://crates.io/crates/librtlsdr-rs), a pure-Rust port of librtlsdr covering 5 tuner families over rusb) and the mDNS `_rtl_tcp._tcp.local.` discovery crate ([`sdr-rtltcp-discovery`](https://crates.io/crates/sdr-rtltcp-discovery)) were spun out as standalone published crates and are consumed from crates.io.
+[Hardware integration tests](tests/hardware_integration.rs) are ignored by default. For offline decoder work, [`sdr-lrpt-replay`](crates/sdr-lrpt/src/bin/replay.rs) accepts raw interleaved I/Q float32 samples at 144 kHz, and [`iq_to_wefax`](crates/sdr-radio/examples/iq_to_wefax.rs) reads an IQ WAV.
 
-**Signal chain:** Source → Decimation → Channel filter → Demodulator → IF chain (squelch) → AF chain → Audio sink
+## Responsible use and privacy
 
-**Transcription tap:** branches off AFTER the demodulator and AF filter but BEFORE volume scaling, so the recognizer always sees full-amplitude audio regardless of what the speaker side is doing. The Whisper/Sherpa path takes 48 kHz interleaved stereo.
+Follow local rules for receiving, recording and sharing transmissions. Only monitor signals you are authorized to receive. Treat voice transcripts, aircraft messages and recordings as potentially sensitive.
 
-DSP functions are pure (no threading, no I/O). Threading and streaming live in `sdr-pipeline`.
+Speech recognition runs locally and the transcript stays in memory. The app uses the network for model downloads, orbital updates, location lookups, RadioReference and local server discovery. Network sources, radio sharing, audio streaming and ACARS forwarding also exchange data when enabled.
 
-## RadioReference Integration
+| Data | Default location |
+| --- | --- |
+| Settings and bookmarks | `~/.config/sdr-rs/config.json` and `~/.config/sdr-rs/bookmarks.json` |
+| Speech models | `~/.local/share/sdr-rs/models/` |
+| Orbital elements | `~/.cache/sdr-rs/tle/` |
+| Audio, IQ and decoded images | `~/sdr-recordings/` |
 
-SDR-RS can browse and import frequencies from [RadioReference.com](https://www.radioreference.com), the largest radio communications reference source in the US.
+See [SECURITY.md](SECURITY.md) for reporting security issues.
 
-**Setup:** Open Preferences (Ctrl+,) > Accounts > enter your RadioReference credentials > Test & Save. A [premium account](https://www.radioreference.com/premium/) is required for API access.
+## License and credits
 
-**Usage:** Click the antenna icon in the header bar > enter a US ZIP code > browse frequencies by category and agency > check the ones you want > Import. Frequencies are saved as bookmarks with auto-mapped demod mode and bandwidth.
+SDR-RS started as a Rust port of Alexandre Rouma's [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus). The RTL-SDR driver is based on [librtlsdr](https://github.com/steve-m/librtlsdr).
 
-Your credentials are stored in your system keyring (GNOME Keyring) and are only sent to RadioReference.com.
-
-## Responsible Use
-
-> **Disclaimer:** This section provides general information and is **not legal advice**. Consult a qualified attorney for guidance specific to your situation and jurisdiction.
-
-SDR-RS is a personal listening tool for unencrypted radio transmissions. Listening to public safety, amateur, and commercial radio is legal in most jurisdictions, but please use it responsibly:
-
-**It's legal to:**
-- Listen to unencrypted radio for personal interest, education, or amateur radio activities
-- Take notes for your own reference
-- Use the transcription feature to convert audio to text on your local machine
-
-**It's not OK to:**
-- Publish or share transcripts of intercepted public safety communications (US Communications Act §605 prohibits divulging or publishing intercepted communications)
-- Aggregate or sell information overheard on the radio
-- Use information obtained from radio listening to identify, track, harass, or harm individuals
-- Decrypt encrypted transmissions
-- Listen to cellular phone communications (illegal under ECPA)
-
-**Privacy considerations:**
-
-Public safety broadcasts may include personally identifiable information — names, addresses, license plates, phone numbers. SDR-RS keeps everything local:
-
-- Transcripts live in memory only and are cleared when the app closes
-- No data is uploaded anywhere
-- All transcription runs on-device — Whisper or Sherpa-onnx
-- Audio recordings are saved locally only when you explicitly enable them
-
-If you're using SDR-RS in a shared space, be mindful that others may see the transcript on your screen. Future versions may add automatic redaction of PII patterns and a "lock transcript" mode (see [#219](https://github.com/jasonherald/rtl-sdr/issues/219), [#220](https://github.com/jasonherald/rtl-sdr/issues/220), [#221](https://github.com/jasonherald/rtl-sdr/issues/221)).
-
-**Know your local laws:** Scanner laws vary by jurisdiction. Some US states restrict scanner use in vehicles. Some countries prohibit listening to certain frequencies entirely. It's your responsibility to know and follow the laws where you live.
-
-## Security
-
-See [SECURITY.md](SECURITY.md) for vulnerability reporting and security scanning details.
-
-## License
-
-GPL-2.0-or-later. The application links [librtlsdr-rs] — a faithful Rust
-port of the GPL-2.0-or-later [librtlsdr] C library. Since GPL is viral
-across the linked binary, the whole application carries the same license.
-See [LICENSE](LICENSE).
-
-[librtlsdr-rs]: https://crates.io/crates/librtlsdr-rs
-[librtlsdr]: https://github.com/steve-m/librtlsdr
-
-## Credits
-
-- [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) by Alexandre Rouma -- the original C++ application this project ports
-- [RTL-SDR](https://osmocom.org/projects/rtl-sdr/wiki) -- the original C library for RTL2832U devices
+SDR-RS is licensed under [GPL-2.0-or-later](LICENSE). The [capture gallery](images/README.md) and [test recordings](crates/sdr-dsp/tests/data/README.md) have separate attribution and usage notes.

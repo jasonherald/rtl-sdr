@@ -4,11 +4,10 @@ Images received off the air and decoded with this app, kept here so
 they survive outside the machine that captured them. Folder layout and
 file names are exactly what the app writes under `~/sdr-recordings/`.
 
-They are a record, not test fixtures: nothing in the build or the tests
-reads them. The pictures' content belongs to the originating services
-(NOAA charts are US Government works in the public domain; ARISS
-SSTV slides and Meteor-M imagery belong to their operators). The app's
-MIT license does not apply to them.
+The build and tests use separate [test fixtures](../crates/sdr-dsp/tests/data/README.md).
+These captures fall outside the app's [GPL-2.0-or-later license](../LICENSE).
+NOAA charts are US Government works in the public domain. ARISS SSTV
+slides and Meteor-M imagery belong to their operators.
 
 ## ISS SSTV (ARISS, 437.550 MHz)
 
