@@ -127,7 +127,7 @@ pub enum ViewerError {
     /// `apid` is `None`.
     #[error(
         "active channel has no data to export{}",
-        apid.map(|a| format!(" (APID {a})")).unwrap_or_default()
+        apid.map_or_default(|a| format!(" (APID {a})"))
     )]
     EmptyChannel {
         /// CCSDS APID (the per-channel identifier) for LRPT

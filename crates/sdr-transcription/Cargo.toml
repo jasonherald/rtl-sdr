@@ -1,7 +1,7 @@
 [package]
 name = "sdr-transcription"
 version = "0.1.0"
-description = "Live audio transcription via Whisper"
+description = "Live audio transcription via Whisper or Sherpa-ONNX"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -13,13 +13,8 @@ default = []
 # #[cfg(feature = "sherpa")] to gate per-backend code. Pulled in by the
 # user-facing whisper-* / sherpa-* features below.
 #
-# `earshot` is a tiny (~100 KB binary, ~8 KB runtime) pure-Rust voice
-# activity detector with zero C++ deps — just libm for math. It ships
-# only with whisper builds because whisper-rs has no built-in VAD and
-# was previously using a naive RMS gate. Using a pure-Rust VAD here
-# also side-steps the onnxruntime/libstdc++ state collision that
-# forced the whisper/sherpa feature mutex in the first place (#253) —
-# earshot doesn't need any C++ ONNX runtime.
+# Earshot provides voice activity detection for Whisper in pure Rust.
+# This keeps ONNX Runtime out of Whisper builds (#253).
 whisper = ["dep:whisper-rs", "dep:earshot"]
 sherpa = ["dep:sherpa-onnx", "dep:tar", "dep:bzip2"]
 
@@ -37,15 +32,9 @@ whisper-openblas = ["whisper", "whisper-rs/openblas"]
 # Sherpa backend — pick exactly one:
 #
 #   sherpa-cpu  — CPU-only, static link against k2-fsa's CPU prebuilt
-#   sherpa-cuda — NVIDIA GPU via CUDA 12.x + cuDNN 9.x prebuilt. Linux
-#                 x86_64 only. First build downloads a ~235 MB sherpa
-#                 CUDA archive from k2-fsa plus ~1.83 GB of NVIDIA
-#                 CUDA 12 / cuDNN 9 runtime libraries — the latter are
-#                 vendored into `$(BINDIR)/sdr-rs-libs/` by
-#                 `make install`, so no parallel system-wide CUDA 12
-#                 install is required. Only the NVIDIA kernel driver
-#                 has to come from the host. See the README's Sherpa
-#                 CUDA section for the full install story.
+#   sherpa-cuda — Linux x86_64 prebuilt with system CUDA 13 and cuDNN 9.
+#                 See docs/cuda-runtime.md for installation details.
+#   sherpa-rocm — locally built shared libraries, as described below.
 #
 # These are mutually exclusive (see the `compile_error!` guards in lib.rs).
 sherpa-cpu = ["sherpa", "sherpa-onnx/static"]
@@ -60,11 +49,10 @@ sherpa-rocm = ["sherpa", "sherpa-onnx/shared"]
 [dependencies]
 whisper-rs = { workspace = true, optional = true }
 sherpa-onnx = { workspace = true, optional = true }
-earshot = { version = "1", optional = true }
+earshot = { version = "2", optional = true }
 reqwest.workspace = true
 rustls.workspace = true
 rustfft.workspace = true
-sdr-types.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 dirs-next.workspace = true

@@ -55,18 +55,9 @@
 
 use std::collections::VecDeque;
 
-use earshot::Detector;
+use earshot::{Detector, FRAME_SIZE, SAMPLE_RATE as SAMPLE_RATE_HZ};
 
 use crate::vad::VoiceActivityDetector;
-
-/// Frame size in samples required by [`earshot::Detector::predict_f32`].
-/// Fixed by the upstream crate.
-const FRAME_SIZE: usize = 256;
-
-/// Target sample rate for all VAD input. Must match the rate whisper
-/// expects (and the rate `resampler::downsample_stereo_to_mono_16k`
-/// produces). Used here for the ms → frames conversion only.
-const SAMPLE_RATE_HZ: usize = 16_000;
 
 /// Voice-score threshold above which a frame counts as speech.
 ///
@@ -216,7 +207,7 @@ impl EarshotVad {
     /// Assumes `frame.len() == FRAME_SIZE`.
     fn process_frame(&mut self, frame: &[f32]) {
         debug_assert_eq!(frame.len(), FRAME_SIZE);
-        let score = self.detector.predict_f32(frame);
+        let score = self.detector.predict(frame).as_f32();
         let is_voice = score >= self.voice_threshold;
 
         match self.state {

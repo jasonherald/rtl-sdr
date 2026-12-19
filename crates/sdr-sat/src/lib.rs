@@ -64,7 +64,7 @@ pub use types::{
     WEATHER_SAT_137MHZ_BAND_HZ,
 };
 
-/// Install the pure-Rust `ring` `CryptoProvider` as the process-wide
+/// Install the `ring` `CryptoProvider` as the process-wide
 /// rustls default, idempotently.
 ///
 /// reqwest 0.13's `rustls-no-provider` feature (see the workspace
@@ -76,6 +76,10 @@ pub use types::{
 /// which is exactly the "someone else got there first" case we want
 /// to ignore. Per `CodeRabbit` round 1 on PR #691.
 pub(crate) fn ensure_tls_provider() {
+    #[expect(
+        deprecated,
+        reason = "Use the workspace's explicit ring provider to keep aws-lc-rs out of reqwest builds."
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 

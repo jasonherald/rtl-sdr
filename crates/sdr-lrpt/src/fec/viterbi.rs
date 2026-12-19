@@ -95,7 +95,7 @@ impl ViterbiDecoder {
         let mut new_metrics = [i32::MIN / 2; NUM_STATES];
         let mut parents = [0_u8; NUM_STATES];
         let high_bit_pos: usize = K - 1; // = 6
-        for prev_state in 0..NUM_STATES {
+        for (prev_state, &prev_metric) in self.metrics.iter().enumerate() {
             for input_bit in 0_u8..2 {
                 let combined = (usize::from(input_bit) << high_bit_pos) | prev_state;
                 #[allow(
@@ -120,7 +120,7 @@ impl ViterbiDecoder {
                 } else {
                     -i32::from(soft[1])
                 };
-                let candidate = self.metrics[prev_state] + metric_g1 + metric_g2;
+                let candidate = prev_metric + metric_g1 + metric_g2;
                 if candidate > new_metrics[next_state] {
                     new_metrics[next_state] = candidate;
                     #[allow(

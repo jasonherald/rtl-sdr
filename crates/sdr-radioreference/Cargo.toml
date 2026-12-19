@@ -7,13 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-sdr-types.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-serde.workspace = true
 
 [lints]
 workspace = true

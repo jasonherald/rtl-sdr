@@ -144,13 +144,12 @@ pub fn load_watched_satellites(config: &Arc<ConfigManager>) -> std::collections:
     config.read(|v| {
         v.get(KEY_WATCHED_SATELLITES)
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(serde_json::Value::as_u64)
                     .filter_map(|n| u32::try_from(n).ok())
                     .collect()
             })
-            .unwrap_or_default()
     })
 }
 

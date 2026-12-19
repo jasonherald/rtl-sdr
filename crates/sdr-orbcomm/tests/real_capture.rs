@@ -99,12 +99,11 @@ fn read_metadata(json_path: &Path) -> Metadata {
     let strings = |key: &str| -> Vec<String> {
         json.get(key)
             .and_then(serde_json::Value::as_array)
-            .map(|a| {
+            .map_or_default(|a| {
                 a.iter()
                     .map(|v| v.as_str().unwrap_or_default().to_owned())
                     .collect()
             })
-            .unwrap_or_default()
     };
 
     Metadata {

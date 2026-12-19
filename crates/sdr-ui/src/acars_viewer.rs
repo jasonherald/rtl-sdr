@@ -984,7 +984,7 @@ fn build_aircraft_column_view(
 }
 
 fn render_aircraft_tail(obj: &AircraftEntryObject) -> String {
-    obj.entry().map(|e| e.tail.to_string()).unwrap_or_default()
+    obj.entry().map_or_default(|e| e.tail.to_string())
 }
 
 fn render_aircraft_last_seen(obj: &AircraftEntryObject) -> String {
@@ -996,9 +996,7 @@ fn render_aircraft_last_seen(obj: &AircraftEntryObject) -> String {
 }
 
 fn render_aircraft_count(obj: &AircraftEntryObject) -> String {
-    obj.entry()
-        .map(|e| e.msg_count.to_string())
-        .unwrap_or_default()
+    obj.entry().map_or_default(|e| e.msg_count.to_string())
 }
 
 fn render_aircraft_last_label(obj: &AircraftEntryObject) -> String {
