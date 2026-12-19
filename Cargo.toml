@@ -14,7 +14,6 @@ repository.workspace = true
 sdr-types.workspace = true
 sdr-dsp.workspace = true
 sdr-pipeline.workspace = true
-sdr-config.workspace = true
 sdr-radio.workspace = true
 librtlsdr-rs.workspace = true
 sdr-source-rtlsdr.workspace = true
@@ -22,12 +21,14 @@ sdr-source-network.workspace = true
 sdr-source-file.workspace = true
 sdr-sink-audio.workspace = true
 sdr-sink-network.workspace = true
-sdr-splash.workspace = true
 sdr-transcription.workspace = true
-serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-anyhow.workspace = true
+
+# Only Sherpa reads the saved model and shows progress before GTK starts.
+sdr-config = { workspace = true, optional = true }
+sdr-splash = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 # Default Linux build = Whisper-CPU transcription backend with the GTK
@@ -57,7 +58,7 @@ gtk-frontend = ["dep:sdr-ui"]
 # on macOS the forwarded sdr-ui feature is silently dropped instead of
 # producing a "feature references non-existent dep" parse error.
 whisper = ["sdr-transcription/whisper", "sdr-ui?/whisper"]
-sherpa = ["sdr-transcription/sherpa", "sdr-ui?/sherpa"]
+sherpa = ["sdr-transcription/sherpa", "sdr-ui?/sherpa", "dep:sdr-config", "dep:sdr-splash", "dep:serde_json"]
 
 # User-facing build targets. Pick exactly one. Whisper and Sherpa are
 # mutually exclusive at the source level (see compile_error in
@@ -76,7 +77,8 @@ whisper-openblas = ["whisper", "gtk-frontend", "sdr-transcription/whisper-openbl
 
 # Sherpa backend — pick exactly one link mode:
 #   sherpa-cpu  — CPU static link
-#   sherpa-cuda — NVIDIA GPU via CUDA 12.x + cuDNN 9.x shared link (linux-x86_64 only)
+#   sherpa-cuda — NVIDIA GPU via CUDA 13.x + cuDNN 9.x shared link (linux-x86_64 only)
+#   sherpa-rocm — AMD GPU via a local Sherpa build and system ONNX Runtime
 sherpa-cpu = ["sherpa", "gtk-frontend", "sdr-transcription/sherpa-cpu", "sdr-ui?/sherpa-cpu"]
 sherpa-cuda = ["sherpa", "gtk-frontend", "sdr-transcription/sherpa-cuda", "sdr-ui?/sherpa-cuda"]
 sherpa-rocm = ["sherpa", "gtk-frontend", "sdr-transcription/sherpa-rocm", "sdr-ui?/sherpa-rocm"]
@@ -144,7 +146,7 @@ sdr-pipeline = { path = "crates/sdr-pipeline" }
 librtlsdr-rs = "0.3"
 # libairspy-rs is the same story for the Airspy R2 / Mini — our pure-Rust
 # port of libairspy (airspyone_host), consumed from crates.io. Per #848.
-libairspy-rs = "0.2.1"
+libairspy-rs = "0.3.0"
 sdr-source-rtlsdr = { path = "crates/sdr-source-rtlsdr" }
 sdr-source-airspy = { path = "crates/sdr-source-airspy" }
 sdr-source-network = { path = "crates/sdr-source-network" }
@@ -180,8 +182,8 @@ ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 smol = "2"
 
 # HTTP / XML (RadioReference)
-# `rustls-no-provider` + a direct `rustls` dep pinned to the pure-Rust
-# `ring` provider: reqwest 0.13's plain `rustls` feature defaults to
+# Use `rustls-no-provider` with the explicit `ring` provider.
+# reqwest 0.13's plain `rustls` feature defaults to
 # aws-lc-rs (C crypto built through cmake), which deny.toml's no-C-TLS
 # policy is meant to keep out. Server certificates are checked through
 # `rustls-platform-verifier` (the OS trust store — reqwest 0.13.4
@@ -189,7 +191,7 @@ smol = "2"
 # `reqwest` must also list `rustls` so a standalone
 # `cargo test -p <crate>` still has a process-level CryptoProvider.
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 quick-xml = "0.42"
 
 # Secure credential storage. keyring 4 is a ground-up rewrite: a
@@ -258,7 +260,6 @@ subtle = "2.5"
 
 # Error handling
 thiserror = "2"
-anyhow = "1"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -280,10 +281,6 @@ pipewire = "0.10"
 
 # WAV files
 hound = "3"
-
-# mDNS-SD service discovery (_rtl_tcp._tcp.local) — pure Rust, no
-# Avahi/Bonjour system dependency, no async runtime required.
-mdns-sd = "0.19"
 
 # LZ4 streaming compression for the rtl_tcp extended protocol
 # (#307). Pure-Rust implementation of the LZ4 block + frame
@@ -313,7 +310,7 @@ num-complex = { version = "0.4", features = ["bytemuck"] }
 # which is what the `RTL-SDR` project supports anyway. `pollster`
 # drives wgpu's async surface to completion on the sync `FftEngine::
 # forward` path without pulling in a full async runtime.
-wgpu = "30"
+wgpu = "31"
 pollster = "1"
 
 # GTK4 / UI

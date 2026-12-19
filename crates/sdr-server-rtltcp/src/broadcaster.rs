@@ -246,7 +246,7 @@ impl ClientSlot {
         // call chain. A UI that misses one update is fine; a crashed
         // UI thread is not.
         let stats = self.stats.lock().ok();
-        let stats_clone = stats.as_ref().map(|g| (**g).clone()).unwrap_or_default();
+        let stats_clone = stats.as_ref().map_or_default(|g| (**g).clone());
         ClientInfo {
             id: self.id,
             peer: self.peer,
@@ -727,8 +727,7 @@ impl ClientRegistry {
     pub fn drain_worker_handles(&self) -> Vec<JoinHandle<()>> {
         self.worker_handles
             .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default()
+            .map_or_default(|mut g| std::mem::take(&mut *g))
     }
 
     /// Increment the cumulative on-wire byte counter by `n`. Called

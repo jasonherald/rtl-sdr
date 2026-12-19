@@ -10,13 +10,12 @@ repository.workspace = true
 sdr-types.workspace = true
 sdr-dsp.workspace = true
 sdr-lrpt.workspace = true
-sdr-pipeline.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-slowrx.workspace = true
 
 [dev-dependencies]
+sdr-pipeline.workspace = true
 serde_json.workspace = true
 hound.workspace = true
 

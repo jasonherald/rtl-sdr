@@ -20,7 +20,6 @@ repository.workspace = true
 sdr-acars.workspace = true
 sdr-orbcomm.workspace = true
 sdr-types.workspace = true
-sdr-config.workspace = true
 sdr-dsp.workspace = true
 sdr-pipeline.workspace = true
 sdr-radio.workspace = true

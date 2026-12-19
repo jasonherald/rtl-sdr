@@ -121,8 +121,7 @@ pub fn read_acars_jsonl_path(config: &ConfigManager) -> String {
     config.read(|v| {
         v.get(KEY_ACARS_JSONL_PATH)
             .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_default()
+            .map_or_default(str::to_string)
     })
 }
 
@@ -168,8 +167,7 @@ pub fn read_acars_station_id(config: &ConfigManager) -> String {
     config.read(|v| {
         v.get(KEY_ACARS_STATION_ID)
             .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_default()
+            .map_or_default(str::to_string)
     })
 }
 

@@ -16,7 +16,7 @@ pub fn load_orbcomm_sat_names(config: &Arc<ConfigManager>) -> HashMap<u8, String
     config.read(|v| {
         v.get(KEY_ORBCOMM_SAT_NAMES)
             .and_then(serde_json::Value::as_object)
-            .map(|obj| {
+            .map_or_default(|obj| {
                 obj.iter()
                     .filter_map(|(k, val)| {
                         let id = k.parse::<u8>().ok()?;
@@ -25,7 +25,6 @@ pub fn load_orbcomm_sat_names(config: &Arc<ConfigManager>) -> HashMap<u8, String
                     })
                     .collect()
             })
-            .unwrap_or_default()
     })
 }
 

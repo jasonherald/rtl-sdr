@@ -109,11 +109,8 @@ pub fn load_airspy_serial(config: &Arc<ConfigManager>) -> Option<u64> {
 /// available").
 pub fn save_airspy_serial(config: &Arc<ConfigManager>, serial: Option<u64>) {
     config.write(|v| {
-        v[KEY_AIRSPY_SERIAL] = serde_json::json!(
-            serial
-                .map(sdr_source_airspy::format_device_serial)
-                .unwrap_or_default()
-        );
+        v[KEY_AIRSPY_SERIAL] =
+            serde_json::json!(serial.map_or_default(sdr_source_airspy::format_device_serial));
     });
 }
 

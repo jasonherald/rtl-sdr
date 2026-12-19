@@ -9,7 +9,6 @@ repository.workspace = true
 [dependencies]
 sdr-types.workspace = true
 sdr-pipeline.workspace = true
-sdr-config.workspace = true
 # rtl_tcp client shares wire protocol types (DongleInfo, Command, CommandOp)
 # with the server implementation. Avoiding a separate `-protocol` crate for
 # a few hundred lines of code; naming is awkward ("server" crate re-used

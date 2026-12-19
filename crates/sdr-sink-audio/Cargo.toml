@@ -13,7 +13,6 @@ pipewire = ["dep:pipewire"]
 [dependencies]
 sdr-types.workspace = true
 sdr-pipeline.workspace = true
-sdr-config.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 pipewire = { workspace = true, optional = true }
