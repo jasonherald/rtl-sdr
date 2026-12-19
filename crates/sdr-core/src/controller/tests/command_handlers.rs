@@ -220,6 +220,7 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 #[derive(Default)]
 struct RecordingSource {
     reject_tune: bool,
+    fail_read: bool,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
@@ -252,6 +253,9 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
+        if self.fail_read {
+            return Err(sdr_types::SourceError::NotRunning);
+        }
         Ok(0)
     }
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), sdr_types::SourceError> {
@@ -513,7 +517,9 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
         if reject_tune {
             assert!(matches!(
                 events.as_slice(),
-                [DspToUi::SatelliteTuneResult(Err(_))]
+                [DspToUi::SatelliteTuneResult(Err(
+                    crate::messages::SatelliteTuneError::Source(_)
+                ))]
             ));
             assert!(!state.wefax_suspended);
             assert_eq!(state.wefax_last_state, Some(WefaxState::Imaging));
@@ -537,5 +543,44 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
             handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
             assert!(!state.wefax_suspended);
         }
+    }
+}
+
+#[test]
+fn lrpt_source_loss_preserves_the_last_rows_for_export() {
+    const APID: u16 = 64;
+    for fail_read in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.source_type = SourceType::File;
+        state.source = Some(Box::new(RecordingSource {
+            fail_read,
+            ..Default::default()
+        }));
+        let live = sdr_radio::lrpt_image::LrptImage::new();
+        let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        decoder
+            .assembler_mut()
+            .place_mcu(APID, 0, 0, &[[200_u8; 8]; 8]);
+        state.lrpt_decoder = Some(decoder);
+        state.lrpt_image = Some(live.clone());
+        let fft_shared = SharedFftBuffer::new(state.frontend.fft_size());
+        process_iq_block(&mut state, &tx, &fft_shared);
+
+        assert!(!state.running);
+        assert_eq!(live.channel_apids(), [0_u16; 0]);
+        let events = drain(&rx);
+        assert!(
+            matches!(events.last(), Some(DspToUi::SourceStopped(Some(pass)))
+            if pass.snapshot_channel(APID).is_some_and(|channel| channel.pixels[0] == 200)),
+            "missing LRPT pass on stop: {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, DspToUi::Error(_))),
+            fail_read
+        );
     }
 }

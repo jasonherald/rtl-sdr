@@ -4,6 +4,7 @@
 //! 500-NLOC file gate on PR #844.
 
 use gtk4::prelude::*;
+use sdr_radio::lrpt_image::LrptImage;
 
 use super::super::{Rc, gio, glib};
 use super::post_toast;
@@ -49,37 +50,17 @@ fn warn_missing_lrpt_apids(
 /// RGB composite) into the pass directory, off the main loop.
 /// Split out of [`interpret_recorder_action`] per the 50-NLOC gate
 /// (#817).
-pub(in crate::window) fn on_save_lrpt_pass(deps: &RecorderDeps, dir: std::path::PathBuf) {
-    // Walk every APID present in the SHARED `LrptImage`
-    // (the DSP-side decoder's destination — the source
-    // of truth) and write one PNG per channel into the
-    // per-pass directory (creating it lazily). Decoupled
-    // from the live viewer in `CodeRabbit` round 7 on
-    // PR #543: the previous implementation went through
-    // `state.lrpt_viewer` and produced "no image saved"
-    // toasts whenever the user dismissed the live
-    // window mid-pass — even though the DSP had been
-    // happily decoding into the shared image the
-    // whole time. Reading directly from
-    // `state.lrpt_image` makes the LOS save robust
-    // against viewer close: the decoder runs as long
-    // as the demod mode is `Lrpt`, and the captured
-    // imagery survives any number of viewer cycles.
-    // Snapshot every non-empty APID's pixel buffer
-    // on the main thread (cheap — `snapshot_channel`
-    // clones the per-channel `Vec<u8>` under a brief
-    // mutex hold), then move the encoding + file
-    // I/O off to a worker via `gio::spawn_blocking`.
-    // PNG encoding for a full multi-channel pass is
-    // multiple MB per APID and can take seconds; doing
-    // it inline on the 1 Hz countdown tick would
-    // freeze the UI right when the auto-record toast
-    // and tune-restore should be landing. Per
-    // CodeRabbit round 8 on PR #543. Established
-    // pattern in this file (TLE refresh @ 8678,
-    // bookmark import @ 8805).
-    let snapshots = snapshot_lrpt_channels(deps);
-    let composite_snapshots = snapshot_lrpt_composites(deps);
+pub(in crate::window) fn on_save_lrpt_pass(
+    deps: &RecorderDeps,
+    dir: std::path::PathBuf,
+    image: &LrptImage,
+) {
+    // Snapshot the DSP canvas independently of the viewer. On source loss
+    // this is the detached pass, on normal LOS it is the live canvas.
+    // The worker owns its pixels before the next pass can start.
+    let snapshots = snapshot_lrpt_channels(image);
+    let composite_snapshots =
+        snapshot_lrpt_composites(image, deps.auto_record_composites_switch.is_active());
     let toast_overlay_weak_for_save = deps.toast_overlay.clone();
     // Clone state for the post-save viewer-close
     // — we need to read `state.lrpt_recording_pass`
@@ -248,14 +229,13 @@ pub(in crate::window) fn on_save_lrpt_pass(deps: &RecorderDeps, dir: std::path::
 /// Snapshot the per-APID channel buffers out of the shared LRPT
 /// assembler (cheap memcpys under the lock; encode happens later on
 /// a worker).
-fn snapshot_lrpt_channels(deps: &RecorderDeps) -> Vec<(u16, sdr_lrpt::image::ChannelBuffer)> {
-    let mut sorted = deps.state.lrpt_image.channel_apids();
+fn snapshot_lrpt_channels(image: &LrptImage) -> Vec<(u16, sdr_lrpt::image::ChannelBuffer)> {
+    let mut sorted = image.channel_apids();
     sorted.sort_unstable();
     sorted
         .into_iter()
         .filter_map(|apid| {
-            deps.state
-                .lrpt_image
+            image
                 .snapshot_channel(apid)
                 .filter(|s| s.lines > 0)
                 .map(|s| (apid, s))
@@ -267,13 +247,14 @@ fn snapshot_lrpt_channels(deps: &RecorderDeps) -> Vec<(u16, sdr_lrpt::image::Cha
 /// when the composites switch is off.
 #[allow(clippy::type_complexity)]
 fn snapshot_lrpt_composites(
-    deps: &RecorderDeps,
+    image: &LrptImage,
+    enabled: bool,
 ) -> Vec<(
     crate::lrpt_viewer::CompositeRecipe,
     sdr_lrpt::image::CompositeSnapshot,
 )> {
-    if deps.auto_record_composites_switch.is_active() {
-        deps.state.lrpt_image.with_assembler(|a| {
+    if enabled {
+        image.with_assembler(|a| {
             crate::lrpt_viewer::COMPOSITE_CATALOG
                 .iter()
                 .filter_map(|recipe| {

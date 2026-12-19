@@ -1377,9 +1377,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             ) && state.running
             {
                 tracing::error!("ACARS SetAcarsEnabled double-failure; tearing down source");
-                cleanup(state, dsp_tx);
-                state.running = false;
-                let _ = dsp_tx.send(DspToUi::SourceStopped);
+                stop_source(state, dsp_tx);
             }
         }
         UiToDsp::SetAcarsRegion(region) => {
@@ -1405,6 +1403,22 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             handle_set_orbcomm_enabled(state, dsp_tx, enable);
         }
     }
+}
+
+/// Finish the final row group and move the pass out of the live canvas
+/// before cleanup clears it. The stop event owns the pixels until GTK
+/// has decided whether there is a recording to save.
+fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    if let Some(decoder) = state.lrpt_decoder.as_mut() {
+        decoder.flush_pending_lines();
+    }
+    let image = state
+        .lrpt_image
+        .as_ref()
+        .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export);
+    cleanup(state, dsp_tx);
+    state.running = false;
+    let _ = dsp_tx.send(DspToUi::SourceStopped(image));
 }
 
 /// Stop the source and release resources.
@@ -1664,9 +1678,7 @@ fn process_iq_block(
         // Tear the rest of the session down through `cleanup()` so the
         // sink / recorders / ACARS lock don't outlive the source (#693).
         tracing::warn!("process_iq_block called without source");
-        cleanup(state, dsp_tx);
-        state.running = false;
-        let _ = dsp_tx.send(DspToUi::SourceStopped);
+        stop_source(state, dsp_tx);
         return;
     }
     let Some(source) = &mut state.source else {
@@ -1678,9 +1690,7 @@ fn process_iq_block(
             // File sources return Ok(0) at EOF — stop playback cleanly
             if state.source_type == SourceType::File {
                 tracing::info!("file source reached EOF");
-                cleanup(state, dsp_tx);
-                state.running = false;
-                let _ = dsp_tx.send(DspToUi::SourceStopped);
+                stop_source(state, dsp_tx);
             }
             std::thread::yield_now();
             return;
@@ -1728,10 +1738,8 @@ fn process_iq_block(
                 sdr_types::SourceError::ReadFailed(_) | sdr_types::SourceError::NotRunning
             ) {
                 tracing::error!("fatal source error: {e}");
-                cleanup(state, dsp_tx);
-                state.running = false;
                 let _ = dsp_tx.send(DspToUi::Error(format!("Source error: {e}")));
-                let _ = dsp_tx.send(DspToUi::SourceStopped);
+                stop_source(state, dsp_tx);
             } else {
                 tracing::warn!("source read error: {e}");
             }

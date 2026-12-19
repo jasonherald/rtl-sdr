@@ -97,7 +97,7 @@ use wefax::connect_wefax_panel;
 const DSP_POLL_INTERVAL_MS: u64 = 16;
 
 /// Apply a manual tune originated by user UI interaction —
-/// shared between the freq-selector `connect_frequency_changed`
+/// shared between the freq-selector `connect_frequency_request`
 /// handler and the scanner-locked spectrum click callback. Both
 /// follow the same five-step recipe:
 ///
@@ -128,13 +128,17 @@ fn apply_manual_tune(
     status_bar: &Rc<StatusBar>,
     spectrum_handle: &Rc<spectrum::SpectrumHandle>,
     radio_panel: &sidebar::radio_panel::RadioPanel,
-) {
+) -> bool {
+    if state.satellite_tune_pending() {
+        return false;
+    }
     force_disable.trigger(reason);
     state.center_frequency.set(freq_hz);
     state.send_dsp(UiToDsp::Tune(freq_hz));
     status_bar.update_frequency(freq_hz);
     spectrum_handle.set_center_frequency(freq_hz);
     radio_panel.update_distance_frequency(freq_hz);
+    true
 }
 
 /// Signature of the shared "tune the radio" closure handed to the
@@ -235,6 +239,11 @@ fn apply_tune_target(
     reason: &'static str,
     send_tune: bool,
 ) {
+    // Once queued, a competing tune could land after the DSP's pass
+    // tune but before its confirmation reaches GTK.
+    if ctx.state.satellite_tune_pending() {
+        return;
+    }
     let TuneCtx {
         state,
         freq_selector,
@@ -1144,7 +1153,7 @@ pub fn build_window(
             freq_hz,
             "scanner-locked click-to-tune: force-disable + tune"
         );
-        apply_manual_tune(
+        if !apply_manual_tune(
             freq_hz,
             "scanner spectrum click",
             &state_for_locked_click,
@@ -1152,7 +1161,9 @@ pub fn build_window(
             &status_bar_for_locked_click,
             &spectrum_for_locked_click,
             &radio_for_locked_click,
-        );
+        ) {
+            return;
+        }
         // The click originated on the spectrum — the freq
         // selector widget didn't move, so push the new value
         // into it manually. (The freq-selector handler skips
@@ -1167,7 +1178,7 @@ pub fn build_window(
     let spectrum_for_freq = Rc::clone(&spectrum_handle);
     let force_disable_freq = Rc::clone(&scanner_force_disable);
     let radio_for_freq = panels.radio.clone();
-    freq_selector.connect_frequency_changed(move |freq| {
+    freq_selector.connect_frequency_request(move |freq| {
         tracing::debug!(frequency_hz = freq, "frequency changed");
         #[allow(clippy::cast_precision_loss)]
         let freq_f64 = freq as f64;
@@ -1179,10 +1190,7 @@ pub fn build_window(
             &status_bar_for_freq,
             &spectrum_for_freq,
             &radio_for_freq,
-        );
-        // No `freq_selector.set_frequency` here — the value
-        // ORIGINATED in the selector, calling set on it would
-        // be a no-op at best and a feedback loop at worst.
+        )
     });
     // Single demod-change handler: gate → force-disable → dispatch
     // → cosmetic UI updates. Order matters: force-disable must

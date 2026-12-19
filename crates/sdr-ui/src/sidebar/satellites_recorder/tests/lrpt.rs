@@ -39,7 +39,7 @@ fn lrpt_pass_at_aos_emits_save_lrpt_pass_at_los() {
     assert!(
         los_actions
             .iter()
-            .any(|a| matches!(a, Action::SaveLrptPass(_))),
+            .any(|a| matches!(a, Action::SaveLrptPass { .. })),
         "LRPT LOS must emit SaveLrptPass, got {los_actions:?}"
     );
     assert!(

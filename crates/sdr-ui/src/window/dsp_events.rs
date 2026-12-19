@@ -90,7 +90,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
-        DspToUi::SourceStopped => on_source_stopped(ctx),
+        DspToUi::SourceStopped(image) => on_source_stopped(ctx, image),
         DspToUi::SatelliteTuneResult(result) => {
             if let Err(message) = super::satellites::finish_wefax_handoff(&ctx.state, result) {
                 on_error(ctx, &message);
@@ -207,7 +207,7 @@ pub(super) const TOAST_TIMEOUT_SHORT_SECS: u32 = 5;
 
 /// `DspToUi::SourceStopped` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
-fn on_source_stopped(ctx: &DspEventCtx) {
+fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::LrptImage>) {
     let DspEventCtx {
         play_button_weak,
         state,
@@ -218,7 +218,7 @@ fn on_source_stopped(ctx: &DspEventCtx) {
     } = ctx;
     tracing::info!("source stopped");
     state.is_running.set(false);
-    super::satellites::interrupt_on_stop(state);
+    super::satellites::interrupt_on_stop(state, image);
     super::wefax::on_source_stopped(&ctx.tune_ctx);
     if let Some(btn) = play_button_weak.upgrade() {
         btn.set_active(false);

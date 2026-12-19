@@ -12,7 +12,43 @@ use sdr_pipeline::source_manager::Source;
 use sdr_server_rtltcp::protocol::{Command, CommandOp};
 use sdr_types::{Complex, SourceError};
 
-use super::{IF_GAIN_STAGE_SHIFT_BITS, IF_GAIN_STAGES, RtlTcpSource};
+use super::{ConnectionState, IF_GAIN_STAGE_SHIFT_BITS, IF_GAIN_STAGES, RtlTcpSource};
+use sdr_server_rtltcp::extension::Role;
+
+fn write_live_command(
+    sink: &mut Option<std::net::TcpStream>,
+    cmd: Command,
+) -> Result<(), SourceError> {
+    let stream = sink.as_mut().ok_or(SourceError::NotRunning)?;
+    if let Err(e) = stream.write_all(&cmd.to_bytes()) {
+        tracing::debug!(%e, "rtl_tcp command write failed — tearing down session to force reconnect");
+        // Wake the sibling reader so the manager reconnects promptly.
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        *sink = None;
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn wire_frequency(frequency_hz: f64) -> Result<u32, SourceError> {
+    // Guard the f64 → u32 cast: NaN and ±Inf silently coerce to 0
+    // or saturating u32 bounds, both invalid RF parameters. Out-of-
+    // range finite values saturate too. Mirror the CLI parser's
+    // is_finite + range-check pattern.
+    if !frequency_hz.is_finite() || frequency_hz < 0.0 || frequency_hz > f64::from(u32::MAX) {
+        return Err(SourceError::InvalidParameter(format!(
+            "center frequency out of range: {frequency_hz}"
+        )));
+    }
+    // Round to whole Hz for the rtl_tcp wire format.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let hz = frequency_hz.round() as u32;
+    Ok(hz)
+}
 
 impl RtlTcpSource {
     /// Send a raw rtl_tcp command over the current socket.
@@ -39,23 +75,8 @@ impl RtlTcpSource {
             .lock()
             .map_err(|_| SourceError::NotRunning)?;
         self.record_command(cmd);
-        let Some(stream) = sink.as_mut() else {
-            // Not connected yet. Not an error — manager will replay on
-            // reconnect via `record_command` above.
-            return Ok(());
-        };
-        if let Err(e) = stream.write_all(&cmd.to_bytes()) {
-            tracing::debug!(%e, "rtl_tcp command write failed — tearing down session to force reconnect");
-            // Full socket shutdown so `run_data_pump` on the sibling
-            // read-half breaks out of its blocking read IMMEDIATELY
-            // instead of continuing to pump bytes off a half-dead
-            // connection. Without the explicit shutdown, the read path
-            // keeps going and subsequent commands queue in the replay
-            // cache without ever actually going out.
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-            *sink = None;
-            return Ok(());
-        }
+        // Ordinary commands survive downtime via the replay cache.
+        let _ = write_live_command(&mut sink, cmd);
         Ok(())
     }
 
@@ -251,25 +272,36 @@ impl Source for RtlTcpSource {
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
-        // Guard the f64 → u32 cast: NaN and ±Inf silently coerce to 0
-        // or saturating u32 bounds, both invalid RF parameters. Out-of-
-        // range finite values saturate too. Mirror the CLI parser's
-        // is_finite + range-check pattern.
-        if !frequency_hz.is_finite() || frequency_hz < 0.0 || frequency_hz > f64::from(u32::MAX) {
-            return Err(SourceError::InvalidParameter(format!(
-                "center frequency out of range: {frequency_hz}"
-            )));
+        self.set_center_freq_hz(wire_frequency(frequency_hz)?)
+    }
+
+    fn tune_now(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
+        let hz = wire_frequency(frequency_hz)?;
+        let mut sink = self
+            .shared
+            .command_sink
+            .lock()
+            .map_err(|_| SourceError::NotRunning)?;
+        let ConnectionState::Connected { granted_role, .. } = self.connection_state() else {
+            return Err(SourceError::NotRunning);
+        };
+        if granted_role == Some(Role::Listen) {
+            return Err(SourceError::TuneFailed(
+                "rtl_tcp session is listen-only".into(),
+            ));
         }
-        // Round to u32 — upstream wire protocol is u32 Hz. Cache
-        // update happens inside `set_center_freq_hz` via the shared
-        // atomic; no local field write here.
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let hz = frequency_hz.round() as u32;
-        self.set_center_freq_hz(hz)
+        let cmd = Command {
+            op: CommandOp::SetCenterFreq,
+            param: hz,
+        };
+        // rtl_tcp has no tune acknowledgement. Require a successful live
+        // write before changing either the current frequency or replay state.
+        write_live_command(&mut sink, cmd)?;
+        self.record_command(cmd);
+        self.shared
+            .cached_frequency_bits
+            .store(f64::from(hz).to_bits(), Ordering::Relaxed);
+        Ok(())
     }
 
     fn sample_rates(&self) -> &[f64] {

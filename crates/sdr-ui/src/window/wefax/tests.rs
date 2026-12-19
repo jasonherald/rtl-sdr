@@ -245,6 +245,9 @@ fn confirm_satellite_tune(
         rx.try_recv(),
         Ok(UiToDsp::TrySatelliteTune(137_900_000.0))
     ));
+    let previous = state.center_frequency.get();
+    tune(137_100_000, DemodMode::Nfm, 38_000);
+    assert_eq!(state.center_frequency.get(), previous);
     assert!(rx.try_recv().is_err());
     assert_eq!(state.demod_mode.get(), DemodMode::Wefax);
     satellites::finish_wefax_handoff(state, Ok(())).expect("confirmed tune");

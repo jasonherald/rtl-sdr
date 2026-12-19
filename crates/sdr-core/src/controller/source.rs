@@ -6,8 +6,9 @@ use super::{
     DspState, DspToUi, IqFrontend, NetworkSinkStatus, RTL_TCP_STATE_POLL_INTERVAL, RtlSdrSource,
     RtlTcpConnectionState, RxVfo, Source, SourceType, acars_lock_rejects_geometry_change,
     apply_acars_geometry, apply_bias_tee_idle, cleanup, handle_set_acars_enabled,
-    iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change,
+    iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change, stop_source,
 };
+use crate::messages::SatelliteTuneError;
 
 /// Poll the active source's projected `rtl_tcp_connection_state()`
 /// and emit `DspToUi::RtlTcpConnectionState` on edge (state changed
@@ -756,7 +757,7 @@ pub(super) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>)
         Err(e) => {
             tracing::error!("failed to start source: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Start failed: {e}")));
-            let _ = dsp_tx.send(DspToUi::SourceStopped);
+            let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
     }
 }
@@ -962,9 +963,7 @@ fn acars_reassert_failed(
         // (no infinite recursion through
         // handle_set_acars_enabled).
         tracing::error!("tearing down source after unrecoverable ACARS reassert failure");
-        cleanup(state, dsp_tx);
-        state.running = false;
-        let _ = dsp_tx.send(DspToUi::SourceStopped);
+        stop_source(state, dsp_tx);
         // Signal the caller to skip the Start
         // success epilogue (DisplayBandwidth /
         // DeviceInfo / GainList) on a controller
@@ -1041,9 +1040,7 @@ pub(super) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
     // when the active sink was Network — same path used by the
     // file-EOF, fatal-source-error, and source-type restart
     // sites so every real stop transition reports Inactive.
-    cleanup(state, dsp_tx);
-    state.running = false;
-    let _ = dsp_tx.send(DspToUi::SourceStopped);
+    stop_source(state, dsp_tx);
 }
 
 /// Handler for `UiToDsp::Tune`, extracted from `handle_command`
@@ -1077,17 +1074,15 @@ pub(super) fn try_satellite_tune(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
-) -> Result<(), String> {
+) -> Result<(), SatelliteTuneError> {
     if !state.running {
-        return Err("Source stopped before satellite handoff".into());
+        return Err(SatelliteTuneError::Stopped);
     }
     if state.acars_pre_lock.is_some() || state.orbcomm_pre_decim.is_some() {
-        return Err("Receiver is locked by another decoder".into());
+        return Err(SatelliteTuneError::Locked);
     }
-    let source = state.source.as_mut().ok_or("No active source")?;
-    source
-        .tune(freq)
-        .map_err(|err| format!("Satellite tune failed: {err}"))?;
+    let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
+    source.tune_now(freq)?;
     commit_tune(state, dsp_tx, freq);
     super::reset_wefax_decoder(state);
     // LOS and source cleanup both reset the decoder and release this gate.
@@ -1385,9 +1380,7 @@ pub(super) fn handle_set_source_type(
     // happen in practice). CR round 18.
     if matches!(acars_outcome, AcarsHandlerOutcome::TeardownNeeded) && !was_running {
         tracing::error!("ACARS auto-disable double-failure with !running; tearing down source");
-        cleanup(state, dsp_tx);
-        state.running = false;
-        let _ = dsp_tx.send(DspToUi::SourceStopped);
+        stop_source(state, dsp_tx);
     }
     state.source_type = source_type;
     // Force the rtl_tcp status row to reset when switching
@@ -1510,7 +1503,7 @@ fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
         Err(e) => {
             tracing::warn!("source switch failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Source switch failed: {e}")));
-            let _ = dsp_tx.send(DspToUi::SourceStopped);
+            let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
     }
 }
@@ -1767,9 +1760,7 @@ pub(super) fn handle_disconnect_rtl_tcp(state: &mut DspState, dsp_tx: &mpsc::Sen
     // leaves `state.source = None`, so
     // `rtl_tcp_connection_state` reports Disconnected on the
     // next poll and the UI row reflects reality.
-    cleanup(state, dsp_tx);
-    state.running = false;
-    let _ = dsp_tx.send(DspToUi::SourceStopped);
+    stop_source(state, dsp_tx);
 }
 
 /// Handler for `UiToDsp::RetryRtlTcpNow`, extracted from `handle_command`

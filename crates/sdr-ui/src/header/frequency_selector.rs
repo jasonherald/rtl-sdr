@@ -10,7 +10,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 /// Type alias for the frequency-changed callback.
-type FrequencyCallback = Rc<RefCell<Option<Box<dyn Fn(u64)>>>>;
+type FrequencyCallback = Rc<RefCell<Option<Box<dyn Fn(u64) -> bool>>>>;
 
 /// Total number of digits in the frequency display.
 const NUM_DIGITS: usize = 12;
@@ -60,6 +60,14 @@ impl FrequencySelector {
 
     /// Register a callback invoked whenever the frequency changes from user interaction.
     pub fn connect_frequency_changed<F: Fn(u64) + 'static>(&self, f: F) {
+        self.connect_frequency_request(move |freq| {
+            f(freq);
+            true
+        });
+    }
+
+    /// Keep the displayed value unchanged when the receiver declines a user edit.
+    pub(crate) fn connect_frequency_request<F: Fn(u64) -> bool + 'static>(&self, f: F) {
         *self.on_changed.borrow_mut() = Some(Box::new(f));
     }
 
@@ -234,10 +242,7 @@ fn attach_digit_scroll(
             current.saturating_sub(step)
         };
 
-        freq.set(new_freq);
-        let digits = frequency_to_digits(new_freq);
-        update_labels_and_styles(&labels, &digits, sel.get());
-        notify_frequency_changed(&cb, new_freq);
+        request_frequency(&cb, &freq, &labels, sel.get(), new_freq);
 
         glib::Propagation::Stop
     });
@@ -296,19 +301,13 @@ fn attach_keyboard_controller(
             v if v == gtk4::gdk::Key::Up => {
                 let step = digit_step(sel.get());
                 let new_freq = freq.get().saturating_add(step).min(MAX_FREQUENCY_HZ);
-                freq.set(new_freq);
-                let digits = frequency_to_digits(new_freq);
-                update_labels_and_styles(&labels, &digits, sel.get());
-                notify_frequency_changed(&cb, new_freq);
+                request_frequency(&cb, &freq, &labels, sel.get(), new_freq);
                 glib::Propagation::Stop
             }
             v if v == gtk4::gdk::Key::Down => {
                 let step = digit_step(sel.get());
                 let new_freq = freq.get().saturating_sub(step);
-                freq.set(new_freq);
-                let digits = frequency_to_digits(new_freq);
-                update_labels_and_styles(&labels, &digits, sel.get());
-                notify_frequency_changed(&cb, new_freq);
+                request_frequency(&cb, &freq, &labels, sel.get(), new_freq);
                 glib::Propagation::Stop
             }
             v if v == gtk4::gdk::Key::Left => {
@@ -350,18 +349,10 @@ fn attach_keyboard_controller(
                     let mut digits = frequency_to_digits(freq.get());
                     digits[pos] = val;
                     let new_freq = digits_to_frequency(&digits).min(MAX_FREQUENCY_HZ);
-                    freq.set(new_freq);
-
-                    // Re-derive digits in case clamping changed something.
-                    let clamped_digits = frequency_to_digits(new_freq);
-
-                    // Advance to next digit (stay at rightmost if already there).
-                    if pos < NUM_DIGITS - 1 {
-                        sel.set(pos + 1);
+                    let next = (pos + 1).min(NUM_DIGITS - 1);
+                    if request_frequency(&cb, &freq, &labels, next, new_freq) {
+                        sel.set(next);
                     }
-
-                    update_labels_and_styles(&labels, &clamped_digits, sel.get());
-                    notify_frequency_changed(&cb, new_freq);
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -404,16 +395,42 @@ fn update_digit_styles(labels: &[gtk4::Label], digits: &[u8; NUM_DIGITS], select
     }
 }
 
-/// Invoke the frequency-changed callback, if one has been registered.
-fn notify_frequency_changed(on_changed: &FrequencyCallback, new_freq: u64) {
-    if let Some(cb) = on_changed.borrow().as_ref() {
-        cb(new_freq);
+fn request_frequency(
+    callback: &FrequencyCallback,
+    frequency: &Cell<u64>,
+    labels: &[gtk4::Label],
+    selected: usize,
+    new_freq: u64,
+) -> bool {
+    if callback
+        .borrow()
+        .as_ref()
+        .is_some_and(|accept| !accept(new_freq))
+    {
+        return false;
     }
+    frequency.set(new_freq);
+    update_labels_and_styles(labels, &frequency_to_digits(new_freq), selected);
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_edit_keeps_the_previous_frequency() {
+        let callback: FrequencyCallback = Rc::new(RefCell::new(Some(Box::new(|_| false))));
+        let frequency = Cell::new(DEFAULT_FREQUENCY_HZ);
+        assert!(!request_frequency(
+            &callback,
+            &frequency,
+            &[],
+            0,
+            137_100_000
+        ));
+        assert_eq!(frequency.get(), DEFAULT_FREQUENCY_HZ);
+    }
 
     #[test]
     fn frequency_to_digits_zero() {

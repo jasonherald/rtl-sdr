@@ -46,6 +46,19 @@ pub enum SstvImageStart {
     SyncRhythm,
 }
 
+/// Why the current WEFAX reception could not yield to a satellite pass.
+#[derive(Debug, thiserror::Error)]
+pub enum SatelliteTuneError {
+    #[error("Source stopped before satellite handoff")]
+    Stopped,
+    #[error("Receiver is locked by another decoder")]
+    Locked,
+    #[error("No active source")]
+    NoSource,
+    #[error("Satellite tune failed: {0}")]
+    Source(#[from] sdr_types::SourceError),
+}
+
 /// Messages sent from the DSP pipeline thread to the UI main loop.
 #[derive(Debug)]
 pub enum DspToUi {
@@ -56,9 +69,10 @@ pub enum DspToUi {
     /// A non-fatal error occurred in the pipeline.
     Error(String),
     /// The source has stopped (device disconnected, EOF, etc.).
-    SourceStopped,
+    /// Includes any LRPT pixels detached before decoder cleanup.
+    SourceStopped(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
-    SatelliteTuneResult(Result<(), String>),
+    SatelliteTuneResult(Result<(), SatelliteTuneError>),
     /// The effective sample rate changed (after decimation, device reconfiguration).
     SampleRateChanged(f64),
     /// Device information string (e.g., tuner name, USB descriptor).

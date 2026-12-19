@@ -26,7 +26,7 @@
 use std::path::PathBuf;
 
 use jiff::Timestamp;
-use sdr_radio::af_chain::CtcssMode;
+use sdr_radio::{af_chain::CtcssMode, lrpt_image::LrptImage};
 use sdr_sat::Pass;
 use sdr_types::DemodMode;
 
@@ -308,7 +308,11 @@ pub enum Action {
     /// `SavePng` so the wiring layer's per-protocol export
     /// strategy is statically separated — no path-meaning
     /// overload.
-    SaveLrptPass(PathBuf),
+    SaveLrptPass {
+        dir: PathBuf,
+        /// On source loss, the DSP already detached this pass from the live viewer.
+        stopped_image: Option<LrptImage>,
+    },
     /// Save all decoded SSTV images from this pass into `dir`.
     /// Fired on `Recording → Finalizing` for SSTV passes.
     /// Wiring layer creates the directory and writes one PNG
@@ -355,6 +359,13 @@ pub enum Action {
 pub enum ToastKind {
     Info,
     Warn,
+}
+
+/// How far the receiver got before the handoff or recording ended.
+pub(crate) enum Interruption {
+    Rejected,
+    Tuned,
+    Recording(Option<LrptImage>),
 }
 
 /// The recorder.
@@ -434,8 +445,8 @@ impl AutoRecorder {
     /// Finish a pass exactly once on source stop, or abandon an attempt
     /// which never got the receiver. Source cleanup already closed audio
     /// and reset the DSP. A finalizing pass has also dispatched its save.
-    pub(crate) fn interrupt(&mut self, started: bool) -> Vec<Action> {
-        let (until, saved, save) = match &self.state {
+    pub(crate) fn interrupt(&mut self, reason: Interruption) -> Vec<Action> {
+        let (until, saved, output) = match &self.state {
             State::BeforePass {
                 pass,
                 saved_tune,
@@ -447,19 +458,23 @@ impl AutoRecorder {
                 saved_tune,
                 output,
                 ..
-            } => (pass.end, *saved_tune, Some(save_action_for(output))),
+            } => (pass.end, *saved_tune, Some(output)),
             State::Finalizing {
                 pass, saved_tune, ..
             } => (pass.end, *saved_tune, None),
             State::Idle | State::Interrupted { .. } => return Vec::new(),
         };
+        let actions = match reason {
+            Interruption::Rejected => Vec::new(),
+            Interruption::Tuned => vec![Action::RestoreTune(saved)],
+            Interruption::Recording(image) => output
+                .map(|output| save_action_for(output, image))
+                .into_iter()
+                .chain([Action::RestoreTune(saved)])
+                .collect(),
+        };
         self.state = State::Interrupted { until };
-        if !started {
-            return Vec::new();
-        }
-        save.into_iter()
-            .chain([Action::RestoreTune(saved)])
-            .collect()
+        actions
     }
 
     /// Drive the state machine forward. Returns a list of actions
@@ -847,10 +862,13 @@ pub(crate) fn wefax_output_path(now: &jiff::ZonedDateTime) -> PathBuf {
 /// localised to the state-machine module — anyone touching the
 /// dispatch reads it next to the variant emission.
 #[must_use]
-fn save_action_for(output: &PassOutput) -> Action {
+fn save_action_for(output: &PassOutput, stopped_image: Option<LrptImage>) -> Action {
     match output {
         PassOutput::AptPng(p) => Action::SavePng(p.clone()),
-        PassOutput::LrptDir(p) => Action::SaveLrptPass(p.clone()),
+        PassOutput::LrptDir(p) => Action::SaveLrptPass {
+            dir: p.clone(),
+            stopped_image,
+        },
         PassOutput::SstvDir(p) => Action::SaveSstvPass(p.clone()),
     }
 }
@@ -882,7 +900,7 @@ fn save_action_for(output: &PassOutput) -> Action {
 #[must_use]
 fn los_actions_for(output: &PassOutput, has_audio: bool) -> Vec<Action> {
     let mut actions = Vec::with_capacity(3);
-    actions.push(save_action_for(output));
+    actions.push(save_action_for(output, None));
     if has_audio {
         actions.push(Action::StopAutoAudioRecord);
     }

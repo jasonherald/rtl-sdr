@@ -149,7 +149,13 @@ pub(super) fn interpret_recorder_action(
             deps.state.send_dsp(UiToDsp::ResetImagingDecoders);
         }
         RecorderAction::SavePng(path) => on_save_apt_png(deps, path),
-        RecorderAction::SaveLrptPass(dir) => on_save_lrpt_pass(deps, dir),
+        RecorderAction::SaveLrptPass { dir, stopped_image } => {
+            on_save_lrpt_pass(
+                deps,
+                dir,
+                stopped_image.as_ref().unwrap_or(&deps.state.lrpt_image),
+            );
+        }
         RecorderAction::SaveSstvPass(dir) => on_save_sstv_pass(deps, dir),
         RecorderAction::RestoreTune(saved) => {
             super::handoff::restore_pass(&deps.state, saved, |tune| on_restore_tune(deps, tune));

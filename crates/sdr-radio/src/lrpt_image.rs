@@ -119,6 +119,17 @@ impl LrptImage {
         f(&a)
     }
 
+    /// Detach the pass for export before resetting the decoder. All live
+    /// handles immediately see a fresh canvas, with no pixel copies.
+    #[must_use]
+    pub fn take_for_export(&self) -> Option<Self> {
+        let mut live = lock_or_recover(&self.inner);
+        live.channels().next()?;
+        Some(Self {
+            inner: Arc::new(Mutex::new(std::mem::take(&mut *live))),
+        })
+    }
+
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
         let mut a = lock_or_recover(&self.inner);

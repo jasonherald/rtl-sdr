@@ -22,6 +22,12 @@ pub trait Source: Send {
     /// Tune to a frequency in Hz.
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError>;
 
+    /// Tune a running source immediately. Sources that cache or defer
+    /// requests must reject a handoff they cannot apply to the live stream.
+    fn tune_now(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
+        self.tune(frequency_hz)
+    }
+
     /// List of supported sample rates in Hz.
     fn sample_rates(&self) -> &[f64];
 

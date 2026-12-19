@@ -50,7 +50,7 @@ fn request_transfer(state: &AppState, rx: &mpsc::Receiver<UiToDsp>) {
 fn wefax_rejected_tune_preserves_imaging_and_never_finalizes_the_attempt() {
     let (state, rx) = imaging_receiver();
     request_transfer(&state, &rx);
-    assert!(finish_wefax_handoff(&state, Err("rejected".into())).is_err());
+    assert!(finish_wefax_handoff(&state, Err(SatelliteTuneError::Locked)).is_err());
     assert!(!state.satellite_owns_receiver());
     assert!(state.wefax_present.get());
     assert!(matches!(
@@ -77,7 +77,7 @@ fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
                 assert!(state.satellite_owns_receiver());
                 log.borrow_mut().push(Action::RestoreTune(tune));
             }),
-            Action::SaveLrptPass(_) => log.borrow_mut().push(action),
+            Action::SaveLrptPass { .. } => log.borrow_mut().push(action),
             _ => {}
         })
     };
@@ -89,9 +89,13 @@ fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
     assert!(state.satellite_owns_receiver() && !state.wefax_present.get());
     assert!(advance(&state, 30).is_empty());
     state.is_running.set(false);
-    interrupt_on_stop(&state);
+    state
+        .lrpt_image
+        .push_line(64, &[79; sdr_lrpt::image::IMAGE_WIDTH]);
+    interrupt_on_stop(&state, state.lrpt_image.take_for_export());
+    assert_eq!(state.lrpt_image.channel_apids(), [0_u16; 0]);
     assert!(!state.wefax_enabled.get() && !state.satellite_owns_receiver());
-    interrupt_on_stop(&state);
+    interrupt_on_stop(&state, None);
     state.is_running.set(true);
     state.center_frequency.set(100_100_000.0);
     for elapsed in [31, 600, 601] {
@@ -101,7 +105,7 @@ fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
     assert!(matches!(
         log.borrow().as_slice(),
         [
-            Action::SaveLrptPass(_),
+            Action::SaveLrptPass { stopped_image: Some(image), .. },
             Action::RestoreTune(SavedTune {
                 freq_hz: 14_230_000.0,
                 mode: DemodMode::Usb,
@@ -109,7 +113,7 @@ fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
                 vfo_offset_hz: -1_250.0,
                 ..
             })
-        ]
+        ] if image.snapshot_channel(64).is_some_and(|channel| channel.pixels[0] == 79)
     ));
     assert!(rx.try_recv().is_err());
 }
@@ -119,8 +123,37 @@ fn wefax_stop_while_waiting_ignores_late_tune_result() {
     let (state, rx) = imaging_receiver();
     request_transfer(&state, &rx);
     state.is_running.set(false);
-    interrupt_on_stop(&state);
+    interrupt_on_stop(&state, None);
     assert!(finish_wefax_handoff(&state, Ok(())).is_ok());
+    assert!(!state.satellite_owns_receiver());
+    assert!(advance(&state, 1).is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn wefax_manual_stop_after_tune_restores_without_starting_or_saving() {
+    let (state, rx) = imaging_receiver();
+    state.wefax_enabled.set(false);
+    state.wefax_catcher.borrow_mut().release_tune();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let interpret: Rc<dyn Fn(Action)> = {
+        let log = Rc::clone(&log);
+        Rc::new(move |action| log.borrow_mut().push(action))
+    };
+    state
+        .recorder_action_interpreter
+        .replace(Some(Rc::downgrade(&interpret)));
+    request_transfer(&state, &rx);
+    state.is_running.set(false);
+    finish_wefax_handoff(&state, Ok(())).expect("accepted before stop");
+    interrupt_on_stop(&state, None);
+    assert!(matches!(
+        log.borrow().as_slice(),
+        [Action::RestoreTune(SavedTune {
+            freq_hz: 14_230_000.0,
+            ..
+        })]
+    ));
     assert!(!state.satellite_owns_receiver());
     assert!(advance(&state, 1).is_empty());
     assert!(rx.try_recv().is_err());
