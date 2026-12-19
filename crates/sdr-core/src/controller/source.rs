@@ -1068,9 +1068,26 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     }
 }
 
+/// A failed rollback leaves the receiver on an unknown frequency. Report
+/// both errors, then stop before more samples can corrupt the chart.
+pub(super) fn handle_satellite_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) {
+    let result = try_satellite_tune(state, dsp_tx, freq);
+    let lost_tune = result
+        .as_ref()
+        .is_err_and(SatelliteTuneError::stops_playback);
+    let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
+    if lost_tune {
+        stop_source(state, dsp_tx);
+    }
+}
+
 /// A failed satellite takeover must leave the current chart, VFO and
 /// centre frequency intact. Only commit after the hardware accepts it.
-pub(super) fn try_satellite_tune(
+fn try_satellite_tune(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,

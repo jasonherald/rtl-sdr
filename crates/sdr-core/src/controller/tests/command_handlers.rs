@@ -220,6 +220,7 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 #[derive(Default)]
 struct RecordingSource {
     reject_tune: bool,
+    fail_restore: bool,
     fail_read: bool,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
@@ -238,6 +239,12 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+        if self.fail_restore {
+            return Err(sdr_types::SourceError::TuneRestoreFailed {
+                tune: "PLL unlocked".into(),
+                restore: "device lost".into(),
+            });
+        }
         if self.reject_tune {
             return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
         }
@@ -496,6 +503,30 @@ fn refresh_airspy_devices_always_answers_with_a_list() {
 }
 
 #[test]
+fn wefax_failed_hardware_recovery_rejects_the_pass_and_stops_the_source() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source = Some(Box::new(RecordingSource {
+        fail_restore: true,
+        ..Default::default()
+    }));
+    state.running = true;
+    state.center_freq = 4_235_000.0;
+    state.wefax_last_state = Some(WefaxState::Imaging);
+    handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+    let events = drain(&rx);
+    assert!(
+        matches!(events.first(), Some(DspToUi::SatelliteTuneResult(Err(error)))
+        if error.stops_playback())
+    );
+    assert!(matches!(events.last(), Some(DspToUi::SourceStopped(None))));
+    assert!(!state.running && state.source.is_none());
+    assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
+    assert!(!state.wefax_suspended);
+    assert!(state.wefax_last_state.is_none());
+}
+
+#[test]
 fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() {
     for reject_tune in [true, false] {
         let (tx, rx) = mpsc::channel();
@@ -515,6 +546,7 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
 
         let events = drain(&rx);
         if reject_tune {
+            assert!(state.running && state.source.is_some());
             assert!(matches!(
                 events.as_slice(),
                 [DspToUi::SatelliteTuneResult(Err(

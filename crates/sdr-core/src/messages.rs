@@ -59,6 +59,18 @@ pub enum SatelliteTuneError {
     Source(#[from] sdr_types::SourceError),
 }
 
+impl SatelliteTuneError {
+    /// The radio could not get back to the previous channel. The DSP
+    /// stops streaming and GTK must avoid re-arming other decoders.
+    #[must_use]
+    pub fn stops_playback(&self) -> bool {
+        matches!(
+            self,
+            Self::Source(sdr_types::SourceError::TuneRestoreFailed { .. })
+        )
+    }
+}
+
 /// Messages sent from the DSP pipeline thread to the UI main loop.
 #[derive(Debug)]
 pub enum DspToUi {

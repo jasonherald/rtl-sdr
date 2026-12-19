@@ -136,7 +136,7 @@ Tune the published frequency directly. WEFAX mode applies the audio offset, alig
 
 Satellite auto-recording takes priority over WEFAX. Once the source accepts the satellite frequency, auto-catch drops the unfinished chart and pauses. Scanning resumes after the pass if playback and auto-catch are still on. The converter offset stays fixed during auto-catch and satellite recordings. To switch sources during a satellite recording, stop playback first. Stopping playback turns off auto-catch and restores the frequency, mode, bandwidth and VFO offset you had before scanning.
 
-If the tune fails or the source cannot retune, WEFAX keeps the current chart. For `rtl_tcp`, the app requires a successful command write on a live connection. The protocol does not confirm that the remote tuner changed frequency.
+If the source rejects the satellite frequency, WEFAX keeps the current chart. On a local RTL-SDR, the app retunes to the previous frequency after a driver error. If that recovery also fails, playback stops to avoid adding unrelated samples to the chart. For `rtl_tcp`, the app requires a successful command write on a live connection. The protocol does not confirm that the remote tuner changed frequency.
 
 **Received with SDR-RS** · [View the full gallery](images/README.md)
 

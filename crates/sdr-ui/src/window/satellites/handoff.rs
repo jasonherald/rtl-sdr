@@ -58,9 +58,12 @@ pub(in crate::window) fn finish_wefax_handoff(
     if !state.satellite_tune_pending() {
         return Ok(());
     }
-    if let Err(message) = result {
+    if let Err(error) = result {
+        if error.stops_playback() {
+            state.is_running.set(false);
+        }
         cancel_attempt(state);
-        return Err(message.to_string());
+        return Err(error.to_string());
     }
     let Some(interpret) = state
         .recorder_action_interpreter

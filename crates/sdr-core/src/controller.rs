@@ -917,8 +917,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         }
 
         UiToDsp::TrySatelliteTune(freq) => {
-            let result = source::try_satellite_tune(state, dsp_tx, freq);
-            let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
+            source::handle_satellite_tune(state, dsp_tx, freq);
         }
 
         UiToDsp::Tune(freq) => {

@@ -47,6 +47,23 @@ fn request_transfer(state: &AppState, rx: &mpsc::Receiver<UiToDsp>) {
 }
 
 #[test]
+fn wefax_failed_hardware_recovery_does_not_rearm_decoders_on_a_stopping_source() {
+    let (state, rx) = imaging_receiver();
+    state.acars_was_engaged_pre_pass.set(true);
+    request_transfer(&state, &rx);
+    let error = sdr_types::SourceError::TuneRestoreFailed {
+        tune: "PLL unlocked".into(),
+        restore: "device lost".into(),
+    };
+    let message = finish_wefax_handoff(&state, Err(error.into())).expect_err("recovery failed");
+    assert!(message.contains("PLL unlocked") && message.contains("device lost"));
+    assert!(!state.is_running.get() && !state.satellite_owns_receiver());
+    interrupt_on_stop(&state, None);
+    assert!(advance(&state, 1).is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn wefax_rejected_tune_preserves_imaging_and_never_finalizes_the_attempt() {
     let (state, rx) = imaging_receiver();
     request_transfer(&state, &rx);

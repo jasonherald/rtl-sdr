@@ -1,5 +1,68 @@
 use super::*;
 
+const WEFAX_HZ: f64 = 4_235_000.0;
+const SATELLITE_HZ: f64 = 137_900_000.0;
+
+#[test]
+fn wefax_live_tune_requires_an_open_device_without_changing_the_saved_tune() {
+    let mut source = RtlSdrSource::new(0);
+    source.tune(WEFAX_HZ).expect("set startup frequency");
+    assert!(matches!(
+        source.tune_now(SATELLITE_HZ),
+        Err(SourceError::NotRunning)
+    ));
+    assert!((source.frequency - WEFAX_HZ).abs() < f64::EPSILON);
+}
+
+#[test]
+fn wefax_accepted_tune_writes_only_the_satellite_frequency() {
+    let mut writes = Vec::new();
+    tune_with_recovery(WEFAX_HZ, SATELLITE_HZ, |hz| {
+        writes.push(hz);
+        Ok(())
+    })
+    .expect("accepted");
+    assert_eq!(writes, [SATELLITE_HZ]);
+}
+
+#[test]
+fn wefax_driver_failure_reprograms_the_original_hardware_frequency() {
+    let mut source = RtlSdrSource::new(0);
+    source
+        .set_converter_offset(125_000_000.0)
+        .expect("upconverter");
+    source.tune(WEFAX_HZ).expect("initial channel");
+    let mut writes = Vec::new();
+    let mut hardware = source.hardware_freq_hz(WEFAX_HZ).expect("initial target");
+    let result = tune_with_recovery(source.frequency, SATELLITE_HZ, |hz| {
+        let target = source.hardware_freq_hz(hz)?;
+        writes.push(target);
+        if writes.len() == 1 {
+            hardware = 0; // librtlsdr clears its frequency on failure.
+            return Err(SourceError::TuneFailed("PLL unlocked".into()));
+        }
+        hardware = target;
+        Ok(())
+    });
+    assert!(matches!(result, Err(SourceError::TuneFailed(reason)) if reason == "PLL unlocked"));
+    assert_eq!(writes, [262_900_000, 129_235_000]);
+    assert_eq!(hardware, 129_235_000);
+}
+
+#[test]
+fn wefax_double_failure_reports_both_errors_and_does_not_loop() {
+    let mut writes = Vec::new();
+    let result = tune_with_recovery(WEFAX_HZ, SATELLITE_HZ, |hz| {
+        writes.push(hz);
+        Err(SourceError::TuneFailed(format!("rejected {hz}")))
+    });
+    assert_eq!(writes, [SATELLITE_HZ, WEFAX_HZ]);
+    assert!(
+        matches!(result, Err(SourceError::TuneRestoreFailed { tune, restore })
+        if tune.contains("137900000") && restore.contains("4235000"))
+    );
+}
+
 #[test]
 fn test_convert_samples() {
     // 127 should give ~-0.003 (near zero), 255 should give ~0.997
