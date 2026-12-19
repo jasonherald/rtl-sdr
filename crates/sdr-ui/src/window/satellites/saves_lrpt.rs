@@ -46,6 +46,43 @@ fn warn_missing_lrpt_apids(
     }
 }
 
+type Composite = (
+    crate::lrpt_viewer::CompositeRecipe,
+    sdr_lrpt::image::CompositeSnapshot,
+);
+
+/// The worker owns its pixels before the next pass can start. On source
+/// loss we snapshot the detached pass, on normal LOS the live canvas.
+struct LrptPassSnapshot {
+    channels: Vec<(u16, sdr_lrpt::image::ChannelBuffer)>,
+    composites: Vec<Composite>,
+}
+
+impl LrptPassSnapshot {
+    fn capture(image: &LrptImage, composites_enabled: bool) -> Self {
+        Self {
+            channels: snapshot_lrpt_channels(image),
+            composites: snapshot_lrpt_composites(image, composites_enabled),
+        }
+    }
+
+    async fn save(self, dir: std::path::PathBuf) -> (String, bool) {
+        let dir_for_msg = dir.clone();
+        gio::spawn_blocking(move || save_lrpt_files(&dir, self.channels, self.composites))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("auto-record SaveLrptPass: worker thread panicked: {e:?}");
+                (
+                    format!(
+                        "Pass complete but PNG worker panicked (target was {})",
+                        dir_for_msg.display()
+                    ),
+                    false,
+                )
+            })
+    }
+}
+
 /// LOS save for an LRPT pass: one PNG per APID (plus the optional
 /// RGB composite) into the pass directory, off the main loop.
 /// Split out of [`interpret_recorder_action`] per the 50-NLOC gate
@@ -55,12 +92,7 @@ pub(in crate::window) fn on_save_lrpt_pass(
     dir: std::path::PathBuf,
     image: &LrptImage,
 ) {
-    // Snapshot the DSP canvas independently of the viewer. On source loss
-    // this is the detached pass, on normal LOS it is the live canvas.
-    // The worker owns its pixels before the next pass can start.
-    let snapshots = snapshot_lrpt_channels(image);
-    let composite_snapshots =
-        snapshot_lrpt_composites(image, deps.auto_record_composites_switch.is_active());
+    let snapshot = LrptPassSnapshot::capture(image, deps.auto_record_composites_switch.is_active());
     let toast_overlay_weak_for_save = deps.toast_overlay.clone();
     // Clone state for the post-save viewer-close
     // — we need to read `state.lrpt_recording_pass`
@@ -97,43 +129,12 @@ pub(in crate::window) fn on_save_lrpt_pass(
     // Meteor passes (Russian sats are intermittent;
     // many passes produce no LRPT). Per silent-pass
     // diagnosis 2026-05-08.
-    let pass_decoded_nothing = snapshots.is_empty();
+    let pass_decoded_nothing = snapshot.channels.is_empty();
     if !pass_decoded_nothing {
-        warn_missing_lrpt_apids(&snapshots, exported_lrpt_pass);
+        warn_missing_lrpt_apids(&snapshot.channels, exported_lrpt_pass);
     }
     glib::spawn_future_local(async move {
-        let dir_for_msg = dir.clone();
-        // Tuple return: (toast message, saved-at-least-one).
-        // The flag gates the post-save viewer close —
-        // we keep the viewer open ONLY on real save
-        // failures (disk full, dir create errored,
-        // worker panicked) where in-memory imagery
-        // exists and a manual retry is possible. The
-        // "no APIDs decoded" branch is closed via
-        // `pass_decoded_nothing` below, since there's
-        // nothing to retry. Per CR round 9 on PR #554
-        // + silent-pass cleanup 2026-05-08.
-        let (result_msg, save_ok) =
-            gio::spawn_blocking(move || save_lrpt_files(&dir, snapshots, composite_snapshots))
-                .await
-                .unwrap_or_else(|e| {
-                    // `gio::spawn_blocking`'s join error is a
-                    // panic payload (`Box<dyn Any + Send>`),
-                    // which doesn't implement `Display`.
-                    // Format via `Debug` on the worker side
-                    // and just report a generic message to
-                    // the user — a panicking PNG encoder is
-                    // a logic bug, not something the user
-                    // can act on.
-                    tracing::warn!("auto-record SaveLrptPass: worker thread panicked: {e:?}",);
-                    (
-                        format!(
-                            "Pass complete but PNG worker panicked (target was {})",
-                            dir_for_msg.display()
-                        ),
-                        false,
-                    )
-                });
+        let (result_msg, save_ok) = snapshot.save(dir).await;
         post_toast(&toast_overlay_weak_for_save, &result_msg);
         // Mark the LRPT pass as no-longer-recording for
         // the close-to-tray Quit-confirmation predicate.
@@ -245,14 +246,7 @@ fn snapshot_lrpt_channels(image: &LrptImage) -> Vec<(u16, sdr_lrpt::image::Chann
 
 /// Snapshot the enabled composite recipes' channel triples — empty
 /// when the composites switch is off.
-#[allow(clippy::type_complexity)]
-fn snapshot_lrpt_composites(
-    image: &LrptImage,
-    enabled: bool,
-) -> Vec<(
-    crate::lrpt_viewer::CompositeRecipe,
-    sdr_lrpt::image::CompositeSnapshot,
-)> {
+fn snapshot_lrpt_composites(image: &LrptImage, enabled: bool) -> Vec<Composite> {
     if enabled {
         image.with_assembler(|a| {
             crate::lrpt_viewer::COMPOSITE_CATALOG
@@ -279,10 +273,7 @@ fn snapshot_lrpt_composites(
 fn save_lrpt_files(
     dir: &std::path::Path,
     snapshots: Vec<(u16, sdr_lrpt::image::ChannelBuffer)>,
-    composite_snapshots: Vec<(
-        crate::lrpt_viewer::CompositeRecipe,
-        sdr_lrpt::image::CompositeSnapshot,
-    )>,
+    composite_snapshots: Vec<Composite>,
 ) -> (String, bool) {
     if snapshots.is_empty() {
         tracing::warn!(
@@ -374,10 +365,7 @@ fn save_lrpt_channels(
 /// snapshot phase (CR round 1 on PR #575).
 fn save_lrpt_composites(
     dir: &std::path::Path,
-    composite_snapshots: Vec<(
-        crate::lrpt_viewer::CompositeRecipe,
-        sdr_lrpt::image::CompositeSnapshot,
-    )>,
+    composite_snapshots: Vec<Composite>,
     saved: &mut usize,
     errors: &mut Vec<String>,
 ) {
@@ -424,5 +412,37 @@ fn save_lrpt_composites(
                 errors.push(format!("Composite {}: {e}", recipe.name));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_lrpt_pass_exports_channels_and_composite_after_live_canvas_reuse()
+    -> std::io::Result<()> {
+        let live = LrptImage::new();
+        for (apid, pixel) in [(64, 73), (65, 128), (66, 201)] {
+            live.push_line(apid, &[pixel; sdr_lrpt::image::IMAGE_WIDTH]);
+        }
+        let stopped = live.take_for_export().expect("populated pass");
+        live.push_line(68, &[99; sdr_lrpt::image::IMAGE_WIDTH]);
+        let snapshot = LrptPassSnapshot::capture(&stopped, true);
+        let dir = tempfile::tempdir()?;
+        let (message, saved) =
+            glib::MainContext::new().block_on(snapshot.save(dir.path().to_owned()));
+        assert!(saved, "{message}");
+        for name in [
+            "apid64.png",
+            "apid65.png",
+            "apid66.png",
+            "composite-Natural-colour-(123).png",
+        ] {
+            let bytes = std::fs::read(dir.path().join(name))?;
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{name}");
+        }
+        assert!(!dir.path().join("apid68.png").exists());
+        Ok(())
     }
 }

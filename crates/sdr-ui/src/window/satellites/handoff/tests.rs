@@ -64,13 +64,13 @@ fn wefax_rejected_tune_preserves_imaging_and_never_finalizes_the_attempt() {
     assert!(rx.try_recv().is_err());
 }
 
-#[test]
-fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
-    let (state, rx) = imaging_receiver();
-    let log = Rc::new(RefCell::new(Vec::new()));
+fn recording_interpreter(
+    state: &Rc<AppState>,
+    log: &Rc<RefCell<Vec<Action>>>,
+) -> Rc<dyn Fn(Action)> {
     let interpret: Rc<dyn Fn(Action)> = {
-        let state = Rc::clone(&state);
-        let log = Rc::clone(&log);
+        let state = Rc::clone(state);
+        let log = Rc::clone(log);
         Rc::new(move |action| match action {
             Action::StartAutoRecord { .. } => wefax::begin_satellite_pass(&state),
             Action::RestoreTune(saved) => restore_pass(&state, saved, |tune| {
@@ -84,6 +84,14 @@ fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
     state
         .recorder_action_interpreter
         .replace(Some(Rc::downgrade(&interpret)));
+    interpret
+}
+
+#[test]
+fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
+    let (state, rx) = imaging_receiver();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let interpret = recording_interpreter(&state, &log);
     request_transfer(&state, &rx);
     finish_wefax_handoff(&state, Ok(())).expect("tune accepted");
     assert!(state.satellite_owns_receiver() && !state.wefax_present.get());
