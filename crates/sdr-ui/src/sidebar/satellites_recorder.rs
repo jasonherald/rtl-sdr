@@ -25,7 +25,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Local, Utc};
+use jiff::Timestamp;
 use sdr_radio::af_chain::CtcssMode;
 use sdr_sat::Pass;
 use sdr_types::DemodMode;
@@ -98,7 +98,7 @@ pub enum State {
     /// timer can compare against `now`.
     BeforePass {
         pass: Pass,
-        tuned_at: DateTime<Utc>,
+        tuned_at: Timestamp,
         /// Snapshot of the user's tune state captured before we
         /// took over. Restored at LOS so the user comes back to
         /// whatever they were listening to.
@@ -449,7 +449,7 @@ impl AutoRecorder {
     /// in-flight pass so a later LOS can restore.
     pub fn tick(
         &mut self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         passes: &[Pass],
         auto_record_on: bool,
         audio_record_on: bool,
@@ -489,7 +489,7 @@ impl AutoRecorder {
 
     fn tick_idle(
         &mut self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         passes: &[Pass],
         auto_record_on: bool,
         audio_record_on: bool,
@@ -550,7 +550,7 @@ impl AutoRecorder {
             if pass.end <= now {
                 continue;
             }
-            let secs_to_aos = (pass.start - now).num_seconds();
+            let secs_to_aos = (pass.start - now).as_secs();
             if !(0..=AOS_LEAD_SECS).contains(&secs_to_aos) && pass.start > now {
                 // Not yet within the lead-in window. The pass list
                 // is sorted by start; once we hit one beyond the
@@ -633,9 +633,9 @@ impl AutoRecorder {
 
     fn tick_before_pass(
         &mut self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         pass: Pass,
-        tuned_at: DateTime<Utc>,
+        tuned_at: Timestamp,
         saved_tune: SavedTune,
         output: PassOutput,
         audio_path: Option<PathBuf>,
@@ -661,7 +661,7 @@ impl AutoRecorder {
             };
             return actions;
         }
-        if (now - tuned_at).num_seconds() >= SETTLE_SECS {
+        if (now - tuned_at).as_secs() >= SETTLE_SECS {
             self.state = State::Recording {
                 pass,
                 saved_tune,
@@ -674,7 +674,7 @@ impl AutoRecorder {
 
     fn tick_recording(
         &mut self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         pass: Pass,
         saved_tune: SavedTune,
         output: PassOutput,
@@ -745,7 +745,7 @@ impl AutoRecorder {
 /// Centralised here so the `SavePng` action and the toast message
 /// can't drift on naming.
 #[must_use]
-fn png_path_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
+fn png_path_for(pass: &Pass, now: Timestamp) -> PathBuf {
     pass_recording_path(pass, now, "apt", "png")
 }
 
@@ -758,7 +758,7 @@ fn png_path_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
 /// channel — so the per-pass artifact is a directory rather
 /// than a file. Per epic #469 task 7.4.
 #[must_use]
-fn lrpt_dir_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
+fn lrpt_dir_for(pass: &Pass, now: Timestamp) -> PathBuf {
     pass_recording_dir(pass, now, "lrpt")
 }
 
@@ -771,7 +771,7 @@ fn lrpt_dir_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
 /// pass — a directory mirrors the LRPT model for multi-artifact
 /// passes. Per epic #472.
 #[must_use]
-fn sstv_dir_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
+fn sstv_dir_for(pass: &Pass, now: Timestamp) -> PathBuf {
     pass_recording_dir(pass, now, "sstv")
 }
 
@@ -780,7 +780,7 @@ fn sstv_dir_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
 /// Pairs with [`png_path_for`] — same sat slug + timestamp so a
 /// post-pass viewer can pair PNG with WAV by filename match.
 #[must_use]
-fn audio_path_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
+fn audio_path_for(pass: &Pass, now: Timestamp) -> PathBuf {
     pass_recording_path(pass, now, "audio", "wav")
 }
 
@@ -793,15 +793,12 @@ fn audio_path_for(pass: &Pass, now: DateTime<Utc>) -> PathBuf {
 /// happens to complete. So the filename carries only a fixed
 /// `wefax-` prefix plus a timestamp, no [`pass_satellite_slug`].
 ///
-/// Reuses [`pass_timestamp`] (which formats in the user's local
-/// timezone) by round-tripping the caller's `Local` instant through
-/// `Utc` — same wall-clock instant, one formatter to maintain. Per
-/// epic #877 task 13.
+/// Shares the local time format used for pass recordings.
 #[must_use]
-pub(crate) fn wefax_output_path(now: DateTime<Local>) -> PathBuf {
+pub(crate) fn wefax_output_path(now: &jiff::ZonedDateTime) -> PathBuf {
     glib::home_dir().join("sdr-recordings").join(format!(
         "wefax-{stamp}.png",
-        stamp = pass_timestamp(now.with_timezone(&Utc)),
+        stamp = recording_timestamp(now)
     ))
 }
 
@@ -858,7 +855,7 @@ fn los_actions_for(output: &PassOutput, has_audio: bool) -> Vec<Action> {
 /// the APT PNG (`png_path_for`) and the WAV (`audio_path_for`)
 /// both go through here so a future filename-format tweak only
 /// touches one place.
-fn pass_recording_path(pass: &Pass, now: DateTime<Utc>, prefix: &str, extension: &str) -> PathBuf {
+fn pass_recording_path(pass: &Pass, now: Timestamp, prefix: &str, extension: &str) -> PathBuf {
     glib::home_dir().join("sdr-recordings").join(format!(
         "{prefix}-{sat}-{stamp}.{extension}",
         sat = pass_satellite_slug(pass),
@@ -873,7 +870,7 @@ fn pass_recording_path(pass: &Pass, now: DateTime<Utc>, prefix: &str, extension:
 /// special case in `pass_recording_path` so the call sites stay
 /// readable and the "no extension" axis isn't smuggled through
 /// an empty-string parameter.
-fn pass_recording_dir(pass: &Pass, now: DateTime<Utc>, prefix: &str) -> PathBuf {
+fn pass_recording_dir(pass: &Pass, now: Timestamp, prefix: &str) -> PathBuf {
     glib::home_dir().join("sdr-recordings").join(format!(
         "{prefix}-{sat}-{stamp}",
         sat = pass_satellite_slug(pass),
@@ -901,10 +898,12 @@ fn pass_satellite_slug(pass: &Pass) -> String {
 /// AOS timestamp formatted in the user's local timezone, used
 /// in every per-pass artifact name so the PNG / directory / WAV
 /// triplet pair by string match.
-fn pass_timestamp(now: DateTime<Utc>) -> String {
-    now.with_timezone(&chrono::Local)
-        .format("%Y-%m-%d-%H%M%S")
-        .to_string()
+fn pass_timestamp(now: Timestamp) -> String {
+    recording_timestamp(&now.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
+fn recording_timestamp(now: &jiff::ZonedDateTime) -> String {
+    now.strftime("%Y-%m-%d-%H%M%S").to_string()
 }
 
 // `glib` is referenced via the GTK4 stack but only available on

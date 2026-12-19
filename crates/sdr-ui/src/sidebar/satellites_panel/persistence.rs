@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sdr_config::ConfigManager;
 
 use super::{
@@ -208,9 +208,9 @@ pub fn save_notify_lead_min(config: &Arc<ConfigManager>, lead_min: u32) {
 
 /// Persist a fresh "last refreshed" RFC3339 timestamp under
 /// [`KEY_TLE_LAST_REFRESH`].
-pub fn save_tle_last_refresh(config: &Arc<ConfigManager>, when: DateTime<Utc>) {
+pub fn save_tle_last_refresh(config: &Arc<ConfigManager>, when: Timestamp) {
     config.write(|v| {
-        v[KEY_TLE_LAST_REFRESH] = serde_json::json!(when.to_rfc3339());
+        v[KEY_TLE_LAST_REFRESH] = serde_json::json!(when.to_string());
     });
 }
 
@@ -219,12 +219,11 @@ pub fn save_tle_last_refresh(config: &Arc<ConfigManager>, when: DateTime<Utc>) {
 /// whether a refresh is due is read from the cache files instead
 /// ([`tle_auto_refresh_should_start`]).
 #[must_use]
-pub fn load_tle_last_refresh(config: &Arc<ConfigManager>) -> Option<DateTime<Utc>> {
+pub fn load_tle_last_refresh(config: &Arc<ConfigManager>) -> Option<Timestamp> {
     config.read(|v| {
         v.get(KEY_TLE_LAST_REFRESH)
             .and_then(serde_json::Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Utc))
+            .and_then(|s| s.parse::<Timestamp>().ok())
     })
 }
 
@@ -372,10 +371,10 @@ pub fn format_last_refresh(config: &Arc<ConfigManager>) -> String {
     });
     match raw {
         None => "Never".to_string(),
-        Some(rfc3339) => match chrono::DateTime::parse_from_rfc3339(&rfc3339) {
+        Some(rfc3339) => match rfc3339.parse::<Timestamp>() {
             Ok(dt) => dt
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M %Z")
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M %:z")
                 .to_string(),
             Err(_) => rfc3339, // Show the raw stamp on parse failure
         },

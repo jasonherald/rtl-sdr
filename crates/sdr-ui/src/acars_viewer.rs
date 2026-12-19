@@ -987,12 +987,18 @@ fn render_aircraft_tail(obj: &AircraftEntryObject) -> String {
     obj.entry().map_or_default(|e| e.tail.to_string())
 }
 
+fn clock_time_in(time: std::time::SystemTime, zone: jiff::tz::TimeZone) -> String {
+    jiff::Timestamp::try_from(time).map_or_else(
+        |_| "??:??:??".to_string(),
+        |ts| ts.to_zoned_datetime(zone).strftime("%H:%M:%S").to_string(),
+    )
+}
+
 fn render_aircraft_last_seen(obj: &AircraftEntryObject) -> String {
     let Some(entry) = obj.entry() else {
         return String::new();
     };
-    let dt: chrono::DateTime<chrono::Local> = entry.last_seen.into();
-    dt.format("%H:%M:%S").to_string()
+    clock_time_in(entry.last_seen, jiff::tz::TimeZone::system())
 }
 
 fn render_aircraft_count(obj: &AircraftEntryObject) -> String {
@@ -1016,8 +1022,7 @@ fn render_aircraft_last_label(obj: &AircraftEntryObject) -> String {
 /// duplicate-collapsed rows show the most recent occurrence,
 /// not the first), and prepends `(×N)` when `count > 1`.
 fn render_time(obj: &AcarsMessageObject) -> String {
-    let dt: chrono::DateTime<chrono::Local> = obj.last_seen().into();
-    let formatted = dt.format("%H:%M:%S").to_string();
+    let formatted = clock_time_in(obj.last_seen(), jiff::tz::TimeZone::system());
     let count = obj.count();
     if count > 1 {
         format!("(×{count}) {formatted}")

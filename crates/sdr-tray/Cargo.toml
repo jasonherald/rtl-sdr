@@ -7,9 +7,11 @@ description = "StatusNotifierItem tray-icon sidecar for sdr-rs (Linux only)"
 
 [dependencies]
 ksni = { workspace = true }
-smol = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus.workspace = true
 
 [lints]
 workspace = true

@@ -157,7 +157,7 @@ pub struct AppState {
     /// buffered audio would stamp markers with a clock that
     /// drifts past the real channel switch. Per `CodeRabbit`
     /// round 1 on PR #558.
-    pub pending_channel_marker: RefCell<Option<(chrono::DateTime<chrono::Local>, String)>>,
+    pub pending_channel_marker: RefCell<Option<(jiff::Timestamp, String)>>,
     /// Previous `rtl_tcp` connection state discriminant, used to
     /// detect edge transitions into terminal role-denial states
     /// (`ControllerBusy`, `AuthRequired`, `AuthFailed`). The toast
@@ -224,7 +224,7 @@ pub struct AppState {
     /// so a catalog rename doesn't silently break the rotation
     /// lookup. Per B2 of the noaa-apt parity work + CR round 2 on
     /// PR #571.
-    pub apt_recording_pass: RefCell<Option<(u32, chrono::DateTime<chrono::Utc>)>>,
+    pub apt_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
     /// `true` when the user closes the window the app should hide
     /// instead of exiting. Default `true` — set by `build_window`
     /// from the persisted config (key `close_to_tray`). Per #512.
@@ -258,7 +258,7 @@ pub struct AppState {
     /// compare guard, pass N's completion would clobber the new
     /// pass's slot to `None` and `is_recording()` would lie about
     /// the in-flight pass. Per CR round 2 on PR #575.
-    pub lrpt_recording_pass: RefCell<Option<(u32, chrono::DateTime<chrono::Utc>)>>,
+    pub lrpt_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
     /// Owned handle to the tray service. Held in `AppState` so the
     /// `tray-quit` action can `shutdown()` to join the worker thread
     /// before `app.release()`. Per #512.
@@ -325,7 +325,7 @@ pub struct AppState {
     /// SSTV pass, or `None` between passes. Mirrors `apt_recording_pass`
     /// and `lrpt_recording_pass` — used by `is_recording()` and the
     /// LOS compare-and-clear guard. Per epic #472.
-    pub sstv_recording_pass: RefCell<Option<(u32, chrono::DateTime<chrono::Utc>)>>,
+    pub sstv_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
     /// Currently-open WEFAX chart viewer, or `None` when no viewer
     /// is open. Same lifecycle pattern as `apt_viewer` / `sstv_viewer`.
     /// Set by [`crate::wefax_viewer::open_wefax_viewer_if_needed`];

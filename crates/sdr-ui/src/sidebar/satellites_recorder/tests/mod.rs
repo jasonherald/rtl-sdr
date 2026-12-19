@@ -1,5 +1,11 @@
 use super::*;
-use chrono::{Duration as ChronoDuration, TimeZone};
+use jiff::SignedDuration;
+
+fn test_time() -> Timestamp {
+    "2024-06-15T18:00:00Z"
+        .parse()
+        .expect("valid test timestamp")
+}
 
 /// Default `min_elev_deg` for `tick(...)` in this test module —
 /// matches `AutoRecordQuality::DEFAULT.min_elev_deg()` (= 25°,
@@ -17,7 +23,7 @@ const DEFAULT_MIN_ELEV_DEG: f64 = 25.0;
 const FIXTURE_SLUG: &str = "METEOR-M2-3";
 
 fn synthetic_meteor_m2_3(
-    now: DateTime<Utc>,
+    now: Timestamp,
     aos_offset_secs: i64,
     duration_secs: i64,
     peak_elev_deg: f64,
@@ -32,16 +38,16 @@ fn synthetic_meteor_m2_3(
     // vs Lrpt) — they exercise state-machine transitions,
     // audio-toggle paths, and back-to-back pass arming, all of
     // which behave identically for any catalog satellite.
-    let start = now + ChronoDuration::seconds(aos_offset_secs);
+    let start = now + SignedDuration::from_secs(aos_offset_secs);
     Pass {
         satellite: "METEOR-M2 3".to_string(),
         start,
-        end: start + ChronoDuration::seconds(duration_secs),
+        end: start + SignedDuration::from_secs(duration_secs),
         max_elevation_deg: peak_elev_deg,
-        max_el_time: start + ChronoDuration::seconds(duration_secs / 2),
+        max_el_time: start + SignedDuration::from_secs(duration_secs / 2),
         start_az_deg: 245.0,
         end_az_deg: 105.0,
-        tle_age: chrono::Duration::zero(),
+        tle_age: jiff::SignedDuration::ZERO,
     }
 }
 
@@ -68,7 +74,7 @@ fn default_tune() -> SavedTune {
 /// and minimum elevation; `record` / `audio` are the two user toggles.
 fn tick(
     r: &mut AutoRecorder,
-    at: DateTime<Utc>,
+    at: Timestamp,
     pass: &Pass,
     record: bool,
     audio: bool,
@@ -102,21 +108,21 @@ const SAVED_CTCSS_TONE_HZ: f32 = 100.0;
 /// supports it." The recorder gate is what saves us in
 /// that scenario.
 fn synthetic_meteor_m2(
-    now: DateTime<Utc>,
+    now: Timestamp,
     aos_offset_secs: i64,
     duration_secs: i64,
     peak_elev_deg: f64,
 ) -> Pass {
-    let start = now + ChronoDuration::seconds(aos_offset_secs);
+    let start = now + SignedDuration::from_secs(aos_offset_secs);
     Pass {
         satellite: "METEOR-M2 3".to_string(),
         start,
-        end: start + ChronoDuration::seconds(duration_secs),
+        end: start + SignedDuration::from_secs(duration_secs),
         max_elevation_deg: peak_elev_deg,
-        max_el_time: start + ChronoDuration::seconds(duration_secs / 2),
+        max_el_time: start + SignedDuration::from_secs(duration_secs / 2),
         start_az_deg: 245.0,
         end_az_deg: 105.0,
-        tle_age: chrono::Duration::zero(),
+        tle_age: jiff::SignedDuration::ZERO,
     }
 }
 

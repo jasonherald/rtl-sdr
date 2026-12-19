@@ -178,8 +178,8 @@ sdr-splash = { path = "crates/sdr-splash" }
 sdr-splash-gtk = { path = "crates/sdr-splash-gtk" }
 sdr-ui = { path = "crates/sdr-ui" }
 sdr-tray = { path = "crates/sdr-tray" }
-ksni = { version = "0.3", default-features = false, features = ["async-io"] }
-smol = "2"
+# Upstream's zbus 6 port. Return to crates.io when ksni publishes it.
+ksni = { git = "https://github.com/iovxw/ksni", rev = "c7789bd90e3635a17aa4a32738dfcbaac3bc011e", default-features = false, features = ["zruntime", "blocking"] }
 
 # HTTP / XML (RadioReference)
 # Use `rustls-no-provider` with the explicit `ring` provider.
@@ -194,19 +194,14 @@ reqwest = { version = "0.13.4", default-features = false, features = ["blocking"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 quick-xml = "0.42"
 
-# Secure credential storage. keyring 4 is a ground-up rewrite: a
-# `keyring-core` runtime plus pluggable backend "store" crates. The
-# `v1` feature re-exports the familiar v1 `Entry` API AND, on the
-# first `Entry::new`, auto-registers the right native store per OS —
-# Secret Service (zbus) on Linux, Keychain on macOS, Credential
-# Manager on Windows. That auto-registration is what keeps us off the
-# silent no-op store that bit us on keyring 3 (PR #346): `v1` always
-# *attempts* to wire a real backend rather than silently defaulting to a
-# no-op one. Registration can still fail at runtime (headless box, no
-# Secret Service session, unsupported target), surfacing as
-# `NoDefaultStore` — which `keyring_store.rs` maps to a graceful
-# in-memory/JSON fallback. Per #681.
-keyring = { version = "4", features = ["v1"] }
+# Use the same platform stores as keyring v1, with encrypted Secret
+# Service sessions over libdbus on Unix to avoid the retired zbus 5 stack.
+keyring-core = "1.1"
+once_cell = "1"
+dbus = "0.9"
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+windows-native-keyring-store = "1"
 
 # Whisper speech-to-text
 whisper-rs = "0.16"
@@ -231,13 +226,9 @@ libc = "0.2"
 # Safe socket-option access (keepalive tuning) — replaces raw `libc::setsockopt`.
 socket2 = { version = "0.6", features = ["all"] }
 
-# Satellite tracking (sdr-sat). The `sgp4` crate is the de-facto
-# pure-Rust port of Vallado's SGP4/SDP4 (matches the reference C++
-# implementation, ships the AIAA test vectors). chrono gives us
-# `DateTime<Utc>` for human-friendly pass times — APT scheduling is
-# inherently a "render this in the user's timezone" feature.
-sgp4 = "2.3"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+# Satellite tracking and UTC instants shared with the UI.
+mako-sgp4 = { version = "0.4", default-features = false }
+jiff = "1.1"
 
 # Random number generation. Pulled in for the rtl_tcp optional-auth
 # server (#394) key generator — `OsRng` wraps `/dev/urandom` on

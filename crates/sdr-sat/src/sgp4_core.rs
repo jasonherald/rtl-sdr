@@ -2,14 +2,10 @@
 //! and the geometric helpers needed to go from the propagator's TEME
 //! frame to topocentric az/el/range.
 //!
-//! No I/O, no clock queries, no allocations on the hot path. Wraps the
-//! [`sgp4`] crate from crates.io (Vallado's reference implementation;
-//! ships the AIAA test vectors and matches the canonical C++ port to
-//! sub-metre accuracy).
+//! No I/O or clock queries. Uses [`mako_sgp4`] with the same WGS84
+//! gravity model as the original propagator.
 
-use chrono::{DateTime, TimeZone, Utc};
-
-// `TimeZone` is used by `Utc.from_utc_datetime` below.
+use jiff::{SignedDuration, Timestamp, tz::Offset};
 
 /// Errors from TLE parsing or SGP4 propagation.
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +28,7 @@ pub enum SatelliteError {
         /// Satellite name for context.
         name: String,
         /// Time we tried to propagate to.
-        when: DateTime<Utc>,
+        when: Timestamp,
         /// Stringified SGP4 propagation error.
         message: String,
     },
@@ -62,13 +58,13 @@ pub enum SatelliteError {
 /// Element age past which predictions should be flagged to the user.
 /// SGP4 accuracy degrades roughly with the square of the age; two
 /// weeks is the usual "still fine for AOS/LOS to the minute" bound.
-pub const TLE_WARN_AGE: chrono::Duration = chrono::Duration::days(14);
+pub const TLE_WARN_AGE: SignedDuration = SignedDuration::from_hours(24 * 14);
 
 /// Element age at and beyond which propagation is refused: a month-old
 /// TLE for a LEO bird puts AOS tens of minutes off, which is worse than
 /// no prediction because auto-record then tunes and records noise
 /// (#718).
-pub const TLE_MAX_AGE: chrono::Duration = chrono::Duration::days(30);
+pub const TLE_MAX_AGE: SignedDuration = SignedDuration::from_hours(24 * 30);
 
 /// How trustworthy a TLE is at a given instant, by element age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +80,7 @@ pub enum TleFreshness {
 impl TleFreshness {
     /// Classify an element age (`when - epoch`).
     #[must_use]
-    pub fn for_age(age: chrono::Duration) -> Self {
+    pub fn for_age(age: SignedDuration) -> Self {
         if age > TLE_MAX_AGE {
             Self::Expired
         } else if age >= TLE_WARN_AGE {
@@ -105,11 +101,11 @@ impl TleFreshness {
 #[derive(Debug, Clone)]
 pub struct Satellite {
     name: String,
-    constants: sgp4::Constants,
+    constants: mako_sgp4::Sgp4,
     /// UTC moment the TLE's elements describe — used to translate any
     /// future propagation time into "minutes since epoch", which is
     /// what the SGP4 propagator wants.
-    epoch: DateTime<Utc>,
+    epoch: Timestamp,
 }
 
 impl Satellite {
@@ -125,23 +121,33 @@ impl Satellite {
     /// SGP4 crate's parser (bad checksum, malformed numeric fields,
     /// missing whitespace at the wrong column, etc.).
     pub fn from_tle(name: &str, line1: &str, line2: &str) -> Result<Self, SatelliteError> {
-        let elements = sgp4::Elements::from_tle(
-            Some(name.to_string()),
-            line1.trim_end_matches(['\r', '\n']).as_bytes(),
-            line2.trim_end_matches(['\r', '\n']).as_bytes(),
-        )
-        .map_err(|e| SatelliteError::InvalidTle {
+        let invalid = |message: String| SatelliteError::InvalidTle {
             name: name.to_string(),
-            message: format!("{e}"),
-        })?;
-        let constants =
-            sgp4::Constants::from_elements(&elements).map_err(|e| SatelliteError::InvalidTle {
-                name: name.to_string(),
-                message: format!("{e}"),
-            })?;
-        // The sgp4 crate parses the TLE epoch into a chrono NaiveDateTime
-        // for us — wrap it as UTC.
-        let epoch = Utc.from_utc_datetime(&elements.datetime);
+            message,
+        };
+        // The display name is independent of the optional 24-byte TLE title.
+        let line1 = line1.trim_end_matches(['\r', '\n']);
+        let line2 = line2.trim_end_matches(['\r', '\n']);
+        let parsed =
+            mako_sgp4::from_tle_lines(line1, line2, None).map_err(|e| invalid(e.to_string()))?;
+        // The checksum ignores letters and spaces. Keep the original
+        // parser's column and classification checks as well.
+        if !has_tle_separators(line1, line2) {
+            return Err(invalid("invalid TLE field separator".to_string()));
+        }
+        if !matches!(parsed.gp.classification, 'U' | 'C' | 'S') {
+            return Err(invalid("unknown TLE classification".to_string()));
+        }
+        // The parser reports a bad checksum as a warning. Never use these
+        // elements for automatic tuning or recording.
+        if parsed.gp.tle_checksum_valid != Some(true) {
+            return Err(invalid("invalid TLE checksum".to_string()));
+        }
+        let epoch = tle_epoch(&parsed.gp.epoch_datetime)
+            .ok_or_else(|| invalid("invalid TLE epoch".to_string()))?;
+        // from_tle_lines initializes WGS72 by default.
+        let constants = mako_sgp4::init_sgp4(&parsed.gp, Some(&mako_sgp4::WGS84))
+            .map_err(|e| invalid(e.to_string()))?;
         Ok(Self {
             name: name.to_string(),
             constants,
@@ -159,20 +165,20 @@ impl Satellite {
     /// Propagation accuracy degrades the further you get from this —
     /// keep it within ~2 weeks for sub-km accuracy.
     #[must_use]
-    pub fn epoch(&self) -> DateTime<Utc> {
+    pub fn epoch(&self) -> Timestamp {
         self.epoch
     }
 
     /// Age of the elements at `when` (negative if `when` precedes the
     /// epoch).
     #[must_use]
-    pub fn age_at(&self, when: DateTime<Utc>) -> chrono::Duration {
+    pub fn age_at(&self, when: Timestamp) -> SignedDuration {
         when - self.epoch
     }
 
     /// [`TleFreshness`] of the elements at `when`.
     #[must_use]
-    pub fn freshness(&self, when: DateTime<Utc>) -> TleFreshness {
+    pub fn freshness(&self, when: Timestamp) -> TleFreshness {
         TleFreshness::for_age(self.age_at(when))
     }
 
@@ -181,13 +187,13 @@ impl Satellite {
     /// # Errors
     ///
     /// Returns [`SatelliteError::TleExpired`].
-    pub fn check_not_expired(&self, when: DateTime<Utc>) -> Result<(), SatelliteError> {
+    pub fn check_not_expired(&self, when: Timestamp) -> Result<(), SatelliteError> {
         let age = self.age_at(when);
         if TleFreshness::for_age(age) == TleFreshness::Expired {
             return Err(SatelliteError::TleExpired {
                 name: self.name.clone(),
-                age_days: age.num_days(),
-                limit_days: TLE_MAX_AGE.num_days(),
+                age_days: age.as_hours() / 24,
+                limit_days: TLE_MAX_AGE.as_hours() / 24,
             });
         }
         Ok(())
@@ -208,43 +214,55 @@ impl Satellite {
     ///   or returns a non-finite state — usually because `when` is far
     ///   enough from the epoch that the orbital elements no longer
     ///   describe physical motion.
-    pub fn propagate(&self, when: DateTime<Utc>) -> Result<EciState, SatelliteError> {
+    pub fn propagate(&self, when: Timestamp) -> Result<EciState, SatelliteError> {
         self.check_not_expired(when)?;
-        let dt = when - self.epoch;
-        // SGP4 wants minutes since epoch as f64. `num_microseconds`
-        // is the most precise integer span chrono will give us; over
-        // very long propagations (decades) it can return None — we
-        // surface that as a propagation error since SGP4 is unreliable
-        // way before then anyway.
-        let dt_minutes = match dt.num_microseconds() {
-            Some(us) => {
-                #[allow(clippy::cast_precision_loss)]
-                let us_f = us as f64;
-                us_f / 60_000_000.0
-            }
-            None => {
-                return Err(SatelliteError::Propagation {
-                    name: self.name.clone(),
-                    when,
-                    message: "time delta exceeds f64 microsecond range".to_string(),
-                });
-            }
-        };
-        let prediction = self
-            .constants
-            .propagate(sgp4::MinutesSinceEpoch(dt_minutes))
-            .map_err(|e| SatelliteError::Propagation {
+        let minutes = (when - self.epoch).as_secs_f64() / 60.0;
+        let prediction = mako_sgp4::sgp4_prop_delta(&self.constants, minutes).map_err(|e| {
+            SatelliteError::Propagation {
                 name: self.name.clone(),
                 when,
-                message: format!("{e}"),
-            })?;
-        finite_state(&self.name, when, prediction.position, prediction.velocity)?;
+                message: e.to_string(),
+            }
+        })?;
+        let position_km = prediction.position_km;
+        let velocity_km_s = prediction.velocity_km_per_s;
+        finite_state(&self.name, when, position_km, velocity_km_s)?;
         Ok(EciState {
-            position_km: prediction.position,
-            velocity_km_s: prediction.velocity,
+            position_km,
+            velocity_km_s,
             when,
         })
     }
+}
+
+fn has_tle_separators(line1: &str, line2: &str) -> bool {
+    let spaces = |line: &str, columns: &[usize]| {
+        columns
+            .iter()
+            .all(|&i| line.as_bytes().get(i) == Some(&b' '))
+    };
+    spaces(line1, &[1, 8, 17, 32, 43, 52, 61, 63]) && spaces(line2, &[1, 7, 16, 25, 33, 42, 51])
+}
+
+/// TLE epochs are UTC. Add fractional seconds separately to avoid losing
+/// precision by converting the entire Unix timestamp through a float.
+fn tle_epoch(epoch: &mako_sgp4::DateTime) -> Option<Timestamp> {
+    let minute = jiff::civil::DateTime::new(
+        epoch.year.try_into().ok()?,
+        epoch.month.try_into().ok()?,
+        epoch.day.try_into().ok()?,
+        epoch.hour.try_into().ok()?,
+        epoch.minute.try_into().ok()?,
+        0,
+        0,
+    )
+    .ok()?;
+    let seconds = SignedDuration::try_from_secs_f64(epoch.second).ok()?;
+    Offset::UTC
+        .to_timestamp(minute)
+        .ok()?
+        .checked_add(seconds)
+        .ok()
 }
 
 /// Reject a non-finite SGP4 state. The propagator returns `Ok` with
@@ -253,7 +271,7 @@ impl Satellite {
 /// handed to the VFO (#719).
 fn finite_state(
     name: &str,
-    when: DateTime<Utc>,
+    when: Timestamp,
     position_km: [f64; 3],
     velocity_km_s: [f64; 3],
 ) -> Result<(), SatelliteError> {
@@ -281,7 +299,7 @@ pub struct EciState {
     /// Velocity vector \[vx, vy, vz\] in km/s.
     pub velocity_km_s: [f64; 3],
     /// UTC instant the propagation was evaluated at.
-    pub when: DateTime<Utc>,
+    pub when: Timestamp,
 }
 
 // ─── Earth model + frame conversions ──────────────────────────────────
@@ -302,7 +320,7 @@ pub const EARTH_ROTATION_RAD_PER_SEC: f64 = 7.292_115_146_706_979e-5;
 /// well under 1 arcsec for any time in the 20th–21st centuries — way
 /// more than SGP4 itself needs.
 #[must_use]
-pub fn gmst_rad(when: DateTime<Utc>) -> f64 {
+pub fn gmst_rad(when: Timestamp) -> f64 {
     // Julian Date (UT1, but for our purposes UT1≈UTC to within a second
     // — UT1-UTC is bounded to |0.9 s| by leap-second insertion and
     // SGP4 doesn't care).
@@ -320,7 +338,7 @@ pub fn gmst_rad(when: DateTime<Utc>) -> f64 {
 
 /// Rotate an ECI vector to ECEF by negating the GMST rotation about Z.
 #[must_use]
-pub fn eci_to_ecef(eci: [f64; 3], when: DateTime<Utc>) -> [f64; 3] {
+pub fn eci_to_ecef(eci: [f64; 3], when: Timestamp) -> [f64; 3] {
     let g = gmst_rad(when);
     let (sin_g, cos_g) = g.sin_cos();
     [
@@ -367,33 +385,16 @@ pub fn ecef_to_enu(ecef: [f64; 3], lat_deg: f64, lon_deg: f64) -> [f64; 3] {
     ]
 }
 
-/// Julian Date for a UTC chrono `DateTime`. Uses the standard
-/// Gregorian-calendar formula (Vallado eq. 3-13).
-#[allow(clippy::similar_names)]
-fn julian_date_utc(when: DateTime<Utc>) -> f64 {
-    use chrono::Datelike;
-    use chrono::Timelike;
-    let mut year_i = when.year();
-    let mut month_i = i32::try_from(when.month()).unwrap_or(0);
-    let day_i = i32::try_from(when.day()).unwrap_or(0);
-    if month_i <= 2 {
-        year_i -= 1;
-        month_i += 12;
-    }
-    let year_f = f64::from(year_i);
-    let month_f = f64::from(month_i);
-    let day_f = f64::from(day_i);
-    let century = (year_f / 100.0).floor();
-    let leap_correction = 2.0 - century + (century / 4.0).floor();
-    let jd_at_midnight = (365.25 * (year_f + 4716.0)).floor()
-        + (30.6001 * (month_f + 1.0)).floor()
-        + day_f
-        + leap_correction
-        - 1524.5;
-    let day_fraction = (f64::from(when.num_seconds_from_midnight())
-        + f64::from(when.nanosecond()) / 1e9)
-        / 86_400.0;
-    jd_at_midnight + day_fraction
+/// The Unix epoch is Julian day 2440587.5. Split at UTC midnight to
+/// preserve sub-second precision and handle pre-1970 dates consistently.
+fn julian_date_utc(when: Timestamp) -> f64 {
+    let seconds = when.as_second();
+    let days = seconds.div_euclid(86_400);
+    let since_midnight = seconds.rem_euclid(86_400);
+    // Both values fit exactly in f64 over the full Timestamp range.
+    #[allow(clippy::cast_precision_loss)]
+    let (days, since_midnight) = (days as f64, since_midnight as f64);
+    2_440_587.5 + days + (since_midnight + f64::from(when.subsec_nanosecond()) / 1e9) / 86_400.0
 }
 
 #[cfg(test)]
@@ -422,6 +423,60 @@ mod tests {
     fn satellite_from_tle_rejects_garbage() {
         let result = Satellite::from_tle("BAD", "not a tle line", "either");
         assert!(matches!(result, Err(SatelliteError::InvalidTle { .. })));
+    }
+
+    #[test]
+    fn rejects_corrupted_elements_even_if_the_numbers_parse() {
+        for bad_line in [
+            TEST_TLE_LINE1.replace("4753", "4754"),
+            TEST_TLE_LINE1.replace("U ", "U_"),
+            TEST_TLE_LINE1.replace("U ", "X "),
+        ] {
+            assert!(matches!(
+                Satellite::from_tle(TEST_TLE_NAME, &bad_line, TEST_TLE_LINE2),
+                Err(SatelliteError::InvalidTle { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn deep_space_state_before_epoch_matches_previous_wgs84_propagator() {
+        // Vallado 04632, evaluated at -1440 minutes with sgp4 2.4.0.
+        let sat = Satellite::from_tle(
+            "Vallado deep-space verification case",
+            "1 04632U 70093B   04031.91070959 -.00000084  00000-0  10000-3 0  9955\r\n",
+            "2 04632  11.4628 273.1101 1450506 207.6000 143.9350  1.20231981 44145\n",
+        )
+        .unwrap();
+        let epoch: Timestamp = "2004-01-31T21:51:25.308576Z".parse().unwrap();
+        assert_eq!(sat.epoch(), epoch);
+        let state = sat
+            .propagate(epoch - SignedDuration::from_hours(24))
+            .unwrap();
+        let position = [-31_337.244_899, -17_221.596_622, -6_534.885_108];
+        let velocity = [1.135_027_555, -3.152_162_756, 0.193_892_342];
+        for (actual, expected) in state.position_km.into_iter().zip(position) {
+            assert!((actual - expected).abs() < 0.001);
+        }
+        for (actual, expected) in state.velocity_km_s.into_iter().zip(velocity) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn suborbital_case_returns_an_error_on_reentry() {
+        // Vallado 28872 passes below the Earth's surface after ~50 min.
+        let sat = Satellite::from_tle(
+            "28872",
+            "1 28872U 05037B   05333.02012661  .25992681  00000-0  24476-3 0  1534",
+            "2 28872  96.4736 157.9986 0303955 244.0492 110.6523 16.46015938 10708",
+        )
+        .unwrap();
+        assert!(sat.propagate(sat.epoch()).is_ok());
+        assert!(matches!(
+            sat.propagate(sat.epoch() + SignedDuration::from_mins(60)),
+            Err(SatelliteError::Propagation { .. })
+        ));
     }
 
     #[test]
@@ -455,7 +510,7 @@ mod tests {
         let sat = Satellite::from_tle(TEST_TLE_NAME, TEST_TLE_LINE1, TEST_TLE_LINE2).unwrap();
         let s0 = sat.propagate(sat.epoch()).unwrap();
         let s1 = sat
-            .propagate(sat.epoch() + chrono::Duration::hours(1))
+            .propagate(sat.epoch() + SignedDuration::from_hours(1))
             .unwrap();
         // 1 hour into the orbit (~half a revolution at this period) the
         // satellite must have moved a long way from where it started.
@@ -473,7 +528,7 @@ mod tests {
     fn gmst_at_j2000_matches_known_value() {
         // GMST at J2000 (2000-01-01 12:00:00 UTC) is 18h 41m 50.5s
         // sidereal time, which is 280.46° ≈ 4.8949612... rad.
-        let j2000 = Utc.with_ymd_and_hms(2000, 1, 1, 12, 0, 0).unwrap();
+        let j2000 = "2000-01-01T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let g = gmst_rad(j2000);
         let expected = 4.894_961_212_735_793;
         assert!(
@@ -484,8 +539,8 @@ mod tests {
 
     #[test]
     fn gmst_advances_by_one_sidereal_day_per_24h() {
-        let t0 = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let t1 = t0 + chrono::Duration::hours(24);
+        let t0 = "2024-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let t1 = t0 + SignedDuration::from_hours(24);
         let g0 = gmst_rad(t0);
         let g1 = gmst_rad(t1);
         // After 24 solar hours, sidereal time advances by 24h × (366.25/365.25)
@@ -555,7 +610,7 @@ mod tests {
     /// rather than handed to the az/el/Doppler math.
     #[test]
     fn finite_state_rejects_nan_and_inf() {
-        let when = Utc::now();
+        let when = Timestamp::now();
         assert!(finite_state("x", when, [1.0, 2.0, 3.0], [0.1, 0.2, 0.3]).is_ok());
         let err = finite_state("x", when, [f64::NAN, 2.0, 3.0], [0.1, 0.2, 0.3]).unwrap_err();
         assert!(matches!(err, SatelliteError::Propagation { .. }), "{err:?}");
@@ -570,18 +625,18 @@ mod tests {
         let sat = Satellite::from_tle(TEST_TLE_NAME, TEST_TLE_LINE1, TEST_TLE_LINE2).unwrap();
         let epoch = sat.epoch();
         assert_eq!(
-            sat.freshness(epoch + chrono::Duration::days(1)),
+            sat.freshness(epoch + SignedDuration::from_hours(24)),
             TleFreshness::Fresh
         );
         assert_eq!(sat.freshness(epoch + TLE_WARN_AGE), TleFreshness::Stale);
         assert_eq!(sat.freshness(epoch + TLE_MAX_AGE), TleFreshness::Stale);
         assert_eq!(
-            sat.freshness(epoch + TLE_MAX_AGE + chrono::Duration::seconds(1)),
+            sat.freshness(epoch + TLE_MAX_AGE + SignedDuration::from_secs(1)),
             TleFreshness::Expired
         );
         // Elements from the "future" (clock skew) are simply fresh.
         assert_eq!(
-            sat.freshness(epoch - chrono::Duration::days(3)),
+            sat.freshness(epoch - SignedDuration::from_hours(24 * 3)),
             TleFreshness::Fresh
         );
     }
@@ -592,7 +647,7 @@ mod tests {
     #[test]
     fn propagate_refuses_expired_elements() {
         let sat = Satellite::from_tle(TEST_TLE_NAME, TEST_TLE_LINE1, TEST_TLE_LINE2).unwrap();
-        let when = sat.epoch() + TLE_MAX_AGE + chrono::Duration::days(1);
+        let when = sat.epoch() + TLE_MAX_AGE + SignedDuration::from_hours(24);
         assert!(matches!(
             sat.propagate(when),
             Err(SatelliteError::TleExpired { .. })

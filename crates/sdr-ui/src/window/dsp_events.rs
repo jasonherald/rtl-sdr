@@ -822,7 +822,7 @@ fn on_wefax_image_complete(ctx: &DspEventCtx, width: u32, height: u32, pixels: V
         pending.len()
     );
     for image in pending {
-        save_wefax_png(image, chrono::Local::now());
+        save_wefax_png(image, &jiff::ZonedDateTime::now());
     }
 }
 
@@ -834,10 +834,7 @@ fn on_wefax_image_complete(ctx: &DspEventCtx, width: u32, height: u32, pixels: V
 /// encoder the viewer's manual Export button calls
 /// ([`crate::wefax_viewer::write_wefax_gray_png`]) so the two save
 /// paths can never drift in pixel format.
-fn save_wefax_png(
-    image: sdr_radio::wefax_image::CompletedWefaxImage,
-    now: chrono::DateTime<chrono::Local>,
-) {
+fn save_wefax_png(image: sdr_radio::wefax_image::CompletedWefaxImage, now: &jiff::ZonedDateTime) {
     let path = sidebar::satellites_recorder::wefax_output_path(now);
     gio::spawn_blocking(move || {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())

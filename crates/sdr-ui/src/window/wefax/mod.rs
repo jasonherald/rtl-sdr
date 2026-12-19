@@ -8,7 +8,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use chrono::Timelike;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -340,13 +339,8 @@ fn current_station_choice(state: &Rc<AppState>) -> StationChoice {
         .map_or(StationChoice::Auto, |&name| StationChoice::Pinned(name))
 }
 
-/// Minutes past 0000Z for the current instant, saturating rather than
-/// panicking on the (never-hit-in-practice) overflow path — mirrors
-/// `sdr_sat::wefax_stations`'s private `minute_of_day` helper, which
-/// isn't exported.
 fn now_min_utc() -> u16 {
-    let now = chrono::Utc::now();
-    u16::try_from(now.hour() * 60 + now.minute()).unwrap_or(u16::MAX)
+    sdr_sat::wefax_stations::minute_of_day(jiff::Timestamp::now())
 }
 
 /// Push a status string reflecting the catcher's current phase (and,

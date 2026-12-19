@@ -211,19 +211,19 @@ fn is_recording_table() {
     for (apt, lrpt, sstv, audio, iq, sstv_pending, wefax, expected) in cases {
         let s = make_test_state();
         if apt {
-            *s.apt_recording_pass.borrow_mut() = Some((NOAA_19_NORAD_ID, chrono::Utc::now()));
+            *s.apt_recording_pass.borrow_mut() = Some((NOAA_19_NORAD_ID, jiff::Timestamp::now()));
         }
         if lrpt {
             // NORAD 33_592 = NOAA 19 placeholder; matches the
             // shape `apt_recording_pass` uses above. Per CR
             // round 2 on PR #575.
             *s.lrpt_recording_pass.borrow_mut() =
-                Some((NOAA_LRPT_PLACEHOLDER_ID, chrono::Utc::now()));
+                Some((NOAA_LRPT_PLACEHOLDER_ID, jiff::Timestamp::now()));
         }
         if sstv {
             // ISS NORAD 25_544 — the only SSTV entry in the
             // catalog. Per epic #472.
-            *s.sstv_recording_pass.borrow_mut() = Some((ISS_NORAD_ID, chrono::Utc::now()));
+            *s.sstv_recording_pass.borrow_mut() = Some((ISS_NORAD_ID, jiff::Timestamp::now()));
         }
         s.audio_recording_active.set(audio);
         s.iq_recording_active.set(iq);

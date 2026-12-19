@@ -254,12 +254,12 @@ pub struct TranscriptPanel {
 /// `switched_at` is the wall-clock instant the scanner emitted
 /// `ScannerActiveChannelChanged` — captured at hop time and
 /// passed through here. Render time can lag by seconds when the
-/// transcription backend is busy, so using `chrono::Local::now()`
+/// transcription backend is busy, so using `jiff::Timestamp::now()`
 /// inside this helper would stamp markers with the wrong time on
 /// busy passes. Per `CodeRabbit` round 1 on PR #558.
 pub fn push_channel_marker(
     text_view: &gtk4::TextView,
-    switched_at: chrono::DateTime<chrono::Local>,
+    switched_at: jiff::Timestamp,
     channel_name: &str,
 ) {
     let buf = text_view.buffer();
@@ -274,7 +274,8 @@ pub fn push_channel_marker(
         new_tag
     });
 
-    let timestamp = switched_at.format("%H:%M:%S");
+    let local = switched_at.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let timestamp = local.strftime("%H:%M:%S");
     let marker_text = format!("─── {timestamp} · {channel_name} ───\n");
 
     let start_offset = buf.end_iter().offset();

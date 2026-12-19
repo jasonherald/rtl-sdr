@@ -1,8 +1,7 @@
 //! `StatusNotifierItem` tray-icon sidecar for sdr-rs.
 //!
-//! Pure-Rust `StatusNotifierItem` implementation via `ksni`, run on a
-//! dedicated `std::thread` with a per-thread `smol` runtime so the
-//! main `sdr-ui` GTK loop never has to be aware of async. Linux-only.
+//! The blocking `ksni` API runs the D-Bus service on its own thread.
+//! The GTK event loop only deals with synchronous channels. Linux-only.
 //!
 //! Communication is one-way: this crate sends [`TrayEvent`]s through
 //! a `std::sync::mpsc::Sender`; the UI side bridges to its main loop
@@ -14,9 +13,8 @@
 #![cfg(target_os = "linux")]
 
 use std::sync::mpsc;
-use std::thread::JoinHandle;
 
-use ksni::TrayMethods;
+use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
 
 mod icon;
@@ -43,19 +41,25 @@ pub enum SpawnError {
 /// to stop the thread.
 ///
 /// [`shutdown`]: TrayHandle::shutdown
-#[derive(Debug)]
 pub struct TrayHandle {
-    stop_tx: mpsc::Sender<()>,
-    join: Option<JoinHandle<()>>,
+    handle: Option<ksni::blocking::Handle<SdrTray>>,
+}
+
+impl std::fmt::Debug for TrayHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrayHandle")
+            .field(
+                "running",
+                &self.handle.as_ref().is_some_and(|h| !h.is_closed()),
+            )
+            .finish()
+    }
 }
 
 impl TrayHandle {
     pub fn shutdown(&mut self) {
-        let _ = self.stop_tx.send(());
-        if let Some(join) = self.join.take()
-            && let Err(e) = join.join()
-        {
-            tracing::warn!("tray thread panicked during shutdown: {e:?}");
+        if let Some(handle) = self.handle.take() {
+            handle.shutdown().wait();
         }
     }
 }
@@ -113,7 +117,7 @@ impl ksni::Tray for SdrTray {
             .collect()
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.send(TrayEvent::ToggleVisibility);
     }
 
@@ -121,7 +125,7 @@ impl ksni::Tray for SdrTray {
         vec![
             StandardItem {
                 label: "Show / Hide".to_string(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _xdg_token| {
                     tray.send(TrayEvent::ToggleVisibility);
                 }),
                 ..Default::default()
@@ -130,31 +134,13 @@ impl ksni::Tray for SdrTray {
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".to_string(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _xdg_token| {
                     tray.send(TrayEvent::Quit);
                 }),
                 ..Default::default()
             }
             .into(),
         ]
-    }
-}
-
-/// Map a ksni registration error into our public `SpawnError`.
-///
-/// Error strings containing "watcher" (case-insensitive) — i.e.
-/// `ksni::Error::Watcher` — indicate the desktop environment has no
-/// `StatusNotifierWatcher`. Everything else (D-Bus reachability
-/// problems, `WontShow`) falls into `Other` carrying the message.
-///
-/// Takes the stringly error so callers in tests can exercise the
-/// mapping without needing a real `ksni::Error` value (the enum's
-/// variants are crate-private). Per CR round 1 on PR #572.
-fn map_spawn_error_msg(msg: &str) -> SpawnError {
-    if msg.to_lowercase().contains("watcher") {
-        SpawnError::TrayWatcherUnavailable
-    } else {
-        SpawnError::Other(msg.to_string())
     }
 }
 
@@ -173,110 +159,50 @@ fn map_spawn_error_msg(msg: &str) -> SpawnError {
 /// - `SpawnError::Other` for everything else (D-Bus unreachable,
 ///   `WontShow`, etc.).
 pub fn spawn(events: mpsc::Sender<TrayEvent>) -> Result<TrayHandle, SpawnError> {
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), SpawnError>>();
+    start_worker(move || SdrTray { events }.spawn())
+}
 
-    let join = std::thread::Builder::new()
-        .name("sdr-tray".to_string())
-        .spawn(move || {
-            smol::block_on(async move {
-                let tray = SdrTray { events };
-                match tray.spawn().await {
-                    Ok(_handle) => {
-                        // Registration succeeded. Hold the handle in
-                        // scope until shutdown is signalled, then
-                        // drop it to tear down the SNI service.
-                        if ready_tx.send(Ok(())).is_err() {
-                            // Caller already gave up (e.g. dropped
-                            // the receiver after a panic). Bail out.
-                            return;
-                        }
-                        // Block on the std mpsc; we don't need to
-                        // poll any futures here because ksni's
-                        // background tasks live on its own internal
-                        // executor thread (async-io feature).
-                        let _ = stop_rx.recv();
-                        // _handle drops here, ksni tears down.
-                    }
-                    Err(e) => {
-                        let mapped = map_spawn_error_msg(&e.to_string());
-                        let _ = ready_tx.send(Err(mapped));
-                    }
-                }
-            });
+fn start_worker(
+    start: impl FnOnce() -> Result<ksni::blocking::Handle<SdrTray>, ksni::Error>
+    + std::panic::UnwindSafe,
+) -> Result<TrayHandle, SpawnError> {
+    // ksni uses thread::spawn, which panics if the OS refuses a worker.
+    // Keep that failure inside the optional tray so GTK can still start.
+    std::panic::catch_unwind(start)
+        .map_err(|_| SpawnError::Other("tray worker panicked during startup".to_string()))?
+        .map(|handle| TrayHandle {
+            handle: Some(handle),
         })
-        .map_err(|e| SpawnError::Other(format!("failed to spawn tray thread: {e}")))?;
-
-    match ready_rx.recv() {
-        Ok(Ok(())) => Ok(TrayHandle {
-            stop_tx,
-            join: Some(join),
-        }),
-        Ok(Err(spawn_err)) => {
-            // Thread already exited after sending the error; reap
-            // it so we don't leave a zombie JoinHandle.
-            if let Err(e) = join.join() {
-                tracing::warn!("tray thread panicked while reporting error: {e:?}");
-            }
-            Err(spawn_err)
-        }
-        Err(_) => {
-            // Sender closed without sending — the thread panicked
-            // before reaching the await. Reap and report.
-            let panic_msg = match join.join() {
-                Ok(()) => "tray thread exited without reporting status".to_string(),
-                Err(e) => format!("tray thread panicked during init: {e:?}"),
-            };
-            Err(SpawnError::Other(panic_msg))
-        }
-    }
+        .map_err(|error| match error {
+            ksni::Error::Watcher(_) => SpawnError::TrayWatcherUnavailable,
+            other => SpawnError::Other(other.to_string()),
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ksni::Tray;
 
-    /// Pin the watcher-error mapping. Exercises the same string match
-    /// `spawn` performs on a real `ksni::Error::Watcher`, but without
-    /// touching env vars or D-Bus — the previous test mutated
-    /// `DBUS_SESSION_BUS_ADDRESS` via `unsafe { set_var }`, which is
-    /// fragile under parallel `cargo test`. Per CR round 1 on PR #572.
     #[test]
-    fn map_spawn_error_msg_recognizes_watcher_strings() {
-        // The exact string ksni produces for `Error::Watcher`.
-        let msg = "failed to register to the StatusNotifierWatcher: …";
-        assert!(matches!(
-            map_spawn_error_msg(msg),
-            SpawnError::TrayWatcherUnavailable
-        ));
+    fn worker_startup_panic_disables_only_the_tray() {
+        let result = start_worker(|| std::panic::resume_unwind(Box::new("failed to spawn thread")));
+        assert!(matches!(result, Err(SpawnError::Other(_))));
     }
 
     #[test]
-    fn map_spawn_error_msg_is_case_insensitive() {
-        // Defensive: future ksni / zbus version drift could change
-        // capitalization.
-        for variant in [
-            "WATCHER unavailable",
-            "no statusnotifierWATCHER",
-            "watcher missing on bus",
-        ] {
-            assert!(
-                matches!(
-                    map_spawn_error_msg(variant),
-                    SpawnError::TrayWatcherUnavailable
-                ),
-                "case-insensitive watcher match failed for: {variant}",
-            );
+    fn primary_click_and_menu_actions_reach_the_ui() {
+        let (events, rx) = mpsc::channel();
+        let mut tray = SdrTray { events };
+        tray.activate(0, 0, None);
+        assert!(matches!(rx.try_recv(), Ok(TrayEvent::ToggleVisibility)));
+        for item in tray.menu() {
+            if let MenuItem::Standard(item) = item {
+                (item.activate)(&mut tray, None);
+            }
         }
-    }
-
-    #[test]
-    fn map_spawn_error_msg_falls_back_to_other_with_message() {
-        let msg = "D-Bus connection error: address is invalid";
-        let result = map_spawn_error_msg(msg);
-        assert!(
-            matches!(&result, SpawnError::Other(s) if s == msg),
-            "expected SpawnError::Other({msg:?}), got {result:?}",
-        );
+        assert!(matches!(rx.try_recv(), Ok(TrayEvent::ToggleVisibility)));
+        assert!(matches!(rx.try_recv(), Ok(TrayEvent::Quit)));
+        assert!(rx.try_recv().is_err());
     }
 }

@@ -6,7 +6,7 @@
 //! ephemeris reflects the satellite's current position, so propagating
 //! candidate TLEs to "now" is the more trustworthy reference.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::sgp4_core::{Satellite, eci_to_ecef, geodetic_to_ecef};
 
@@ -28,14 +28,14 @@ pub struct SpacecraftMatch {
 
 /// Identify a spacecraft from a decoded sub-satellite geodetic position.
 /// Converts to ECEF and delegates to [`identify_from_ecef`]. `when`
-/// should be the reception time (e.g. `Utc::now()`), not the decoded
+/// should be the reception time (e.g. `Timestamp::now()`), not the decoded
 /// ephemeris timestamp — see the module docs.
 #[must_use]
 pub fn identify_spacecraft(
     lat_deg: f64,
     lon_deg: f64,
     alt_m: f64,
-    when: DateTime<Utc>,
+    when: Timestamp,
     candidates: &[(String, Satellite)],
     max_dist_km: f64,
 ) -> Option<SpacecraftMatch> {
@@ -49,7 +49,7 @@ pub fn identify_spacecraft(
 /// closer than the runner-up.
 fn identify_from_ecef(
     target_km: [f64; 3],
-    when: DateTime<Utc>,
+    when: Timestamp,
     candidates: &[(String, Satellite)],
     max_dist_km: f64,
 ) -> Option<SpacecraftMatch> {

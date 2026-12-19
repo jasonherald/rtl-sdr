@@ -13,7 +13,7 @@ fn lrpt_pass_at_aos_emits_save_lrpt_pass_at_los() {
     // disk (the directory path would land where the APT
     // save handler expects a file).
     let mut r = lrpt_recorder();
-    let now_aos = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now_aos = test_time();
     let pass = synthetic_meteor_m2(now_aos, 3, 600, 50.0);
 
     // AOS — arm the recorder.
@@ -30,11 +30,11 @@ fn lrpt_pass_at_aos_emits_save_lrpt_pass_at_los() {
     )));
 
     // Advance through settle to Recording, then to LOS.
-    let after_settle = now_aos + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now_aos + SignedDuration::from_secs(SETTLE_SECS + 1);
     let _ = tick(&mut r, after_settle, &pass, true, true);
     assert!(matches!(r.state(), State::Recording { .. }));
 
-    let after_los = pass.end + ChronoDuration::seconds(1);
+    let after_los = pass.end + SignedDuration::from_secs(1);
     let los_actions = tick(&mut r, after_los, &pass, true, true);
     assert!(
         los_actions
@@ -58,7 +58,7 @@ fn lrpt_pass_suppresses_audio_recording_even_when_toggle_on() {
     // still applies to APT — voice/audio capture is
     // genuinely useful there.
     let mut r = lrpt_recorder();
-    let now_aos = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now_aos = test_time();
     let pass = synthetic_meteor_m2(now_aos, 3, 600, 50.0);
 
     // Toggle ON, but Meteor pass should still skip the
@@ -74,9 +74,9 @@ fn lrpt_pass_suppresses_audio_recording_even_when_toggle_on() {
     // Drive to LOS — must also skip StopAutoAudioRecord
     // (no recording was started, so stopping would be a
     // no-op disguised as a real action).
-    let after_settle = now_aos + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now_aos + SignedDuration::from_secs(SETTLE_SECS + 1);
     let _ = tick(&mut r, after_settle, &pass, true, true);
-    let after_los = pass.end + ChronoDuration::seconds(1);
+    let after_los = pass.end + SignedDuration::from_secs(1);
     let los_actions = tick(&mut r, after_los, &pass, true, true);
     assert!(
         !los_actions

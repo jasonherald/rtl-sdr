@@ -90,17 +90,11 @@ pub(crate) fn format_lon(lon_deg: f64) -> String {
     format!("{:.1}°{hemi}", lon_deg.abs())
 }
 
-/// `HH:MM:SSZ` UTC clock time from a Unix timestamp. `sdr-ui` already
-/// depends on `chrono` (used throughout the ACARS/satellite viewers),
-/// so this leans on `DateTime::from_timestamp` rather than hand-
-/// rolling a mod-86400 clock. Falls back to a sentinel string on the
-/// (practically unreachable — the ephemeris decoder's own altitude
-/// plausibility gate rejects garbage payloads long before this runs)
-/// out-of-range case.
+/// UTC clock time for a Unix timestamp, with a sentinel for invalid input.
 pub(crate) fn format_utc_hms(unix_secs: i64) -> String {
-    chrono::DateTime::from_timestamp(unix_secs, 0).map_or_else(
-        || "??:??:??Z".to_string(),
-        |dt| dt.format("%H:%M:%SZ").to_string(),
+    jiff::Timestamp::from_second(unix_secs).map_or_else(
+        |_| "??:??:??Z".to_string(),
+        |dt| dt.strftime("%H:%M:%SZ").to_string(),
     )
 }
 

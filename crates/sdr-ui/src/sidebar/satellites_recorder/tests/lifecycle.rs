@@ -3,17 +3,17 @@ use super::*;
 #[test]
 fn before_pass_advances_to_recording_after_settle() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     // Initial arm.
     tick(&mut r, now, &pass, true, false);
     assert!(matches!(r.state(), State::BeforePass { .. }));
     // Pre-settle tick: still in BeforePass.
-    let later = now + ChronoDuration::seconds(2);
+    let later = now + SignedDuration::from_secs(2);
     tick(&mut r, later, &pass, true, false);
     assert!(matches!(r.state(), State::BeforePass { .. }));
     // Past settle window: advance to Recording.
-    let later = now + ChronoDuration::seconds(SETTLE_SECS);
+    let later = now + SignedDuration::from_secs(SETTLE_SECS);
     tick(&mut r, later, &pass, true, false);
     assert!(matches!(r.state(), State::Recording { .. }));
 }
@@ -21,14 +21,14 @@ fn before_pass_advances_to_recording_after_settle() {
 #[test]
 fn recording_advances_to_finalizing_at_los() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 600, 50.0); // 10 min pass
     tick(&mut r, now, &pass, true, false);
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass, true, false);
     assert!(matches!(r.state(), State::Recording { .. }));
     // Tick past LOS.
-    let los_plus_one = pass.end + ChronoDuration::seconds(1);
+    let los_plus_one = pass.end + SignedDuration::from_secs(1);
     let actions = tick(&mut r, los_plus_one, &pass, true, false);
     assert!(matches!(r.state(), State::Finalizing { .. }));
     // METEOR-M 2 dispatches `SaveLrptPass`, not `SavePng`; the
@@ -101,7 +101,7 @@ fn assert_pinned_tune_restored(t: &SavedTune) {
 #[test]
 fn finalizing_advances_to_idle_with_restore_action() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 60, 50.0);
     // The pre-AOS tune is captured on the arming tick.
     r.tick(
@@ -112,9 +112,9 @@ fn finalizing_advances_to_idle_with_restore_action() {
         DEFAULT_MIN_ELEV_DEG,
         pinned_saved_tune(),
     );
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass, true, false);
-    let los_plus = pass.end + ChronoDuration::seconds(1);
+    let los_plus = pass.end + SignedDuration::from_secs(1);
     tick(&mut r, los_plus, &pass, true, false);
     assert!(matches!(r.state(), State::Finalizing { .. }));
     let actions = tick(&mut r, los_plus, &pass, true, false);
@@ -135,12 +135,12 @@ fn los_during_before_pass_still_emits_save_png() {
     // loses whatever decoder lines did arrive during the
     // stall window.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 60, 50.0); // 1 min pass, 3 s lead-in
     tick(&mut r, now, &pass, true, false);
     assert!(matches!(r.state(), State::BeforePass { .. }));
     // Jump to a moment past LOS (simulate stalled driver).
-    let post_los = pass.end + ChronoDuration::seconds(5);
+    let post_los = pass.end + SignedDuration::from_secs(5);
     let actions = tick(&mut r, post_los, &pass, true, false);
     assert!(matches!(r.state(), State::Finalizing { .. }));
     assert!(
@@ -163,11 +163,11 @@ fn los_during_before_pass_still_emits_save_png() {
 #[test]
 fn los_during_before_pass_still_emits_reset_imaging_decoders() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 60, 50.0);
     tick(&mut r, now, &pass, true, false);
     assert!(matches!(r.state(), State::BeforePass { .. }));
-    let post_los = pass.end + ChronoDuration::seconds(5);
+    let post_los = pass.end + SignedDuration::from_secs(5);
     let actions = tick(&mut r, post_los, &pass, true, false);
     assert!(matches!(r.state(), State::Finalizing { .. }));
     assert_save_before_reset(&actions, "BeforePass-stall LOS");
@@ -207,12 +207,12 @@ fn assert_save_before_reset(actions: &[Action], label: &str) {
 #[test]
 fn los_emits_reset_imaging_decoders() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     tick(&mut r, now, &pass, true, false);
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass, true, false);
-    let los_plus = pass.end + ChronoDuration::seconds(1);
+    let los_plus = pass.end + SignedDuration::from_secs(1);
     let los_actions = tick(&mut r, los_plus, &pass, true, false);
     assert_save_before_reset(&los_actions, "single-pass LOS");
 }
@@ -227,14 +227,14 @@ fn los_emits_reset_imaging_decoders() {
 #[test]
 fn two_back_to_back_passes_each_emit_reset() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
 
     // Pass 1.
     let pass1 = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     tick(&mut r, now, &pass1, true, false);
-    let after_settle_1 = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle_1 = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle_1, &pass1, true, false);
-    let los_1 = pass1.end + ChronoDuration::seconds(1);
+    let los_1 = pass1.end + SignedDuration::from_secs(1);
     let los_1_actions = tick(&mut r, los_1, &pass1, true, false);
     let reset_count_1 = los_1_actions
         .iter()
@@ -245,16 +245,16 @@ fn two_back_to_back_passes_each_emit_reset() {
 
     // Settle from Finalizing back to Idle (the next tick after
     // LOS does Finalizing → Idle and emits RestoreTune).
-    let post_los_1 = los_1 + ChronoDuration::seconds(1);
+    let post_los_1 = los_1 + SignedDuration::from_secs(1);
     tick(&mut r, post_los_1, &pass1, true, false);
 
     // Pass 2 — fresh AOS, schedule it after pass 1 completed.
-    let pass2_aos = post_los_1 + ChronoDuration::seconds(60);
+    let pass2_aos = post_los_1 + SignedDuration::from_secs(60);
     let pass2 = synthetic_meteor_m2_3(pass2_aos, 0, 720, 50.0);
     tick(&mut r, pass2_aos, &pass2, true, false);
-    let after_settle_2 = pass2_aos + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle_2 = pass2_aos + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle_2, &pass2, true, false);
-    let los_2 = pass2.end + ChronoDuration::seconds(1);
+    let los_2 = pass2.end + SignedDuration::from_secs(1);
     let los_2_actions = tick(&mut r, los_2, &pass2, true, false);
     let reset_count_2 = los_2_actions
         .iter()

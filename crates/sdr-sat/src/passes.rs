@@ -18,7 +18,7 @@
 //! scheduler — pass timings drift by tens of seconds on a fresh TLE
 //! anyway, and SGP4 itself is only good to a few km in position.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::sgp4_core::{
     EARTH_ROTATION_RAD_PER_SEC, Satellite, SatelliteError, TLE_MAX_AGE, TleFreshness, ecef_to_enu,
@@ -33,13 +33,13 @@ const SPEED_OF_LIGHT_KM_S: f64 = 299_792.458;
 /// of ISS at high latitude can be ~6 minutes; APT at NOAA altitude is
 /// 12–16 minutes), so we won't miss a pass entirely. Refinement uses
 /// bisection to pin the start/end timestamps down to seconds.
-const COARSE_STEP: Duration = Duration::seconds(60);
+const COARSE_STEP: SignedDuration = SignedDuration::from_secs(60);
 
 /// Step inside a detected pass for locating the elevation peak.
-const FINE_STEP: Duration = Duration::seconds(10);
+const FINE_STEP: SignedDuration = SignedDuration::from_secs(10);
 
 /// Bisection precision for horizon-crossing refinement.
-const REFINE_PRECISION: Duration = Duration::seconds(1);
+const REFINE_PRECISION: SignedDuration = SignedDuration::from_secs(1);
 
 /// Maximum bisection iterations — bounded so a degenerate input (e.g.
 /// satellite near horizon almost the whole window) can't loop forever.
@@ -142,7 +142,7 @@ pub struct Track {
     /// for the carrier-frequency shift seen at the station.
     pub range_rate_km_s: f64,
     /// UTC instant the track was evaluated at.
-    pub when: DateTime<Utc>,
+    pub when: Timestamp,
 }
 
 impl Track {
@@ -164,21 +164,21 @@ pub struct Pass {
     pub satellite: String,
     /// AOS (Acquisition Of Signal) — the moment the satellite first
     /// crosses above the requested minimum elevation.
-    pub start: DateTime<Utc>,
+    pub start: Timestamp,
     /// LOS (Loss Of Signal) — when the satellite drops back below the
     /// minimum elevation.
-    pub end: DateTime<Utc>,
+    pub end: Timestamp,
     /// Peak elevation reached during the pass (degrees).
     pub max_elevation_deg: f64,
     /// UTC instant the elevation peak occurs at.
-    pub max_el_time: DateTime<Utc>,
+    pub max_el_time: Timestamp,
     /// Azimuth at AOS (degrees clockwise from true north).
     pub start_az_deg: f64,
     /// Azimuth at LOS (degrees clockwise from true north).
     pub end_az_deg: f64,
     /// Age of the TLE elements at this pass's AOS — how much to trust
     /// the prediction (#718).
-    pub tle_age: Duration,
+    pub tle_age: SignedDuration,
 }
 
 impl Pass {
@@ -201,7 +201,7 @@ impl Pass {
 pub fn track(
     station: &GroundStation,
     satellite: &Satellite,
-    when: DateTime<Utc>,
+    when: Timestamp,
 ) -> Result<Track, SatelliteError> {
     station.validate()?;
     let sat_eci = satellite.propagate(when)?;
@@ -276,15 +276,15 @@ pub fn track(
 /// # Errors
 ///
 /// Returns [`SatelliteError`] if either propagation fails.
-pub fn is_ascending(satellite: &Satellite, when: DateTime<Utc>) -> Result<bool, SatelliteError> {
+pub fn is_ascending(satellite: &Satellite, when: Timestamp) -> Result<bool, SatelliteError> {
     /// Sampling delta — 30 s gives a few hundred km of ground-track
     /// movement (enough for a reliable lat-rate-of-change sign), well
     /// inside any realistic SGP4 epoch budget.
-    const DELTA: chrono::Duration = chrono::Duration::seconds(30);
+    const DELTA: SignedDuration = SignedDuration::from_secs(30);
 
     let later = when
-        .checked_add_signed(DELTA)
-        .ok_or_else(|| time_out_of_range(satellite, when))?;
+        .checked_add(DELTA)
+        .map_err(|_| time_out_of_range(satellite, when))?;
     let s0 = satellite.propagate(when)?;
     let s1 = satellite.propagate(later)?;
 
@@ -325,8 +325,8 @@ pub fn is_ascending(satellite: &Satellite, when: DateTime<Utc>) -> Result<bool, 
 pub fn upcoming_passes(
     station: &GroundStation,
     satellite: &Satellite,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
     min_elevation_deg: f64,
 ) -> Result<Vec<Pass>, SatelliteError> {
     if to <= from {
@@ -335,7 +335,7 @@ pub fn upcoming_passes(
     satellite.check_not_expired(from)?;
     let to = satellite
         .epoch()
-        .checked_add_signed(TLE_MAX_AGE)
+        .checked_add(TLE_MAX_AGE)
         .map_or(to, |horizon| to.min(horizon));
     if to <= from {
         return Ok(Vec::new());
@@ -348,14 +348,14 @@ pub fn upcoming_passes(
 fn scan_window(
     station: &GroundStation,
     satellite: &Satellite,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
     min_elevation_deg: f64,
 ) -> Result<Vec<Pass>, SatelliteError> {
     let mut passes = Vec::new();
     let mut t = from;
     let mut prev_el = elevation_at(station, satellite, t)?;
-    let mut pass_open: Option<DateTime<Utc>> = if prev_el >= min_elevation_deg {
+    let mut pass_open: Option<Timestamp> = if prev_el >= min_elevation_deg {
         // Window starts mid-pass — clamp the start to the window edge.
         Some(from)
     } else {
@@ -363,9 +363,9 @@ fn scan_window(
     };
 
     while t < to {
-        // Saturate at `to` rather than panic at the edge of chrono's
-        // range (#720).
-        let next_t = t.checked_add_signed(COARSE_STEP).map_or(to, |n| n.min(to));
+        // Saturate at `to` rather than panic at the edge of the
+        // timestamp range (#720).
+        let next_t = t.checked_add(COARSE_STEP).map_or(to, |n| n.min(to));
         let next_el = elevation_at(station, satellite, next_t)?;
 
         match (
@@ -406,7 +406,7 @@ fn scan_window(
 
 // ─── Internals ────────────────────────────────────────────────────────
 
-fn time_out_of_range(satellite: &Satellite, when: DateTime<Utc>) -> SatelliteError {
+fn time_out_of_range(satellite: &Satellite, when: Timestamp) -> SatelliteError {
     SatelliteError::Propagation {
         name: satellite.name().to_string(),
         when,
@@ -417,7 +417,7 @@ fn time_out_of_range(satellite: &Satellite, when: DateTime<Utc>) -> SatelliteErr
 fn elevation_at(
     station: &GroundStation,
     satellite: &Satellite,
-    when: DateTime<Utc>,
+    when: Timestamp,
 ) -> Result<f64, SatelliteError> {
     track(station, satellite, when).map(|t| t.elevation_deg)
 }
@@ -433,11 +433,11 @@ fn elevation_at(
 fn refine_crossing(
     station: &GroundStation,
     satellite: &Satellite,
-    lo: DateTime<Utc>,
-    hi: DateTime<Utc>,
+    lo: Timestamp,
+    hi: Timestamp,
     threshold_deg: f64,
     rising: bool,
-) -> Result<DateTime<Utc>, SatelliteError> {
+) -> Result<Timestamp, SatelliteError> {
     let mut lo = lo;
     let mut hi = hi;
     for _ in 0..MAX_REFINE_ITERATIONS {
@@ -464,8 +464,8 @@ fn refine_crossing(
 fn build_pass(
     station: &GroundStation,
     satellite: &Satellite,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
+    start: Timestamp,
+    end: Timestamp,
 ) -> Result<Pass, SatelliteError> {
     let aos = track(station, satellite, start)?;
     let los = track(station, satellite, end)?;
@@ -476,14 +476,14 @@ fn build_pass(
     } else {
         end
     };
-    let mut t = start.checked_add_signed(FINE_STEP).unwrap_or(end);
+    let mut t = start.checked_add(FINE_STEP).unwrap_or(end);
     while t < end {
         let el = elevation_at(station, satellite, t)?;
         if el > max_el {
             max_el = el;
             max_t = t;
         }
-        t = t.checked_add_signed(FINE_STEP).unwrap_or(end);
+        t = t.checked_add(FINE_STEP).unwrap_or(end);
     }
 
     Ok(Pass {

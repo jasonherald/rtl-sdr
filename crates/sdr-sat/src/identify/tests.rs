@@ -1,6 +1,6 @@
 use super::*;
 use crate::sgp4_core::{Satellite, eci_to_ecef};
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 
 // Real Orbcomm TLEs (Celestrak, epoch 2026-248) used as fixtures.
 const FM06: (&str, &str, &str) = (
@@ -25,7 +25,7 @@ fn sat(t: (&str, &str, &str)) -> Satellite {
 const UNRESTRICTED_DIST_CAP_KM: f64 = 1.0e7;
 
 /// A candidate's propagated ECEF position (km) at `when`.
-fn ecef_at(t: (&str, &str, &str), when: DateTime<Utc>) -> [f64; 3] {
+fn ecef_at(t: (&str, &str, &str), when: Timestamp) -> [f64; 3] {
     let eci = sat(t).propagate(when).expect("propagates over test window");
     eci_to_ecef(eci.position_km, when)
 }
@@ -46,7 +46,7 @@ fn lerp(a: [f64; 3], b: [f64; 3], f: f64) -> [f64; 3] {
 /// ~0 km.
 #[test]
 fn matches_self_at_reception_time() {
-    let t = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let t = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let fm06 = sat(FM06);
     let eci = fm06.propagate(t).unwrap();
     let target = eci_to_ecef(eci.position_km, t);
@@ -68,7 +68,7 @@ fn matches_self_at_reception_time() {
 /// A point far from every candidate → no match.
 #[test]
 fn no_match_when_far() {
-    let t = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let t = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let candidates = vec![("ORBCOMM FM06".into(), sat(FM06))];
     // Origin-ish ECEF (deep inside Earth) is >6000 km from any orbit.
     assert!(
@@ -79,7 +79,7 @@ fn no_match_when_far() {
 /// Two candidates near-equidistant from the target → ambiguous → None.
 #[test]
 fn ambiguous_returns_none() {
-    let t = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let t = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let fm06 = sat(FM06);
     let eci = fm06.propagate(t).unwrap();
     let target = eci_to_ecef(eci.position_km, t);
@@ -106,7 +106,7 @@ fn identifies_fm108_from_real_pass() {
         ("ORBCOMM FM06".into(), sat(FM06)),
         ("ORBCOMM FM04".into(), sat(FM04)),
     ];
-    let when = Utc.with_ymd_and_hms(2026, 9, 5, 20, 1, 39).unwrap();
+    let when = "2026-09-05T20:01:39Z".parse::<jiff::Timestamp>().unwrap();
     let m = identify_spacecraft(
         36.2,
         -81.6,
@@ -136,7 +136,7 @@ fn identifies_fm108_from_real_pass() {
 /// so the asserted None specifically guards the promotion value.
 #[test]
 fn promoted_runner_up_enforces_margin() {
-    let when = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let when = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let target = lerp(ecef_at(FM06, when), ecef_at(FM04, when), 0.4);
     // FM04 first → becomes best; FM06 (nearer) then promotes it.
     let candidates = vec![
@@ -155,7 +155,7 @@ fn promoted_runner_up_enforces_margin() {
 /// promotion branch also accepts, not only rejects.
 #[test]
 fn promotes_previous_best_and_matches() {
-    let when = Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let when = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let target = lerp(ecef_at(FM06, when), ecef_at(FM04, when), 0.3);
     let candidates = vec![
         ("ORBCOMM FM04".into(), sat(FM04)),

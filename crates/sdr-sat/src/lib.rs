@@ -9,7 +9,7 @@
 //!
 //! * [`sgp4_core`] — pure SGP4/SDP4 propagation. No I/O, no time-of-day
 //!   queries, no allocator surprises in the hot path. Wraps the
-//!   well-tested [`sgp4`] crate from crates.io and adds the geometry
+//!   [`mako_sgp4`] crate from crates.io and adds the geometry
 //!   helpers we actually need (ECI → ECEF → station-frame az/el/range).
 //! * [`passes`] — pass enumeration and real-time tracking. Pure
 //!   functions over [`GroundStation`] + [`Satellite`] + time. Doppler

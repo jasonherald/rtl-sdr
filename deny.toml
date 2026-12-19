@@ -16,22 +16,6 @@ feature-depth = 1
 # Advisories — check for known vulnerabilities
 # =============================================================================
 [advisories]
-ignore = [
-    # sgp4 2.4 requires chrono even with default features disabled.
-    # The satellite and UI crates also use its time types directly.
-    # Revisit when sgp4 supports another time library.
-    { id = "RUSTSEC-2026-0543", reason = "chrono has no patched release and is required by sgp4 2.4" },
-    # `zvariant`, `zvariant_derive` and `zbus_names` were folded into `zbus`
-    # itself and are no longer maintained as standalone crates (advisories
-    # dated 2026-10-16). They are "unmaintained" notices, not
-    # vulnerabilities, and have no upgrade path from here: they arrive via
-    # zbus 5, which `ksni` (the tray icon) and `secret-service` (the
-    # keyring's Linux backend) both still require. Revisit when those move
-    # to a zbus release that drops the standalone crates.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained (merged into zbus); transitive via zbus 5, no upgrade path yet" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained (merged into zbus); transitive via zbus 5, no upgrade path yet" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained (merged into zbus); transitive via zbus 5, no upgrade path yet" },
-]
 
 # =============================================================================
 # Licenses — only allow known-good open source licenses
@@ -111,6 +95,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
+    # Pinned to the upstream zbus 6 port until the next ksni release.
+    "https://github.com/iovxw/ksni",
     # `sherpa-onnx` is pinned to jasonherald/sherpa-onnx while the `cuda`
     # feature awaits upstream merge into k2-fsa/sherpa-onnx. Switch back
     # to a crates.io version pin once upstream ships a release with the

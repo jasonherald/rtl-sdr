@@ -9,7 +9,7 @@
 //!
 //! The shape mirrors the recorder for two reasons:
 //!
-//! 1. **Unit-testable.** Pass synthesis + a `chrono::DateTime`
+//! 1. **Unit-testable.** Pass synthesis + a `jiff::Timestamp`
 //!    advance trick lets every threshold case live in
 //!    `#[cfg(test)] mod tests` without spinning up a GTK harness
 //!    or a notification daemon.
@@ -43,7 +43,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use sdr_sat::Pass;
 
 /// Default lead-time before AOS at which the notification fires.
@@ -116,12 +116,12 @@ impl NotifyScheduler {
     /// * `now` — current UTC time. Caller passes the same `now` it
     ///   uses for the rest of the tick so render and notify decisions
     ///   stay consistent.
-    /// * `lead` — configured lead time. Stored as a `ChronoDuration`
+    /// * `lead` — configured lead time. Stored as a `SignedDuration`
     ///   rather than `u32 minutes` so unit tests can poke unusual
     ///   values (e.g. zero-duration to verify the boundary).
     /// * `lead_min` — same lead time in whole minutes, threaded into
     ///   `Action::Fire` so the body text doesn't have to re-derive
-    ///   it from `lead.num_minutes()`.
+    ///   it from `lead.as_mins()`.
     /// * `is_watched` — predicate against the user's watched-set.
     ///   A predicate (rather than a `&HashSet<u32>`) keeps the
     ///   module independent of how the wiring layer represents the
@@ -134,8 +134,8 @@ impl NotifyScheduler {
     ///   already-mapped `(norad_id, pass)` pairs.
     pub fn tick<'a, I, F>(
         &mut self,
-        now: DateTime<Utc>,
-        lead: ChronoDuration,
+        now: Timestamp,
+        lead: SignedDuration,
         lead_min: u32,
         passes: I,
         is_watched: F,
@@ -154,7 +154,7 @@ impl NotifyScheduler {
             // looseness is fine — false positives only delay GC by
             // at most one full pass duration; they don't gate
             // anything.
-            now.timestamp() - key.pass_start_unix < GC_GRACE.num_seconds()
+            now.as_second() - key.pass_start_unix < GC_GRACE.as_secs()
         });
 
         let mut actions = Vec::new();
@@ -167,12 +167,12 @@ impl NotifyScheduler {
             // means we don't fire for passes already in progress —
             // the user wanted advance notice, and an in-progress pass
             // is too late for "in N min" to make sense.
-            if to_start <= ChronoDuration::zero() || to_start > lead {
+            if to_start <= SignedDuration::ZERO || to_start > lead {
                 continue;
             }
             let key = NotifyKey {
                 norad_id,
-                pass_start_unix: pass.start.timestamp(),
+                pass_start_unix: pass.start.as_second(),
             };
             if !self.fired.insert(key) {
                 continue;
@@ -191,36 +191,37 @@ impl NotifyScheduler {
 /// pass started. Sized to outlast any realistic LEO pass plus a
 /// margin so an in-window notification never gets a duplicate fire
 /// from the GC racing the next tick. Pure bookkeeping.
-const GC_GRACE: ChronoDuration = ChronoDuration::minutes(30);
+const GC_GRACE: SignedDuration = SignedDuration::from_mins(30);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
-    fn synthetic_pass(satellite: &str, start: DateTime<Utc>, duration_min: i64) -> Pass {
+    fn synthetic_pass(satellite: &str, start: Timestamp, duration_min: i64) -> Pass {
         Pass {
             satellite: satellite.to_string(),
             start,
-            end: start + ChronoDuration::minutes(duration_min),
+            end: start + SignedDuration::from_mins(duration_min),
             max_elevation_deg: 56.0,
-            max_el_time: start + ChronoDuration::minutes(duration_min / 2),
+            max_el_time: start + SignedDuration::from_mins(duration_min / 2),
             start_az_deg: 245.0,
             end_az_deg: 105.0,
-            tle_age: chrono::Duration::zero(),
+            tle_age: jiff::SignedDuration::ZERO,
         }
     }
 
-    fn anchor() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 5, 1, 12, 0, 0).unwrap()
+    fn anchor() -> Timestamp {
+        "2026-05-01T12:00:00Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp")
     }
 
     #[test]
     fn fires_when_within_lead_window() {
         let now = anchor();
-        let lead = ChronoDuration::minutes(5);
+        let lead = SignedDuration::from_mins(5);
         // Pass starts in 4 min — inside the 5 min lead window.
-        let pass = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(4), 12);
+        let pass = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(4), 12);
         let mut sched = NotifyScheduler::new();
         let actions = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert_eq!(actions.len(), 1);
@@ -240,9 +241,9 @@ mod tests {
     #[test]
     fn does_not_fire_outside_window() {
         let now = anchor();
-        let lead = ChronoDuration::minutes(5);
+        let lead = SignedDuration::from_mins(5);
         // Pass starts in 10 min — well outside the 5 min lead.
-        let pass = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(10), 12);
+        let pass = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(10), 12);
         let mut sched = NotifyScheduler::new();
         let actions = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert!(actions.is_empty());
@@ -251,8 +252,8 @@ mod tests {
     #[test]
     fn does_not_fire_for_unwatched_satellite() {
         let now = anchor();
-        let lead = ChronoDuration::minutes(5);
-        let pass = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(4), 12);
+        let lead = SignedDuration::from_mins(5);
+        let pass = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(4), 12);
         let mut sched = NotifyScheduler::new();
         // is_watched returns false → no action.
         let actions = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| false);
@@ -262,8 +263,8 @@ mod tests {
     #[test]
     fn dedups_across_consecutive_ticks() {
         let mut now = anchor();
-        let lead = ChronoDuration::minutes(5);
-        let pass = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(4), 12);
+        let lead = SignedDuration::from_mins(5);
+        let pass = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(4), 12);
         let mut sched = NotifyScheduler::new();
 
         // First tick — fires.
@@ -271,12 +272,12 @@ mod tests {
         assert_eq!(a1.len(), 1);
 
         // Advance one second, same pass — must NOT re-fire.
-        now += ChronoDuration::seconds(1);
+        now += SignedDuration::from_secs(1);
         let a2 = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert!(a2.is_empty(), "second tick re-fired: {a2:?}");
 
         // Advance to T+1 min into the pass — must NOT fire again.
-        now = pass.start + ChronoDuration::minutes(1);
+        now = pass.start + SignedDuration::from_mins(1);
         let a3 = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert!(a3.is_empty());
     }
@@ -284,9 +285,9 @@ mod tests {
     #[test]
     fn does_not_fire_for_pass_already_in_progress() {
         let now = anchor();
-        let lead = ChronoDuration::minutes(5);
+        let lead = SignedDuration::from_mins(5);
         // Pass started 30 s ago — `to_start` is negative.
-        let pass = synthetic_pass("NOAA 19", now - ChronoDuration::seconds(30), 12);
+        let pass = synthetic_pass("NOAA 19", now - SignedDuration::from_secs(30), 12);
         let mut sched = NotifyScheduler::new();
         let actions = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert!(actions.is_empty());
@@ -295,19 +296,19 @@ mod tests {
     #[test]
     fn fires_again_for_a_later_pass_of_same_satellite() {
         let mut now = anchor();
-        let lead = ChronoDuration::minutes(5);
+        let lead = SignedDuration::from_mins(5);
         let mut sched = NotifyScheduler::new();
 
         // First pass — starts in 4 min.
-        let pass_a = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(4), 12);
+        let pass_a = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(4), 12);
         let a1 = sched.tick(now, lead, 5, [(33591u32, &pass_a)], |_| true);
         assert_eq!(a1.len(), 1);
 
         // 100 minutes later — first pass long over, GC has dropped it,
         // and a new pass starts in 4 min. Must fire — different
         // pass, different key, so the dedup set lets it through.
-        now += ChronoDuration::minutes(100);
-        let pass_b = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(4), 12);
+        now += SignedDuration::from_mins(100);
+        let pass_b = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(4), 12);
         let a2 = sched.tick(now, lead, 5, [(33591u32, &pass_b)], |_| true);
         assert_eq!(a2.len(), 1, "second pass did not fire: {a2:?}");
     }
@@ -315,11 +316,11 @@ mod tests {
     #[test]
     fn boundary_at_exactly_lead_minutes_fires() {
         let now = anchor();
-        let lead = ChronoDuration::minutes(5);
+        let lead = SignedDuration::from_mins(5);
         // Exactly `lead` away — `to_start <= lead` includes the
         // upper boundary on purpose. Without this, a pass at exactly
         // T-5:00 would skip the only tick where it's in range.
-        let pass = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(5), 12);
+        let pass = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(5), 12);
         let mut sched = NotifyScheduler::new();
         let actions = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert_eq!(actions.len(), 1);
@@ -328,9 +329,9 @@ mod tests {
     #[test]
     fn handles_multiple_watched_passes_in_one_tick() {
         let now = anchor();
-        let lead = ChronoDuration::minutes(5);
-        let pass_a = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(2), 12);
-        let pass_b = synthetic_pass("METEOR-M2 2", now + ChronoDuration::minutes(3), 12);
+        let lead = SignedDuration::from_mins(5);
+        let pass_a = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(2), 12);
+        let pass_b = synthetic_pass("METEOR-M2 2", now + SignedDuration::from_mins(3), 12);
         let mut sched = NotifyScheduler::new();
         let watched: HashSet<u32> = [33591u32, 40069u32].into_iter().collect();
         let actions = sched.tick(
@@ -346,17 +347,17 @@ mod tests {
     #[test]
     fn gc_drops_long_past_entries() {
         let mut now = anchor();
-        let lead = ChronoDuration::minutes(5);
+        let lead = SignedDuration::from_mins(5);
         let mut sched = NotifyScheduler::new();
 
-        let pass = synthetic_pass("NOAA 19", now + ChronoDuration::minutes(4), 12);
+        let pass = synthetic_pass("NOAA 19", now + SignedDuration::from_mins(4), 12);
         let _ = sched.tick(now, lead, 5, [(33591u32, &pass)], |_| true);
         assert_eq!(sched.fired.len(), 1);
 
         // Advance to >GC_GRACE past `pass.start` (not past `now`):
         // the GC predicate measures elapsed time since the pass
         // started, so we need `now - pass.start >= GC_GRACE`.
-        now = pass.start + GC_GRACE + ChronoDuration::minutes(1);
+        now = pass.start + GC_GRACE + SignedDuration::from_mins(1);
         let _: Vec<Action> = sched.tick(now, lead, 5, std::iter::empty(), |_| true);
         assert!(sched.fired.is_empty(), "GC did not drop stale entry");
     }

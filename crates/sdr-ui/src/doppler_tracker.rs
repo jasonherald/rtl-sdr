@@ -131,7 +131,7 @@ pub enum DopplerError {
 pub fn compute_doppler_offset_hz(
     satellite: &Satellite,
     station: &GroundStation,
-    when: chrono::DateTime<chrono::Utc>,
+    when: jiff::Timestamp,
     carrier_hz: f64,
 ) -> Result<f64, DopplerError> {
     let track = track(station, satellite, when)?;
@@ -491,10 +491,8 @@ mod tests {
     /// round 1 on PR #554 flagged that propagating ~28 months
     /// before epoch (the prior 2024-01-01 anchor) made the
     /// "monotonic across a pass" assertion meaningless.
-    fn tle_epoch_utc() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-04-26T14:06:26Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc)
+    fn tle_epoch_utc() -> jiff::Timestamp {
+        "2026-04-26T14:06:26Z".parse().unwrap()
     }
 
     /// Locate the first NOAA 19 pass over `test_station()` within
@@ -505,13 +503,9 @@ mod tests {
     fn first_pass_aos_tca_los(
         sat: &Satellite,
         station: &GroundStation,
-    ) -> (
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::Utc>,
-    ) {
+    ) -> (jiff::Timestamp, jiff::Timestamp, jiff::Timestamp) {
         let from = tle_epoch_utc();
-        let to = from + chrono::Duration::hours(48);
+        let to = from + jiff::SignedDuration::from_hours(48);
         // 5° minimum elevation: low enough to admit the typical
         // horizon-to-horizon NOAA pass shape, high enough to
         // exclude the marginal grazes that don't actually have

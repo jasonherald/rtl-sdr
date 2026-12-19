@@ -297,8 +297,8 @@ fn pinned_choice_filters_candidates_to_one_station() {
 
 #[test]
 fn is_active_now_respects_a_limited_schedule_window() {
-    assert!(WefaxCatcher::is_active_now(&TEST_ACTIVE_WINDOW, 180)); // 03:00Z, inside
-    assert!(!WefaxCatcher::is_active_now(&TEST_ACTIVE_WINDOW, 420)); // 07:00Z, outside
+    assert!(is_active_at_minute(&TEST_ACTIVE_WINDOW, 180)); // 03:00Z, inside
+    assert!(!is_active_at_minute(&TEST_ACTIVE_WINDOW, 420)); // 07:00Z, outside
 }
 
 #[test]

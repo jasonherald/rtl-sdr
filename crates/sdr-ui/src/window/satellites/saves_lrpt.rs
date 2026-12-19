@@ -14,7 +14,7 @@ use super::recorder::RecorderDeps;
 /// occasionally changes which channels are on (see #645).
 fn warn_missing_lrpt_apids(
     snapshots: &[(u16, sdr_lrpt::image::ChannelBuffer)],
-    exported_lrpt_pass: Option<(u32, chrono::DateTime<chrono::Utc>)>,
+    exported_lrpt_pass: Option<(u32, jiff::Timestamp)>,
 ) {
     // Diagnostic: warn if the satellite delivered some
     // APIDs but not the full per-satellite expected set.

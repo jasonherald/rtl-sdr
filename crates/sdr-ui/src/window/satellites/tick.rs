@@ -136,7 +136,7 @@ fn dispatch_recorder_actions(deps: &TickDeps, actions: Vec<sidebar::satellites_r
 fn run_notify_tick(
     deps: &TickDeps,
     notify_scheduler: &RefCell<sidebar::satellites_notify::NotifyScheduler>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) {
     use sdr_sat::Pass;
     use sidebar::satellites_notify::Action as NotifyAction;
@@ -146,7 +146,7 @@ fn run_notify_tick(
     // scheduler. Pure function in / pure actions out;
     // notification I/O happens in the action loop below.
     let lead_min = load_notify_lead_min(&deps.config);
-    let lead = chrono::Duration::minutes(i64::from(lead_min));
+    let lead = jiff::SignedDuration::from_mins(i64::from(lead_min));
     let watched_snapshot = deps.watched.borrow().clone();
     let notify_actions = {
         let displayed_borrow = deps.displayed.borrow();
@@ -190,7 +190,7 @@ fn arm_recorder_tick(deps: TickDeps) {
         let Some(panel) = deps.panel_weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let mut needs_recompute = false;
         for entry in deps.displayed.borrow().iter() {
             if entry.pass.end <= now {
