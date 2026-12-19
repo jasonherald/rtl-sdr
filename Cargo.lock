@@ -2983,6 +2983,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dbus-secret-service-keyring-store",
  "keyring-core",
+ "once_cell",
  "sdr-types",
  "serde_json",
  "tempfile",
@@ -3261,6 +3262,7 @@ dependencies = [
 name = "sdr-tray"
 version = "0.1.0"
 dependencies = [
+ "dbus",
  "ksni",
  "thiserror 2.0.21",
  "tracing",

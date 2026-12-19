@@ -25,7 +25,7 @@ sudo pacman -S base-devel git gtk4 libadwaita pipewire libusb dbus clang cmake
 
 ```bash
 sudo apt install build-essential git pkg-config cmake libclang-dev \
-  libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libusb-1.0-0-dev libdbus-1-dev
+  libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libusb-1.0-0-dev libdbus-1-dev dbus-daemon
 ```
 
 The tray currently uses a pinned Git revision of `ksni` for zbus 6 support. On the first build, Cargo also checks out about 1.1 GB of upstream reference projects in its Git cache. These files stay out of the installed app.

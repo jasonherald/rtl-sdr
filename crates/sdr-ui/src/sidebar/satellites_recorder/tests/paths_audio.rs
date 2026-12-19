@@ -199,19 +199,17 @@ fn audio_toggle_on_emits_paired_start_and_stop() {
 }
 
 #[test]
-fn wefax_output_path_has_prefix_and_png_ext() {
-    // WEFAX isn't a tracked pass — no TLE, no AOS/LOS, no satellite
-    // slug — so unlike `png_path_for` et al. the path carries only
-    // a fixed prefix + timestamp. Per epic #877 task 13.
-    let now = jiff::civil::date(2024, 6, 15)
-        .at(18, 30, 15, 0)
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .unwrap()
-        .timestamp();
-    let p = wefax_output_path(now);
-    let s = p.to_string_lossy();
-    assert!(s.contains("sdr-recordings"));
-    assert!(s.ends_with("wefax-2024-06-15-183015.png"));
+fn wefax_path_uses_the_local_date_and_clock_across_time_zones() {
+    let now: Timestamp = "2024-06-15T18:30:15Z".parse().unwrap();
+    for (zone, expected) in [
+        ("UTC", "wefax-2024-06-15-183015.png"),
+        ("America/New_York", "wefax-2024-06-15-143015.png"),
+        ("Asia/Kathmandu", "wefax-2024-06-16-001515.png"),
+    ] {
+        let local = now.in_tz(zone).unwrap();
+        let path = wefax_output_path(&local);
+        assert!(path.ends_with(std::path::Path::new("sdr-recordings").join(expected)));
+    }
 }
 
 #[test]

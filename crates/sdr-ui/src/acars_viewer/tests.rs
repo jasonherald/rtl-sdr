@@ -91,3 +91,14 @@ fn aircraft_entry_object_record_message_updates_label() {
     obj.record_message(&msg);
     assert_eq!(obj.entry().unwrap().last_label, *b"M1");
 }
+
+#[test]
+fn aircraft_clock_follows_the_local_offset_at_reception() {
+    let ny = jiff::tz::TimeZone::get("America/New_York").expect("New York time zone");
+    let kathmandu = jiff::tz::TimeZone::get("Asia/Kathmandu").expect("Kathmandu time zone");
+    let before: jiff::Timestamp = "2026-03-08T06:59:59Z".parse().expect("valid timestamp");
+    let time = SystemTime::try_from(before).expect("valid system time");
+    assert_eq!(clock_time_in(time, ny.clone()), "01:59:59");
+    assert_eq!(clock_time_in(time + Duration::from_secs(1), ny), "03:00:00");
+    assert_eq!(clock_time_in(time, kathmandu), "12:44:59");
+}

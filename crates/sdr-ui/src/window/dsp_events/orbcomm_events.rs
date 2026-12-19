@@ -3,8 +3,6 @@
 //! breakdown, enable-switch ack) plus the pure heard-spacecraft and
 //! tally models on `AppState`.
 
-use std::rc::Rc;
-
 use super::DspEventCtx;
 use crate::sidebar::orbcomm_panel::{OrbcommPanelHandles, repaint_heard};
 use crate::state::AppState;
@@ -25,7 +23,7 @@ pub(super) fn on_orbcomm_event(ctx: &DspEventCtx, event: &sdr_orbcomm::OrbcommEv
             f.sat_time_unix,
             std::time::Instant::now(),
         );
-        maybe_identify(state, f);
+        maybe_identify(state, f, jiff::Timestamp::now());
     }
 
     if let Some(handles) = state.orbcomm_panel_handles.borrow().as_ref() {
@@ -42,11 +40,13 @@ pub(super) fn on_orbcomm_event(ctx: &DspEventCtx, event: &sdr_orbcomm::OrbcommEv
 /// Try to resolve an unknown ephemeris `sat_id` to a real name via
 /// ephemeris↔TLE matching; on success, learn + persist it.
 ///
-/// Matches against the reception time (`Timestamp::now()`), not the decoded
-/// ephemeris's own timestamp — that timestamp can be off by hours
-/// (`sdr-orbcomm` #900), while a live-received ephemeris's position is
-/// current, so "now" is the trustworthy reference for propagation.
-fn maybe_identify(state: &Rc<AppState>, f: &crate::orbcomm_render::HeardFields) {
+/// The ephemeris clock can be hours off (#900). The decoded position
+/// describes the spacecraft at reception, so use the receiver's clock.
+fn maybe_identify(
+    state: &AppState,
+    f: &crate::orbcomm_render::HeardFields,
+    received_at: jiff::Timestamp,
+) {
     let Some((lat, lon, alt)) = f.position else {
         return;
     };
@@ -57,12 +57,11 @@ fn maybe_identify(state: &Rc<AppState>, f: &crate::orbcomm_render::HeardFields) 
     if tles.is_empty() {
         return;
     }
-    let when = jiff::Timestamp::now();
     if let Some(m) = sdr_sat::identify_spacecraft(
         lat,
         lon,
         alt,
-        when,
+        received_at,
         &tles,
         sdr_sat::DEFAULT_MATCH_MAX_DIST_KM,
     ) {
@@ -128,7 +127,7 @@ pub(super) fn on_orbcomm_enabled_changed(ctx: &DspEventCtx, enabled: bool) {
 
 /// Sum checksum-fail + repaired across channels and repaint the
 /// packet-type breakdown label.
-fn refresh_breakdown(handles: &OrbcommPanelHandles, state: &Rc<AppState>) {
+fn refresh_breakdown(handles: &OrbcommPanelHandles, state: &AppState) {
     let (fail, repaired) =
         state
             .orbcomm_channel_stats
@@ -145,4 +144,47 @@ fn refresh_breakdown(handles: &OrbcommPanelHandles, state: &Rc<AppState>) {
         .borrow()
         .format_breakdown(fail, repaired);
     handles.set_breakdown(&text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orbcomm_render::HeardFields;
+    use crate::sidebar::orbcomm_persistence::load_orbcomm_sat_names;
+    use jiff::{SignedDuration, Timestamp};
+    use std::sync::{Arc, mpsc};
+
+    #[test]
+    fn identifies_and_persists_fm108_using_reception_time() {
+        // Real FM108 position from the pass in the sdr-sat calibration test.
+        let name = "ORBCOMM FM108";
+        let sat = sdr_sat::Satellite::from_tle(
+            name,
+            "1 41187U 15081J   26248.48179345  .00000253  00000+0  89670-4 0  9992",
+            "2 41187  47.0044 162.5353 0002300 224.2950 135.7752 14.58968400571802",
+        )
+        .expect("valid FM108 TLE");
+        let config = Arc::new(sdr_config::ConfigManager::in_memory(&serde_json::json!({})));
+        let state = AppState::new_shared(mpsc::channel().0, config);
+        state.orbcomm_tles.borrow_mut().push((name.into(), sat));
+
+        let received: Timestamp = "2026-09-05T20:01:39Z".parse().expect("pass time");
+        let decoded = received - SignedDuration::from_hours(2);
+        let fields = HeardFields {
+            sat_id: 0x42,
+            position: Some((36.2, -81.6, 700_000.0)),
+            vel_ms: None,
+            sat_time_unix: Some(decoded.as_second()),
+        };
+        maybe_identify(&state, &fields, decoded);
+        assert!(
+            !state
+                .orbcomm_sat_names
+                .borrow()
+                .contains_key(&fields.sat_id)
+        );
+        maybe_identify(&state, &fields, received);
+        assert_eq!(state.orbcomm_sat_names.borrow()[&fields.sat_id], name);
+        assert_eq!(load_orbcomm_sat_names(&state.config)[&fields.sat_id], name);
+    }
 }

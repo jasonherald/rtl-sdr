@@ -5,15 +5,35 @@
 //! - **macOS**: Keychain
 //! - **Windows**: Credential Manager
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use keyring_core::{CredentialStore, Entry, Error};
+use once_cell::sync::OnceCell;
 
-// Keep one connection, initialized on the first credential operation. Using
-// an explicit store leaves keyring-core's process-wide default untouched.
-static STORE: LazyLock<Option<Arc<CredentialStore>>> = LazyLock::new(platform_store);
+static PLATFORM: Backend = Backend::new(platform_store);
 
-fn platform_store() -> Option<Arc<CredentialStore>> {
+struct Backend {
+    store: OnceCell<Arc<CredentialStore>>,
+    connect: fn() -> keyring_core::Result<Arc<CredentialStore>>,
+}
+
+impl Backend {
+    const fn new(connect: fn() -> keyring_core::Result<Arc<CredentialStore>>) -> Self {
+        Self {
+            store: OnceCell::new(),
+            connect,
+        }
+    }
+
+    // A session bus can appear after login. Share successful connections
+    // across callers and let the next operation retry failed initialization.
+    fn store(&self) -> Result<&Arc<CredentialStore>, KeyringError> {
+        self.store
+            .get_or_try_init(|| (self.connect)().map_err(|_| KeyringError::NoBackend))
+    }
+}
+
+fn platform_store() -> keyring_core::Result<Arc<CredentialStore>> {
     #[cfg(target_os = "macos")]
     use apple_native_keyring_store::keychain::Store;
     #[cfg(all(
@@ -26,10 +46,10 @@ fn platform_store() -> Option<Arc<CredentialStore>> {
 
     #[cfg(all(any(unix, windows), not(any(target_os = "ios", target_os = "android"))))]
     {
-        Some(Store::new().ok()?)
+        Ok(Store::new()?)
     }
     #[cfg(not(all(any(unix, windows), not(any(target_os = "ios", target_os = "android")))))]
-    None
+    Err(Error::NoDefaultStore)
 }
 
 /// Error type for keyring operations.
@@ -44,12 +64,14 @@ pub enum KeyringError {
 /// Thin wrapper around the OS keyring for storing secrets.
 pub struct KeyringStore {
     service: String,
+    backend: &'static Backend,
 }
 
 impl KeyringStore {
     pub fn new(service: &str) -> Self {
         Self {
             service: service.to_string(),
+            backend: &PLATFORM,
         }
     }
 
@@ -89,7 +111,7 @@ impl KeyringStore {
     }
 
     fn entry(&self, key: &str) -> Result<Entry, KeyringError> {
-        let store = STORE.as_ref().ok_or(KeyringError::NoBackend)?;
+        let store = self.backend.store()?;
         Entry::new_in_store(store, &self.service, key).map_err(map_keyring_error)
     }
 }
@@ -106,6 +128,85 @@ fn map_keyring_error(e: Error) -> KeyringError {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    use keyring_core::mock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_store(backend: &'static Backend) -> KeyringStore {
+        KeyringStore {
+            service: "sdr-rs".into(),
+            backend,
+        }
+    }
+
+    #[test]
+    fn existing_credentials_survive_updates_and_deletion_is_idempotent() {
+        static BACKEND: Backend = Backend::new(|| Ok(mock::Store::new()?));
+        let key = "radioreference-password";
+        let store = BACKEND.store().unwrap();
+        let existing = Entry::new_in_store(store, "sdr-rs", key).unwrap();
+        existing.set_password("previous").unwrap();
+
+        let client = test_store(&BACKEND);
+        assert_eq!(client.get(key).unwrap().as_deref(), Some("previous"));
+        client.set(key, "updated").unwrap();
+        assert_eq!(existing.get_password().unwrap(), "updated");
+        assert!(test_store(&BACKEND).has(key).unwrap());
+        client.delete(key).unwrap();
+        client.delete(key).unwrap();
+        assert_eq!(client.get(key).unwrap(), None);
+        assert!(!client.has(key).unwrap());
+    }
+
+    #[test]
+    fn failed_connection_is_retried_and_success_is_shared() {
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        static BACKEND: Backend = Backend::new(|| {
+            if ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(Error::PlatformFailure(
+                    std::io::Error::other("bus not ready").into(),
+                ));
+            }
+            Ok(mock::Store::new()?)
+        });
+        let client = test_store(&BACKEND);
+        assert!(matches!(client.get("key"), Err(KeyringError::NoBackend)));
+        client.set("key", "value").unwrap();
+        assert_eq!(
+            test_store(&BACKEND).get("key").unwrap().as_deref(),
+            Some("value")
+        );
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn unsupported_platform_returns_no_backend_for_every_operation() {
+        static UNSUPPORTED: Backend = Backend::new(|| Err(Error::NoDefaultStore));
+        let client = test_store(&UNSUPPORTED);
+        assert!(matches!(client.get("key"), Err(KeyringError::NoBackend)));
+        assert!(matches!(client.has("key"), Err(KeyringError::NoBackend)));
+        assert!(matches!(
+            client.set("key", "value"),
+            Err(KeyringError::NoBackend)
+        ));
+        assert!(matches!(client.delete("key"), Err(KeyringError::NoBackend)));
+    }
+
+    #[test]
+    fn locked_store_requests_fallback_without_losing_the_entry() {
+        static BACKEND: Backend = Backend::new(|| Ok(mock::Store::new()?));
+        let client = test_store(&BACKEND);
+        client.set("key", "value").unwrap();
+        let entry = client.entry("key").unwrap();
+        let cred = entry.as_any().downcast_ref::<mock::Cred>().unwrap();
+        cred.set_error(Error::NoStorageAccess(
+            std::io::Error::other("locked").into(),
+        ));
+        assert!(matches!(client.get("key"), Err(KeyringError::NoBackend)));
+        assert_eq!(client.get("key").unwrap().as_deref(), Some("value"));
+        cred.set_error(Error::Invalid("key".into(), "invalid".into()));
+        assert!(matches!(client.get("key"), Err(KeyringError::Platform(_))));
+    }
 
     /// Verify persistence on a desktop with an unlocked credential store.
     /// Run with `cargo test -p sdr-config -- --ignored`.

@@ -795,10 +795,11 @@ fn audio_path_for(pass: &Pass, now: Timestamp) -> PathBuf {
 ///
 /// Shares the local time format used for pass recordings.
 #[must_use]
-pub(crate) fn wefax_output_path(now: Timestamp) -> PathBuf {
-    glib::home_dir()
-        .join("sdr-recordings")
-        .join(format!("wefax-{stamp}.png", stamp = pass_timestamp(now)))
+pub(crate) fn wefax_output_path(now: &jiff::ZonedDateTime) -> PathBuf {
+    glib::home_dir().join("sdr-recordings").join(format!(
+        "wefax-{stamp}.png",
+        stamp = recording_timestamp(now)
+    ))
 }
 
 /// Project a [`PassOutput`] to the matching save action. Lives
@@ -898,9 +899,11 @@ fn pass_satellite_slug(pass: &Pass) -> String {
 /// in every per-pass artifact name so the PNG / directory / WAV
 /// triplet pair by string match.
 fn pass_timestamp(now: Timestamp) -> String {
-    now.to_zoned_datetime(jiff::tz::TimeZone::system())
-        .strftime("%Y-%m-%d-%H%M%S")
-        .to_string()
+    recording_timestamp(&now.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
+fn recording_timestamp(now: &jiff::ZonedDateTime) -> String {
+    now.strftime("%Y-%m-%d-%H%M%S").to_string()
 }
 
 // `glib` is referenced via the GTK4 stack but only available on

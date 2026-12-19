@@ -159,8 +159,17 @@ impl ksni::Tray for SdrTray {
 /// - `SpawnError::Other` for everything else (D-Bus unreachable,
 ///   `WontShow`, etc.).
 pub fn spawn(events: mpsc::Sender<TrayEvent>) -> Result<TrayHandle, SpawnError> {
-    SdrTray { events }
-        .spawn()
+    start_worker(move || SdrTray { events }.spawn())
+}
+
+fn start_worker(
+    start: impl FnOnce() -> Result<ksni::blocking::Handle<SdrTray>, ksni::Error>
+    + std::panic::UnwindSafe,
+) -> Result<TrayHandle, SpawnError> {
+    // ksni uses thread::spawn, which panics if the OS refuses a worker.
+    // Keep that failure inside the optional tray so GTK can still start.
+    std::panic::catch_unwind(start)
+        .map_err(|_| SpawnError::Other("tray worker panicked during startup".to_string()))?
         .map(|handle| TrayHandle {
             handle: Some(handle),
         })
@@ -174,6 +183,12 @@ pub fn spawn(events: mpsc::Sender<TrayEvent>) -> Result<TrayHandle, SpawnError> 
 mod tests {
     use super::*;
     use ksni::Tray;
+
+    #[test]
+    fn worker_startup_panic_disables_only_the_tray() {
+        let result = start_worker(|| std::panic::resume_unwind(Box::new("failed to spawn thread")));
+        assert!(matches!(result, Err(SpawnError::Other(_))));
+    }
 
     #[test]
     fn primary_click_and_menu_actions_reach_the_ui() {

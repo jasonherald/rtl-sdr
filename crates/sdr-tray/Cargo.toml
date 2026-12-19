@@ -10,5 +10,8 @@ ksni = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus.workspace = true
+
 [lints]
 workspace = true

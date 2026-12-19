@@ -6,49 +6,18 @@
 
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
+use sdr_config::keyring_store::KeyringError;
 
 use super::super::{Rc, RefCell, SidebarPanels, adw, gio, glib, plain_toast};
 use super::handle::{AuthChangeOutcome, RunningServerHandle};
 use super::{ServerSwitchWidgets, ServerSwitchWidgetsWeak};
-
-/// Read the `rtl_tcp` server auth key from the OS keyring, if
-/// present. Returns `Some(bytes)` for a well-formed hex-encoded
-/// entry, `None` for a missing key, keyring unavailable, empty
-/// entry, or corrupt hex. Corrupt entries are logged at `warn`
-/// so operators can diagnose without the UI silently regenerating
-/// over their paste. Per issue #395.
-pub(in crate::window) fn load_server_auth_key_from_keyring() -> Option<Vec<u8>> {
-    use sdr_config::KeyringStore;
-
-    use crate::sidebar::server_panel::{KEYRING_KEY_AUTH_KEY, KEYRING_SERVICE, auth_key_from_hex};
-
-    let store = KeyringStore::new(KEYRING_SERVICE);
-    match store.get(KEYRING_KEY_AUTH_KEY) {
-        Ok(Some(hex)) => {
-            let Some(bytes) = auth_key_from_hex(&hex) else {
-                tracing::warn!(
-                    "rtl_tcp server auth key in keyring is malformed hex; regenerating on next toggle-on"
-                );
-                return None;
-            };
-            Some(bytes)
-        }
-        Ok(None) => None,
-        Err(e) => {
-            tracing::warn!(%e, "rtl_tcp server auth key keyring read failed");
-            None
-        }
-    }
-}
 
 /// Write the `rtl_tcp` server auth key to the OS keyring as
 /// lowercase hex. Returns the underlying keyring error so
 /// callers can surface it via toast — the caller is responsible
 /// for deciding UX fallback (e.g. revert the toggle, show a
 /// banner). Per issue #395.
-pub(in crate::window) fn save_server_auth_key_to_keyring(
-    bytes: &[u8],
-) -> Result<(), sdr_config::keyring_store::KeyringError> {
+pub(in crate::window) fn save_server_auth_key_to_keyring(bytes: &[u8]) -> Result<(), KeyringError> {
     use sdr_config::KeyringStore;
 
     use crate::sidebar::server_panel::{KEYRING_KEY_AUTH_KEY, KEYRING_SERVICE, auth_key_to_hex};
@@ -57,18 +26,39 @@ pub(in crate::window) fn save_server_auth_key_to_keyring(
     store.set(KEYRING_KEY_AUTH_KEY, &auth_key_to_hex(bytes))
 }
 
-/// Load the persisted server auth key, generating + saving a
-/// fresh one when the keyring is either empty or corrupt. The
-/// caller gets the fresh bytes regardless — a write failure
-/// leaves the key in memory so the current session works, and
-/// the next session's toggle-on retries the save path. Per
-/// issue #395.
+/// Reuse the server key or generate one for this session. Only persist a
+/// replacement after the keyring confirms a missing or malformed entry.
 pub(in crate::window) fn ensure_server_auth_key() -> Vec<u8> {
-    if let Some(existing) = load_server_auth_key_from_keyring() {
-        return existing;
+    use crate::sidebar::server_panel::{KEYRING_KEY_AUTH_KEY, KEYRING_SERVICE};
+
+    let store = sdr_config::KeyringStore::new(KEYRING_SERVICE);
+    server_key_or_fallback(
+        store.get(KEYRING_KEY_AUTH_KEY),
+        save_server_auth_key_to_keyring,
+    )
+}
+
+fn server_key_or_fallback(
+    saved: Result<Option<String>, KeyringError>,
+    save: impl FnOnce(&[u8]) -> Result<(), KeyringError>,
+) -> Vec<u8> {
+    match saved {
+        Ok(Some(hex)) => {
+            if let Some(bytes) = crate::sidebar::server_panel::auth_key_from_hex(&hex) {
+                return bytes;
+            }
+            tracing::warn!("rtl_tcp server auth key is malformed, generating a new key");
+        }
+        Ok(None) => {}
+        Err(e) => {
+            // A retry may reconnect. Writing now could overwrite a key
+            // that was temporarily unreadable.
+            tracing::warn!(%e, "rtl_tcp keyring read failed, using a session-only key");
+            return sdr_server_rtltcp::auth::generate_random_auth_key();
+        }
     }
     let fresh = sdr_server_rtltcp::auth::generate_random_auth_key();
-    if let Err(e) = save_server_auth_key_to_keyring(&fresh) {
+    if let Err(e) = save(&fresh) {
         tracing::warn!(%e, "rtl_tcp server auth key keyring write failed — in-memory only");
     }
     fresh
@@ -704,7 +694,34 @@ fn wire_auth_copy_button(
 #[cfg(test)]
 mod tests {
     use super::AuthChangeOutcome;
-    use super::auth_change_ui_response;
+    use super::{KeyringError, auth_change_ui_response, server_key_or_fallback};
+
+    #[test]
+    fn unavailable_keyring_keeps_fallback_in_memory_and_preserves_stored_key() {
+        let mut wrote = false;
+        let mut save = |_: &[u8]| {
+            wrote = true;
+            Ok(())
+        };
+        let session = server_key_or_fallback(Err(KeyringError::NoBackend), &mut save);
+        assert_eq!(session.len(), sdr_server_rtltcp::auth::DEFAULT_AUTH_KEY_LEN);
+        let existing = server_key_or_fallback(Ok(Some("01ab".into())), save);
+        assert_eq!(existing, [1, 0xab]);
+        assert!(!wrote);
+    }
+
+    #[test]
+    fn empty_or_malformed_key_generates_a_usable_key_even_if_save_fails() {
+        for saved in [None, Some("not hex".to_string())] {
+            let mut attempted = Vec::new();
+            let session = server_key_or_fallback(Ok(saved), |key| {
+                attempted.extend_from_slice(key);
+                Err(KeyringError::NoBackend)
+            });
+            assert_eq!(session.len(), sdr_server_rtltcp::auth::DEFAULT_AUTH_KEY_LEN);
+            assert_eq!(session, attempted);
+        }
+    }
 
     #[test]
     fn not_running_and_applied_succeed_without_toast() {
