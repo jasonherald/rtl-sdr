@@ -1358,6 +1358,7 @@ pub fn build_window(
     // idiomatic "remove this source" signal. There's no other code path
     // that needs to remove the source explicitly.
     let dsp_event_ctx = DspEventCtx {
+        tune_ctx,
         spectrum_handle: spectrum_handle.clone(),
         play_button_weak: play_button_weak.clone(),
         state: state_rx.clone(),

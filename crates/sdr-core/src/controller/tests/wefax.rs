@@ -122,3 +122,42 @@ fn reset_imaging_decoders_clears_wefax_state_and_image() {
         "the handle itself must survive the reset — only its pixels are wiped"
     );
 }
+
+#[test]
+fn wefax_handoff_drops_partial_chart_without_resetting_satellite_decoders() {
+    let (mut state, dsp_tx, dsp_rx) = wefax_test_state();
+    let image = sdr_radio::wefax_image::WefaxImage::new();
+    let handle = image.handle();
+    state.wefax_image = Some(handle.clone());
+    let count = drive_silent_audio_block(&mut state);
+    wefax_decode_tap(&mut state, &dsp_tx, count);
+    let _ = drain(&dsp_rx);
+    assert!(state.wefax_decoder.is_some() && state.wefax_presence.is_some());
+    state.wefax_last_state = Some(WefaxState::Imaging);
+    state.wefax_presence_last = Some(true);
+    handle.write_line(0, 4, &[1, 2, 3, 4]);
+    state.apt_mono_buf.push(0.5);
+
+    handle_command(&mut state, &dsp_tx, UiToDsp::ResetWefaxDecoder);
+
+    assert!(state.wefax_decoder.is_none() && state.wefax_presence.is_none());
+    assert_eq!(state.wefax_last_state, None);
+    assert_eq!(state.wefax_presence_last, None);
+    assert!(state.wefax_image.is_some() && handle.snapshot().is_none());
+    assert_eq!(state.apt_mono_buf, [0.5]);
+    assert!(drain(&dsp_rx).is_empty(), "no partial chart completion");
+
+    let count = drive_silent_audio_block(&mut state);
+    wefax_decode_tap(&mut state, &dsp_tx, count);
+    let events = drain(&dsp_rx);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DspToUi::WefaxState(WefaxState::Idle)))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DspToUi::WefaxPresence(false)))
+    );
+}

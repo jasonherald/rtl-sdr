@@ -1283,6 +1283,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             // Decoder stays alive — mirrors `ClearSstvImage`. Issue #877.
         }
 
+        UiToDsp::ResetWefaxDecoder => reset_wefax_decoder(state),
+
         UiToDsp::ResetImagingDecoders => {
             // Between-pass reset for the auto-record flow when
             // the source stays open across pass boundaries
@@ -1618,20 +1620,12 @@ fn reset_imaging_decoders(state: &mut DspState) {
     }
     state.sstv_pass_stats = SstvPassStats::default();
 
-    // WEFAX decoder reset: drop and re-init on next tap call so the
-    // next chart starts from a clean phasing-detection state.
-    // Mirrors the SSTV approach above — `WefaxDecoder` has no
-    // in-place `reset()`, so we reconstruct lazily. The
-    // `wefax_mono_buf` / `wefax_lines_buf` allocations are left in
-    // place (cleared/reused), and the `wefax_init_failed_at_rate`
-    // memo is cleared so the next source-start gets a fresh init
-    // attempt.
-    //
-    // Clear the shared image handle so stale rows from a mid-chart
-    // reset don't bleed into the next chart's live viewer. The
-    // handle itself survives (the DSP tap re-uses it if the user
-    // keeps the source running); only the in-flight buffer is
-    // wiped. Issue #877.
+    reset_wefax_decoder(state);
+}
+
+/// Drop the partial chart and detector together. The next WEFAX block
+/// starts a new acquisition, reusing the buffers and viewer handle.
+fn reset_wefax_decoder(state: &mut DspState) {
     if let Some(handle) = state.wefax_image.as_ref() {
         handle.clear();
     }

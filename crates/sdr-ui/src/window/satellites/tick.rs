@@ -48,6 +48,11 @@ struct TickDeps {
 /// integers — no per-restore rounding.
 fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTune {
     use sidebar::satellites_recorder::SavedTune;
+    let original = super::super::wefax::original_tune(
+        &deps.state,
+        deps.bandwidth_row.value(),
+        deps.spectrum.vfo_offset_hz(),
+    );
     // Round f64 SpinRow value to u32 at the snapshot
     // boundary so SavedTune carries a clean integer for
     // the eventual restore — no per-restore rounding.
@@ -58,7 +63,7 @@ fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTu
                   fits in u32 for any realistic SDR channel \
                   width; the SpinRow's own min is positive"
     )]
-    let bandwidth_hz_u32 = deps.bandwidth_row.value().round() as u32;
+    let bandwidth_hz_u32 = original.bandwidth_hz.round() as u32;
     #[allow(
         clippy::cast_possible_truncation,
         reason = "squelch SpinRow value is in dBFS, bounded by the row's \
@@ -66,9 +71,9 @@ fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTu
     )]
     let squelch_db_f32 = deps.squelch_level_row.value() as f32;
     SavedTune {
-        freq_hz: deps.state.center_frequency.get(),
-        vfo_offset_hz: deps.spectrum.vfo_offset_hz(),
-        mode: deps.state.demod_mode.get(),
+        freq_hz: original.center_hz,
+        vfo_offset_hz: original.vfo_offset_hz,
+        mode: original.demod_mode,
         bandwidth_hz: bandwidth_hz_u32,
         was_running: deps.state.is_running.get(),
         scanner_running: deps.scanner_switch.is_active(),

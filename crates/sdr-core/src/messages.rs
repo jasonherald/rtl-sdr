@@ -614,6 +614,9 @@ pub enum UiToDsp {
     /// decoding and automatic chart saving continue in the background.
     /// Mirrors `ClearSstvImage`. Issue #877.
     ClearWefaxImage,
+    /// Discard an interrupted chart and its presence history without
+    /// disturbing the satellite decoders or detaching the viewer.
+    ResetWefaxDecoder,
     /// Start sending audio to the transcription engine.
     EnableTranscription(std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>),
     /// Stop sending audio to the transcription engine.

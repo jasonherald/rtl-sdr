@@ -352,14 +352,14 @@ pub struct AppState {
     /// `wefax_enabled` is set; each `Action` it returns is run through
     /// `window::wefax::interpret_wefax_action`.
     pub wefax_catcher: RefCell<crate::sidebar::wefax_catcher::WefaxCatcher>,
-    /// Whether WEFAX auto-catch is toggled on. Mirrors the panel's
-    /// Decode switch; the tick driver reads this each tick and, on
-    /// the on-to-off edge, lets the catcher's `go_idle` restore the
-    /// snapshotted tune before the driver's timer breaks.
+    /// User intent survives a satellite pass, but ends on source stop.
     pub wefax_enabled: Cell<bool>,
+    /// True from the actual auto-record tune through the LOS restore.
+    /// An armed recorder or a pending ACARS disengage does not own the VFO.
+    pub satellite_pass_active: Cell<bool>,
     /// Guards against spawning a second `glib::timeout_add_local` tick
     /// loop if the enable switch is flipped off and back on before the
-    /// prior loop's final (restore) tick has run.
+    /// prior loop's final tick has run.
     pub wefax_tick_armed: Cell<bool>,
     /// Latest decoder phase from `DspToUi::WefaxState`, fed into the
     /// next `TickCtx` so the catcher can see the `Locked -> Imaging`
@@ -632,6 +632,7 @@ impl AppState {
             wefax_completed_images: RefCell::new(Vec::new()),
             wefax_catcher: RefCell::new(crate::sidebar::wefax_catcher::WefaxCatcher::new()),
             wefax_enabled: Cell::new(false),
+            satellite_pass_active: Cell::new(false),
             wefax_tick_armed: Cell::new(false),
             wefax_last_state: Cell::new(sdr_core::messages::WefaxState::Idle),
             wefax_present: Cell::new(false),

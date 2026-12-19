@@ -28,6 +28,7 @@ use super::{
 /// into the poll closure — same clones, same lifecycles as the
 /// former 30-parameter signature, minus the signature.
 pub(super) struct DspEventCtx {
+    pub(super) tune_ctx: super::TuneCtx,
     pub(super) spectrum_handle: Rc<spectrum::SpectrumHandle>,
     pub(super) play_button_weak: glib::WeakRef<gtk4::ToggleButton>,
     pub(super) state: Rc<AppState>,
@@ -138,8 +139,10 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::OrbcommEvent(event) => on_orbcomm_event(ctx, &event),
         DspToUi::OrbcommChannelStats(ch_stats) => on_orbcomm_channel_stats(ctx, ch_stats),
         DspToUi::OrbcommEnabledChanged(enabled) => on_orbcomm_enabled_changed(ctx, enabled),
-        // WEFAX decode-tap plumbing (issue #877). Live viewer wiring
-        // landed in Task 12; chart auto-save landed in Task 13.
+        // Events queued just before a satellite retune belong to the old
+        // channel. Completed charts own their pixels and still get saved.
+        DspToUi::WefaxLineDecoded(_) | DspToUi::WefaxState(_) | DspToUi::WefaxPresence(_)
+            if ctx.state.satellite_pass_active.get() => {}
         DspToUi::WefaxLineDecoded(line_index) => on_wefax_line_decoded(ctx, line_index),
         DspToUi::WefaxImageComplete {
             width,
@@ -211,6 +214,7 @@ fn on_source_stopped(ctx: &DspEventCtx) {
     } = ctx;
     tracing::info!("source stopped");
     state.is_running.set(false);
+    super::wefax::on_source_stopped(&ctx.tune_ctx);
     if let Some(btn) = play_button_weak.upgrade() {
         btn.set_active(false);
         btn.set_icon_name("media-playback-start-symbolic");
