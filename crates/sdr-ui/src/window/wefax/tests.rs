@@ -209,14 +209,17 @@ fn check_manual_wefax_controls() {
         !rx.try_iter()
             .any(|cmd| matches!(cmd, UiToDsp::SetScannerEnabled(true)))
     );
-    check_source_switch_on_stop(&state, &panels.source.device_row, &rx);
+    check_source_switch_on_stop(&state, &panels.source, &rx);
 }
 
 fn check_source_switch_on_stop(
     state: &AppState,
-    row: &adw::ComboRow,
+    source: &crate::sidebar::SourcePanel,
     rx: &mpsc::Receiver<UiToDsp>,
 ) {
+    let row = &source.device_row;
+    let converter = &source.converter_offset_row;
+    let initial_offset = converter.value();
     let original = row.selected();
     let file = crate::sidebar::source_panel::DEVICE_FILE;
     assert_ne!(original, file);
@@ -226,14 +229,25 @@ fn check_source_switch_on_stop(
     ] {
         state.satellite_handoff.replace(phase);
         row.set_selected(file);
+        converter.set_value(-20.0);
         assert_eq!(row.selected(), original);
-        assert!(
-            !rx.try_iter()
-                .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+        assert_eq!(converter.value(), initial_offset);
+        assert_eq!(
+            crate::sidebar::source_panel::load_source_converter_offset_hz(&state.config),
+            0.0
         );
+        assert!(!rx.try_iter().any(|cmd| matches!(
+            cmd,
+            UiToDsp::SetSourceType(_) | UiToDsp::SetConverterOffset(_)
+        )));
     }
     state.is_running.set(false);
     crate::window::satellites::interrupt_on_stop(state, None);
+    converter.set_value(1.0);
+    assert!(
+        rx.try_iter()
+            .any(|cmd| matches!(cmd, UiToDsp::SetConverterOffset(1_000_000.0)))
+    );
     row.set_selected(file);
     assert_eq!(row.selected(), file);
     assert!(

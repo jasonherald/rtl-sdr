@@ -236,7 +236,7 @@ pub(super) fn wire_rtl_frontend_toggles(
             state_bias_tee.send_dsp(UiToDsp::SetBiasTee(enabled));
         });
 
-    wire_converter_offset_row(panels, state, config);
+    wire_converter_offset_row(panels, state, toast_overlay, config);
 
     wire_sampling_mode_rows(panels, state, toast_overlay, config);
 
@@ -251,6 +251,7 @@ pub(super) fn wire_rtl_frontend_toggles(
 fn wire_converter_offset_row(
     panels: &SidebarPanels,
     state: &Rc<AppState>,
+    toast_overlay: &adw::ToastOverlay,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     /// The row edits MHz; config + wire carry Hz.
@@ -263,12 +264,28 @@ fn wire_converter_offset_row(
             .set_value(persisted_hz / HZ_PER_MHZ);
         state.send_dsp(UiToDsp::SetConverterOffset(persisted_hz));
     }
+    let toast = toast_overlay.downgrade();
+    let previous = std::cell::Cell::new(panels.source.converter_offset_row.value());
     let state_offset = Rc::clone(state);
     let config_offset = std::sync::Arc::clone(config);
     panels
         .source
         .converter_offset_row
         .connect_value_notify(move |row| {
+            // A valid offset at the pass frequency can make the saved HF
+            // tune unreachable. Keep the converter fixed until restore.
+            if state_offset.satellite_owns_receiver() || state_offset.wefax_enabled.get() {
+                if (row.value() - previous.get()).abs() > f64::EPSILON {
+                    row.set_value(previous.get());
+                    if let Some(overlay) = toast.upgrade() {
+                        overlay.add_toast(plain_toast(
+                            "Stop WEFAX auto-catch or satellite recording before changing the converter offset.",
+                        ));
+                    }
+                }
+                return;
+            }
+            previous.set(row.value());
             let offset_hz = row.value() * HZ_PER_MHZ;
             sidebar::source_panel::save_source_converter_offset_hz(&config_offset, offset_hz);
             state_offset.send_dsp(UiToDsp::SetConverterOffset(offset_hz));
