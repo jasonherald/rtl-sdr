@@ -228,19 +228,17 @@ fn arm_recorder_tick(deps: TickDeps) {
         // next eligible pass without a restart. Per #511.
         let min_elev_deg =
             AutoRecordQuality::from_index(panel.auto_record_quality_row.selected()).min_elev_deg();
-        let actions = if deps.state.satellite_tune_pending() {
-            Vec::new()
-        } else {
-            deps.state.auto_recorder.borrow_mut().tick(
+        if !recorder_waiting(&deps.state) {
+            let actions = deps.state.auto_recorder.borrow_mut().tick(
                 now,
                 &passes_snapshot,
                 auto_record_on,
                 audio_record_on,
                 min_elev_deg,
                 now_tune,
-            )
-        };
-        dispatch_recorder_actions(&deps, actions);
+            );
+            dispatch_recorder_actions(&deps, actions);
+        }
 
         run_notify_tick(&deps, &notify_scheduler, now);
 
@@ -249,6 +247,14 @@ fn arm_recorder_tick(deps: TickDeps) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+/// Do not advance the recorder while a stop, tune or ACARS release
+/// still owns the next transition. Countdown notifications can continue.
+fn recorder_waiting(state: &AppState) -> bool {
+    state.stop_pending()
+        || state.satellite_tune_pending()
+        || state.pending_aos_actions.borrow().is_some()
 }
 
 /// Shared wiring state built once by [`connect_satellites_panel`]

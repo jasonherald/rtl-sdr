@@ -590,7 +590,7 @@ fn on_restore_tune(deps: &RecorderDeps, saved: sidebar::satellites_recorder::Sav
     // the right behaviour. Routed through
     // `set_playing` (header play button) so the icon,
     // `state.is_running`, and DSP all move together.
-    if !saved.was_running {
+    if !saved.was_running && deps.state.is_running.get() {
         tracing::info!("auto-record: stopping source (was stopped pre-AOS)");
         (deps.set_playing)(false);
     }

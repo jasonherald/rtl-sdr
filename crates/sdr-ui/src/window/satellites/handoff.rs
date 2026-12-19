@@ -13,6 +13,10 @@ pub(in crate::window) fn dispatch_start(
     actions: Vec<Action>,
     interpret: &dyn Fn(Action),
 ) {
+    if state.stop_pending() && matches!(actions.first(), Some(Action::StartAutoRecord { .. })) {
+        cancel_attempt(state);
+        return;
+    }
     if let Some(Action::StartAutoRecord { freq_hz, .. }) = actions.first()
         && state.is_running.get()
         && (state.wefax_enabled.get() || state.demod_mode.get() == DemodMode::Wefax)
@@ -79,7 +83,7 @@ pub(in crate::window) fn finish_wefax_handoff(
     else {
         return Ok(());
     };
-    if !state.is_running.get() {
+    if state.stop_pending() || !state.is_running.get() {
         // Stop was pressed after the DSP retuned but before GTK consumed
         // the reply. Restore the recorder's snapshot even for manual WEFAX,
         // without starting a recording or saving an empty pass.
@@ -111,7 +115,7 @@ pub(in crate::window) fn interrupt_on_stop(
     state: &AppState,
     image: Option<sdr_radio::lrpt_image::LrptImage>,
 ) {
-    if state.satellite_tune_pending() {
+    if state.satellite_tune_pending() || state.pending_aos_actions.take().is_some() {
         cancel_attempt(state);
     } else if state.satellite_owns_receiver() {
         finish_interruption(state, Interruption::Recording(image));

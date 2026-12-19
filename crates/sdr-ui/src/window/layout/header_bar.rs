@@ -5,7 +5,7 @@
 
 use gtk4::prelude::*;
 
-use super::super::{AppState, Rc, UiToDsp, adw, gio, glib, header};
+use super::super::{AppState, Rc, adw, gio, glib, header};
 
 /// Build the sidebar toggle button bound to the split view.
 pub(in crate::window) fn build_sidebar_toggle(
@@ -306,14 +306,11 @@ fn build_play_button(state: &Rc<AppState>) -> gtk4::ToggleButton {
     // Connect play/stop button to DSP
     let state_play = Rc::clone(state);
     play_button.connect_toggled(move |btn| {
+        state_play.request_playback(btn.is_active());
         if btn.is_active() {
             btn.set_icon_name("media-playback-stop-symbolic");
-            state_play.is_running.set(true);
-            state_play.send_dsp(UiToDsp::Start);
         } else {
             btn.set_icon_name("media-playback-start-symbolic");
-            state_play.is_running.set(false);
-            state_play.send_dsp(UiToDsp::Stop);
         }
     });
 

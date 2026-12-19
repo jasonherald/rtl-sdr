@@ -220,14 +220,14 @@ fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::Lrp
     state.is_running.set(false);
     super::satellites::interrupt_on_stop(state, image);
     super::wefax::on_source_stopped(&ctx.tune_ctx);
-    if let Some(btn) = play_button_weak.upgrade() {
-        btn.set_active(false);
-        btn.set_icon_name("media-playback-start-symbolic");
-    }
     // Reset recording and transcription toggles when the source stops.
     record_audio_row.set_active(false);
     record_iq_row.set_active(false);
     transcription_enable_row.set_active(false);
+    state.finish_source_stop();
+    if let Some(btn) = play_button_weak.upgrade() {
+        btn.set_active(state.is_running.get());
+    }
 }
 
 /// Device-capability sub-dispatcher of [`handle_dsp_message`]: the

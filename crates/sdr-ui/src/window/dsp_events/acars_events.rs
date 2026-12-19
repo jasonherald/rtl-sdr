@@ -266,8 +266,7 @@ fn drain_deferred_aos_actions(ctx: &DspEventCtx) {
     // recorder interpreter, in the original order.
     // Defer to next idle so we're outside the
     // dispatch borrow.
-    let pending = state.pending_aos_actions.borrow_mut().take();
-    if let Some(actions) = pending {
+    if state.pending_aos_actions.borrow().is_some() {
         let interp = state
             .recorder_action_interpreter
             .borrow()
@@ -278,19 +277,17 @@ fn drain_deferred_aos_actions(ctx: &DspEventCtx) {
             // yet stashed) — the deferred satellite batch cannot
             // run. Log the drop instead of vanishing silently.
             // Per CR round 1 on PR #844.
-            tracing::warn!(
-                "AOS replay: dropping {} deferred action(s) — recorder interpreter unavailable",
-                actions.len()
-            );
+            state.pending_aos_actions.take();
+            tracing::warn!("AOS replay: recorder interpreter unavailable");
             return;
         };
-        tracing::info!(
-            "AOS replay: ACARS disengaged, executing {} deferred action(s)",
-            actions.len()
-        );
         let state = std::rc::Rc::clone(state);
         glib::idle_add_local_once(move || {
-            super::super::satellites::dispatch_start(&state, actions, &*interp);
+            // Leave the batch cancellable until this callback actually
+            // runs. SourceStopped may already have retired the pass.
+            if let Some(actions) = state.pending_aos_actions.take() {
+                super::super::satellites::dispatch_start(&state, actions, &*interp);
+            }
         });
     }
 }

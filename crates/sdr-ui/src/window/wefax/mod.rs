@@ -251,7 +251,7 @@ fn tick_once(state: &AppState, deps: &WefaxDeps) {
 }
 
 fn next_actions(state: &AppState) -> Vec<Action> {
-    if state.satellite_owns_receiver() {
+    if state.stop_pending() || state.satellite_owns_receiver() {
         return Vec::new();
     }
     let lat = load_station_lat_deg(&state.config);

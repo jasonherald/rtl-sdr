@@ -243,6 +243,31 @@ pub(super) fn wire_rtl_frontend_toggles(
     wire_iq_inversion_and_decimation(panels, state, config);
 }
 
+/// Both the saved frequency and the active channel depend on the same
+/// hardware path. Revert conflicting edits before config or DSP dispatch.
+fn accept_tuner_setting<T: Copy + PartialEq>(
+    state: &AppState,
+    previous: &std::cell::Cell<T>,
+    requested: T,
+    revert: impl FnOnce(T),
+    toast: &glib::WeakRef<adw::ToastOverlay>,
+) -> bool {
+    if requested == previous.get() {
+        return false;
+    }
+    if state.satellite_owns_receiver() || state.wefax_enabled.get() {
+        revert(previous.get());
+        if let Some(overlay) = toast.upgrade() {
+            overlay.add_toast(plain_toast(
+                "Stop WEFAX auto-catch or satellite recording before changing tuner settings.",
+            ));
+        }
+        return false;
+    }
+    previous.set(requested);
+    true
+}
+
 /// Upconverter offset row (#848 phase 4). Same restore-then-wire +
 /// startup-dispatch idiom as bias-T: the `SetConverterOffset`
 /// handler stores the value in `DspState` up-front and the
@@ -272,20 +297,15 @@ fn wire_converter_offset_row(
         .source
         .converter_offset_row
         .connect_value_notify(move |row| {
-            // A valid offset at the pass frequency can make the saved HF
-            // tune unreachable. Keep the converter fixed until restore.
-            if state_offset.satellite_owns_receiver() || state_offset.wefax_enabled.get() {
-                if (row.value() - previous.get()).abs() > f64::EPSILON {
-                    row.set_value(previous.get());
-                    if let Some(overlay) = toast.upgrade() {
-                        overlay.add_toast(plain_toast(
-                            "Stop WEFAX auto-catch or satellite recording before changing the converter offset.",
-                        ));
-                    }
-                }
+            if !accept_tuner_setting(
+                &state_offset,
+                &previous,
+                row.value(),
+                |value| row.set_value(value),
+                &toast,
+            ) {
                 return;
             }
-            previous.set(row.value());
             let offset_hz = row.value() * HZ_PER_MHZ;
             sidebar::source_panel::save_source_converter_offset_hz(&config_offset, offset_hz);
             state_offset.send_dsp(UiToDsp::SetConverterOffset(offset_hz));
@@ -453,6 +473,7 @@ fn wire_sampling_mode_rows(
             state.send_dsp(UiToDsp::SetDirectSampling(persisted as i32));
         }
     }
+    let previous = std::cell::Cell::new(panels.source.direct_sampling_row.selected());
     let state_direct = Rc::clone(state);
     let config_direct = std::sync::Arc::clone(config);
     let toast_overlay_direct = toast_overlay.downgrade();
@@ -468,7 +489,15 @@ fn wire_sampling_mode_rows(
             // churn; persisting them would leave the next
             // restart pinned to a non-existent direct-sampling
             // mode. Per `CodeRabbit` round 3 on PR #558.
-            if idx > sidebar::source_panel::DIRECT_SAMPLING_MAX_IDX {
+            if idx > sidebar::source_panel::DIRECT_SAMPLING_MAX_IDX
+                || !accept_tuner_setting(
+                    &state_direct,
+                    &previous,
+                    idx,
+                    |last| row.set_selected(last),
+                    &toast_overlay_direct,
+                )
+            {
                 return;
             }
             sidebar::source_panel::save_source_rtl_direct_sampling_mode(&config_direct, idx);
@@ -495,7 +524,7 @@ fn wire_sampling_mode_rows(
             }
         });
 
-    wire_offset_tuning_toggle(panels, state, config);
+    wire_offset_tuning_toggle(panels, state, toast_overlay, config);
 }
 
 /// IQ inversion toggle + decimation selector (restore-then-wire).
@@ -628,6 +657,7 @@ fn wire_device_selector(
 fn wire_offset_tuning_toggle(
     panels: &SidebarPanels,
     state: &Rc<AppState>,
+    toast_overlay: &adw::ToastOverlay,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     // Offset tuning toggle (#539). Same restore-then-wire idiom
@@ -651,6 +681,8 @@ fn wire_offset_tuning_toggle(
             state.send_dsp(UiToDsp::SetOffsetTuning(true));
         }
     }
+    let previous = std::cell::Cell::new(panels.source.offset_tuning_row.is_active());
+    let toast = toast_overlay.downgrade();
     let state_offset = Rc::clone(state);
     let config_offset = std::sync::Arc::clone(config);
     panels
@@ -658,6 +690,15 @@ fn wire_offset_tuning_toggle(
         .offset_tuning_row
         .connect_active_notify(move |row| {
             let enabled = row.is_active();
+            if !accept_tuner_setting(
+                &state_offset,
+                &previous,
+                enabled,
+                |last| row.set_active(last),
+                &toast,
+            ) {
+                return;
+            }
             sidebar::source_panel::save_source_rtl_offset_tuning(&config_offset, enabled);
             state_offset.send_dsp(UiToDsp::SetOffsetTuning(enabled));
         });

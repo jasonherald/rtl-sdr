@@ -183,3 +183,95 @@ fn wefax_manual_stop_after_tune_restores_without_starting_or_saving() {
     assert!(advance(&state, 1).is_empty());
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn wefax_rapid_restart_does_not_replay_a_cancelled_recording_batch() {
+    let (state, rx) = imaging_receiver();
+    let mut actions = advance(&state, 0);
+    actions.push(Action::StartAutoAudioRecord("cancelled.wav".into()));
+    let interpret: Rc<dyn Fn(Action)> = {
+        let state = Rc::clone(&state);
+        Rc::new(move |action| {
+            let Action::RestoreTune(saved) = action else {
+                unreachable!("cancelled batch unexpectedly started: {action:?}");
+            };
+            restore_pass(&state, saved, |tune| {
+                state.send_dsp(UiToDsp::Tune(tune.freq_hz));
+            });
+        })
+    };
+    state
+        .recorder_action_interpreter
+        .replace(Some(Rc::downgrade(&interpret)));
+    dispatch_start(&state, actions, &*interpret);
+    state.request_playback(false);
+    state.request_playback(true);
+    finish_wefax_handoff(&state, Ok(())).expect("tune before stop");
+    assert!(!state.is_running.get());
+    interrupt_on_stop(&state, None);
+    state.finish_source_stop();
+    assert!(matches!(
+        rx.try_iter().collect::<Vec<_>>().as_slice(),
+        [
+            UiToDsp::TrySatelliteTune(_),
+            UiToDsp::Stop,
+            UiToDsp::Tune(14_230_000.0),
+            UiToDsp::Start
+        ]
+    ));
+    assert!(state.is_running.get() && !state.satellite_owns_receiver());
+    assert!(advance(&state, 1).is_empty());
+}
+
+#[test]
+fn wefax_rapid_restart_waits_for_the_active_pass_restore() {
+    let (state, rx) = imaging_receiver();
+    let interpret: Rc<dyn Fn(Action)> = {
+        let state = Rc::clone(&state);
+        Rc::new(move |action| match action {
+            Action::StartAutoRecord { .. } => wefax::begin_satellite_pass(&state),
+            Action::RestoreTune(saved) => restore_pass(&state, saved, |tune| {
+                state.send_dsp(UiToDsp::Tune(tune.freq_hz));
+                state.dispatch_vfo_offset(tune.vfo_offset_hz);
+            }),
+            _ => {}
+        })
+    };
+    state
+        .recorder_action_interpreter
+        .replace(Some(Rc::downgrade(&interpret)));
+    request_transfer(&state, &rx);
+    finish_wefax_handoff(&state, Ok(())).expect("pass started");
+    state.request_playback(false);
+    state.request_playback(true);
+    assert!(state.stop_pending() && !state.is_running.get());
+    interrupt_on_stop(&state, None);
+    state.finish_source_stop();
+    assert!(matches!(
+        rx.try_iter().collect::<Vec<_>>().as_slice(),
+        [
+            UiToDsp::Stop,
+            UiToDsp::Tune(14_230_000.0),
+            UiToDsp::SetVfoOffset(-1_250.0),
+            UiToDsp::Start
+        ]
+    ));
+    assert!(state.is_running.get());
+    assert!(advance(&state, 600).is_empty());
+}
+
+#[test]
+fn wefax_second_stop_cancels_a_queued_restart_and_deferred_acars_pass() {
+    let (state, rx) = imaging_receiver();
+    state.pending_aos_actions.replace(Some(advance(&state, 0)));
+    state.request_playback(false);
+    state.request_playback(true);
+    state.request_playback(false);
+    interrupt_on_stop(&state, None);
+    state.finish_source_stop();
+    assert!(!state.stop_pending() && !state.is_running.get());
+    assert!(state.pending_aos_actions.borrow().is_none());
+    assert!(advance(&state, 1).is_empty());
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::Stop)));
+    assert!(rx.try_recv().is_err());
+}

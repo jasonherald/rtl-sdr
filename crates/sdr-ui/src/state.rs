@@ -74,6 +74,9 @@ pub struct PendingSstvExport {
 pub struct AppState {
     /// Whether the DSP pipeline is currently running.
     pub is_running: Cell<bool>,
+    /// While waiting for `SourceStopped`, retain the latest play-button
+    /// intent. Start can only be sent after the old tune is restored.
+    play_after_stop: Cell<Option<bool>>,
     /// Current center frequency in Hz.
     pub center_frequency: Cell<f64>,
     /// Latest VFO offset (Hz) the DSP is known to hold. Updated
@@ -590,6 +593,33 @@ pub(crate) enum SatelliteHandoff {
 }
 
 impl AppState {
+    pub(crate) fn stop_pending(&self) -> bool {
+        self.play_after_stop.get().is_some()
+    }
+
+    pub(crate) fn request_playback(&self, play: bool) {
+        if self.stop_pending() {
+            self.play_after_stop.set(Some(play));
+        } else if self.is_running.replace(play) != play {
+            if play {
+                self.send_dsp(UiToDsp::Start);
+            } else {
+                self.play_after_stop.set(Some(false));
+                self.send_dsp(UiToDsp::Stop);
+            }
+        }
+    }
+
+    /// Called after the interrupted recording and WEFAX have queued all
+    /// restore commands, so they precede any restart on the DSP channel.
+    pub(crate) fn finish_source_stop(&self) {
+        let restart = self.play_after_stop.take().unwrap_or(false);
+        self.is_running.set(false);
+        if restart {
+            self.request_playback(true);
+        }
+    }
+
     pub(crate) fn satellite_owns_receiver(&self) -> bool {
         !matches!(*self.satellite_handoff.borrow(), SatelliteHandoff::Idle)
     }
@@ -610,6 +640,7 @@ impl AppState {
     ) -> Rc<Self> {
         Rc::new(Self {
             is_running: Cell::new(false),
+            play_after_stop: Cell::new(None),
             live_source_rates: RefCell::new(None),
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),

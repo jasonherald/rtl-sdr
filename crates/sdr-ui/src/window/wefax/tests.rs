@@ -157,9 +157,25 @@ fn gtk_wefax_source_stop_and_satellite_handoff() {
     exercise_satellite_tune(&deps, handles, &rx);
     assert_eq!(mode.get(), DemodMode::Wefax);
     let _ = rx.try_iter().count();
-    state.is_running.set(false);
+    check_restart_after_wefax_restore(&deps, handles, &rx, &mode);
+}
+
+fn check_restart_after_wefax_restore(
+    deps: &WefaxDeps,
+    handles: &WefaxPanelHandles,
+    rx: &mpsc::Receiver<UiToDsp>,
+    mode: &std::cell::Cell<DemodMode>,
+) {
+    let state = &deps.tune.state;
+    let header = crate::window::layout::build_header_bar(&gtk4::ToggleButton::new(), state);
+    header.play_button.set_active(true);
+    header.play_button.set_active(false);
+    header.play_button.set_active(true);
+    assert!(state.stop_pending() && !state.is_running.get());
     on_source_stopped(&deps.tune);
-    tick_once(&state, &deps);
+    state.finish_source_stop();
+    assert!(header.play_button.is_active() && state.is_running.get());
+    tick_once(state, deps);
     assert!(!handles.enable_switch.is_active());
     assert_eq!(handles.status_label.text(), "Idle");
     assert_eq!(mode.get(), DemodMode::Usb);
@@ -167,10 +183,12 @@ fn gtk_wefax_source_stop_and_satellite_handoff() {
     assert!(matches!(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
         [
+            UiToDsp::Stop,
             UiToDsp::Tune(14_230_000.0),
             UiToDsp::SetDemodMode(DemodMode::Usb),
             UiToDsp::SetBandwidth(3_100.0),
             UiToDsp::SetVfoOffset(-1_250.0),
+            UiToDsp::Start,
         ]
     ));
 }
@@ -212,6 +230,29 @@ fn check_manual_wefax_controls() {
     check_source_switch_on_stop(&state, &panels.source, &rx);
 }
 
+fn check_reserved_tuner_settings(
+    state: &AppState,
+    source: &crate::sidebar::SourcePanel,
+    rx: &mpsc::Receiver<UiToDsp>,
+) {
+    use crate::sidebar::source_panel as settings;
+    source
+        .direct_sampling_row
+        .set_selected(settings::DIRECT_SAMPLING_Q_BRANCH_IDX);
+    source.offset_tuning_row.set_active(true);
+    assert_eq!(
+        source.direct_sampling_row.selected(),
+        settings::DIRECT_SAMPLING_DISABLED_IDX
+    );
+    assert!(!source.offset_tuning_row.is_active());
+    assert_eq!(
+        settings::load_source_rtl_direct_sampling_mode(&state.config),
+        settings::DIRECT_SAMPLING_DISABLED_IDX
+    );
+    assert!(!settings::load_source_rtl_offset_tuning(&state.config));
+    assert!(rx.try_recv().is_err());
+}
+
 fn check_source_switch_on_stop(
     state: &AppState,
     source: &crate::sidebar::SourcePanel,
@@ -228,6 +269,7 @@ fn check_source_switch_on_stop(
         crate::state::SatelliteHandoff::Active,
     ] {
         state.satellite_handoff.replace(phase);
+        check_reserved_tuner_settings(state, source, rx);
         row.set_selected(file);
         converter.set_value(-20.0);
         assert_eq!(row.selected(), original);
@@ -243,6 +285,10 @@ fn check_source_switch_on_stop(
     }
     state.is_running.set(false);
     crate::window::satellites::interrupt_on_stop(state, None);
+    source.direct_sampling_row.set_selected(2);
+    source.offset_tuning_row.set_active(true);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetDirectSampling(2))));
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetOffsetTuning(true))));
     converter.set_value(1.0);
     assert!(
         rx.try_iter()
