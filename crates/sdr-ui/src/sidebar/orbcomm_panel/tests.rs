@@ -26,14 +26,12 @@ fn sat(t: (&str, &str, &str)) -> sdr_sat::Satellite {
 /// explicit candidate list rather than `KNOWN_SATELLITES`.
 #[test]
 fn collect_orbcomm_passes_sorted_by_start() {
-    use chrono::TimeZone;
-
     let station = sdr_sat::GroundStation::new(37.1353, -80.4188, 660.0);
     let cands = vec![
         ("ORBCOMM FM06".to_string(), sat(FM06)),
         ("ORBCOMM FM04".to_string(), sat(FM04)),
     ];
-    let from = chrono::Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let from = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let passes = passes::collect_orbcomm_passes(&station, &cands, from, 8, 10.0);
 
     assert!(
@@ -49,8 +47,6 @@ fn collect_orbcomm_passes_sorted_by_start() {
 /// produce more passes than `MAX_ORBCOMM_PASSES`.
 #[test]
 fn collect_orbcomm_passes_truncates_to_max() {
-    use chrono::TimeZone;
-
     let station = sdr_sat::GroundStation::new(37.1353, -80.4188, 660.0);
     // Duplicate the same two real candidates several times over — each
     // duplicate propagates identically, so a long-enough window
@@ -60,7 +56,7 @@ fn collect_orbcomm_passes_truncates_to_max() {
         cands.push((format!("ORBCOMM FM06 #{i}"), sat(FM06)));
         cands.push((format!("ORBCOMM FM04 #{i}"), sat(FM04)));
     }
-    let from = chrono::Utc.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+    let from = "2026-09-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
     let passes = passes::collect_orbcomm_passes(&station, &cands, from, 48, 5.0);
 
     assert!(passes.len() <= passes::MAX_ORBCOMM_PASSES);
@@ -123,37 +119,36 @@ fn entry_buffer_lines_counts_all_lines() {
     assert_eq!(entry_buffer_lines("a\nb\nc"), 3);
 }
 
-fn dummy_pass(start: chrono::DateTime<chrono::Utc>) -> sdr_sat::Pass {
+fn dummy_pass(start: jiff::Timestamp) -> sdr_sat::Pass {
     sdr_sat::Pass {
         satellite: "ORBCOMM FM06".to_string(),
         start,
-        end: start + chrono::Duration::minutes(10),
+        end: start + jiff::SignedDuration::from_mins(10),
         max_elevation_deg: 42.0,
-        max_el_time: start + chrono::Duration::minutes(5),
+        max_el_time: start + jiff::SignedDuration::from_mins(5),
         start_az_deg: 10.0,
         end_az_deg: 200.0,
-        tle_age: chrono::Duration::hours(1),
+        tle_age: jiff::SignedDuration::from_hours(1),
     }
 }
 
 /// A pass whose local start date is today gets no weekday prefix.
 #[test]
 fn format_orbcomm_pass_row_no_weekday_prefix_for_today() {
-    let today_local_noon = chrono::Local::now()
-        .date_naive()
-        .and_hms_opt(12, 0, 0)
+    let today_local_noon = jiff::ZonedDateTime::now()
+        .date()
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
         .unwrap()
-        .and_local_timezone(chrono::Local)
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+        .timestamp();
     let pass = dummy_pass(today_local_noon);
     let (_, subtitle) = passes::format_orbcomm_pass_row(&pass, &HashMap::new());
-    let start_local = pass.start.with_timezone(&chrono::Local);
-    let end_local = pass.end.with_timezone(&chrono::Local);
+    let start_local = pass.start.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let end_local = pass.end.to_zoned_datetime(jiff::tz::TimeZone::system());
     let expected = format!(
         "{}–{} (local) · {:.0}°",
-        start_local.format("%H:%M"),
-        end_local.format("%H:%M"),
+        start_local.strftime("%H:%M"),
+        end_local.strftime("%H:%M"),
         pass.max_elevation_deg,
     );
     assert_eq!(subtitle, expected);
@@ -164,11 +159,11 @@ fn format_orbcomm_pass_row_no_weekday_prefix_for_today() {
 /// boundary isn't ambiguous (`CodeRabbit` review on #903).
 #[test]
 fn format_orbcomm_pass_row_adds_weekday_prefix_for_other_day() {
-    let two_days_out = chrono::Utc::now() + chrono::Duration::days(2);
+    let two_days_out = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 2);
     let pass = dummy_pass(two_days_out);
     let (_, subtitle) = passes::format_orbcomm_pass_row(&pass, &HashMap::new());
-    let start_local = pass.start.with_timezone(&chrono::Local);
-    let expected_prefix = format!("{} ", start_local.format("%a"));
+    let start_local = pass.start.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let expected_prefix = format!("{} ", start_local.strftime("%a"));
     assert!(
         subtitle.starts_with(&expected_prefix),
         "expected subtitle {subtitle:?} to start with weekday prefix {expected_prefix:?}"

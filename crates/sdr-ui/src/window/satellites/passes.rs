@@ -427,7 +427,7 @@ fn finish_tle_refresh(
     match result {
         Ok(Ok(sweep)) => {
             if sweep.advances_stamp() {
-                save_tle_last_refresh(config, chrono::Utc::now());
+                save_tle_last_refresh(config, jiff::Timestamp::now());
             }
             let subtitle = if sweep.is_complete() {
                 format_last_refresh(config)
@@ -491,7 +491,7 @@ fn rebuild_pass_rows(
         panel.lon_row.value(),
         panel.alt_row.value(),
     );
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let passes = enumerate_upcoming_passes(cache, &station, now);
 
     if passes.is_empty() {

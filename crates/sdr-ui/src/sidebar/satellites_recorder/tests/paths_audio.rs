@@ -3,7 +3,9 @@ use super::*;
 #[test]
 #[ignore = "exercises APT-specific recorder dispatch (SavePng / audio); APT path is dormant pending a future Cubesat catalog entry — see KNOWN_SATELLITES doc comment about August 2025 NOAA POES decommissioning"]
 fn png_path_includes_satellite_slug_and_timestamp() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 30, 15).unwrap();
+    let now = "2024-06-15T18:30:15Z"
+        .parse::<Timestamp>()
+        .expect("valid test timestamp");
     let pass = synthetic_meteor_m2_3(now, 0, 720, 50.0);
     let path = png_path_for(&pass, now);
     let s = path.to_string_lossy().to_string();
@@ -21,7 +23,9 @@ fn audio_path_pairs_with_png_path_on_same_timestamp() {
     // input, PNG and WAV stems differ only in the "apt-" /
     // "audio-" prefix and the extension. This is the
     // contract `pass_recording_path` is supposed to enforce.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 30, 15).unwrap();
+    let now = "2024-06-15T18:30:15Z"
+        .parse::<Timestamp>()
+        .expect("valid test timestamp");
     let pass = synthetic_meteor_m2_3(now, 0, 720, 50.0);
     let png = png_path_for(&pass, now);
     let audio = audio_path_for(&pass, now);
@@ -55,7 +59,7 @@ fn audio_and_png_paths_share_aos_timestamp_across_pass_duration() {
     // pre-compute-png-at-AOS fix this test fails by exactly
     // the pass duration.
     let mut r = AutoRecorder::new();
-    let now_aos = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now_aos = test_time();
     // Pass starts in 3 s (inside the 5 s lead-in window),
     // lasts 720 s — large enough that an LOS-timestamped
     // png_path would be obviously wrong vs the AOS-
@@ -76,9 +80,9 @@ fn audio_and_png_paths_share_aos_timestamp_across_pass_duration() {
     // AOS. If png_path were re-computed at LOS, this delta
     // would surface as a different timestamp in the PNG
     // filename.
-    let after_settle = now_aos + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now_aos + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass, true, true);
-    let los_plus = pass.end + ChronoDuration::seconds(1);
+    let los_plus = pass.end + SignedDuration::from_secs(1);
     let los_actions = tick(&mut r, los_plus, &pass, true, true);
     let png_path = los_actions
         .iter()
@@ -121,7 +125,7 @@ fn audio_toggle_off_does_not_emit_audio_actions() {
     // must NOT emit StartAutoAudioRecord at AOS or
     // StopAutoAudioRecord at LOS. PNG path is unaffected.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     // AOS with audio_record_on = false.
     let aos_actions = tick(&mut r, now, &pass, true, false);
@@ -140,9 +144,9 @@ fn audio_toggle_off_does_not_emit_audio_actions() {
     // NOT retroactively emit StartAutoAudioRecord, and there
     // must be no StopAutoAudioRecord at LOS either (because
     // we never started one).
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass, true, true);
-    let los_plus = pass.end + ChronoDuration::seconds(1);
+    let los_plus = pass.end + SignedDuration::from_secs(1);
     let los_actions = tick(&mut r, los_plus, &pass, true, true);
     assert!(los_actions.iter().any(|a| matches!(a, Action::SavePng(_))));
     assert!(
@@ -162,7 +166,7 @@ fn audio_toggle_on_emits_paired_start_and_stop() {
     // The audio path must share the satellite slug with the
     // PNG path the LOS emits.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     let aos_actions = tick(&mut r, now, &pass, true, true);
     let audio_path = aos_actions.iter().find_map(|a| match a {
@@ -181,9 +185,9 @@ fn audio_toggle_on_emits_paired_start_and_stop() {
     // pass should NOT cancel the in-flight stop. The stop
     // fires at LOS unconditionally based on the captured
     // audio_path.
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass, true, false);
-    let los_plus = pass.end + ChronoDuration::seconds(1);
+    let los_plus = pass.end + SignedDuration::from_secs(1);
     let los_actions = tick(&mut r, los_plus, &pass, true, false);
     assert!(los_actions.iter().any(|a| matches!(a, Action::SavePng(_))));
     assert!(
@@ -199,12 +203,15 @@ fn wefax_output_path_has_prefix_and_png_ext() {
     // WEFAX isn't a tracked pass — no TLE, no AOS/LOS, no satellite
     // slug — so unlike `png_path_for` et al. the path carries only
     // a fixed prefix + timestamp. Per epic #877 task 13.
-    let now = Local.with_ymd_and_hms(2024, 6, 15, 18, 30, 15).unwrap();
+    let now = jiff::civil::date(2024, 6, 15)
+        .at(18, 30, 15, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .unwrap()
+        .timestamp();
     let p = wefax_output_path(now);
     let s = p.to_string_lossy();
     assert!(s.contains("sdr-recordings"));
-    assert!(s.contains("wefax-"));
-    assert!(s.ends_with(".png"));
+    assert!(s.ends_with("wefax-2024-06-15-183015.png"));
 }
 
 #[test]
@@ -214,7 +221,9 @@ fn lrpt_dir_includes_satellite_slug_and_no_extension() {
     // a future filename refactor doesn't accidentally
     // reintroduce a `.png` suffix that would conflict with
     // the per-channel files written inside the directory.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 30, 15).unwrap();
+    let now = "2024-06-15T18:30:15Z"
+        .parse::<Timestamp>()
+        .expect("valid test timestamp");
     let pass = synthetic_meteor_m2(now, 0, 720, 50.0);
     let dir = lrpt_dir_for(&pass, now);
     let s = dir.to_string_lossy().to_string();
@@ -233,7 +242,9 @@ fn lrpt_dir_pairs_with_audio_path_on_same_timestamp() {
     // post-pass viewer can pair them by string match. Same
     // contract `audio_path_pairs_with_png_path_on_same_timestamp`
     // enforces for APT.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 30, 15).unwrap();
+    let now = "2024-06-15T18:30:15Z"
+        .parse::<Timestamp>()
+        .expect("valid test timestamp");
     let pass = synthetic_meteor_m2(now, 0, 720, 50.0);
     let dir = lrpt_dir_for(&pass, now);
     let audio = audio_path_for(&pass, now);
@@ -289,7 +300,7 @@ fn apt_pass_still_records_audio_with_toggle_on() {
     // Inverse of the LRPT suppression — make sure the LRPT
     // gate didn't accidentally mute APT audio recording.
     let mut r = lrpt_recorder();
-    let now_aos = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now_aos = test_time();
     let pass = synthetic_meteor_m2_3(now_aos, 3, 600, 50.0);
     let aos_actions = tick(&mut r, now_aos, &pass, true, true);
     assert!(

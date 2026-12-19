@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn idle_arms_when_pass_in_lead_window_and_eligible() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass starts in 3 s — inside the 5 s lead-in.
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     let actions = tick(&mut r, now, &pass, true, false);
@@ -32,7 +32,7 @@ fn idle_arms_for_already_started_pass_uses_in_progress_copy() {
     // progress" — saying "starting" when the pass clock is
     // already running would lie to the user.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass started 30 s ago, ends in 9.5 min — eligible by
     // every other gate (NOAA, 50° peak, end > now).
     let pass = synthetic_meteor_m2_3(now, -30, 600, 50.0);
@@ -52,7 +52,7 @@ fn idle_arms_for_already_started_pass_uses_in_progress_copy() {
 #[test]
 fn idle_does_not_arm_when_toggle_off() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     let actions = tick(&mut r, now, &pass, false, false);
     assert!(matches!(r.state(), State::Idle));
@@ -62,7 +62,7 @@ fn idle_does_not_arm_when_toggle_off() {
 #[test]
 fn idle_does_not_arm_below_quality_threshold() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // 20° peak — "marginal" tier, below the 25° "good" floor.
     let pass = synthetic_meteor_m2_3(now, 3, 720, 20.0);
     let actions = tick(&mut r, now, &pass, true, false);
@@ -82,7 +82,7 @@ fn idle_does_not_arm_for_unknown_satellite() {
     // now that ISS ships with `Some(Sstv)` the fixture is a
     // name that will never appear in the catalog.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let mut pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     pass.satellite = "UNKNOWN-SAT-99".to_string();
     let actions = tick(&mut r, now, &pass, true, false);
@@ -96,7 +96,7 @@ fn idle_arms_for_iss_sstv_pass() {
     // The recorder must arm for it when auto-record is on and
     // the pass is within AOS_LEAD_SECS.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let mut pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     pass.satellite = "ISS (ZARYA)".to_string();
     let actions = tick(&mut r, now, &pass, true, false);
@@ -129,7 +129,7 @@ fn idle_skips_passes_already_past_los() {
     // finished pass — otherwise we'd briefly retune + open
     // the viewer and save an empty PNG on the next tick.
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass ended 30 seconds ago.
     let mut pass = synthetic_meteor_m2_3(now, -660, 600, 50.0); // started -660 s ago, ended -60 s ago
     // Sanity: this pass is in the past from `now`'s perspective.
@@ -140,8 +140,8 @@ fn idle_skips_passes_already_past_los() {
     // Mutating the pass to make peak elevation match the
     // threshold + extending end past now would arm — pinning
     // that the only thing keeping us idle was the LOS check.
-    pass.end = now + ChronoDuration::seconds(720);
-    pass.start = now + ChronoDuration::seconds(3);
+    pass.end = now + SignedDuration::from_secs(720);
+    pass.start = now + SignedDuration::from_secs(3);
     let actions = tick(&mut r, now, &pass, true, false);
     assert!(matches!(r.state(), State::BeforePass { .. }));
     assert!(
@@ -154,7 +154,7 @@ fn idle_skips_passes_already_past_los() {
 #[test]
 fn idle_skips_passes_outside_lead_window() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass starts in 10 min. Way outside the 5 s lead-in.
     let pass = synthetic_meteor_m2_3(now, 600, 720, 50.0);
     let actions = tick(&mut r, now, &pass, true, false);
@@ -165,11 +165,11 @@ fn idle_skips_passes_outside_lead_window() {
 #[test]
 fn overlapping_pass_does_not_re_arm_while_recording() {
     let mut r = AutoRecorder::new();
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass_a = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     // Arm + settle into Recording.
     tick(&mut r, now, &pass_a, true, false);
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     tick(&mut r, after_settle, &pass_a, true, false);
     assert!(matches!(r.state(), State::Recording { .. }));
     // A second pass appears in the list (mid-recording).
@@ -224,7 +224,7 @@ fn unsupported_protocol_does_not_arm_recorder() {
     // APT-flagged NOAA pass. Same code path — the
     // protocol-gate `continue` fires either way.
     let mut r = AutoRecorder::with_supported_protocols(&[]);
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     let actions = tick(&mut r, now, &pass, true, false);
     // No actions of any kind — no StartAutoRecord, no Toast,
@@ -247,7 +247,7 @@ fn unsupported_protocol_blocks_full_pass_lifecycle() {
     // importantly, no LOS-side `SavePng` or `RestoreTune`
     // (which would clobber the user's mid-pass state).
     let mut r = AutoRecorder::with_supported_protocols(&[]);
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
 
     // AOS: gated out, no actions, state stays Idle.
@@ -256,7 +256,7 @@ fn unsupported_protocol_blocks_full_pass_lifecycle() {
     assert!(matches!(r.state(), State::Idle));
 
     // Settle window — still no transition.
-    let after_settle = now + ChronoDuration::seconds(SETTLE_SECS + 1);
+    let after_settle = now + SignedDuration::from_secs(SETTLE_SECS + 1);
     let mid = tick(&mut r, after_settle, &pass, true, false);
     assert!(mid.is_empty());
     assert!(matches!(r.state(), State::Idle));
@@ -265,7 +265,7 @@ fn unsupported_protocol_blocks_full_pass_lifecycle() {
     // Without the supported-protocols gate, `BeforePass →
     // Recording → Finalizing` would have transitioned by
     // now and we'd see those cleanup actions here.
-    let los_plus = pass.end + ChronoDuration::seconds(1);
+    let los_plus = pass.end + SignedDuration::from_secs(1);
     let los = tick(&mut r, los_plus, &pass, true, false);
     assert!(
         !los.iter().any(|a| matches!(a, Action::SavePng(_))),
@@ -291,7 +291,7 @@ fn supported_protocol_arms_recorder_normally() {
     // `StartAutoRecord` with the wrong protocol (e.g. an
     // off-by-one indexing into the catalog) fails here.
     let mut r = AutoRecorder::with_supported_protocols(&[sdr_sat::ImagingProtocol::Apt]);
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 3, 720, 50.0);
     let actions = tick(&mut r, now, &pass, true, false);
     let dispatched = actions.iter().find_map(|a| match a {
@@ -319,7 +319,7 @@ fn supported_protocol_arms_recorder_normally() {
 fn meteor_synthetic_pass_helper_works() {
     // Sanity for the helper itself — pins the satellite
     // name our gate tests rely on.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_meteor_m2(now, 0, 600, 50.0);
     assert_eq!(pass.satellite, "METEOR-M2 3");
 }

@@ -49,14 +49,14 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
     // text events fire at all, so the buffered hop simply
     // stays unconsumed (gets overwritten on each hop) and
     // no markers ever appear in the panel. The hop time
-    // is captured here (`chrono::Local::now()`) — not at
+    // is captured here (`jiff::Timestamp::now()`) — not at
     // render time — so the marker reflects when the
     // scanner actually switched, even if the transcription
     // backend lags by a few seconds. Per issue #517 +
     // initial-smoke feedback on PR #558 + CodeRabbit
     // round 1 on PR #558.
     *state.pending_channel_marker.borrow_mut() =
-        key.as_ref().map(|_| (chrono::Local::now(), name.clone()));
+        key.as_ref().map(|_| (jiff::Timestamp::now(), name.clone()));
     if key.is_some() {
         // Update the cached tuning state so downstream
         // reads (bandwidth notify's status-bar rewrite,

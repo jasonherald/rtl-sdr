@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use chrono::{DateTime, Utc};
 use gtk4::gio;
 use gtk4::glib;
+use jiff::Timestamp;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use sdr_sat::{GroundStation, Pass, Satellite, upcoming_passes};
@@ -40,13 +40,13 @@ const PASSES_REFRESH_TICK_SECS: u32 = 60;
 pub(crate) fn collect_orbcomm_passes(
     station: &GroundStation,
     candidates: &[(String, Satellite)],
-    from: DateTime<Utc>,
+    from: Timestamp,
     hours: i64,
     min_el_deg: f64,
 ) -> Vec<Pass> {
     let to = from
-        .checked_add_signed(chrono::Duration::hours(hours))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+        .checked_add(jiff::SignedDuration::from_hours(hours))
+        .unwrap_or(Timestamp::MAX);
     let mut passes = Vec::new();
     for (name, satellite) in candidates {
         match upcoming_passes(station, satellite, from, to, min_el_deg) {
@@ -95,20 +95,21 @@ pub(crate) fn format_orbcomm_pass_row(
         ""
     };
     let title = format!("{marker}{}", pass.satellite);
-    let start_local = pass.start.with_timezone(&chrono::Local);
-    let end_local = pass.end.with_timezone(&chrono::Local);
+    let local = jiff::ZonedDateTime::now();
+    let start_local = pass.start.to_zoned_datetime(local.time_zone().clone());
+    let end_local = pass.end.to_zoned_datetime(local.time_zone().clone());
     // A 24h lookahead can span a local-date boundary; prefix with a
     // weekday abbreviation when the pass isn't on today's local date so
     // the AOS-LOS window isn't ambiguous.
-    let day_prefix = if start_local.date_naive() == chrono::Local::now().date_naive() {
+    let day_prefix = if start_local.date() == local.date() {
         String::new()
     } else {
-        format!("{} ", start_local.format("%a")) // e.g. "Sat "
+        format!("{} ", start_local.strftime("%a")) // e.g. "Sat "
     };
     let subtitle = format!(
         "{day_prefix}{}–{} (local) · {:.0}°",
-        start_local.format("%H:%M"),
-        end_local.format("%H:%M"),
+        start_local.strftime("%H:%M"),
+        end_local.strftime("%H:%M"),
         pass.max_elevation_deg,
     );
     (title, subtitle)
@@ -148,7 +149,7 @@ fn rebuild_passes(handles: &OrbcommPanelHandles, state: &Rc<AppState>) {
     let passes = collect_orbcomm_passes(
         &station,
         candidates.as_slice(),
-        Utc::now(),
+        Timestamp::now(),
         PASS_LOOKAHEAD_HOURS,
         MIN_PASS_ELEVATION_DEG,
     );

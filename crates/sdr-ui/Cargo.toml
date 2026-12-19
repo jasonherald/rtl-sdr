@@ -53,7 +53,7 @@ librtlsdr-rs.workspace = true
 sdr-sat.workspace = true
 # Pass times rendered as `DateTime<Utc>` and formatted with
 # `Local` for user-facing display.
-chrono.workspace = true
+jiff.workspace = true
 sdr-source-rtlsdr.workspace = true
 sdr-source-airspy.workspace = true
 # Scanner state machine — UI references `ScannerState` to map

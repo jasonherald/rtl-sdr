@@ -5,11 +5,17 @@ use super::*;
 // submodule (PR #880 pattern).
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp};
 use sdr_config::ConfigManager;
 use sdr_sat::Pass;
 
 use super::persistence::{read_bool_or, read_f64_or};
+
+fn test_time() -> Timestamp {
+    "2024-06-15T18:00:00Z"
+        .parse()
+        .expect("valid test timestamp")
+}
 
 #[test]
 fn defaults_lie_inside_spinrow_bounds() {
@@ -66,7 +72,7 @@ fn format_last_refresh_renders_rfc3339_in_local_time() {
     //   1. The output isn't the literal "Never" placeholder.
     //   2. The output isn't the raw RFC3339 string — i.e. byte
     //      10 is the date-vs-time separator, and the formatter
-    //      uses a space (`%Y-%m-%d %H:%M %Z`) where RFC3339
+    //      uses a space (`%Y-%m-%d %H:%M %:z`) where RFC3339
     //      uses `T`. Checking *that specific position* avoids
     //      false negatives from timezone abbreviations like
     //      `UTC` / `EDT` / `PDT` that happen to contain a `T`.
@@ -152,7 +158,7 @@ fn notify_lead_min_round_trip() {
     assert_eq!(load_notify_lead_min(&cfg), 12);
 }
 
-fn synthetic_pass(now: DateTime<Utc>, offset_min: i64) -> Pass {
+fn synthetic_pass(now: Timestamp, offset_min: i64) -> Pass {
     // Default to METEOR-M2 3 — historically this helper used
     // "NOAA 19" but NOAA-15/18/19 were decommissioned in August
     // 2025 and removed from `KNOWN_SATELLITES`. METEOR-M2 3 is
@@ -160,22 +166,22 @@ fn synthetic_pass(now: DateTime<Utc>, offset_min: i64) -> Pass {
     // geometry below (start/end/elevation/azimuths) is
     // satellite-agnostic — these tests exercise the panel's
     // formatting + state, not orbital mechanics.
-    let start = now + ChronoDuration::minutes(offset_min);
+    let start = now + SignedDuration::from_mins(offset_min);
     Pass {
         satellite: "METEOR-M2 3".to_string(),
         start,
-        end: start + ChronoDuration::minutes(12),
+        end: start + SignedDuration::from_mins(12),
         max_elevation_deg: 56.0,
-        max_el_time: start + ChronoDuration::minutes(6),
+        max_el_time: start + SignedDuration::from_mins(6),
         start_az_deg: 245.0,
         end_az_deg: 105.0,
-        tle_age: chrono::Duration::zero(),
+        tle_age: jiff::SignedDuration::ZERO,
     }
 }
 
 #[test]
 fn format_pass_subtitle_shows_elevation_and_azimuths() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 30);
     let subtitle = format_pass_subtitle(&pass);
     assert!(subtitle.contains("max el 56"));
@@ -187,7 +193,7 @@ fn format_pass_subtitle_shows_elevation_and_azimuths() {
 fn format_pass_subtitle_includes_quality_tag_and_downlink() {
     // METEOR-M2 3 with 56° peak is a "winner" tier pass;
     // downlink is 137.900 MHz from the catalog.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 30);
     let subtitle = format_pass_subtitle(&pass);
     assert!(subtitle.contains("winner"), "subtitle: {subtitle}");
@@ -199,14 +205,14 @@ fn format_pass_subtitle_includes_quality_tag_and_downlink() {
 /// for a trustworthy one.
 #[test]
 fn format_pass_subtitle_flags_stale_tle_age() {
-    let mut pass = synthetic_pass(Utc::now(), 30);
-    pass.tle_age = sdr_sat::TLE_WARN_AGE + ChronoDuration::days(2);
+    let mut pass = synthetic_pass(Timestamp::now(), 30);
+    pass.tle_age = sdr_sat::TLE_WARN_AGE + SignedDuration::from_hours(24 * 2);
     let subtitle = format_pass_subtitle(&pass);
     assert!(
         subtitle.ends_with("TLE 16 d old"),
         "stale elements must be flagged, got: {subtitle}"
     );
-    pass.tle_age = ChronoDuration::days(3);
+    pass.tle_age = SignedDuration::from_hours(24 * 3);
     assert!(
         !format_pass_subtitle(&pass).contains("TLE"),
         "fresh elements are not flagged"
@@ -222,7 +228,7 @@ fn format_pass_subtitle_falls_back_when_satellite_not_in_catalog() {
     // invariants so a regression that drops the quality tag in
     // the off-catalog branch trips here rather than reaching the
     // user as an inconsistent row.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let mut pass = synthetic_pass(now, 30);
     pass.satellite = "FAKESAT-7".to_string();
     let subtitle = format_pass_subtitle(&pass);
@@ -262,14 +268,14 @@ fn format_downlink_mhz_preserves_extra_precision_when_needed() {
 
 #[test]
 fn downlink_hz_for_pass_finds_catalog_entry() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 30); // satellite = "METEOR-M2 3"
     assert_eq!(downlink_hz_for_pass(&pass), Some(137_900_000));
 }
 
 #[test]
 fn downlink_hz_for_pass_returns_none_for_unknown_satellite() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let mut pass = synthetic_pass(now, 30);
     pass.satellite = "MYSTERY-SAT".to_string();
     assert_eq!(downlink_hz_for_pass(&pass), None);
@@ -286,7 +292,7 @@ fn tune_target_for_pass_returns_full_tuning_quintuple() {
     // recorder's `Action::StartAutoRecord` can carry it without
     // a name → catalog re-lookup at the wiring layer (per CR
     // round 3 on PR #571).
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 30); // satellite = "METEOR-M2 3"
     let target = tune_target_for_pass(&pass).expect("METEOR-M2 3 is in catalog");
     assert_eq!(target.0, 137_900_000);
@@ -304,7 +310,7 @@ fn tune_target_for_pass_returns_lrpt_protocol_for_meteor() {
     // play button still uses the same `tune_target_for_pass`
     // path; the protocol field is only consumed by the
     // recorder, so this test pins the catalog→LRPT routing.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let mut pass = synthetic_pass(now, 30);
     pass.satellite = "METEOR-M2 3".to_string();
     let target = tune_target_for_pass(&pass).expect("METEOR-M 2 is in catalog");
@@ -317,7 +323,7 @@ fn tune_target_for_pass_returns_lrpt_protocol_for_meteor() {
 
 #[test]
 fn tune_target_for_pass_returns_none_for_unknown_satellite() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let mut pass = synthetic_pass(now, 30);
     pass.satellite = "MYSTERY-SAT".to_string();
     assert!(tune_target_for_pass(&pass).is_none());
@@ -325,7 +331,7 @@ fn tune_target_for_pass_returns_none_for_unknown_satellite() {
 
 #[test]
 fn format_pass_title_uses_h_m_for_far_passes() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 75); // 1 h 15 min away
     let title = format_pass_title(&pass, now);
     assert_eq!(title, "METEOR-M2 3 — in 1h 15m");
@@ -333,31 +339,31 @@ fn format_pass_title_uses_h_m_for_far_passes() {
 
 #[test]
 fn format_pass_title_uses_minutes_for_near_passes() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 12); // 12 min away
     assert_eq!(format_pass_title(&pass, now), "METEOR-M2 3 — in 12 min");
 }
 
 #[test]
 fn format_pass_title_says_starting_now_inside_one_minute() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass starts in 30 seconds.
     let pass = Pass {
         satellite: "METEOR-M2 3".to_string(),
-        start: now + ChronoDuration::seconds(30),
-        end: now + ChronoDuration::minutes(12),
+        start: now + SignedDuration::from_secs(30),
+        end: now + SignedDuration::from_mins(12),
         max_elevation_deg: 50.0,
-        max_el_time: now + ChronoDuration::minutes(5),
+        max_el_time: now + SignedDuration::from_mins(5),
         start_az_deg: 0.0,
         end_az_deg: 0.0,
-        tle_age: chrono::Duration::zero(),
+        tle_age: jiff::SignedDuration::ZERO,
     };
     assert_eq!(format_pass_title(&pass, now), "METEOR-M2 3 — starting now");
 }
 
 #[test]
 fn format_pass_title_says_in_progress_for_active_passes() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Started 3 minutes ago, ends in 9.
     let pass = synthetic_pass(now, -3);
     let title = format_pass_title(&pass, now);
@@ -373,7 +379,7 @@ fn format_pass_title_says_in_progress_for_active_passes() {
 
 #[test]
 fn format_pass_title_says_ended_after_los() {
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass ended 30 minutes ago.
     let pass = synthetic_pass(now, -42);
     assert_eq!(format_pass_title(&pass, now), "METEOR-M2 3 — ended");
@@ -384,7 +390,7 @@ fn format_pass_title_at_exact_one_hour_uses_h_m_format() {
     // Boundary: a pass starting in exactly 60 min should read
     // "in 1h 00m", not "in 60 min". The strict `>` version of
     // this code surfaced the latter — fixed via `>=`.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 60);
     assert_eq!(format_pass_title(&pass, now), "METEOR-M2 3 — in 1h 00m");
 }
@@ -393,7 +399,7 @@ fn format_pass_title_at_exact_one_hour_uses_h_m_format() {
 fn format_pass_title_at_exact_one_minute_says_one_min() {
     // Boundary: a pass starting in exactly 60 s should read
     // "in 1 min", not "starting now". `>=` fixes this.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     let pass = synthetic_pass(now, 1);
     assert_eq!(format_pass_title(&pass, now), "METEOR-M2 3 — in 1 min");
 }
@@ -404,17 +410,17 @@ fn format_pass_title_clamps_in_progress_min_to_at_least_one() {
     // "0 min in", which reads like the pass hasn't started.
     // Clamp to a minimum of 1 so the user always sees a real
     // count.
-    let now = Utc.with_ymd_and_hms(2024, 6, 15, 18, 0, 0).unwrap();
+    let now = test_time();
     // Pass started 30 seconds ago, ends in 12 minutes.
     let pass = Pass {
         satellite: "METEOR-M2 3".to_string(),
-        start: now - ChronoDuration::seconds(30),
-        end: now + ChronoDuration::minutes(12),
+        start: now - SignedDuration::from_secs(30),
+        end: now + SignedDuration::from_mins(12),
         max_elevation_deg: 45.0,
-        max_el_time: now + ChronoDuration::minutes(5),
+        max_el_time: now + SignedDuration::from_mins(5),
         start_az_deg: 0.0,
         end_az_deg: 0.0,
-        tle_age: chrono::Duration::zero(),
+        tle_age: jiff::SignedDuration::ZERO,
     };
     assert_eq!(
         format_pass_title(&pass, now),
@@ -707,12 +713,17 @@ fn doppler_override_keeps_the_users_preference() {
 
 #[test]
 fn load_tle_last_refresh_round_trips_and_tolerates_garbage() {
-    use chrono::{TimeZone, Utc};
     let cfg = Arc::new(ConfigManager::in_memory(&serde_json::json!({})));
     assert_eq!(load_tle_last_refresh(&cfg), None);
-    let when = Utc.with_ymd_and_hms(2026, 10, 21, 9, 30, 0).unwrap();
+    let when = "2026-10-21T09:30:00Z"
+        .parse::<Timestamp>()
+        .expect("valid test timestamp");
     save_tle_last_refresh(&cfg, when);
     assert_eq!(load_tle_last_refresh(&cfg), Some(when));
+    let previous = Arc::new(ConfigManager::in_memory(
+        &serde_json::json!({ KEY_TLE_LAST_REFRESH: "2026-10-21T05:30:00-04:00" }),
+    ));
+    assert_eq!(load_tle_last_refresh(&previous), Some(when));
     let bad = Arc::new(ConfigManager::in_memory(
         &serde_json::json!({ KEY_TLE_LAST_REFRESH: "not a date" }),
     ));

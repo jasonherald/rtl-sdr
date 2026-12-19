@@ -3,7 +3,7 @@
 //! functions. Frequencies/schedules transcribed from the published
 //! NWS/RFAX schedules. Ground-station catalog (not user-editable in v1).
 
-use chrono::{DateTime, Datelike, Duration, TimeZone, Timelike, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 /// A daily recurring UTC broadcast window, in minutes past 0000Z.
 #[derive(Clone, Copy, Debug)]
@@ -142,14 +142,25 @@ pub fn format_channel_khz(freq_hz: u64) -> String {
 }
 
 /// Minutes past 0000Z for a UTC instant.
-fn minute_of_day(now: DateTime<Utc>) -> u16 {
-    u16::try_from(now.hour() * 60 + now.minute()).unwrap_or(u16::MAX)
+#[must_use]
+pub fn minute_of_day(now: Timestamp) -> u16 {
+    let utc = jiff::tz::Offset::UTC.to_datetime(now);
+    let minutes = i16::from(utc.hour()) * 60 + i16::from(utc.minute());
+    u16::try_from(minutes).unwrap_or(u16::MAX)
 }
 
 /// Is the station within a broadcast window at `now`?
 #[must_use]
-pub fn is_active(station: &WefaxStation, now: DateTime<Utc>) -> bool {
-    let m = minute_of_day(now);
+pub fn is_active(station: &WefaxStation, now: Timestamp) -> bool {
+    is_active_at_minute(station, minute_of_day(now))
+}
+
+/// Check a UTC schedule directly from the catcher's minute-of-day clock.
+#[must_use]
+pub fn is_active_at_minute(station: &WefaxStation, m: u16) -> bool {
+    if m >= 24 * 60 {
+        return false;
+    }
     station
         .schedule
         .iter()
@@ -162,32 +173,34 @@ pub fn is_active(station: &WefaxStation, now: DateTime<Utc>) -> bool {
 /// whose minute has already begun this second (e.g. a 0600 start when
 /// `now` is 06:00:01) is treated as past and skipped.
 #[must_use]
-pub fn next_window_start(station: &WefaxStation, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let midnight = Utc
-        .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 0, 0)
-        .single()?;
+pub fn next_window_start(station: &WefaxStation, now: Timestamp) -> Option<Timestamp> {
+    let utc = jiff::tz::Offset::UTC;
+    let date = utc.to_datetime(now).date();
+    let midnight = utc.to_timestamp(date.at(0, 0, 0, 0)).ok()?;
     let today = station
         .schedule
         .iter()
-        .filter_map(|w| midnight.checked_add_signed(Duration::minutes(i64::from(w.start_min_utc))))
+        .filter_map(|w| {
+            midnight
+                .checked_add(SignedDuration::from_mins(i64::from(w.start_min_utc)))
+                .ok()
+        })
         .filter(|&start| start >= now)
         .min();
     if let Some(start) = today {
         return Some(start);
     }
     let first = station.schedule.iter().map(|w| w.start_min_utc).min()?;
-    // `checked_*` (not `+`): `DateTime + Duration` panics on range overflow,
-    // and this is a public fn over arbitrary `now`/`DailyWindow` inputs — a
-    // near-range-limit date must yield `None`, not panic. A candidate whose
-    // start overflows is likewise dropped by the `filter_map` above.
-    midnight.checked_add_signed(Duration::days(1) + Duration::minutes(i64::from(first)))
+    // Arbitrary window starts may overflow near the last representable date.
+    midnight
+        .checked_add(SignedDuration::from_hours(24) + SignedDuration::from_mins(i64::from(first)))
+        .ok()
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
 
     #[test]
     fn great_circle_new_orleans_to_boston_is_about_2200km() {
@@ -224,11 +237,11 @@ mod tests {
         };
         assert!(is_active(
             &s,
-            Utc.with_ymd_and_hms(2026, 9, 20, 3, 0, 0).unwrap()
+            "2026-09-20T03:00:00Z".parse::<jiff::Timestamp>().unwrap()
         ));
         assert!(!is_active(
             &s,
-            Utc.with_ymd_and_hms(2026, 9, 20, 7, 0, 0).unwrap()
+            "2026-09-20T07:00:00Z".parse::<jiff::Timestamp>().unwrap()
         ));
     }
 
@@ -248,9 +261,12 @@ mod tests {
             }],
         };
         // now == 0600Z, exactly the window start.
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 6, 0, 0).unwrap();
+        let now = "2026-09-20T06:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let next = next_window_start(&s, now).unwrap();
-        assert_eq!(next, Utc.with_ymd_and_hms(2026, 9, 20, 6, 0, 0).unwrap());
+        assert_eq!(
+            next,
+            "2026-09-20T06:00:00Z".parse::<jiff::Timestamp>().unwrap()
+        );
     }
 
     #[test]
@@ -268,16 +284,19 @@ mod tests {
                 end_min_utc: 720,
             }],
         };
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 6, 0, 1).unwrap();
+        let now = "2026-09-20T06:00:01Z".parse::<jiff::Timestamp>().unwrap();
         let next = next_window_start(&s, now).unwrap();
-        assert_eq!(next, Utc.with_ymd_and_hms(2026, 9, 21, 6, 0, 0).unwrap());
+        assert_eq!(
+            next,
+            "2026-09-21T06:00:00Z".parse::<jiff::Timestamp>().unwrap()
+        );
     }
 
     #[test]
     fn next_window_start_returns_none_at_range_limit_instead_of_panicking() {
-        // Public fn over arbitrary inputs: at chrono's last representable
+        // Public fn over arbitrary inputs: at the last representable
         // date the next-day wrap overflows. It must return None, not panic.
-        use chrono::NaiveDate;
+
         let s = WefaxStation {
             name: "TEST",
             channels_hz: &[4_000_000],
@@ -288,7 +307,7 @@ mod tests {
                 end_min_utc: 1,
             }],
         };
-        let now = NaiveDate::MAX.and_hms_opt(12, 0, 0).unwrap().and_utc();
+        let now = Timestamp::MAX;
         assert!(
             next_window_start(&s, now).is_none(),
             "a range-limit wrap must return None rather than panic"
@@ -308,9 +327,12 @@ mod tests {
             }],
         };
         // At 0700Z, next start is 0000Z tomorrow.
-        let now = Utc.with_ymd_and_hms(2026, 9, 20, 7, 0, 0).unwrap();
+        let now = "2026-09-20T07:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let next = next_window_start(&s, now).unwrap();
-        assert_eq!(next, Utc.with_ymd_and_hms(2026, 9, 21, 0, 0, 0).unwrap());
+        assert_eq!(
+            next,
+            "2026-09-21T00:00:00Z".parse::<jiff::Timestamp>().unwrap()
+        );
     }
 
     #[test]

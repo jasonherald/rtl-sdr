@@ -310,7 +310,7 @@ fn predicted_doppler_hz(
     );
     let (line1, line2) = cache.cached_tle_for(sat.norad_id).ok()?;
     let parsed = Satellite::from_tle(sat.name, &line1, &line2).ok()?;
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     #[allow(
         clippy::cast_precision_loss,
         reason = "catalog downlinks sit in the 100s of MHz, well \
@@ -360,7 +360,7 @@ fn doppler_trigger_tick(
         panel.lon_row.value(),
         panel.alt_row.value(),
     );
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let current_freq = state.center_frequency.get();
 
     // Build the candidate list: every catalog entry
@@ -460,7 +460,7 @@ fn doppler_trigger_tick(
 /// tie-break (earlier entry wins) is deterministic.
 fn overhead_candidates(
     station: &sdr_sat::GroundStation,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
     current_freq: f64,
     cache: &std::sync::Arc<sdr_sat::TleCache>,
 ) -> Vec<crate::doppler_tracker::Candidate> {

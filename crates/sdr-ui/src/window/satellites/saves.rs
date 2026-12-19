@@ -279,7 +279,7 @@ struct AptExportDone {
     window_weak: Option<glib::WeakRef<adw::Window>>,
     /// Recording-pass tuple for the compare-and-clear on
     /// completion. Per CR round 4 on PR #571.
-    pass: Option<(u32, chrono::DateTime<chrono::Utc>)>,
+    pass: Option<(u32, jiff::Timestamp)>,
 }
 
 /// Completion side of the async APT PNG export: toast the outcome,
@@ -462,7 +462,7 @@ fn on_sstv_save_complete(
     toast_overlay: &glib::WeakRef<adw::ToastOverlay>,
     outcome: SstvSaveOutcome,
     exported_image_count: usize,
-    exported_sstv_pass: Option<(u32, chrono::DateTime<chrono::Utc>)>,
+    exported_sstv_pass: Option<(u32, jiff::Timestamp)>,
     exported_sstv_window_weak: Option<&glib::WeakRef<adw::Window>>,
     dir: &std::path::Path,
 ) {
@@ -641,7 +641,7 @@ pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::
 pub(in crate::window) fn compute_apt_rotate_180_for_pass(
     cache: Option<&std::sync::Arc<sdr_sat::TleCache>>,
     norad_id: u32,
-    aos: chrono::DateTime<chrono::Utc>,
+    aos: jiff::Timestamp,
 ) -> bool {
     cache
         .and_then(|c| apt_pass_is_ascending(c, norad_id, aos))
@@ -655,7 +655,7 @@ pub(in crate::window) fn compute_apt_rotate_180_for_pass(
 fn apt_pass_is_ascending(
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     norad_id: u32,
-    aos: chrono::DateTime<chrono::Utc>,
+    aos: jiff::Timestamp,
 ) -> Option<bool> {
     let known = sdr_sat::KNOWN_SATELLITES
         .iter()

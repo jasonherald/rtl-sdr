@@ -1,5 +1,4 @@
 use super::*;
-use chrono::TimeZone;
 
 /// Vallado TC0 reference TLE — same as in [`crate::sgp4_core`] tests.
 /// Vanguard 1, NORAD 5, epoch 2000-06-27 18:50:19 UTC. Ships in
@@ -34,6 +33,31 @@ fn test_station() -> GroundStation {
 /// under 0.1°, so both edges must sit within that of the threshold.
 const BOUNDARY_EL_TOL_DEG: f64 = 0.1;
 
+/// First pass over the test station as predicted by sgp4 2.4.0 on WGS84.
+/// Keep acquisition and loss inside the one-second refinement tolerance.
+#[test]
+fn pass_times_and_doppler_match_the_wgs84_baseline() {
+    let sat = test_satellite();
+    let station = test_station();
+    let from = sat.epoch();
+    let passes = upcoming_passes(
+        &station,
+        &sat,
+        from,
+        from + SignedDuration::from_hours(24),
+        TEST_MIN_ELEVATION_DEG,
+    )
+    .unwrap();
+    let pass = passes.first().expect("first Vanguard pass");
+    let start: Timestamp = "2000-06-27T19:20:01.921068Z".parse().unwrap();
+    let end: Timestamp = "2000-06-27T20:03:52.546068Z".parse().unwrap();
+    assert!((pass.start - start).abs() <= REFINE_PRECISION);
+    assert!((pass.end - end).abs() <= REFINE_PRECISION);
+    assert!((pass.max_elevation_deg - 46.578_152).abs() < 0.001);
+    let acquisition = track(&station, &sat, start).unwrap();
+    assert!((acquisition.doppler_shift_hz(137_100_000.0) - 1_282.038).abs() < 0.01);
+}
+
 /// #716 — both AOS *and* LOS must be refined to the threshold crossing.
 /// The bisection assumed a rising edge, so LOS collapsed to an end of
 /// the 60 s coarse bucket (up to a minute early or late).
@@ -42,7 +66,7 @@ fn pass_boundaries_sit_at_the_elevation_threshold() {
     let sat = test_satellite();
     let station = test_station();
     let from = sat.epoch();
-    let to = from + chrono::Duration::hours(24);
+    let to = from + SignedDuration::from_hours(24);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     assert!(!passes.is_empty(), "expected at least one pass in 24 h");
     for p in &passes {
@@ -90,7 +114,7 @@ fn track_rejects_invalid_station() {
                 &GroundStation::new(f64::NAN, f64::NAN, 0.0),
                 &sat,
                 sat.epoch(),
-                sat.epoch() + chrono::Duration::hours(24),
+                sat.epoch() + SignedDuration::from_hours(24),
                 TEST_MIN_ELEVATION_DEG
             ),
             Err(SatelliteError::InvalidStation { .. })
@@ -128,7 +152,7 @@ fn doppler_shift_sign_matches_range_rate() {
         elevation_deg: 30.0,
         range_km: 1_000.0,
         range_rate_km_s: -5.0, // moving toward station
-        when: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
+        when: "2024-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
     };
     let receding = Track {
         range_rate_km_s: 5.0, // moving away
@@ -151,7 +175,7 @@ fn upcoming_passes_finds_passes_in_a_one_day_window() {
     let sat = test_satellite();
     let station = test_station();
     let from = sat.epoch();
-    let to = from + Duration::days(1);
+    let to = from + SignedDuration::from_hours(24);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     assert!(!passes.is_empty(), "expected ≥ 1 pass in 24 h");
     // Vanguard 1 has 10.82 orbits/day; ~1/3 of those will be
@@ -169,7 +193,7 @@ fn each_pass_is_self_consistent() {
     let sat = test_satellite();
     let station = test_station();
     let from = sat.epoch();
-    let to = from + Duration::days(1);
+    let to = from + SignedDuration::from_hours(24);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     for p in &passes {
         // Time ordering.
@@ -196,7 +220,7 @@ fn each_pass_is_self_consistent() {
         // being orbit-shape-specific.
         let duration = p.end - p.start;
         assert!(
-            duration > Duration::seconds(30) && duration < Duration::minutes(90),
+            duration > SignedDuration::from_secs(30) && duration < SignedDuration::from_mins(90),
             "pass {p:?}: implausible duration {duration:?}",
         );
         // Satellite name round-trips.
@@ -219,7 +243,7 @@ fn upcoming_passes_returns_empty_for_zero_window() {
             &station,
             &sat,
             t,
-            t - Duration::seconds(1),
+            t - SignedDuration::from_secs(1),
             TEST_MIN_ELEVATION_DEG
         )
         .unwrap()
@@ -246,7 +270,7 @@ fn is_ascending_returns_consistent_bool() {
     // opposite leg).
     let half_period_min = 67;
     let v_half_later =
-        is_ascending(&sat, epoch + chrono::Duration::minutes(half_period_min)).unwrap();
+        is_ascending(&sat, epoch + SignedDuration::from_mins(half_period_min)).unwrap();
     assert_ne!(
         v_at_epoch, v_half_later,
         "is_ascending should flip across a half-orbit (epoch={v_at_epoch}, +{half_period_min}min={v_half_later}); \
@@ -256,20 +280,20 @@ fn is_ascending_returns_consistent_bool() {
 
 #[test]
 fn is_ascending_handles_propagation_error() {
-    // Sample very near `chrono::DateTime::<Utc>::MIN_UTC` so the
+    // Sample very near `Timestamp::MIN` so the
     // 30 s offset to `when + Δ` stays representable but SGP4 is
-    // forced to extrapolate ~2000 years before any TLE epoch —
+    // forced to extrapolate more than 10,000 years before any TLE epoch —
     // far enough that all SGP4 implementations either return an
     // error or produce nonsense. Either case must surface as an
     // `Err` from `is_ascending`, NOT a panic and NOT silently a
     // bool (the helper's contract per its own docstring).
     // Per CR round 1 on PR #571.
     let sat = test_satellite();
-    let way_too_far = chrono::DateTime::<Utc>::MIN_UTC + chrono::Duration::seconds(60);
+    let way_too_far = Timestamp::MIN + SignedDuration::from_secs(60);
     let result = is_ascending(&sat, way_too_far);
     assert!(
         result.is_err(),
-        "is_ascending at year ~0 should propagate an SGP4 error, got Ok({result:?})",
+        "is_ascending near the timestamp minimum should propagate an SGP4 error, got Ok({result:?})",
     );
 }
 
@@ -281,8 +305,8 @@ fn is_ascending_handles_propagation_error() {
 fn upcoming_passes_reports_propagation_failure_instead_of_guessing() {
     let sat = test_satellite();
     let station = test_station();
-    let from = chrono::DateTime::<Utc>::MIN_UTC + Duration::seconds(60);
-    let to = from + Duration::hours(2);
+    let from = Timestamp::MIN + SignedDuration::from_secs(60);
+    let to = from + SignedDuration::from_hours(2);
     let result = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG);
     assert!(
         matches!(result, Err(SatelliteError::Propagation { .. })),
@@ -297,8 +321,8 @@ fn upcoming_passes_reports_propagation_failure_instead_of_guessing() {
 fn upcoming_passes_refuses_an_expired_tle() {
     let sat = test_satellite();
     let station = test_station();
-    let from = sat.epoch() + crate::sgp4_core::TLE_MAX_AGE + Duration::days(1);
-    let to = from + Duration::days(1);
+    let from = sat.epoch() + crate::sgp4_core::TLE_MAX_AGE + SignedDuration::from_hours(24);
+    let to = from + SignedDuration::from_hours(24);
     let result = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG);
     assert!(
         matches!(result, Err(SatelliteError::TleExpired { .. })),
@@ -312,23 +336,25 @@ fn upcoming_passes_refuses_an_expired_tle() {
 fn passes_carry_the_tle_age_at_window_start() {
     let sat = test_satellite();
     let station = test_station();
-    let from = sat.epoch() + crate::sgp4_core::TLE_WARN_AGE + Duration::days(2);
-    let to = from + Duration::days(1);
+    let from = sat.epoch() + crate::sgp4_core::TLE_WARN_AGE + SignedDuration::from_hours(24 * 2);
+    let to = from + SignedDuration::from_hours(24);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     assert!(!passes.is_empty(), "a day of NOAA passes expected");
     for pass in &passes {
         assert_eq!(pass.tle_age, pass.start - sat.epoch());
-        assert!(pass.tle_age >= crate::sgp4_core::TLE_WARN_AGE + Duration::days(2));
+        assert!(
+            pass.tle_age >= crate::sgp4_core::TLE_WARN_AGE + SignedDuration::from_hours(24 * 2)
+        );
         assert_eq!(pass.tle_freshness(), TleFreshness::Stale);
     }
 }
 
-/// #720 — time arithmetic at the edge of chrono's range must not
+/// #720 — time arithmetic at the edge of the timestamp range must not
 /// panic: `is_ascending` samples `when + 30 s`.
 #[test]
 fn is_ascending_at_max_utc_returns_an_error_instead_of_panicking() {
     let sat = test_satellite();
-    let result = is_ascending(&sat, chrono::DateTime::<Utc>::MAX_UTC);
+    let result = is_ascending(&sat, Timestamp::MAX);
     assert!(result.is_err(), "got {result:?}");
 }
 
@@ -339,8 +365,8 @@ fn is_ascending_at_max_utc_returns_an_error_instead_of_panicking() {
 fn upcoming_passes_at_max_utc_does_not_panic() {
     let sat = test_satellite();
     let station = test_station();
-    let to = chrono::DateTime::<Utc>::MAX_UTC;
-    let from = to - Duration::hours(1);
+    let to = Timestamp::MAX;
+    let from = to - SignedDuration::from_hours(1);
     let result = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG);
     assert!(result.is_err(), "got {result:?}");
 }
@@ -353,8 +379,8 @@ fn window_crossing_the_expiry_horizon_is_clamped() {
     let sat = test_satellite();
     let station = test_station();
     let expiry = sat.epoch() + crate::sgp4_core::TLE_MAX_AGE;
-    let from = expiry - Duration::days(1);
-    let to = expiry + Duration::days(1);
+    let from = expiry - SignedDuration::from_hours(24);
+    let to = expiry + SignedDuration::from_hours(24);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     assert!(
         !passes.is_empty(),
@@ -387,8 +413,8 @@ fn passes_straddling_the_warn_threshold_report_their_own_age() {
     let sat = test_satellite();
     let station = test_station();
     let warn = sat.epoch() + crate::sgp4_core::TLE_WARN_AGE;
-    let from = warn - Duration::days(1);
-    let to = warn + Duration::days(1);
+    let from = warn - SignedDuration::from_hours(24);
+    let to = warn + SignedDuration::from_hours(24);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     let fresh = passes
         .iter()
@@ -420,17 +446,17 @@ fn pass_in_progress_at_window_end_is_clamped_to_it() {
         &station,
         &sat,
         sat.epoch(),
-        sat.epoch() + Duration::days(1),
+        sat.epoch() + SignedDuration::from_hours(24),
         TEST_MIN_ELEVATION_DEG,
     )
     .unwrap();
     let reference = day.first().expect("a pass within a day");
     let to = reference.max_el_time;
-    let from = reference.start - Duration::minutes(5);
+    let from = reference.start - SignedDuration::from_mins(5);
     let passes = upcoming_passes(&station, &sat, from, to, TEST_MIN_ELEVATION_DEG).unwrap();
     assert_eq!(passes.len(), 1, "{passes:?}");
     assert_eq!(passes[0].end, to, "LOS must be clamped to the window end");
-    assert!((passes[0].start - reference.start).num_seconds().abs() <= 2);
+    assert!((passes[0].start - reference.start).as_secs().abs() <= 2);
 }
 
 /// CR round 2 on PR #799 — a rise that lands exactly on the window
@@ -444,12 +470,12 @@ fn rise_at_the_window_end_does_not_emit_a_zero_duration_pass() {
         &station,
         &sat,
         sat.epoch(),
-        sat.epoch() + Duration::days(1),
+        sat.epoch() + SignedDuration::from_hours(24),
         TEST_MIN_ELEVATION_DEG,
     )
     .unwrap();
     let reference = day.first().expect("a pass within a day");
-    let from = reference.start - Duration::hours(1);
+    let from = reference.start - SignedDuration::from_hours(1);
     let passes = upcoming_passes(
         &station,
         &sat,

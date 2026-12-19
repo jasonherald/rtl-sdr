@@ -90,7 +90,7 @@ pub fn send_pass_alert(pass: &Pass, norad_id: u32, lead_min: u32) {
     // of the same pass (e.g. user reconnects to the bus) replaces
     // rather than stacks. Different passes / different sats get
     // distinct ids and surface as separate notifications.
-    let id = format!("sdr-rs-pass-{norad_id}-{}", pass.start.timestamp());
+    let id = format!("sdr-rs-pass-{norad_id}-{}", pass.start.as_second());
     app.send_notification(Some(&id), &notification);
 }
 

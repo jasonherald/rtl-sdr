@@ -42,7 +42,7 @@ pub(super) fn on_orbcomm_event(ctx: &DspEventCtx, event: &sdr_orbcomm::OrbcommEv
 /// Try to resolve an unknown ephemeris `sat_id` to a real name via
 /// ephemeris↔TLE matching; on success, learn + persist it.
 ///
-/// Matches against the reception time (`Utc::now()`), not the decoded
+/// Matches against the reception time (`Timestamp::now()`), not the decoded
 /// ephemeris's own timestamp — that timestamp can be off by hours
 /// (`sdr-orbcomm` #900), while a live-received ephemeris's position is
 /// current, so "now" is the trustworthy reference for propagation.
@@ -57,7 +57,7 @@ fn maybe_identify(state: &Rc<AppState>, f: &crate::orbcomm_render::HeardFields) 
     if tles.is_empty() {
         return;
     }
-    let when = chrono::Utc::now();
+    let when = jiff::Timestamp::now();
     if let Some(m) = sdr_sat::identify_spacecraft(
         lat,
         lon,

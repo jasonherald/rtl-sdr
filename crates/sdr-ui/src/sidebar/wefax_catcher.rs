@@ -18,9 +18,9 @@
 //! same channel rather than restarting a fresh scan rotation — the station
 //! is very likely to send another chart on the same frequency shortly.
 
-use chrono::TimeZone;
 use sdr_core::messages::WefaxState;
-use sdr_sat::{WefaxStation, is_active, stations_by_distance};
+use sdr_sat::wefax_stations::is_active_at_minute;
+use sdr_sat::{WefaxStation, stations_by_distance};
 use sdr_types::DemodMode;
 use std::path::PathBuf;
 
@@ -339,19 +339,7 @@ impl WefaxCatcher {
     /// inactive stations stay in the rotation (stable order preserved among
     /// ties) as fallback rather than being dropped.
     fn sort_schedule_active_first(stations: &mut [&'static WefaxStation], now_min: u16) {
-        stations.sort_by_key(|s| !Self::is_active_now(s, now_min));
-    }
-
-    /// Whether `s` is broadcasting at `now_min` (minute-of-day UTC).
-    /// `is_active` only inspects hour/minute, so the calendar date used to
-    /// build the `DateTime<Utc>` is an arbitrary fixed anchor — this stays
-    /// a pure function of `now_min`, with no wall-clock read.
-    fn is_active_now(s: &WefaxStation, now_min: u16) -> bool {
-        let (hour, min) = (u32::from(now_min / 60), u32::from(now_min % 60));
-        chrono::Utc
-            .with_ymd_and_hms(2000, 1, 1, hour, min, 0)
-            .single()
-            .is_some_and(|now| is_active(s, now))
+        stations.sort_by_key(|s| !is_active_at_minute(s, now_min));
     }
 
     fn station_candidates(s: &'static WefaxStation) -> Vec<Candidate> {

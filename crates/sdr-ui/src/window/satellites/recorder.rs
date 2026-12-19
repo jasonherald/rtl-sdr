@@ -310,7 +310,7 @@ fn aos_apt(
     // no silent rotation breakage if the catalog
     // ever picks up alias drift. Per CR round 3
     // on PR #571.
-    let aos = chrono::Utc::now();
+    let aos = jiff::Timestamp::now();
     *deps.state.apt_recording_pass.borrow_mut() = Some((norad_id, aos));
     // Push the rotate-180 flag down to the
     // renderer so the toolbar's manual `Export
@@ -421,7 +421,7 @@ fn aos_lrpt(
     // fires. Mirrors the APT
     // `apt_recording_pass` pattern from PR #571
     // round 4. Per CR round 2 on PR #575.
-    let aos = chrono::Utc::now();
+    let aos = jiff::Timestamp::now();
     *deps.state.lrpt_recording_pass.borrow_mut() = Some((norad_id, aos));
 }
 
@@ -470,7 +470,7 @@ fn aos_sstv(
     // offset with the live Doppler correction the narrow ISS channel
     // depends on.
     apply_pass_doppler_policy(deps, sdr_sat::ImagingProtocol::Sstv);
-    let aos = chrono::Utc::now();
+    let aos = jiff::Timestamp::now();
     *deps.state.sstv_recording_pass.borrow_mut() = Some((norad_id, aos));
 }
 
