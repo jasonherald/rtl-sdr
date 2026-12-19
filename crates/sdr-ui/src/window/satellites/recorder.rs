@@ -152,8 +152,7 @@ pub(super) fn interpret_recorder_action(
         RecorderAction::SaveLrptPass(dir) => on_save_lrpt_pass(deps, dir),
         RecorderAction::SaveSstvPass(dir) => on_save_sstv_pass(deps, dir),
         RecorderAction::RestoreTune(saved) => {
-            on_restore_tune(deps, saved);
-            super::super::wefax::end_satellite_pass(&deps.state, saved.was_running);
+            super::handoff::restore_pass(&deps.state, saved, |tune| on_restore_tune(deps, tune));
         }
         RecorderAction::Toast { message, kind } => {
             if matches!(kind, ToastKind::Warn) {

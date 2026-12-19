@@ -2,7 +2,8 @@
 //! Only an actual satellite recording takes priority over WEFAX (#916).
 
 use super::{AppState, SavedTune, TuneCtx, refresh_status_label, tune_to_target};
-use crate::messages::{UiToDsp, WefaxState};
+use crate::messages::{DspToUi, UiToDsp, WefaxState};
+use crate::state::SatelliteHandoff;
 
 /// Forget cached edges from the old channel. Keep the last rendered
 /// chart available for inspection until new lines arrive.
@@ -12,6 +13,23 @@ pub(super) fn forget_signal(state: &AppState) {
     if let Some(view) = state.wefax_viewer.borrow().as_ref() {
         view.set_state_label(WefaxState::Idle);
     }
+}
+
+pub(super) fn enable(
+    state: &AppState,
+    scanner_running: bool,
+    bandwidth_hz: f64,
+    offset_hz: f64,
+) -> Result<(), &'static str> {
+    if state.satellite_owns_receiver() {
+        return Err("WEFAX auto-catch is unavailable during a satellite recording");
+    }
+    if scanner_running {
+        return Err("WEFAX auto-catch is unavailable while the scanner is running");
+    }
+    *state.wefax_saved_tune.borrow_mut() = original_tune(state, bandwidth_hz, offset_hz);
+    state.wefax_enabled.set(true);
+    Ok(())
 }
 
 /// Stop synchronously. A pending timer must never restore over a manual
@@ -74,9 +92,18 @@ pub(in crate::window) fn original_tune(
 /// Called before the recorder's first retune, including deferred AOS
 /// actions after an ACARS disengage. Do not tune back to HF here.
 pub(in crate::window) fn begin_satellite_pass(state: &AppState) {
-    state.satellite_pass_active.set(true);
+    let confirmed = matches!(
+        *state.satellite_handoff.borrow(),
+        SatelliteHandoff::Confirmed
+    );
+    if !confirmed {
+        if state.satellite_owns_receiver() {
+            return;
+        }
+        state.satellite_handoff.replace(SatelliteHandoff::Active);
+    }
     let was_scanning = state.wefax_catcher.borrow_mut().release_tune().is_some();
-    if was_scanning || state.demod_mode.get() == sdr_types::DemodMode::Wefax {
+    if !confirmed && (was_scanning || state.demod_mode.get() == sdr_types::DemodMode::Wefax) {
         state.send_dsp(UiToDsp::ResetWefaxDecoder);
     }
     forget_signal(state);
@@ -86,12 +113,25 @@ pub(in crate::window) fn begin_satellite_pass(state: &AppState) {
 /// Only release after the recorder has applied its restore. If it is
 /// stopping playback, disarm before the asynchronous `SourceStopped` echo.
 pub(in crate::window) fn end_satellite_pass(state: &AppState, was_running: bool) {
-    if !state.satellite_pass_active.replace(false) {
+    if !matches!(*state.satellite_handoff.borrow(), SatelliteHandoff::Active) {
         return;
     }
+    state.satellite_handoff.replace(SatelliteHandoff::Idle);
     if !was_running || !state.is_running.get() {
         disable(state);
     } else {
         refresh_status_label(state);
     }
+}
+
+/// Live updates queued before the handoff can refer to a discarded
+/// buffer. Completed charts own their pixels and are still safe to save.
+pub(in crate::window) fn stale_update(state: &AppState, event: &DspToUi) -> bool {
+    matches!(
+        event,
+        DspToUi::WefaxLineDecoded(_) | DspToUi::WefaxState(_) | DspToUi::WefaxPresence(_)
+    ) && matches!(
+        *state.satellite_handoff.borrow(),
+        SatelliteHandoff::Active | SatelliteHandoff::Confirmed
+    )
 }

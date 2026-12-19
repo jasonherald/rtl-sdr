@@ -57,6 +57,8 @@ pub enum DspToUi {
     Error(String),
     /// The source has stopped (device disconnected, EOF, etc.).
     SourceStopped,
+    /// Result of the single outstanding WEFAX-to-satellite retune.
+    SatelliteTuneResult(Result<(), String>),
     /// The effective sample rate changed (after decimation, device reconfiguration).
     SampleRateChanged(f64),
     /// Device information string (e.g., tuner name, USB descriptor).
@@ -360,6 +362,9 @@ pub enum UiToDsp {
     Stop,
     /// Tune to a new center frequency (Hz).
     Tune(f64),
+    /// Transfer a running WEFAX receiver only if the source accepts the
+    /// satellite frequency. The UI waits for `SatelliteTuneResult`.
+    TrySatelliteTune(f64),
     /// Change the demodulation mode.
     SetDemodMode(DemodMode),
     /// Set the radio channel bandwidth (Hz).

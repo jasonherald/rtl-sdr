@@ -13,9 +13,8 @@ fn receiver() -> (Rc<AppState>, mpsc::Receiver<UiToDsp>) {
 }
 
 fn start_scan(state: &AppState) -> SavedTune {
-    let saved = original_tune(state, 3_100.0, -1_250.0);
-    *state.wefax_saved_tune.borrow_mut() = saved.clone();
-    state.wefax_enabled.set(true);
+    handoff::enable(state, false, 3_100.0, -1_250.0).expect("can enable");
+    let saved = state.wefax_saved_tune.borrow().clone();
     assert!(matches!(
         next_actions(state).as_slice(),
         [Action::ResetDecoder, Action::Tune(_)]
@@ -94,10 +93,10 @@ fn cancelling_a_paused_catch_never_restores_over_the_pass_or_restarts_at_los() {
     begin_satellite_pass(&state);
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::ResetWefaxDecoder)));
     assert_eq!(handoff::disable(&state), None);
-    assert!(state.satellite_pass_active.get());
+    assert!(state.satellite_owns_receiver());
     assert_eq!(next_actions(&state), [] as [Action; 0]);
     end_satellite_pass(&state, true);
-    assert!(!state.satellite_pass_active.get());
+    assert!(!state.satellite_owns_receiver());
     assert_eq!(next_actions(&state), [] as [Action; 0]);
     assert!(rx.try_recv().is_err());
 }
@@ -183,13 +182,10 @@ fn exercise_satellite_tune(
     let state = &deps.tune.state;
     let tune = super::super::build_tune_to_satellite(&deps.tune);
     let _ = rx.try_iter().count();
-    begin_satellite_pass(state);
-    tune(137_900_000, DemodMode::Lrpt, 144_000);
+    confirm_satellite_tune(state, &tune, rx);
     assert!(matches!(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
         [
-            UiToDsp::ResetWefaxDecoder,
-            UiToDsp::Tune(137_900_000.0),
             UiToDsp::SetDemodMode(DemodMode::Lrpt),
             UiToDsp::SetBandwidth(144_000.0),
         ]
@@ -207,6 +203,51 @@ fn exercise_satellite_tune(
     tick_once(state, deps);
     assert!(handles.stations_group.is_sensitive());
     assert!(handles.status_label.text().starts_with("Scanning"));
+}
+
+fn confirm_satellite_tune(
+    state: &Rc<AppState>,
+    tune: &Rc<super::super::TuneFn>,
+    rx: &mpsc::Receiver<UiToDsp>,
+) {
+    use crate::sidebar::satellites_recorder::Action as RecorderAction;
+    use crate::window::satellites;
+
+    let interpret: Rc<dyn Fn(RecorderAction)> = {
+        let state = Rc::clone(state);
+        let tune = Rc::clone(tune);
+        Rc::new(move |action| {
+            if let RecorderAction::StartAutoRecord {
+                freq_hz,
+                mode,
+                bandwidth_hz,
+                ..
+            } = action
+            {
+                begin_satellite_pass(&state);
+                tune(freq_hz, mode, bandwidth_hz);
+            }
+        })
+    };
+    state
+        .recorder_action_interpreter
+        .replace(Some(Rc::downgrade(&interpret)));
+    let start = RecorderAction::StartAutoRecord {
+        satellite: "METEOR-M2 4".into(),
+        norad_id: sdr_sat::METEOR_M2_4_NORAD_ID,
+        freq_hz: 137_900_000,
+        mode: DemodMode::Lrpt,
+        bandwidth_hz: 144_000,
+        protocol: sdr_sat::ImagingProtocol::Lrpt,
+    };
+    satellites::dispatch_start(state, vec![start], &*interpret);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::TrySatelliteTune(137_900_000.0))
+    ));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(state.demod_mode.get(), DemodMode::Wefax);
+    satellites::finish_wefax_handoff(state, Ok(())).expect("confirmed tune");
 }
 
 fn widget_deps(
@@ -241,4 +282,59 @@ fn widget_deps(
         toast_overlay: overlay.downgrade(),
     };
     (deps, mode)
+}
+
+#[test]
+fn enable_refuses_conflicts_and_repeated_pass_edges_are_idempotent() {
+    let (state, rx) = receiver();
+    assert!(handoff::enable(&state, true, 3_100.0, -800.0).is_err());
+    assert!(!state.wefax_enabled.get());
+    end_satellite_pass(&state, false);
+    handoff::enable(&state, false, 3_100.0, -800.0).expect("receiver available");
+    assert!(matches!(
+        next_actions(&state).as_slice(),
+        [Action::ResetDecoder, Action::Tune(_)]
+    ));
+    begin_satellite_pass(&state);
+    begin_satellite_pass(&state);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::ResetWefaxDecoder)));
+    assert!(rx.try_recv().is_err());
+    assert!(handoff::enable(&state, false, 2_400.0, 0.0).is_err());
+    end_satellite_pass(&state, true);
+    end_satellite_pass(&state, false);
+    assert!(state.wefax_enabled.get());
+    assert!(matches!(
+        next_actions(&state).as_slice(),
+        [Action::ResetDecoder, Action::Tune(_)]
+    ));
+    assert!(matches!(
+        handoff::disable(&state),
+        Some(SavedTune {
+            bandwidth_hz: 3_100.0,
+            vfo_offset_hz: -800.0,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn handoff_ignores_stale_live_updates_but_still_delivers_complete_charts() {
+    use crate::messages::DspToUi;
+    let (state, _rx) = receiver();
+    let updates = [
+        DspToUi::WefaxState(WefaxState::Imaging),
+        DspToUi::WefaxPresence(true),
+        DspToUi::WefaxLineDecoded(23),
+    ];
+    assert!(updates.iter().all(|event| !stale_update(&state, event)));
+    begin_satellite_pass(&state);
+    assert!(updates.iter().all(|event| stale_update(&state, event)));
+    let complete = DspToUi::WefaxImageComplete {
+        width: 3,
+        height: 1,
+        pixels: vec![55, 13, 23],
+    };
+    assert!(!stale_update(&state, &complete));
+    end_satellite_pass(&state, true);
+    assert!(updates.iter().all(|event| !stale_update(&state, event)));
 }

@@ -288,10 +288,9 @@ fn drain_deferred_aos_actions(ctx: &DspEventCtx) {
             "AOS replay: ACARS disengaged, executing {} deferred action(s)",
             actions.len()
         );
+        let state = std::rc::Rc::clone(state);
         glib::idle_add_local_once(move || {
-            for action in actions {
-                interp(action);
-            }
+            super::super::satellites::dispatch_start(&state, actions, &*interp);
         });
     }
 }

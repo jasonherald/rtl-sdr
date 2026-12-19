@@ -127,9 +127,7 @@ fn dispatch_recorder_actions(deps: &TickDeps, actions: Vec<sidebar::satellites_r
         *deps.state.pending_aos_actions.borrow_mut() = Some(actions);
         deps.state.send_dsp(UiToDsp::SetAcarsEnabled(false));
     } else {
-        for action in actions {
-            (deps.interpret)(action);
-        }
+        super::dispatch_start(&deps.state, actions, &*deps.interpret);
     }
 }
 
@@ -188,7 +186,6 @@ fn arm_recorder_tick(deps: TickDeps) {
     use sdr_sat::Pass;
     use sidebar::satellites_panel::{AutoRecordQuality, format_pass_title};
 
-    let recorder = RefCell::new(sidebar::satellites_recorder::AutoRecorder::new());
     let notify_scheduler = RefCell::new(sidebar::satellites_notify::NotifyScheduler::new());
 
     let _ = glib::timeout_add_local(SATELLITES_COUNTDOWN_TICK, move || {
@@ -231,14 +228,18 @@ fn arm_recorder_tick(deps: TickDeps) {
         // next eligible pass without a restart. Per #511.
         let min_elev_deg =
             AutoRecordQuality::from_index(panel.auto_record_quality_row.selected()).min_elev_deg();
-        let actions = recorder.borrow_mut().tick(
-            now,
-            &passes_snapshot,
-            auto_record_on,
-            audio_record_on,
-            min_elev_deg,
-            now_tune,
-        );
+        let actions = if deps.state.satellite_tune_pending() {
+            Vec::new()
+        } else {
+            deps.state.auto_recorder.borrow_mut().tick(
+                now,
+                &passes_snapshot,
+                auto_record_on,
+                audio_record_on,
+                min_elev_deg,
+                now_tune,
+            )
+        };
         dispatch_recorder_actions(&deps, actions);
 
         run_notify_tick(&deps, &notify_scheduler, now);

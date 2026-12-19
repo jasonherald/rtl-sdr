@@ -616,6 +616,9 @@ struct DspState {
     /// re-entering WEFAX mode during a session picks up where it
     /// left off. Mirrors `sstv_decoder`. Issue #877.
     wefax_decoder: Option<WefaxDecoder>,
+    /// Block WEFAX audio as soon as the satellite tune succeeds, including
+    /// the interval before GTK dispatches the new demod mode.
+    wefax_suspended: bool,
     /// Pre-allocated mono downmix buffer for the WEFAX decoder
     /// input. Reused across DSP blocks, resized in place each call
     /// so we don't alloc inside the hot loop. Mirrors
@@ -873,6 +876,7 @@ impl DspState {
             sstv_last_vis_mode: None,
             sstv_image: None,
             wefax_decoder: None,
+            wefax_suspended: false,
             wefax_mono_buf: Vec::new(),
             wefax_lines_buf: Vec::new(),
             wefax_init_failed_at_rate: None,
@@ -910,6 +914,11 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::Stop => {
             source::handle_stop(state, dsp_tx);
+        }
+
+        UiToDsp::TrySatelliteTune(freq) => {
+            let result = source::try_satellite_tune(state, dsp_tx, freq);
+            let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
         }
 
         UiToDsp::Tune(freq) => {
@@ -1630,6 +1639,7 @@ fn reset_wefax_decoder(state: &mut DspState) {
         handle.clear();
     }
     state.wefax_decoder = None;
+    state.wefax_suspended = false;
     state.wefax_mono_buf.clear();
     state.wefax_init_failed_at_rate = None;
     state.wefax_last_state = None;

@@ -92,6 +92,8 @@ impl PassOutput {
 pub enum State {
     /// No active recording. Awaiting the next eligible pass.
     Idle,
+    /// A stopped or rejected pass must not re-arm on the next 1 Hz tick.
+    Interrupted { until: Timestamp },
     /// Auto-tune dispatched; waiting for the channel filter / demod
     /// / decoder to settle before declaring `Recording`. `tuned_at`
     /// is the wall-clock time we issued the tune so the settle
@@ -429,6 +431,37 @@ impl AutoRecorder {
         &self.state
     }
 
+    /// Finish a pass exactly once on source stop, or abandon an attempt
+    /// which never got the receiver. Source cleanup already closed audio
+    /// and reset the DSP. A finalizing pass has also dispatched its save.
+    pub(crate) fn interrupt(&mut self, started: bool) -> Vec<Action> {
+        let (until, saved, save) = match &self.state {
+            State::BeforePass {
+                pass,
+                saved_tune,
+                output,
+                ..
+            }
+            | State::Recording {
+                pass,
+                saved_tune,
+                output,
+                ..
+            } => (pass.end, *saved_tune, Some(save_action_for(output))),
+            State::Finalizing {
+                pass, saved_tune, ..
+            } => (pass.end, *saved_tune, None),
+            State::Idle | State::Interrupted { .. } => return Vec::new(),
+        };
+        self.state = State::Interrupted { until };
+        if !started {
+            return Vec::new();
+        }
+        save.into_iter()
+            .chain([Action::RestoreTune(saved)])
+            .collect()
+    }
+
     /// Drive the state machine forward. Returns a list of actions
     /// the caller must execute (tune, save, toast, restore).
     ///
@@ -456,7 +489,13 @@ impl AutoRecorder {
         min_elev_deg: f64,
         now_tune: SavedTune,
     ) -> Vec<Action> {
+        if let State::Interrupted { until } = self.state
+            && now >= until
+        {
+            self.state = State::Idle;
+        }
         match self.state.clone() {
+            State::Interrupted { .. } => Vec::new(),
             State::Idle => self.tick_idle(
                 now,
                 passes,
@@ -913,3 +952,6 @@ use gtk4::glib;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::{default_tune, synthetic_meteor_m2_3, test_time};

@@ -354,9 +354,9 @@ pub struct AppState {
     pub wefax_catcher: RefCell<crate::sidebar::wefax_catcher::WefaxCatcher>,
     /// User intent survives a satellite pass, but ends on source stop.
     pub wefax_enabled: Cell<bool>,
-    /// True from the actual auto-record tune through the LOS restore.
-    /// An armed recorder or a pending ACARS disengage does not own the VFO.
-    pub satellite_pass_active: Cell<bool>,
+    /// Shared so source stop can finalize an interrupted pass immediately.
+    pub(crate) auto_recorder: RefCell<crate::sidebar::satellites_recorder::AutoRecorder>,
+    pub(crate) satellite_handoff: RefCell<SatelliteHandoff>,
     /// Guards against spawning a second `glib::timeout_add_local` tick
     /// loop if the enable switch is flipped off and back on before the
     /// prior loop's final tick has run.
@@ -579,7 +579,28 @@ pub mod sdr_ui_recorder_action {
     pub use crate::sidebar::satellites_recorder::Action as RecorderAction;
 }
 
+/// Ownership of the receiver while an automatic pass starts and runs.
+/// The only asynchronous step is the physical retune from live WEFAX.
+pub(crate) enum SatelliteHandoff {
+    Idle,
+    Waiting(Vec<sdr_ui_recorder_action::RecorderAction>),
+    /// DSP accepted the frequency. Mirror it without tuning a second time.
+    Confirmed,
+    Active,
+}
+
 impl AppState {
+    pub(crate) fn satellite_owns_receiver(&self) -> bool {
+        !matches!(*self.satellite_handoff.borrow(), SatelliteHandoff::Idle)
+    }
+
+    pub(crate) fn satellite_tune_pending(&self) -> bool {
+        matches!(
+            *self.satellite_handoff.borrow(),
+            SatelliteHandoff::Waiting(_)
+        )
+    }
+
     /// Create a new `AppState` wrapped in `Rc` for GTK closure sharing.
     ///
     /// The `ui_tx` sender is used to dispatch commands to the DSP thread.
@@ -632,7 +653,8 @@ impl AppState {
             wefax_completed_images: RefCell::new(Vec::new()),
             wefax_catcher: RefCell::new(crate::sidebar::wefax_catcher::WefaxCatcher::new()),
             wefax_enabled: Cell::new(false),
-            satellite_pass_active: Cell::new(false),
+            auto_recorder: RefCell::default(),
+            satellite_handoff: RefCell::new(SatelliteHandoff::Idle),
             wefax_tick_armed: Cell::new(false),
             wefax_last_state: Cell::new(sdr_core::messages::WefaxState::Idle),
             wefax_present: Cell::new(false),

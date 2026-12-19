@@ -79,6 +79,9 @@ pub(super) struct DspEventCtx {
 /// Handle a single message from the DSP thread — a one-line-arm
 /// dispatch into the `on_*` handlers below.
 pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
+    if super::wefax::stale_update(&ctx.state, &msg) {
+        return;
+    }
     match msg {
         DspToUi::FftData(_) => {
             // FFT data now comes via SharedFftBuffer, not the channel.
@@ -88,6 +91,11 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
         DspToUi::SourceStopped => on_source_stopped(ctx),
+        DspToUi::SatelliteTuneResult(result) => {
+            if let Err(message) = super::satellites::finish_wefax_handoff(&ctx.state, result) {
+                on_error(ctx, &message);
+            }
+        }
         DspToUi::SampleRateChanged(rate) => on_sample_rate_changed(ctx, rate),
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
         msg @ (DspToUi::DeviceInfo(_)
@@ -139,10 +147,6 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::OrbcommEvent(event) => on_orbcomm_event(ctx, &event),
         DspToUi::OrbcommChannelStats(ch_stats) => on_orbcomm_channel_stats(ctx, ch_stats),
         DspToUi::OrbcommEnabledChanged(enabled) => on_orbcomm_enabled_changed(ctx, enabled),
-        // Events queued just before a satellite retune belong to the old
-        // channel. Completed charts own their pixels and still get saved.
-        DspToUi::WefaxLineDecoded(_) | DspToUi::WefaxState(_) | DspToUi::WefaxPresence(_)
-            if ctx.state.satellite_pass_active.get() => {}
         DspToUi::WefaxLineDecoded(line_index) => on_wefax_line_decoded(ctx, line_index),
         DspToUi::WefaxImageComplete {
             width,
@@ -214,6 +218,7 @@ fn on_source_stopped(ctx: &DspEventCtx) {
     } = ctx;
     tracing::info!("source stopped");
     state.is_running.set(false);
+    super::satellites::interrupt_on_stop(state);
     super::wefax::on_source_stopped(&ctx.tune_ctx);
     if let Some(btn) = play_button_weak.upgrade() {
         btn.set_active(false);

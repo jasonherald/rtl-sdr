@@ -134,7 +134,7 @@ With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fa
 
 Tune the published frequency directly. WEFAX mode applies the audio offset, aligns the image using the phasing signal and saves separate charts as PNGs.
 
-Satellite auto-recording takes priority over WEFAX. When a pass starts, auto-catch drops the unfinished chart and pauses. Scanning resumes after the pass if playback and auto-catch are still on. Stopping playback turns off auto-catch and restores the frequency, mode, bandwidth and VFO offset you had before scanning.
+Satellite auto-recording takes priority over WEFAX. Once the radio accepts the satellite frequency, auto-catch drops the unfinished chart and pauses. If the radio rejects the tune, WEFAX keeps the current chart. Scanning resumes after the pass if playback and auto-catch are still on. Stopping playback turns off auto-catch and restores the frequency, mode, bandwidth and VFO offset you had before scanning.
 
 **Received with SDR-RS** · [View the full gallery](images/README.md)
 

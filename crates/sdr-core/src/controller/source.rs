@@ -1056,6 +1056,46 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     // by grepping the log alone. Pairs with `tune_to_target`'s
     // TUNE_REQUEST line on the UI side.
     tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
+    commit_tune(state, dsp_tx, freq);
+    if let Some(source) = &mut state.source
+        && let Err(e) = source.tune(freq)
+    {
+        tracing::warn!("tune failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
+    } else {
+        tracing::info!(
+            target: "tune",
+            applied_hz = state.center_freq,
+            "DSP_APPLIED"
+        );
+    }
+}
+
+/// A failed satellite takeover must leave the current chart, VFO and
+/// centre frequency intact. Only commit after the hardware accepts it.
+pub(super) fn try_satellite_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) -> Result<(), String> {
+    if !state.running {
+        return Err("Source stopped before satellite handoff".into());
+    }
+    if state.acars_pre_lock.is_some() || state.orbcomm_pre_decim.is_some() {
+        return Err("Receiver is locked by another decoder".into());
+    }
+    let source = state.source.as_mut().ok_or("No active source")?;
+    source
+        .tune(freq)
+        .map_err(|err| format!("Satellite tune failed: {err}"))?;
+    commit_tune(state, dsp_tx, freq);
+    super::reset_wefax_decoder(state);
+    // LOS and source cleanup both reset the decoder and release this gate.
+    state.wefax_suspended = true;
+    Ok(())
+}
+
+fn commit_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
     on_tune_change(state);
     state.center_freq = freq;
     // No explicit Orbcomm invalidation needed here (issue #865, CR
@@ -1073,18 +1113,6 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
             vfo.set_offset(0.0);
         }
         let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(0.0));
-    }
-    if let Some(source) = &mut state.source
-        && let Err(e) = source.tune(freq)
-    {
-        tracing::warn!("tune failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
-    } else {
-        tracing::info!(
-            target: "tune",
-            applied_hz = state.center_freq,
-            "DSP_APPLIED"
-        );
     }
 }
 

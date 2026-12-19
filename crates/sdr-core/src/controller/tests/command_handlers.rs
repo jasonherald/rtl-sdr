@@ -219,6 +219,7 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 /// helpers can be verified without hardware.
 #[derive(Default)]
 struct RecordingSource {
+    reject_tune: bool,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
@@ -236,6 +237,9 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+        if self.reject_tune {
+            return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
+        }
         Ok(())
     }
     fn sample_rates(&self) -> &[f64] {
@@ -485,4 +489,53 @@ fn refresh_airspy_devices_always_answers_with_a_list() {
             _ => None,
         })
         .expect("AirspyDeviceList answered");
+}
+
+#[test]
+fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() {
+    for reject_tune in [true, false] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.source = Some(Box::new(RecordingSource {
+            reject_tune,
+            ..Default::default()
+        }));
+        state.running = true;
+        state.center_freq = 4_235_000.0;
+        state.vfo_offset = -850.0;
+        state.wefax_last_state = Some(WefaxState::Imaging);
+        let image = sdr_radio::wefax_image::WefaxImage::new();
+        state.wefax_image = Some(image.handle());
+        image.handle().write_line(0, 2, &[1, 2]);
+        handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+
+        let events = drain(&rx);
+        if reject_tune {
+            assert!(matches!(
+                events.as_slice(),
+                [DspToUi::SatelliteTuneResult(Err(_))]
+            ));
+            assert!(!state.wefax_suspended);
+            assert_eq!(state.wefax_last_state, Some(WefaxState::Imaging));
+            assert!(image.handle().snapshot().is_some());
+            assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
+            assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
+        } else {
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    DspToUi::VfoOffsetChanged(0.0),
+                    DspToUi::SatelliteTuneResult(Ok(()))
+                ]
+            ));
+            assert!(state.wefax_suspended);
+            wefax_decode_tap(&mut state, &tx, 0);
+            assert!(state.wefax_decoder.is_none());
+            assert!(state.wefax_last_state.is_none());
+            assert!(image.handle().snapshot().is_none());
+            assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
+            handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
+            assert!(!state.wefax_suspended);
+        }
+    }
 }

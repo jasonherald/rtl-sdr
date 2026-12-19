@@ -20,7 +20,7 @@ mod tests;
 
 use catcher::{WefaxDeps, interpret_wefax_action};
 pub(super) use handoff::{
-    begin_satellite_pass, end_satellite_pass, on_source_stopped, original_tune,
+    begin_satellite_pass, end_satellite_pass, on_source_stopped, original_tune, stale_update,
 };
 
 use crate::sidebar::SidebarPanels;
@@ -162,7 +162,7 @@ fn build_station_row(station: &str, freq_hz: u64, distance_km: f64) -> adw::Acti
 /// A manual pick replaces the current rotation immediately.
 fn tune_and_camp(deps: &WefaxDeps, station: &'static str, freq_hz: u64) {
     let state = &deps.tune.state;
-    if state.satellite_pass_active.get() {
+    if state.satellite_owns_receiver() {
         return;
     }
     if state.wefax_enabled.get() {
@@ -193,6 +193,9 @@ fn on_enable_toggled(
     deps: &Rc<WefaxDeps>,
 ) {
     let state = &deps.tune.state;
+    if state.satellite_tune_pending() {
+        return;
+    }
     if !sw.is_active() {
         if let Some(saved) = handoff::disable(state) {
             interpret_wefax_action(deps, Action::ResetDecoder);
@@ -200,24 +203,18 @@ fn on_enable_toggled(
         }
         return;
     }
-    if scanner_switch.is_active() || state.satellite_pass_active.get() {
+    if let Err(reason) = handoff::enable(
+        state,
+        scanner_switch.is_active(),
+        deps.tune.bandwidth_row.value(),
+        deps.tune.spectrum_handle.vfo_offset_hz(),
+    ) {
         handles.suppress_switch_notify.set(true);
         sw.set_active(false);
         handles.suppress_switch_notify.set(false);
-        let reason = if state.satellite_pass_active.get() {
-            "WEFAX auto-catch is unavailable during a satellite recording"
-        } else {
-            "WEFAX auto-catch is unavailable while the scanner is running"
-        };
         interpret_wefax_action(deps, Action::Toast(reason.into()));
         return;
     }
-    *state.wefax_saved_tune.borrow_mut() = original_tune(
-        state,
-        deps.tune.bandwidth_row.value(),
-        deps.tune.spectrum_handle.vfo_offset_hz(),
-    );
-    state.wefax_enabled.set(true);
     spawn_wefax_tick(state, Rc::clone(deps));
 }
 
@@ -254,7 +251,7 @@ fn tick_once(state: &AppState, deps: &WefaxDeps) {
 }
 
 fn next_actions(state: &AppState) -> Vec<Action> {
-    if state.satellite_pass_active.get() {
+    if state.satellite_owns_receiver() {
         return Vec::new();
     }
     let lat = load_station_lat_deg(&state.config);
@@ -308,12 +305,12 @@ fn refresh_status_label(state: &AppState) {
     let Some(handles) = state.wefax_panel_handles.borrow().clone() else {
         return;
     };
-    let recording = state.satellite_pass_active.get();
+    let recording = state.satellite_owns_receiver();
     handles.stations_group.set_sensitive(!recording);
     // A paused scan can still be cancelled during the pass.
-    handles
-        .enable_switch
-        .set_sensitive(!recording || state.wefax_enabled.get());
+    handles.enable_switch.set_sensitive(
+        !state.satellite_tune_pending() && (!recording || state.wefax_enabled.get()),
+    );
     if recording && state.wefax_enabled.get() {
         handles
             .status_label
@@ -358,6 +355,6 @@ pub(super) fn wefax_status_text(
 /// the next tick. No-op if the panel handles aren't stashed yet or
 /// auto-catch was never enabled this session (both benign — the
 /// label already shows "Idle" from `build_wefax_panel`).
-pub(super) fn on_decoder_state_changed(state: &Rc<AppState>) {
+pub(super) fn on_decoder_state_changed(state: &AppState) {
     refresh_status_label(state);
 }
