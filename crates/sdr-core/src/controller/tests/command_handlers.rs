@@ -222,6 +222,7 @@ struct RecordingSource {
     reject_tune: bool,
     fail_restore: bool,
     fail_read: bool,
+    rtl_tcp_status: Option<RtlTcpConnectionState>,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
@@ -231,6 +232,19 @@ struct RecordingSource {
 impl Source for RecordingSource {
     fn name(&self) -> &'static str {
         "recording"
+    }
+    fn rtl_tcp_connection_state(&self) -> Option<RtlTcpConnectionState> {
+        self.rtl_tcp_status.clone()
+    }
+    fn tune_now(&mut self, freq: f64) -> Result<(), sdr_types::SourceError> {
+        if self
+            .rtl_tcp_status
+            .as_ref()
+            .is_some_and(|s| !s.is_connected())
+        {
+            return Err(sdr_types::SourceError::NotRunning);
+        }
+        self.tune(freq)
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
         Ok(())
@@ -591,6 +605,36 @@ fn assert_wefax_return(
     ));
     assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
     assert!(state.wefax_handoff.is_none());
+}
+
+#[test]
+fn wefax_return_keeps_denied_rtl_tcp_sessions_available_for_retry() {
+    for denial in [
+        RtlTcpConnectionState::ControllerBusy,
+        RtlTcpConnectionState::AuthRequired,
+        RtlTcpConnectionState::AuthFailed,
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.source_type = SourceType::RtlTcp;
+        state.source = Some(Box::new(RecordingSource {
+            rtl_tcp_status: Some(denial.clone()),
+            ..Default::default()
+        }));
+        state.center_freq = 137_900_000.0;
+        state.wefax_handoff = Some(WefaxHandoff::Tuned);
+        handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+        poll_rtl_tcp_connection_state(&mut state, &tx);
+        assert!(matches!(drain(&rx).as_slice(),
+            [DspToUi::RtlTcpConnectionState(status)] if status == &denial));
+        assert!(state.running && state.source.is_some());
+        assert!(matches!(
+            state.wefax_handoff,
+            Some(WefaxHandoff::Reconnecting(14_230_000.0))
+        ));
+        assert_eq!(state.center_freq, 137_900_000.0);
+    }
 }
 
 #[test]

@@ -33,12 +33,10 @@ pub(super) fn poll_rtl_tcp_connection_state(state: &mut DspState, dsp_tx: &mpsc:
         .unwrap_or(RtlTcpConnectionState::Disconnected);
 
     // Recheck even if a short outage began and ended within one poll.
-    // A queued replay alone cannot confirm the live return frequency.
+    // Keep the manager available on a denial so the event below can
+    // offer Retry or a role choice while the return tune stays pending.
     if let Some(WefaxHandoff::Reconnecting(freq)) = state.wefax_handoff
-        && !matches!(
-            current,
-            RtlTcpConnectionState::Connecting | RtlTcpConnectionState::Retrying { .. }
-        )
+        && current.is_connected()
     {
         handle_satellite_restore(state, dsp_tx, freq);
         if !state.running {
@@ -202,7 +200,13 @@ fn reapply_rtl_tcp_rate_and_tune(
             "rtl_tcp rebuild set_sample_rate failed"
         );
     }
-    if let Err(e) = source.tune(state.center_freq) {
+    // Retry replaces the replay cache before a live restore can commit
+    // center_freq. Never send the superseded satellite frequency first.
+    let target = match state.wefax_handoff {
+        Some(WefaxHandoff::Reconnecting(freq)) => freq,
+        _ => state.center_freq,
+    };
+    if let Err(e) = source.tune(target) {
         tracing::warn!(
             error = %e,
             request_takeover,
@@ -1139,17 +1143,17 @@ fn queue_reconnect_restore(state: &mut DspState, freq: f64) -> bool {
     let Some(source) = state.source.as_mut() else {
         return false;
     };
-    let retryable = matches!(
-        source.rtl_tcp_connection_state(),
-        Some(
-            RtlTcpConnectionState::Connecting
-                | RtlTcpConnectionState::Retrying { .. }
-                | RtlTcpConnectionState::Connected {
+    let retryable = source.rtl_tcp_connection_state().is_some_and(|connection| {
+        connection.is_in_progress()
+            || connection.needs_user_action()
+            || matches!(
+                connection,
+                RtlTcpConnectionState::Connected {
                     granted_role: None | Some(true),
                     ..
                 }
-        )
-    );
+            )
+    });
     if !retryable || source.tune(freq).is_err() {
         return false;
     }

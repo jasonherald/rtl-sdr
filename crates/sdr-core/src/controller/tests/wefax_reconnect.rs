@@ -37,32 +37,30 @@ fn accept_receiver(listener: &TcpListener, state: &DspState) -> TcpStream {
     peer
 }
 
-fn expect_tune(peer: &mut TcpStream, hz: u32) {
+fn read_command(peer: &mut TcpStream) -> Command {
     let mut buf = [0; COMMAND_LEN];
     peer.read_exact(&mut buf).unwrap();
-    assert_eq!(
-        buf,
-        Command {
-            op: CommandOp::SetCenterFreq,
-            param: hz
-        }
-        .to_bytes()
-    );
+    Command::from_bytes(&buf).expect("valid rtl_tcp command")
 }
 
-#[test]
-fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
+fn expect_tune(peer: &mut TcpStream, hz: u32) {
+    let command = read_command(peer);
+    assert_eq!(command.op, CommandOp::SetCenterFreq);
+    assert_eq!(command.param, hz);
+}
+
+fn queue_return_during_outage(tx: &mpsc::Sender<DspToUi>, state: &mut DspState) -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (tx, rx) = mpsc::channel();
-    let mut state = DspState::new(tx.clone()).unwrap();
+    state.network_port = port;
+    state.source_type = SourceType::RtlTcp;
     let mut source = sdr_source_network::RtlTcpSource::new("127.0.0.1", port);
     source.start().unwrap();
     state.source = Some(Box::new(source));
     state.running = true;
-    let mut peer = accept_receiver(&listener, &state);
-    handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(f64::from(PASS)));
+    let mut peer = accept_receiver(&listener, state);
+    handle_command(state, tx, UiToDsp::TrySatelliteTune(f64::from(PASS)));
     expect_tune(&mut peer, PASS);
     drop(peer);
     wait_until(
@@ -72,10 +70,39 @@ fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
         },
     );
     handle_command(
-        &mut state,
-        &tx,
+        state,
+        tx,
         UiToDsp::RestoreSatelliteTune(f64::from(ORIGINAL)),
     );
+    listener
+}
+
+#[test]
+fn wefax_manual_retry_sends_the_saved_frequency_first() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let listener = queue_return_during_outage(&tx, &mut state);
+    handle_command(&mut state, &tx, UiToDsp::RetryRtlTcpNow);
+    let mut peer = accept_receiver(&listener, &state);
+    expect_tune(&mut peer, ORIGINAL);
+    assert_eq!(read_command(&mut peer).op, CommandOp::SetSampleRate);
+    assert_eq!(state.center_freq, f64::from(PASS));
+    poll_rtl_tcp_connection_state(&mut state, &tx);
+    expect_tune(&mut peer, ORIGINAL);
+    assert!(
+        drain(&rx)
+            .iter()
+            .any(|e| matches!(e, DspToUi::SatelliteTuneRestored))
+    );
+    assert_eq!(state.center_freq, f64::from(ORIGINAL));
+    stop_source(&mut state, &tx);
+}
+
+#[test]
+fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let listener = queue_return_during_outage(&tx, &mut state);
     assert!(matches!(
         drain(&rx).as_slice(),
         [DspToUi::SatelliteTuneResult(Ok(()))]
