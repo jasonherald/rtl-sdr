@@ -40,6 +40,9 @@ pub const MAX_WEFAX_LINES: u32 = 4000;
 
 /// Inner mutable state for the shared WEFAX image buffer.
 struct Inner {
+    /// Completed charts owned by events awaiting dispatch. A decoder
+    /// reset clears only the live buffer, never earlier deliveries.
+    deliveries: usize,
     /// A reset or a rewrite invalidates readers' previously copied rows.
     revision: u64,
     /// Pixel width of the current image (set on first `write_line`).
@@ -56,6 +59,7 @@ struct Inner {
 impl Inner {
     fn new() -> Self {
         Self {
+            deliveries: 0,
             revision: 0,
             width: 0,
             height: 0,
@@ -140,9 +144,36 @@ pub struct CompletedWefaxImage {
     pub height: u32,
     /// Row-major greyscale pixels, length `width * height`.
     pub pixels: Vec<u8>,
+    delivery: Arc<Delivery>,
+}
+
+/// The last copy of the completion releases the queued-chart count,
+/// including when the DSP channel disconnects or drops an unread event.
+#[derive(Debug)]
+struct Delivery {
+    image: Weak<Mutex<Inner>>,
+    revision: u64,
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(image) = self.image.upgrade() {
+            lock_or_recover(&image).deliveries -= 1;
+        }
+    }
 }
 
 impl CompletedWefaxImage {
+    /// A delayed UI event can still supply the last rows unless a clear
+    /// or a new chart has superseded this one.
+    #[must_use]
+    pub fn is_latest(&self) -> bool {
+        self.delivery.image.upgrade().is_some_and(|image| {
+            let g = lock_or_recover(&image);
+            g.revision == self.delivery.revision && g.is_empty()
+        })
+    }
+
     /// Flatten the pixels into a contiguous greyscale byte slice
     /// suitable for PNG encoding. Already flat (one `u8` per
     /// pixel) — this is a cheap clone, matching the shape of
@@ -230,6 +261,14 @@ impl WefaxImage {
         self.handle.clone()
     }
 
+    /// Covers live manual reception and the interval between the DSP
+    /// draining the chart and the UI starting its asynchronous save.
+    #[must_use]
+    pub fn has_unsaved_chart(&self) -> bool {
+        let g = lock_or_recover(&self.handle.inner);
+        !g.is_empty() || g.deliveries != 0
+    }
+
     /// Clear the buffer without returning the pixels. Convenience
     /// wrapper around [`WefaxImageHandle::clear`]; equivalent to
     /// `self.handle().clear()` but avoids cloning the Arc handle.
@@ -265,13 +304,19 @@ impl WefaxImageHandle {
         if g.is_empty() {
             return None;
         }
-        let completed = CompletedWefaxImage {
-            width: g.width,
-            height: g.height,
-            pixels: std::mem::take(&mut g.pixels),
-        };
+        let (width, height) = (g.width, g.height);
+        let pixels = std::mem::take(&mut g.pixels);
+        g.deliveries += 1;
         g.clear();
-        Some(completed)
+        Some(CompletedWefaxImage {
+            width,
+            height,
+            pixels,
+            delivery: Arc::new(Delivery {
+                image: Arc::downgrade(&self.inner),
+                revision: g.revision,
+            }),
+        })
     }
 
     /// Non-destructive snapshot of the in-flight image for the

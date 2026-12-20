@@ -506,11 +506,9 @@ fn handoff_ignores_stale_live_updates_but_still_delivers_complete_charts() {
     assert!(updates.iter().all(|event| !stale_update(&state, event)));
     begin_satellite_pass(&state);
     assert!(updates.iter().all(|event| stale_update(&state, event)));
-    let complete = DspToUi::WefaxImageComplete {
-        width: 3,
-        height: 1,
-        pixels: vec![55, 13, 23],
-    };
+    let image = state.wefax_image.handle();
+    image.write_line(0, 3, &[55, 13, 23]);
+    let complete = DspToUi::WefaxImageComplete(image.take_completed().expect("one decoded row"));
     assert!(!stale_update(&state, &complete));
     end_satellite_pass(&state, true);
     assert!(updates.iter().all(|event| !stale_update(&state, event)));

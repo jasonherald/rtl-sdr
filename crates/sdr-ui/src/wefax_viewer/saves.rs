@@ -7,8 +7,17 @@ use std::fs::File;
 use std::io::ErrorKind;
 
 /// All open viewers and auto-save share the application's counter.
-#[derive(Clone, Default)]
-pub(crate) struct ChartSaves(Rc<Cell<usize>>);
+#[derive(Clone)]
+pub(crate) struct ChartSaves {
+    pending: Rc<Cell<usize>>,
+    output: Rc<dyn Fn() -> PathBuf>,
+}
+
+impl Default for ChartSaves {
+    fn default() -> Self {
+        Self::new(|| wefax_output_path(&jiff::ZonedDateTime::now()))
+    }
+}
 
 pub(crate) struct PendingSave(Rc<Cell<usize>>);
 
@@ -19,13 +28,20 @@ impl Drop for PendingSave {
 }
 
 impl ChartSaves {
+    pub(crate) fn new(output: impl Fn() -> PathBuf + 'static) -> Self {
+        Self {
+            pending: Rc::default(),
+            output: Rc::new(output),
+        }
+    }
+
     pub(crate) fn in_progress(&self) -> bool {
-        self.0.get() != 0
+        self.pending.get() != 0
     }
 
     pub(crate) fn begin(&self) -> PendingSave {
-        self.0.set(self.0.get() + 1);
-        PendingSave(Rc::clone(&self.0))
+        self.pending.set(self.pending.get() + 1);
+        PendingSave(Rc::clone(&self.pending))
     }
 
     pub(crate) fn save(
@@ -33,7 +49,7 @@ impl ChartSaves {
         chart: WefaxSnapshot,
         on_complete: impl FnOnce(Result<PathBuf, ViewerError>) + 'static,
     ) {
-        let path = wefax_output_path(&jiff::ZonedDateTime::now());
+        let path = (self.output)();
         self.save_at(path, chart, on_complete);
     }
 

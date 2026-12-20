@@ -342,17 +342,9 @@ pub enum DspToUi {
     /// chart ends — on the stop tone, the next chart's phasing
     /// preamble, or a sustained loss of fax presence — or when an
     /// unending chart reaches the image-height cap and is saved in
-    /// parts (#921). Mirrors `SstvImageComplete`, but WEFAX charts are
-    /// greyscale-only so `pixels` is a flat `Vec<u8>` (one byte
-    /// per pixel) instead of RGB triples.
-    WefaxImageComplete {
-        /// Width in pixels (`sdr_dsp::wefax::PIXELS_PER_LINE`).
-        width: u32,
-        /// Height in scan lines.
-        height: u32,
-        /// Row-major greyscale pixels, length = `width * height`.
-        pixels: Vec<u8>,
-    },
+    /// parts (#921). The chart keeps quit protection active while this
+    /// event is queued, until the UI dispatches its save.
+    WefaxImageComplete(sdr_radio::wefax_image::CompletedWefaxImage),
     /// Decoder phase transition (Idle / Phasing / Imaging /
     /// Stopped). UI surfaces this as a status label in the live
     /// chart viewer.

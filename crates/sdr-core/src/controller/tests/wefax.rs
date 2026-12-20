@@ -114,6 +114,12 @@ fn wefax_iq_replay_emits_live_rows_then_one_complete_chart() {
     }
     let events = drain(&rx);
     assert!(state.running);
+    assert!(
+        !events
+            .iter()
+            .any(|m| matches!(m, DspToUi::WefaxImageComplete(_))),
+        "the chart must remain open until the presence gap"
+    );
     let chart = image
         .handle()
         .snapshot()
@@ -128,15 +134,18 @@ fn wefax_iq_replay_emits_live_rows_then_one_complete_chart() {
         .observe_presence(false, 120 * 48_000);
     process_iq_block(&mut state, &tx, &fft);
     process_iq_block(&mut state, &tx, &fft);
+    assert!(image.handle().snapshot().is_none());
+    assert!(image.has_unsaved_chart(), "queued completion protects Quit");
     let done: Vec<_> = rx
         .try_iter()
-        .filter(|m| matches!(m, DspToUi::WefaxImageComplete { .. }))
+        .filter(|m| matches!(m, DspToUi::WefaxImageComplete(_)))
         .collect();
     assert!(
-        matches!(done.as_slice(), [DspToUi::WefaxImageComplete { width, height, pixels }]
-        if (*width, *height, pixels) == (chart.width, chart.height, &chart.pixels))
+        matches!(done.as_slice(), [DspToUi::WefaxImageComplete(saved)]
+        if (saved.width, saved.height, &saved.pixels) == (chart.width, chart.height, &chart.pixels))
     );
-    assert!(image.handle().snapshot().is_none());
+    drop(done);
+    assert!(!image.has_unsaved_chart());
 }
 
 /// The decode tap must lazily construct the decoder and run cleanly

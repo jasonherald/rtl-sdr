@@ -433,9 +433,17 @@ impl WefaxImageView {
     /// viewer is not paused. Always buffers data even when paused so
     /// nothing is lost while the user inspects the chart.
     pub fn update_from_handle(&self, handle: &WefaxImageHandle) {
+        self.refresh(|renderer| renderer.update_from_handle(handle));
+    }
+
+    pub(crate) fn finish_chart(&self, chart: &WefaxSnapshot) {
+        self.refresh(|renderer| renderer.update_full(std::borrow::Cow::Borrowed(chart)));
+    }
+
+    fn refresh(&self, update: impl FnOnce(&mut WefaxImageRenderer) -> bool) {
         let (width, height) = {
             let mut renderer = self.renderer.borrow_mut();
-            if !renderer.update_from_handle(handle) {
+            if !update(&mut renderer) {
                 return;
             }
             renderer.content_dims()

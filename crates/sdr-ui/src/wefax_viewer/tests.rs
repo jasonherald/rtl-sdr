@@ -159,6 +159,25 @@ fn live_refresh_honors_gaps_corrections_and_new_charts_of_equal_height() {
 }
 
 #[test]
+fn failed_live_paint_retries_the_entire_chart_without_new_rows() {
+    let handle = sdr_radio::wefax_image::WefaxImage::new().handle();
+    let mut renderer = WefaxImageRenderer::new();
+    for row in 0..3 {
+        handle.write_line(row, 2, &[13, 14]);
+    }
+    assert!(renderer.update_from_handle(&handle));
+    // A finished Cairo surface rejects the fourth row on the in-place path.
+    renderer.surface.as_ref().unwrap().finish();
+    handle.write_line(3, 2, &[15, 16]);
+    assert!(!renderer.update_from_handle(&handle));
+    assert_eq!(renderer.content_dims(), (2, 3));
+    assert!(renderer.update_from_handle(&handle));
+    let expected = [13, 14, 13, 14, 13, 14, 15, 16];
+    assert_eq!(painted_gray(&renderer), expected);
+    assert_eq!(renderer.snapshot_for_export().unwrap().pixels, expected);
+}
+
+#[test]
 fn invalid_snapshot_does_not_advance_the_painted_row_count() {
     let mut renderer = WefaxImageRenderer::new();
     assert!(renderer.update_from_snapshot(snap(3, 2)));

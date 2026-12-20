@@ -7,6 +7,9 @@ use libadwaita::prelude::*;
 mod acars_events;
 mod orbcomm_events;
 mod scanner_events;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod wefax_tests;
 use acars_events::{
     on_acars_channel_stats, on_acars_enabled_changed, on_acars_message, on_acars_output_error,
 };
@@ -149,12 +152,12 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::OrbcommChannelStats(ch_stats) => on_orbcomm_channel_stats(ctx, ch_stats),
         DspToUi::OrbcommEnabledChanged(enabled) => on_orbcomm_enabled_changed(ctx, enabled),
         DspToUi::WefaxLineDecoded(line_index) => on_wefax_line_decoded(ctx, line_index),
-        DspToUi::WefaxImageComplete {
-            width,
-            height,
-            pixels,
-        } => {
-            on_wefax_image_complete(ctx, width, height, pixels);
+        DspToUi::WefaxImageComplete(image) => {
+            let (width, height) = (image.width, image.height);
+            on_wefax_image_complete(&ctx.state, image, move |result| match result {
+                Ok(path) => tracing::info!(?path, width, height, "WEFAX chart auto-saved"),
+                Err(error) => tracing::warn!(%error, "WEFAX auto-save failed"),
+            });
         }
         DspToUi::WefaxState(wefax_state) => on_wefax_state(ctx, wefax_state),
         // Fax-subcarrier presence detector plumbing (#913): feeds the
@@ -796,27 +799,27 @@ fn on_wefax_line_decoded(ctx: &DspEventCtx, _line_index: u32) {
     }
 }
 
-/// `DspToUi::WefaxImageComplete` arm of [`handle_dsp_message`], split
-/// out per the 50-NLOC gate (#817). Mirrors [`on_sstv_image_complete`].
-fn on_wefax_image_complete(ctx: &DspEventCtx, width: u32, height: u32, pixels: Vec<u8>) {
-    let DspEventCtx { state, .. } = ctx;
-    // The WEFAX decoder has closed out a full chart. We deliberately
-    // do NOT call `view.update_from_handle` here: by the time this
-    // message arrives the controller's tap has already called
-    // `WefaxImageHandle::take_completed`, which clears the in-flight
-    // pixel buffer for the next chart. The final row was already
-    // rendered by the previous `WefaxLineDecoded` refresh, so the
-    // viewer already shows the correct end state. Per CR round 3 on
-    // PR #599 (same rationale as the SSTV counterpart).
+/// The decoder can drain the handle before GTK processes the final line.
+/// Catch up from the owned pixels only if this is still the latest chart.
+fn on_wefax_image_complete(
+    state: &AppState,
+    image: sdr_radio::wefax_image::CompletedWefaxImage,
+    report: impl FnOnce(Result<std::path::PathBuf, crate::viewer::ViewerError>) + 'static,
+) {
+    let latest = image.is_latest();
     let chart = sdr_radio::wefax_image::WefaxSnapshot {
-        width,
-        height,
-        pixels,
+        width: image.width,
+        height: image.height,
+        pixels: image.pixels,
     };
-    state.wefax_saves.save(chart, move |result| match result {
-        Ok(path) => tracing::info!(?path, width, height, "WEFAX chart auto-saved"),
-        Err(error) => tracing::warn!(%error, "WEFAX auto-save failed"),
-    });
+    if latest
+        && !state.satellite_owns_receiver()
+        && let Some(view) = state.wefax_viewer.borrow().as_ref()
+    {
+        view.finish_chart(&chart);
+    }
+    // Dispatch before the queued chart's delivery guard drops.
+    state.wefax_saves.save(chart, report);
 }
 
 /// `DspToUi::WefaxState` arm of [`handle_dsp_message`], split out

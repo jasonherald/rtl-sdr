@@ -132,7 +132,7 @@ Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS 
 
 With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fax stations** to stay on that frequency, or enable **Auto-catch WEFAX** to scan. The station list covers Boston, New Orleans, Point Reyes and Kodiak. Auto-catch prioritizes scheduled broadcasts and nearby stations.
 
-Tune the published frequency directly. WEFAX mode applies the audio offset and aligns the image using the phasing signal. Each finished chart saves automatically in `~/sdr-recordings`. **Export PNG** saves the current chart at any time. Saves in the same second get separate filenames ending in `-1`, `-2` and so on. The tray warns before quitting while a chart is still saving.
+Tune the published frequency directly. WEFAX mode applies the audio offset and aligns the image using the phasing signal. Each finished chart saves automatically in `~/sdr-recordings`. **Export PNG** saves the current chart at any time. Saves in the same second get separate filenames ending in `-1`, `-2` and so on. The tray warns before quitting while a chart is being received, queued for saving or written to disk.
 
 Satellite auto-recording takes priority over WEFAX. Once the source accepts the satellite frequency, auto-catch drops the unfinished chart and pauses. The recorder keeps the receiver until the source accepts the original frequency again. During that time, manual retuning, the scanner, ACARS and Orbcomm are unavailable. Scanning resumes after the pass if playback and auto-catch are still on. If the source rejects the return frequency, the app stops playback and reports the error.
 

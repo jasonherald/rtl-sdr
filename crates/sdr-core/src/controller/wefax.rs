@@ -219,11 +219,7 @@ fn flush_completed(handle: &WefaxImageHandle, dsp_tx: &mpsc::Sender<DspToUi>) ->
     };
     let (width, height) = (completed.width, completed.height);
     tracing::info!(width, height, "WEFAX chart complete");
-    let _ = dsp_tx.send(DspToUi::WefaxImageComplete {
-        width,
-        height,
-        pixels: completed.pixels,
-    });
+    let _ = dsp_tx.send(DspToUi::WefaxImageComplete(completed));
     true
 }
 
@@ -276,7 +272,7 @@ mod tests {
     fn completions(rx: &mpsc::Receiver<DspToUi>) -> Vec<(u32, Vec<u8>)> {
         rx.try_iter()
             .filter_map(|m| match m {
-                DspToUi::WefaxImageComplete { height, pixels, .. } => Some((height, pixels)),
+                DspToUi::WefaxImageComplete(chart) => Some((chart.height, chart.pixels)),
                 _ => None,
             })
             .collect()

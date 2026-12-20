@@ -753,9 +753,8 @@ impl AppState {
     /// `true` if the app is actively writing pass artifacts to disk
     /// OR holds in-memory imagery that hasn't been flushed yet — any
     /// APT pass, LRPT pass, SSTV pass, audio recording, IQ recording,
-    /// queued [`PendingSstvExport`] retry batches, a pending WEFAX save or a chart
-    /// currently imaging under auto-catch (whose in-flight lines would
-    /// be lost on a silent Quit).
+    /// queued [`PendingSstvExport`] retry batches, a live or queued WEFAX
+    /// chart, a pending save or a chart imaging under auto-catch.
     /// Used to gate the tray-Quit confirmation modal.
     ///
     /// Maintenance contract: every new "we're writing pass artifacts"
@@ -774,6 +773,7 @@ impl AppState {
             || !self.sstv_pending_export.borrow().is_empty()
             || self.audio_recording_active.get()
             || self.iq_recording_active.get()
+            || self.wefax_image.has_unsaved_chart()
             || self.wefax_saves.in_progress()
             || matches!(
                 self.wefax_catcher.borrow().state(),

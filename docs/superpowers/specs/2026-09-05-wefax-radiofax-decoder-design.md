@@ -196,7 +196,7 @@ pin needed (unlike LRPT) — 24 kHz AF is ample for a 2300 Hz-max subcarrier.
 `WefaxDecoder::new(radio.audio_sample_rate())` (cache failures in
 `wefax_init_failed_at_rate`), `downmix_pre_gate_mono` the AF, `process(...)`,
 `handle.write_line(...)` per line, emit `DspToUi::WefaxLineDecoded(idx)`; on
-`take_chart_complete()`, `take_completed()` + `DspToUi::WefaxImageComplete{…}`.
+`take_chart_complete()`, `take_completed()` + `DspToUi::WefaxImageComplete(chart)`.
 New `DspState` fields (`wefax_decoder`, `wefax_mono_buf`,
 `wefax_init_failed_at_rate`, `wefax_image`) reset in `reset_imaging_decoders`.
 
@@ -204,7 +204,7 @@ New `DspState` fields (`wefax_decoder`, `wefax_mono_buf`,
 
 - `UiToDsp::SetWefaxImage(WefaxImageHandle)` / `UiToDsp::ClearWefaxImage`.
 - `DspToUi::WefaxLineDecoded(u32)`,
-  `DspToUi::WefaxImageComplete { width: u32, height: u32, pixels: Vec<u8> }`,
+  `DspToUi::WefaxImageComplete(CompletedWefaxImage)`,
   `DspToUi::WefaxState(WefaxState)` for a status pill (Idle/Phasing/Imaging).
 
 ### 6. `crates/sdr-ui/src/wefax_viewer.rs` — live viewer
@@ -212,7 +212,9 @@ New `DspState` fields (`wefax_decoder`, `wefax_mono_buf`,
 On `WefaxLineDecoded`, the viewer requests new rows with `rows_since` and
 paints them into a persistent Cairo surface. Capacity doubles as needed up to
 the chart limit. A reset or a correction to an earlier row invalidates the
-reader's cursor. **Pause** buffers updates until **Resume**. **Export PNG**
+reader's cursor. If the decoder drains the chart before GTK sees the last
+rows, the completion fills them in unless a clear or a new chart superseded
+it. **Pause** buffers updates until **Resume**. **Export PNG**
 saves the buffered rows. A small status label reflects `WefaxState`.
 The `app.wefax-open` action uses **`Ctrl+Shift+F`**.
 `open_wefax_viewer_if_needed(...)` creates the window,
@@ -225,7 +227,9 @@ Both the viewer's **Export PNG** button and `WefaxImageComplete` use
 `wefax_output_path(now)` to name charts under `~/sdr-recordings`. Each worker
 reserves `wefax-{local-timestamp}.png` with `File::create_new`, trying numeric
 suffixes when a name is taken. Cairo writes to that open file. The tray
-warns on Quit until all pending saves have returned.
+warns on Quit from the first live row through the last pending save. Each
+completion holds the queued count until GTK starts the save. Dropping an
+undelivered message also releases its count.
 
 ### 8. Offline render harness (real-data gate)
 

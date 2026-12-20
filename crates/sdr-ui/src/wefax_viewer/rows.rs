@@ -5,13 +5,19 @@ use super::{
     gray_surface,
 };
 use sdr_radio::wefax_image::MAX_WEFAX_LINES;
+use std::borrow::Cow;
 
 impl WefaxImageRenderer {
     /// Apply a complete standalone snapshot. The live view uses the
     /// handle's cursor so it never has to compare the old prefix.
-    pub fn update_from_snapshot(&mut self, mut snap: WefaxSnapshot) -> bool {
+    pub fn update_from_snapshot(&mut self, snap: WefaxSnapshot) -> bool {
+        self.update_full(Cow::Owned(snap))
+    }
+
+    /// A completion is borrowed from the auto-save path. When GTK was
+    /// behind, copy only the missing rows into the viewer's export buffer.
+    pub(super) fn update_full(&mut self, snap: Cow<'_, WefaxSnapshot>) -> bool {
         self.cursor = WefaxCursor::default();
-        let mut first = 0;
         if let Some(previous) = &self.last_snapshot
             && previous.width == snap.width
             && snap.height >= previous.height
@@ -20,11 +26,14 @@ impl WefaxImageRenderer {
             if snap.height == previous.height {
                 return false;
             }
-            first = previous.height;
-            snap.height -= first;
-            snap.pixels.drain(..previous.pixels.len());
+            let rows = WefaxSnapshot {
+                width: snap.width,
+                height: snap.height - previous.height,
+                pixels: snap.pixels[previous.pixels.len()..].to_vec(),
+            };
+            return self.apply_rows(previous.height, rows);
         }
-        self.apply_rows(first, snap)
+        self.apply_rows(0, snap.into_owned())
     }
 
     pub(super) fn update_from_handle(&mut self, handle: &WefaxImageHandle) -> bool {

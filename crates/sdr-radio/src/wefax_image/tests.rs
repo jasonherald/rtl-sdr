@@ -10,6 +10,31 @@ fn row(value: u8) -> Vec<u8> {
 }
 
 #[test]
+fn queued_charts_survive_resets_until_the_last_delivery_is_released() {
+    let image = WefaxImage::new();
+    let handle = image.handle();
+    assert!(!image.has_unsaved_chart());
+    handle.write_line(0, W, &row(1));
+    assert!(image.has_unsaved_chart());
+    let first = handle.take_completed().unwrap();
+    assert!(first.is_latest());
+    assert!(image.has_unsaved_chart());
+    handle.write_line(0, W, &row(2));
+    assert!(!first.is_latest());
+    let second = handle.take_completed().unwrap();
+    assert!(second.is_latest());
+    assert!(!first.is_latest());
+    let copy = second.clone();
+    image.clear();
+    assert!(!second.is_latest());
+    drop(second);
+    drop(first);
+    assert!(image.has_unsaved_chart());
+    drop(copy);
+    assert!(!image.has_unsaved_chart());
+}
+
+#[test]
 fn each_reader_copies_only_new_rows_including_unread_gaps() {
     let handle = WefaxImage::new().handle();
     let (mut live, mut slow) = (WefaxCursor::default(), WefaxCursor::default());
