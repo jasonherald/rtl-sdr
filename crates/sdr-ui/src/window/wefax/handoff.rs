@@ -113,7 +113,10 @@ pub(in crate::window) fn begin_satellite_pass(state: &AppState) {
 /// Only release after the recorder has applied its restore. If it is
 /// stopping playback, disarm before the asynchronous `SourceStopped` echo.
 pub(in crate::window) fn end_satellite_pass(state: &AppState, was_running: bool) {
-    if !matches!(*state.satellite_handoff.borrow(), SatelliteHandoff::Active) {
+    if !matches!(
+        *state.satellite_handoff.borrow(),
+        SatelliteHandoff::Active | SatelliteHandoff::Confirmed
+    ) {
         return;
     }
     state.satellite_handoff.replace(SatelliteHandoff::Idle);
@@ -132,6 +135,9 @@ pub(in crate::window) fn stale_update(state: &AppState, event: &DspToUi) -> bool
         DspToUi::WefaxLineDecoded(_) | DspToUi::WefaxState(_) | DspToUi::WefaxPresence(_)
     ) && matches!(
         *state.satellite_handoff.borrow(),
-        SatelliteHandoff::Active | SatelliteHandoff::Confirmed
+        SatelliteHandoff::Active
+            | SatelliteHandoff::Confirmed
+            | SatelliteHandoff::FromWefax
+            | SatelliteHandoff::Restoring(_)
     )
 }

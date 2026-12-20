@@ -85,6 +85,8 @@ pub enum DspToUi {
     SourceStopped(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
     SatelliteTuneResult(Result<(), SatelliteTuneError>),
+    /// The live source accepted the frequency saved before the pass.
+    SatelliteTuneRestored,
     /// The effective sample rate changed (after decimation, device reconfiguration).
     SampleRateChanged(f64),
     /// Device information string (e.g., tuner name, USB descriptor).
@@ -391,6 +393,9 @@ pub enum UiToDsp {
     /// Transfer a running WEFAX receiver only if the source accepts the
     /// satellite frequency. The UI waits for `SatelliteTuneResult`.
     TrySatelliteTune(f64),
+    /// Return a borrowed WEFAX receiver. A failed restore stops playback
+    /// and reports `SourceStopped` in place of `SatelliteTuneRestored`.
+    RestoreSatelliteTune(f64),
     /// Change the demodulation mode.
     SetDemodMode(DemodMode),
     /// Set the radio channel bandwidth (Hz).
@@ -574,6 +579,9 @@ pub enum UiToDsp {
     SetGainByIndex(u32),
     /// Start recording demodulated audio to a WAV file.
     StartAudioRecording(std::path::PathBuf),
+    /// Start the deferred WAV recording only if the accepted WEFAX
+    /// handoff is still live when the command reaches the DSP.
+    StartSatelliteAudioRecording(std::path::PathBuf),
     /// Stop audio recording and finalize the WAV file.
     StopAudioRecording,
     /// Start recording raw IQ samples to a WAV file.

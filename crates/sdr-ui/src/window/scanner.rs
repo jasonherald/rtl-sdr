@@ -249,7 +249,7 @@ pub(super) fn connect_scanner_panel(
     wire_scanner_timing_rows(panels, state, config, scanner);
 }
 
-/// Refuse scanner starts during a pending satellite tune or WEFAX auto-catch:
+/// Refuse scanner starts during a satellite handoff or WEFAX auto-catch:
 /// revert the switch and toast the user. Mirrors the other half of the
 /// mutex already enforced in `window::wefax::on_enable_toggled` (which
 /// refuses WEFAX-enable while the scanner is active) — that check alone
@@ -268,8 +268,8 @@ fn refuse_conflicting_scanner_start(
     toast_overlay: &adw::ToastOverlay,
     suppress: &Rc<std::cell::Cell<bool>>,
 ) -> bool {
-    let reason = if state.satellite_tune_pending() {
-        "Scanner is unavailable while tuning a satellite pass"
+    let reason = if state.satellite_blocks_tuning() {
+        "Scanner is unavailable while a satellite pass has the receiver"
     } else if state.wefax_enabled.get() {
         "Scanner is unavailable while WEFAX auto-catch is running"
     } else {

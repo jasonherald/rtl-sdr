@@ -15,7 +15,9 @@ mod saves_lrpt;
 pub(super) use saves::{compute_apt_rotate_180_for_pass, on_save_apt_png, on_save_sstv_pass};
 pub(super) use saves_lrpt::on_save_lrpt_pass;
 mod handoff;
-pub(super) use handoff::{dispatch_start, finish_wefax_handoff, interrupt_on_stop};
+#[cfg(test)]
+pub(super) use handoff::restore_pass;
+pub(super) use handoff::{dispatch_start, finish_restore, finish_wefax_handoff, interrupt_on_stop};
 mod recorder;
 mod tick;
 use doppler::wire_doppler;

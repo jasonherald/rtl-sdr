@@ -87,7 +87,7 @@ fn navigate_to_bookmark(
     source_nav_agc: &adw::ComboRow,
     volume_button_nav: &gtk4::ScaleButton,
 ) {
-    if tune_ctx.state.satellite_tune_pending() {
+    if tune_ctx.state.satellite_blocks_tuning() {
         return;
     }
     // Both bookmark recall AND band-preset selection come in

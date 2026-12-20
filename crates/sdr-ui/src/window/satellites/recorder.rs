@@ -123,8 +123,16 @@ pub(super) fn interpret_recorder_action(
             );
         }
         RecorderAction::StartAutoAudioRecord(path) => {
-            tracing::info!("auto-record AOS: opening WAV writer at {path:?}");
-            deps.state.send_dsp(UiToDsp::StartAudioRecording(path));
+            tracing::info!("auto-record AOS: requesting WAV writer at {path:?}");
+            let command = if matches!(
+                *deps.state.satellite_handoff.borrow(),
+                crate::state::SatelliteHandoff::Confirmed
+            ) {
+                UiToDsp::StartSatelliteAudioRecording(path)
+            } else {
+                UiToDsp::StartAudioRecording(path)
+            };
+            deps.state.send_dsp(command);
         }
         RecorderAction::StopAutoAudioRecord => {
             tracing::info!("auto-record LOS: closing WAV writer");
@@ -577,7 +585,7 @@ fn on_restore_tune(deps: &RecorderDeps, saved: sidebar::satellites_recorder::Sav
     // Goes after the tune so the airband lock retunes
     // from the user's just-restored freq rather than
     // racing against it. Symmetric with the AOS arm.
-    if deps.state.acars_was_engaged_pre_pass.replace(false) {
+    if deps.state.acars_was_engaged_pre_pass.replace(false) && deps.state.is_running.get() {
         tracing::info!("auto-record LOS: re-engaging ACARS (was on pre-pass)");
         deps.state.send_dsp(UiToDsp::SetAcarsEnabled(true));
     }

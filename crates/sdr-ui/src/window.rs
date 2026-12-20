@@ -129,7 +129,7 @@ fn apply_manual_tune(
     spectrum_handle: &Rc<spectrum::SpectrumHandle>,
     radio_panel: &sidebar::radio_panel::RadioPanel,
 ) -> bool {
-    if state.satellite_tune_pending() {
+    if state.satellite_blocks_tuning() {
         return false;
     }
     force_disable.trigger(reason);
@@ -239,9 +239,8 @@ fn apply_tune_target(
     reason: &'static str,
     send_tune: bool,
 ) {
-    // Once queued, a competing tune could land after the DSP's pass
-    // tune but before its confirmation reaches GTK.
-    if ctx.state.satellite_tune_pending() {
+    // No competing tunes while the recorder holds the WEFAX receiver.
+    if ctx.state.satellite_blocks_tuning() {
         return;
     }
     let TuneCtx {

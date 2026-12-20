@@ -582,14 +582,16 @@ pub mod sdr_ui_recorder_action {
     pub use crate::sidebar::satellites_recorder::Action as RecorderAction;
 }
 
-/// Ownership of the receiver while an automatic pass starts and runs.
-/// The only asynchronous step is the physical retune from live WEFAX.
+/// Ownership of the receiver across both physical retunes of a live
+/// WEFAX handoff. Passes on other sources keep their normal tune path.
 pub(crate) enum SatelliteHandoff {
     Idle,
     Waiting(Vec<sdr_ui_recorder_action::RecorderAction>),
     /// DSP accepted the frequency. Mirror it without tuning a second time.
     Confirmed,
     Active,
+    FromWefax,
+    Restoring(crate::sidebar::satellites_recorder::SavedTune),
 }
 
 impl AppState {
@@ -627,7 +629,16 @@ impl AppState {
     pub(crate) fn satellite_tune_pending(&self) -> bool {
         matches!(
             *self.satellite_handoff.borrow(),
+            SatelliteHandoff::Waiting(_) | SatelliteHandoff::Restoring(_)
+        )
+    }
+
+    pub(crate) fn satellite_blocks_tuning(&self) -> bool {
+        matches!(
+            *self.satellite_handoff.borrow(),
             SatelliteHandoff::Waiting(_)
+                | SatelliteHandoff::FromWefax
+                | SatelliteHandoff::Restoring(_)
         )
     }
 

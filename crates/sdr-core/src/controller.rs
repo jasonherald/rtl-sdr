@@ -616,8 +616,9 @@ struct DspState {
     /// re-entering WEFAX mode during a session picks up where it
     /// left off. Mirrors `sstv_decoder`. Issue #877.
     wefax_decoder: Option<WefaxDecoder>,
-    /// Block WEFAX audio as soon as the satellite tune succeeds, including
-    /// the interval before GTK dispatches the new demod mode.
+    /// The satellite recorder owns the WEFAX receiver from the accepted
+    /// pass tune until a confirmed restore or source cleanup. Decoder
+    /// resets between passes must not release this reservation.
     wefax_suspended: bool,
     /// Pre-allocated mono downmix buffer for the WEFAX decoder
     /// input. Reused across DSP blocks, resized in place each call
@@ -918,6 +919,9 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::TrySatelliteTune(freq) => {
             source::handle_satellite_tune(state, dsp_tx, freq);
+        }
+        UiToDsp::RestoreSatelliteTune(freq) => {
+            source::handle_satellite_restore(state, dsp_tx, freq);
         }
 
         UiToDsp::Tune(freq) => {
@@ -1234,6 +1238,13 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::StartAudioRecording(path) => {
             audio::handle_start_audio_recording(state, dsp_tx, path);
         }
+        UiToDsp::StartSatelliteAudioRecording(path) => {
+            // A fatal read can queue SourceStopped behind the tune ack.
+            // Check ownership before opening a file or touching other taps.
+            if state.wefax_suspended && state.running && state.source.is_some() {
+                audio::handle_start_audio_recording(state, dsp_tx, path);
+            }
+        }
 
         UiToDsp::StopAudioRecording => {
             tracing::info!("stop audio recording");
@@ -1534,6 +1545,7 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     }
 
     state.source = None;
+    state.wefax_suspended = false;
 
     // Hard stream discontinuity — flush imaging-decoder state so
     // a subsequent Start can't bleed pre-stop accumulator / ready
@@ -1652,7 +1664,6 @@ fn reset_wefax_decoder(state: &mut DspState) {
         handle.clear();
     }
     state.wefax_decoder = None;
-    state.wefax_suspended = false;
     state.wefax_mono_buf.clear();
     state.wefax_init_failed_at_rate = None;
     state.wefax_last_state = None;

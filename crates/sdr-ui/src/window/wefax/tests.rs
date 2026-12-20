@@ -310,7 +310,7 @@ fn exercise_satellite_tune(
     let state = &deps.tune.state;
     let tune = super::super::build_tune_to_satellite(&deps.tune);
     let _ = rx.try_iter().count();
-    confirm_satellite_tune(state, &tune, rx);
+    let interpret = confirm_satellite_tune(state, &tune, rx);
     assert!(matches!(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
         [
@@ -327,7 +327,32 @@ fn exercise_satellite_tune(
     assert_eq!(deps.tune.freq_selector.frequency(), 137_900_000);
 
     tune(14_230_000, DemodMode::Usb, 3_100);
-    end_satellite_pass(state, true);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(deps.tune.freq_selector.frequency(), 137_900_000);
+    let saved = crate::sidebar::satellites_recorder::SavedTune {
+        freq_hz: 14_230_000.0,
+        mode: DemodMode::Usb,
+        bandwidth_hz: 3_100,
+        ..crate::sidebar::satellites_recorder::default_tune()
+    };
+    interpret(crate::sidebar::satellites_recorder::Action::RestoreTune(
+        saved,
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::RestoreSatelliteTune(14_230_000.0))
+    ));
+    tick_once(state, deps);
+    assert!(rx.try_recv().is_err());
+    crate::window::satellites::finish_restore(state);
+    assert_eq!(deps.tune.freq_selector.frequency(), 14_230_000);
+    assert!(matches!(
+        rx.try_iter().collect::<Vec<_>>().as_slice(),
+        [
+            UiToDsp::SetDemodMode(DemodMode::Usb),
+            UiToDsp::SetBandwidth(3_100.0),
+        ]
+    ));
     tick_once(state, deps);
     assert!(handles.stations_group.is_sensitive());
     assert!(handles.status_label.text().starts_with("Scanning"));
@@ -337,24 +362,30 @@ fn confirm_satellite_tune(
     state: &Rc<AppState>,
     tune: &Rc<super::super::TuneFn>,
     rx: &mpsc::Receiver<UiToDsp>,
-) {
+) -> Rc<dyn Fn(crate::sidebar::satellites_recorder::Action)> {
     use crate::sidebar::satellites_recorder::Action as RecorderAction;
     use crate::window::satellites;
 
     let interpret: Rc<dyn Fn(RecorderAction)> = {
         let state = Rc::clone(state);
         let tune = Rc::clone(tune);
-        Rc::new(move |action| {
-            if let RecorderAction::StartAutoRecord {
+        Rc::new(move |action| match action {
+            RecorderAction::StartAutoRecord {
                 freq_hz,
                 mode,
                 bandwidth_hz,
                 ..
-            } = action
-            {
+            } => {
                 begin_satellite_pass(&state);
                 tune(freq_hz, mode, bandwidth_hz);
             }
+            RecorderAction::RestoreTune(saved) => {
+                satellites::restore_pass(&state, saved, |target| {
+                    assert_eq!(target.freq_hz, 14_230_000.0);
+                    tune(14_230_000, target.mode, target.bandwidth_hz);
+                });
+            }
+            _ => unreachable!("unexpected recorder action"),
         })
     };
     state
@@ -379,6 +410,7 @@ fn confirm_satellite_tune(
     assert!(rx.try_recv().is_err());
     assert_eq!(state.demod_mode.get(), DemodMode::Wefax);
     satellites::finish_wefax_handoff(state, Ok(())).expect("confirmed tune");
+    interpret
 }
 
 fn widget_deps(

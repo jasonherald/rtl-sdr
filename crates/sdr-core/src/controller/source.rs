@@ -1075,7 +1075,10 @@ pub(super) fn handle_satellite_tune(
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
 ) {
-    let result = try_satellite_tune(state, dsp_tx, freq);
+    let result = try_live_tune(state, dsp_tx, freq);
+    if result.is_ok() {
+        state.wefax_suspended = true;
+    }
     let lost_tune = result
         .as_ref()
         .is_err_and(SatelliteTuneError::stops_playback);
@@ -1085,9 +1088,35 @@ pub(super) fn handle_satellite_tune(
     }
 }
 
-/// A failed satellite takeover must leave the current chart, VFO and
-/// centre frequency intact. Only commit after the hardware accepts it.
-fn try_satellite_tune(
+/// A rejected return tune would leave the receiver on the satellite
+/// channel. Stop before WEFAX can resume and let `SourceStopped` restore
+/// the saved settings for the next start.
+pub(super) fn handle_satellite_restore(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) {
+    if !state.wefax_suspended {
+        // Source cleanup already retired this pass.
+        return;
+    }
+    match try_live_tune(state, dsp_tx, freq) {
+        Ok(()) => {
+            state.wefax_suspended = false;
+            let _ = dsp_tx.send(DspToUi::SatelliteTuneRestored);
+        }
+        Err(error) => {
+            let _ = dsp_tx.send(DspToUi::Error(format!(
+                "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
+            )));
+            stop_source(state, dsp_tx);
+        }
+    }
+}
+
+/// Commit either direction of the handoff only after the source accepts
+/// it. A failed takeover leaves the current chart, VFO and tune intact.
+fn try_live_tune(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
@@ -1107,8 +1136,6 @@ fn try_satellite_tune(
     }
     commit_tune(state, dsp_tx, freq);
     super::reset_wefax_decoder(state);
-    // LOS and source cleanup both reset the decoder and release this gate.
-    state.wefax_suspended = true;
     Ok(())
 }
 
