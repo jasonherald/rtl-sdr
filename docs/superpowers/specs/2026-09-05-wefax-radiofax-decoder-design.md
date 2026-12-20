@@ -225,10 +225,13 @@ WEFAX mode (via `on_demod_mode_changed`).
 
 Both the viewer's **Export PNG** button and `WefaxImageComplete` use
 `wefax_output_path(now)` to name charts under `~/sdr-recordings`. Each worker
-reserves `wefax-{local-timestamp}.png` with `File::create_new`, trying numeric
-suffixes when a name is taken. Cairo writes to that open file. The tray
-warns on Quit from the first live row through the last pending save. Each
-completion holds the queued count until GTK starts the save. Dropping an
+encodes to a unique temporary file in that directory. Once encoding succeeds,
+`persist_noclobber` claims `wefax-{local-timestamp}.png` or a numeric suffix
+without replacing an existing chart. Failed saves clean up only the temporary
+file.
+
+The tray warns on Quit from the first live row through the last pending save.
+Each completion holds the queued count until GTK starts the save. Dropping an
 undelivered message also releases its count.
 
 ### 8. Offline render harness (real-data gate)

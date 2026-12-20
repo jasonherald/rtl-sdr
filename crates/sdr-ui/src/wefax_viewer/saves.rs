@@ -5,6 +5,7 @@ use super::{Cell, Path, PathBuf, Rc, ViewerError, WefaxSnapshot, gio, glib};
 use crate::sidebar::satellites_recorder::wefax_output_path;
 use std::fs::File;
 use std::io::ErrorKind;
+use tempfile::NamedTempFile;
 
 /// All open viewers and auto-save share the application's counter.
 #[derive(Clone)]
@@ -76,14 +77,39 @@ impl ChartSaves {
     }
 }
 
-fn reserve_chart(base: &Path) -> Result<(PathBuf, File), ViewerError> {
-    if let Some(parent) = base.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|source| ViewerError::Io {
-            op: "create_dir_all",
-            path: parent.to_owned(),
-            source,
-        })?;
-    }
+fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PathBuf, ViewerError> {
+    save_png(base, |file| {
+        super::encode_gray_png(file, &chart.pixels, chart.width, chart.height)
+    })
+}
+
+/// Keep incomplete data in a unique temporary file on the same filesystem.
+/// No failure path ever unlinks a generated chart name.
+fn save_png(
+    base: &Path,
+    encode: impl FnOnce(&mut File) -> Result<(), ViewerError>,
+) -> Result<PathBuf, ViewerError> {
+    let parent = base
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| ViewerError::Io {
+        op: "create_dir_all",
+        path: parent.to_owned(),
+        source,
+    })?;
+    let mut staged = NamedTempFile::new_in(parent).map_err(|source| ViewerError::Io {
+        op: "stage chart",
+        path: parent.to_owned(),
+        source,
+    })?;
+    encode(staged.as_file_mut())?;
+    publish_chart(base, staged)
+}
+
+/// Claim a final filename only after the encoder succeeds. A collision
+/// returns the same finished file for another attempt without re-encoding.
+fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PathBuf, ViewerError> {
     let stem = base
         .file_stem()
         .ok_or_else(|| ViewerError::InvalidBuffer("Missing WEFAX filename".into()))?;
@@ -95,38 +121,23 @@ fn reserve_chart(base: &Path) -> Result<(PathBuf, File), ViewerError> {
             name.push(format!("-{suffix}.png"));
             base.with_file_name(name)
         };
-        match File::create_new(&candidate) {
-            Ok(file) => return Ok((candidate, file)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(source) => {
+        match staged.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.error.kind() == ErrorKind::AlreadyExists => staged = err.file,
+            Err(err) => {
                 return Err(ViewerError::Io {
-                    op: "reserve chart",
+                    op: "publish chart",
                     path: candidate,
-                    source,
+                    source: err.error,
                 });
             }
         }
     }
     Err(ViewerError::Io {
-        op: "reserve chart",
+        op: "publish chart",
         path: base.to_owned(),
         source: ErrorKind::AlreadyExists.into(),
     })
-}
-
-fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PathBuf, ViewerError> {
-    // Keep the exclusively opened descriptor throughout encoding. Opening
-    // the path a second time could truncate a concurrent export.
-    let (path, mut file) = reserve_chart(base)?;
-    if let Err(error) = super::encode_gray_png(&mut file, &chart.pixels, chart.width, chart.height)
-    {
-        drop(file);
-        if let Err(cleanup) = std::fs::remove_file(&path) {
-            tracing::warn!(?path, %cleanup, "Could not remove failed WEFAX export");
-        }
-        return Err(error);
-    }
-    Ok(path)
 }
 
 #[cfg(test)]

@@ -72,12 +72,30 @@ fn invalid_chart_leaves_no_partial_export_and_the_name_can_be_reused() {
 }
 
 #[test]
-fn reservation_propagates_directory_and_open_errors() {
+fn failed_encoder_leaves_a_concurrent_success_and_no_partial_file() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("wefax.png");
+    let result = save_png(&base, |file| {
+        file.write_all(b"partial").unwrap();
+        assert!(!base.exists(), "the incomplete chart must remain private");
+        assert_eq!(save_chart(&base, &chart(71)).unwrap(), base);
+        Err(ViewerError::InvalidBuffer(
+            "simulated encoder failure".into(),
+        ))
+    });
+    assert!(matches!(result, Err(ViewerError::InvalidBuffer(_))));
+    assert_eq!(read_pixel(&base), 71);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn save_propagates_directory_and_publish_errors() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("file");
     fs::write(&file, b"original").unwrap();
     assert!(matches!(
-        reserve_chart(&file.join("wefax.png")),
+        save_chart(&file.join("wefax.png"), &chart(15)),
         Err(ViewerError::Io {
             op: "create_dir_all",
             ..
@@ -85,13 +103,14 @@ fn reservation_propagates_directory_and_open_errors() {
     ));
     #[cfg(unix)]
     assert!(matches!(
-        reserve_chart(&dir.path().join("invalid\0.png")),
+        save_chart(&dir.path().join("invalid\0.png"), &chart(15)),
         Err(ViewerError::Io {
-            op: "reserve chart",
+            op: "publish chart",
             ..
         })
     ));
     assert_eq!(fs::read(&file).unwrap(), b"original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]
