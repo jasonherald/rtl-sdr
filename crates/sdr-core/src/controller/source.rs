@@ -697,6 +697,7 @@ pub(super) fn rebuild_vfo(state: &mut DspState) -> Result<bool, String> {
             reachable_hz = reachable,
             "VFO offset outside the new ±effective/2 span; clamped"
         );
+        super::wefax::reset_if_retuned(state, state.vfo_offset, applied_offset);
     }
     state.vfo_offset = applied_offset;
     state.vfo = Some(vfo);
@@ -1072,13 +1073,20 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     // by grepping the log alone. Pairs with `tune_to_target`'s
     // TUNE_REQUEST line on the UI side.
     tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
-    commit_tune(state, dsp_tx, freq);
     if let Some(source) = &mut state.source
         && let Err(e) = source.tune(freq)
     {
+        // Keep the current chart's actual tune and VFO on rejection.
+        // Other sessions retain the requested tune for the next open.
+        if state.wefax_decoder.is_none() {
+            commit_tune(state, dsp_tx, freq);
+        }
         tracing::warn!("tune failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
     } else {
+        // A centre tune also zeros the VFO in commit_tune.
+        super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
+        commit_tune(state, dsp_tx, freq);
         tracing::info!(
             target: "tune",
             applied_hz = state.center_freq,
@@ -1440,6 +1448,7 @@ pub(super) fn handle_set_vfo_offset(
         vfo_exists,
         "set VFO offset"
     );
+    super::wefax::reset_if_retuned(state, state.vfo_offset, offset);
     state.vfo_offset = offset;
     if let Some(vfo) = &mut state.vfo {
         vfo.set_offset(offset);
@@ -1673,6 +1682,8 @@ pub(super) fn handle_set_converter_offset(
         state.converter_offset_hz = previous_offset_hz;
         tracing::warn!("set converter offset failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
+    } else {
+        super::wefax::reset_if_retuned(state, previous_offset_hz, offset_hz);
     }
 }
 
