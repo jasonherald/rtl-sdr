@@ -697,6 +697,7 @@ pub(super) fn rebuild_vfo(state: &mut DspState) -> Result<bool, String> {
             reachable_hz = reachable,
             "VFO offset outside the new ±effective/2 span; clamped"
         );
+        super::wefax::reset_if_retuned(state, state.vfo_offset, applied_offset);
     }
     state.vfo_offset = applied_offset;
     state.vfo = Some(vfo);
@@ -1072,13 +1073,20 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     // by grepping the log alone. Pairs with `tune_to_target`'s
     // TUNE_REQUEST line on the UI side.
     tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
-    commit_tune(state, dsp_tx, freq);
     if let Some(source) = &mut state.source
         && let Err(e) = source.tune(freq)
     {
+        // Keep the current chart's actual tune and VFO on rejection.
+        // Other sessions retain the requested tune for the next open.
+        if state.wefax_decoder.is_none() {
+            commit_tune(state, dsp_tx, freq);
+        }
         tracing::warn!("tune failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
     } else {
+        // A centre tune also zeros the VFO in commit_tune.
+        super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
+        commit_tune(state, dsp_tx, freq);
         tracing::info!(
             target: "tune",
             applied_hz = state.center_freq,
@@ -1240,16 +1248,16 @@ pub(super) fn handle_set_sample_rate(
         state.sample_rate = rate;
     }
 
-    apply_rate_to_frontend(state, dsp_tx, rate);
+    apply_rate_to_frontend(state, dsp_tx);
 }
 /// Frontend follow-through for [`handle_set_sample_rate`]: auto-pick
 /// the decimation ratio for the new rate, rebuild the frontend and
 /// VFO, and echo the applied rates. Split out per the 50-NLOC gate
 /// (#816 PR B).
-fn apply_rate_to_frontend(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rate: f64) {
-    // Auto-select decimation ratio so the effective rate is close to
-    // the demod IF rate. This prevents the VFO from having to process
-    // all raw samples when the sample rate is much higher than needed.
+fn apply_rate_to_frontend(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    // Match open_source. A device can clamp the request to a lower
+    // firmware rate, changing the largest usable decimation ratio.
+    let rate = state.sample_rate;
     let if_rate = state.radio.demod_config().if_sample_rate;
     let auto_decim = auto_decimation_ratio(rate, if_rate);
     if auto_decim != state.frontend.decim_ratio() {
@@ -1440,6 +1448,7 @@ pub(super) fn handle_set_vfo_offset(
         vfo_exists,
         "set VFO offset"
     );
+    super::wefax::reset_if_retuned(state, state.vfo_offset, offset);
     state.vfo_offset = offset;
     if let Some(vfo) = &mut state.vfo {
         vfo.set_offset(offset);
@@ -1673,6 +1682,8 @@ pub(super) fn handle_set_converter_offset(
         state.converter_offset_hz = previous_offset_hz;
         tracing::warn!("set converter offset failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
+    } else {
+        super::wefax::reset_if_retuned(state, previous_offset_hz, offset_hz);
     }
 }
 

@@ -1,9 +1,3 @@
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "f64→u32 Hz casts are bounded: rates come from the firmware table \
-              snapshot and frequencies from the tuner's 24 MHz–1.8 GHz range"
-)]
 //! Airspy R2 / Mini source module — wraps `libairspy-rs` for the
 //! pipeline.
 //!
@@ -59,8 +53,7 @@ pub const LINEARITY_GAIN_TENTHS: [i32; LINEARITY_GAIN_STEPS as usize] = [
 /// first-time 29.7 dB default).
 pub const FIRST_TIME_LINEARITY_STEP: u8 = 14;
 
-/// Fallback rate list before a device has been opened (matches the
-/// driver's own firmware-query fallback for the R2). Replaced by the
+/// R2 defaults before a device has been opened. Replaced by the
 /// device-reported list at `start()`.
 pub const DEFAULT_SAMPLE_RATES: &[f64] = &[2_500_000.0, 10_000_000.0];
 
@@ -116,16 +109,21 @@ pub fn linearity_step_from_tenths(gain_tenths: i32) -> u8 {
 /// table until the Source-panel work in issue #848 phase 3 lands), so
 /// a mismatch clamps with a warning instead of failing `start()`.
 pub fn nearest_supported_rate(supported: &[f64], requested: f64) -> Option<f64> {
-    supported
-        .iter()
-        .copied()
-        .min_by(|a, b| {
+    nearest_rate_entry(supported, requested).map(|(_, rate)| rate)
+}
+
+/// Keep the firmware's table order. The driver interprets requests below
+/// 1 MHz as indices, so selecting by index works for every listed rate.
+fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
+    (0_u32..)
+        .zip(supported.iter().copied())
+        .min_by(|(_, a), (_, b)| {
             (a - requested)
                 .abs()
                 .partial_cmp(&(b - requested).abs())
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
-        .filter(|r| r.is_finite())
+        .filter(|(_, rate)| rate.is_finite())
 }
 
 /// One delivered block plus the DSP-side read offset into it.
@@ -220,7 +218,7 @@ impl AirspySource {
 
     /// Open the selected (or first enumerated) device and program the pre-stream
     /// state: latch `Float32Iq` (before the rate snapshot —
-    /// `samplerates()` reports per-sample-type values), snapshot the
+    /// `try_samplerates()` reports per-sample-type values), snapshot the
     /// firmware rate table, clamp + apply the requested rate, tune,
     /// replay gain state, and apply bias-T (non-fatal). Split out of
     /// `start()` per the 50-NLOC gate on PR #850.
@@ -232,13 +230,14 @@ impl AirspySource {
             None => Device::open().map_err(|e| SourceError::OpenFailed(e.to_string()))?,
         };
 
-        // Latch Float32Iq BEFORE the rate snapshot: `samplerates()`
+        // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device
             .set_sample_type(SampleType::Float32Iq)
             .map_err(|e| SourceError::OpenFailed(format!("set_sample_type: {e}")))?;
         self.sample_rates = device
-            .samplerates()
+            .try_samplerates()
+            .map_err(|e| SourceError::OpenFailed(format!("Airspy rate discovery: {e}")))?
             .into_iter()
             .map(f64::from)
             .collect::<Vec<_>>();
@@ -248,8 +247,8 @@ impl AirspySource {
         );
 
         // Clamp the requested rate to the firmware table (a persisted
-        // RTL-era rate must not fail Play — see `nearest_supported_rate`).
-        let rate = nearest_supported_rate(&self.sample_rates, self.sample_rate)
+        // RTL-era rate must not fail Play — see `nearest_rate_entry`).
+        let (index, rate) = nearest_rate_entry(&self.sample_rates, self.sample_rate)
             .ok_or_else(|| SourceError::OpenFailed("empty firmware rate table".into()))?;
         if (rate - self.sample_rate).abs() > RATE_MATCH_TOLERANCE_HZ {
             tracing::warn!(
@@ -257,11 +256,11 @@ impl AirspySource {
                 clamped = rate,
                 "AirspySource::start: unsupported rate clamped to nearest firmware rate"
             );
-            self.sample_rate = rate;
         }
-        device
-            .set_samplerate(rate as u32)
-            .map_err(|e| SourceError::OpenFailed(format!("set_samplerate: {e}")))?;
+        let applied = device
+            .select_samplerate(index)
+            .map_err(|e| SourceError::OpenFailed(format!("select_samplerate: {e}")))?;
+        self.sample_rate = f64::from(applied);
 
         let hardware_hz = self.hardware_freq_hz(self.frequency)?;
         device.set_freq(hardware_hz).map_err(|e| {
@@ -288,6 +287,11 @@ impl AirspySource {
     /// adding the upconverter offset. Errors (rather than wrapping)
     /// when the sum leaves the u32 Hz domain — a misconfigured offset
     /// must not silently tune 4 GHz away. Per issue #848 phase 4.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "hardware frequencies are range checked before conversion to u32 Hz"
+    )]
     fn hardware_freq_hz(&self, display_hz: f64) -> Result<u32, SourceError> {
         let hw = display_hz + self.converter_offset_hz;
         if !(0.0..=f64::from(u32::MAX)).contains(&hw) {
@@ -467,12 +471,12 @@ impl Source for AirspySource {
 
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), SourceError> {
         if let Some(device) = &self.device {
-            let rate = nearest_supported_rate(&self.sample_rates, rate)
+            let (index, _) = nearest_rate_entry(&self.sample_rates, rate)
                 .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))?;
-            device
-                .set_samplerate(rate as u32)
+            let applied = device
+                .select_samplerate(index)
                 .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
-            self.sample_rate = rate;
+            self.sample_rate = f64::from(applied);
         } else {
             // No device to validate against yet — accept verbatim;
             // `start()` clamps to the firmware table.

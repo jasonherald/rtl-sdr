@@ -79,6 +79,20 @@ fn nearest_rate_empty_table_is_none() {
 }
 
 #[test]
+fn nearest_rate_preserves_firmware_indices_and_whole_hz() {
+    let rates = [10_000_000.0, 2_500_000.0, 768_000.0];
+    assert_eq!(
+        nearest_rate_entry(&rates, 10_000_000.0),
+        Some((0, 10_000_000.0))
+    );
+    assert_eq!(
+        nearest_rate_entry(&rates, 2_499_999.8),
+        Some((1, 2_500_000.0))
+    );
+    assert_eq!(nearest_rate_entry(&rates, 768_000.0), Some((2, 768_000.0)));
+}
+
+#[test]
 fn gains_table_matches_ladder_length() {
     let source = AirspySource::new();
     assert_eq!(source.gains().len(), usize::from(LINEARITY_GAIN_STEPS));

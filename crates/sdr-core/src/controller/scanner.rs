@@ -98,12 +98,18 @@ fn handle_scanner_retune(
     // 1. Center frequency (mirrors `UiToDsp::Tune`).
     #[allow(clippy::cast_precision_loss)]
     let freq_f64 = freq_hz as f64;
-    state.center_freq = freq_f64;
     if let Some(source) = state.source.as_mut()
         && let Err(e) = source.tune(freq_f64)
     {
         tracing::warn!(?e, "scanner retune: source.tune failed");
+        if state.wefax_decoder.is_some() {
+            return;
+        }
+    } else {
+        // Scanner hops retain the VFO offset.
+        super::wefax::reset_if_retuned(state, state.center_freq, freq_f64);
     }
+    state.center_freq = freq_f64;
 
     retune_demod_mode(state, dsp_tx, demod_mode, bandwidth);
 

@@ -7,6 +7,7 @@ mod assembly;
 mod discriminator;
 mod phasing;
 mod presence;
+mod slant;
 mod sync;
 #[cfg(test)]
 mod test_fixtures;

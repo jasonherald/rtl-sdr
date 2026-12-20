@@ -1,5 +1,5 @@
 //! Offline IQ → WEFAX render harness (live-capture diagnosis): downconvert a
-//! raw complex-IQ WAV to the WEFAX 24 kHz IF rate, run it through the real
+//! raw complex-IQ WAV to the WEFAX 48 kHz IF rate, run it through the real
 //! `WefaxDemodulator` → `WefaxDecoder` chain, and emit greyscale PNGs so we
 //! can tell whether a strong near-DC signal is an actual fax chart or just a
 //! steady carrier.
@@ -8,7 +8,7 @@
 //! fax *audio*), this harness starts from the RF-level IQ capture: it VFO-tunes
 //! at offset 0 (the fax subcarrier is expected at/near baseband DC), rationally
 //! resamples the source rate (2.5 MHz / 10 MHz) down to the WEFAX IF rate
-//! (24 kHz) with the `sdr-dsp` `RationalResampler` (which anti-alias filters
+//! (48 kHz) with the `sdr-dsp` `RationalResampler` (which anti-alias filters
 //! internally), then feeds the complex IF into `WefaxDemodulator` (which applies
 //! the #911 +700 Hz subcarrier translation + SSB-USB) and the mono `.l` audio
 //! into `WefaxDecoder`.
@@ -53,13 +53,13 @@ use sdr_radio::demod::{Demodulator, WefaxDemodulator};
 use sdr_types::{Complex, Stereo};
 
 /// WEFAX IF / AF rate the decoder chain expects (Hz).
-const WEFAX_IF_RATE: u32 = 24_000;
+const WEFAX_IF_RATE: u32 = WefaxDemodulator::SAMPLE_RATE_HZ;
 /// Complex input frames pulled from the WAV per resampler call. Keeps the
 /// streaming path exercised and per-chunk allocations bounded (~2 MB of
 /// complex data per chunk).
 const CHUNK_FRAMES: usize = 1 << 18;
 /// Ceiling on the resampler output buffer. The buffer grows as
-/// `WEFAX_IF_RATE / source_rate` for below-24 kHz inputs, so an absurd
+/// `WEFAX_IF_RATE / source_rate` for below-48 kHz inputs, so an absurd
 /// header rate (a 1 Hz WAV → ~6.3 billion samples ≈ 47 GiB) is rejected up
 /// front rather than OOM'ing on allocation. 64 chunks (~16.8M samples,
 /// ~128 MB) is far above any real SDR IQ rate's need.
@@ -238,7 +238,7 @@ impl Pipeline {
     /// VFO offset 0: the fax subcarrier is already near baseband DC. The
     /// `RationalResampler` anti-alias filters internally (lowpass at the
     /// smaller of in/out Nyquist = 12 kHz) before decimating, so no separate
-    /// LPF is needed to avoid aliasing into the 24 kHz IF.
+    /// LPF is needed to avoid aliasing into the 48 kHz IF.
     fn new(source_rate: u32) -> Result<Self, Box<dyn std::error::Error>> {
         let if_cap = if_capacity(CHUNK_FRAMES, source_rate);
         if if_cap > MAX_IF_BUF_SAMPLES {

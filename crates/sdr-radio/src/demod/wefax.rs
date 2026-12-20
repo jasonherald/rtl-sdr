@@ -27,12 +27,6 @@ use super::{
     SSB_AGC_MAX_OUTPUT, SSB_AGC_SET_POINT, VfoReference,
 };
 
-/// IF sample rate for WEFAX mode (Hz).
-const WEFAX_IF_SAMPLE_RATE: f64 = 24_000.0;
-
-/// AF (audio) sample rate produced by WEFAX demod (Hz).
-const WEFAX_AF_SAMPLE_RATE: f64 = 24_000.0;
-
 /// Default (and only, since the passband is locked) channel
 /// bandwidth for WEFAX (Hz). Wide enough to comfortably pass the
 /// 1500-2300 Hz fax subcarrier band with margin on both edges.
@@ -73,13 +67,20 @@ pub struct WefaxDemodulator {
 }
 
 impl WefaxDemodulator {
+    /// Use the receiver's audio clock directly (#923). Both Airspy R2
+    /// rates decimate to 78,125 Hz before resampling to 48 kHz. At a
+    /// 24 kHz IF the extra division by two left 39,062.5 Hz, rounded
+    /// to 39,063 by the resampler, losing 12.8 ppm over the whole chart.
+    pub const SAMPLE_RATE_HZ: u32 = 48_000;
+
     /// Create a new WEFAX demodulator.
     ///
     /// # Errors
     ///
     /// Returns `DspError` if the underlying SSB demod cannot be created.
     pub fn new() -> Result<Self, DspError> {
-        let demod = SsbDemod::new(SsbMode::Usb, WEFAX_DEFAULT_BANDWIDTH, WEFAX_IF_SAMPLE_RATE)?;
+        let rate = f64::from(Self::SAMPLE_RATE_HZ);
+        let demod = SsbDemod::new(SsbMode::Usb, WEFAX_DEFAULT_BANDWIDTH, rate)?;
         let agc = Agc::new(
             SSB_AGC_SET_POINT,
             SSB_AGC_ATTACK,
@@ -89,8 +90,8 @@ impl WefaxDemodulator {
             SSB_AGC_INIT_GAIN,
         )?;
         let config = DemodConfig {
-            if_sample_rate: WEFAX_IF_SAMPLE_RATE,
-            af_sample_rate: WEFAX_AF_SAMPLE_RATE,
+            if_sample_rate: rate,
+            af_sample_rate: rate,
             default_bandwidth: WEFAX_DEFAULT_BANDWIDTH,
             min_bandwidth: WEFAX_DEFAULT_BANDWIDTH,
             max_bandwidth: WEFAX_DEFAULT_BANDWIDTH,
@@ -104,7 +105,7 @@ impl WefaxDemodulator {
             high_pass_allowed: false,
             squelch_allowed: false,
         };
-        let xlator = FrequencyXlator::from_hz(WEFAX_SUBCARRIER_OFFSET, WEFAX_IF_SAMPLE_RATE);
+        let xlator = FrequencyXlator::from_hz(WEFAX_SUBCARRIER_OFFSET, rate);
         Ok(Self {
             xlator,
             xlator_buf: Vec::new(),
@@ -171,12 +172,37 @@ mod tests {
     fn wefax_mode_uses_locked_usb_passband() {
         let demod = WefaxDemodulator::new().unwrap();
         let cfg = demod.config();
-        assert_eq!(cfg.af_sample_rate, 24_000.0);
+        assert_eq!(cfg.if_sample_rate, 48_000.0);
+        assert_eq!(cfg.af_sample_rate, cfg.if_sample_rate);
         assert!(cfg.bandwidth_locked);
         assert_eq!(cfg.vfo_reference, VfoReference::Lower);
         // Locked passband must comfortably pass the 1500-2300 Hz
         // fax subcarrier band on both edges.
         assert!(cfg.default_bandwidth > 2_300.0);
+    }
+
+    #[test]
+    fn airspy_wefax_if_keeps_exact_time_across_uneven_blocks() {
+        use sdr_dsp::multirate::RationalResampler;
+
+        // Start after 16x decimation at 2.5 MS/s or 64x at 10 MS/s.
+        // Four seconds end on both clocks' boundaries. The old 24 kHz
+        // IF produced 95,999 samples here instead of 96,000.
+        const INPUT_HZ: usize = 156_250;
+        const SECONDS: usize = 4;
+        let demod = WefaxDemodulator::new().unwrap();
+        let rate = demod.config().if_sample_rate;
+        let mut resampler = RationalResampler::new(INPUT_HZ as f64, rate).unwrap();
+        let block = vec![Complex::default(); 4_093];
+        let mut out = vec![Complex::default(); block.len()];
+        let mut remaining = SECONDS * INPUT_HZ;
+        let mut produced = 0;
+        while remaining > 0 {
+            let count = remaining.min(block.len());
+            produced += resampler.process(&block[..count], &mut out).unwrap();
+            remaining -= count;
+        }
+        assert_eq!(produced, SECONDS * rate as usize);
     }
 
     #[test]
@@ -230,7 +256,7 @@ mod tests {
         // decoder expects that center at SUBCARRIER_CENTER_HZ (1900 Hz), so
         // the demod MUST map IF DC -> 1900 Hz AF. (Issue #911.)
         // One second of samples, dropping the leading AGC/filter settling.
-        let samples = WEFAX_IF_SAMPLE_RATE as usize;
+        let samples = WefaxDemodulator::SAMPLE_RATE_HZ as usize;
         let settle = samples / 12; // ~2000 samples
         let tolerance_hz = 120.0;
         let mut demod = WefaxDemodulator::new().unwrap();
@@ -239,7 +265,7 @@ mod tests {
         let mut output = vec![Stereo::default(); samples];
         let count = demod.process(&input, &mut output).unwrap();
         let af: Vec<f32> = output[settle..count].iter().map(|s| s.l).collect();
-        let hz = dominant_hz(&af, WEFAX_AF_SAMPLE_RATE);
+        let hz = dominant_hz(&af, f64::from(WefaxDemodulator::SAMPLE_RATE_HZ));
         assert!(
             (hz - SUBCARRIER_CENTER_HZ).abs() < tolerance_hz,
             "IF-DC (published freq) must land at ~{SUBCARRIER_CENTER_HZ} Hz AF, got {hz:.0} Hz"

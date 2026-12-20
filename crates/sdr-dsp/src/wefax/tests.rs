@@ -204,10 +204,10 @@ fn phasing_line(pulse_col: usize) -> [u8; PIXELS_PER_LINE] {
     l
 }
 
-/// Phasing moves the left edge only. A short vote drifting half a
+/// A short vote only aligns the left edge. A pulse drifting half a
 /// column per line in either direction must leave the 120-lpm clock alone.
 #[test]
-fn phasing_drift_in_either_direction_preserves_the_nominal_line_period() {
+fn short_phasing_vote_in_either_direction_preserves_the_nominal_line_period() {
     const RATE: u32 = 24_000;
     const LINE: usize = 12_000;
     for direction in [-1_i32, 1] {
@@ -223,6 +223,37 @@ fn phasing_drift_in_either_direction_preserves_the_nominal_line_period() {
             .collect();
         assert_eq!(ends, [LINE, 2 * LINE, 3 * LINE]);
     }
+}
+
+/// The next chart may miss its preamble entirely. Its fallback must
+/// never inherit a previous transmitter's clock correction.
+#[test]
+fn chart_end_restores_nominal_clock_before_unaligned_reception() {
+    const LINE: usize = 5 * PIXELS_PER_LINE;
+    let rate = (LINE * 2) as f64;
+    let mut sync = SyncMachine::new(rate);
+    let mut assembler = LineAssembler::new(LINE as f64);
+    for i in 0..60 {
+        let origin = if sync.state() == WefaxState::Imaging {
+            0
+        } else {
+            300
+        };
+        sync.on_line(&phasing_line(origin + i / 5), &mut assembler);
+    }
+    let blank = [128; PIXELS_PER_LINE];
+    for _ in 0..10 {
+        sync.on_line(&blank, &mut assembler);
+    }
+    // The late pulse adds one sample per line.
+    let next_line = |asm: &mut LineAssembler| (1..=LINE + 2).find(|_| asm.push(128).is_some());
+    assert_eq!(next_line(&mut assembler), Some(LINE + 1));
+    sync.on_presence(false, 100 * 2 * LINE);
+    assert!(sync.take_chart_complete());
+    sync.on_line(&blank, &mut assembler);
+    sync.on_presence(true, 45 * 2 * LINE);
+    assert_eq!(sync.state(), WefaxState::Imaging);
+    assert_eq!(next_line(&mut assembler), Some(LINE));
 }
 
 /// Real WEFAX has no audio start tone — the "300 Hz start" is the black/white

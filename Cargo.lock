@@ -1796,9 +1796,9 @@ dependencies = [
 
 [[package]]
 name = "libairspy-rs"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fc019737d6246b23bcd54fcfb2c0e138478a5eb2c55b80b2902565b10321776"
+checksum = "327fd34820df6f29c0656030ae149a8d829a334bea31bc33bab5c9457b4a69b1"
 dependencies = [
  "nusb",
  "thiserror 2.0.21",
@@ -3285,6 +3285,7 @@ dependencies = [
  "cairo-rs",
  "criterion",
  "gtk4",
+ "hound",
  "jiff",
  "libadwaita",
  "librtlsdr-rs",

@@ -52,9 +52,7 @@ const PRESENT_RATIO: f64 = 0.60;
 const PRESENT_PEAKINESS: f64 = 3.0;
 /// Consecutive on-blocks to latch present. `BLOCK_LEN`/rate sets the wall
 /// time: at the 48 kHz production AF rate a 1024-sample block is ≈ 21.3 ms,
-/// so 12 blocks ≈ 0.26 s. The detector is built with the radio audio rate;
-/// the WEFAX demod's 24 kHz output is resampled to 48 kHz before the
-/// presence tap (live log: "WEFAX decoder initialised at 48000 Hz").
+/// so 12 blocks ≈ 0.26 s. The detector follows the radio audio rate.
 /// Secondary: at the 12 kHz test rate a block is ≈ 85 ms, so 12 blocks
 /// ≈ 1.0 s there (`tests/wefax_presence.rs` runs at 12 kHz).
 /// This is a primary noise-rejection mechanism (with the tonality gate): a

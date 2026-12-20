@@ -21,6 +21,15 @@ const WEFAX_LINES_BUF_CAP: usize = 8;
 /// logs without flooding at the per-line rate.
 const WEFAX_PROGRESS_LOG_INTERVAL_LINES: u32 = 100;
 
+/// A chart's phasing and line clock belong to the signal that produced
+/// them. Compare the applied frequencies so a repeated tune, including
+/// a VFO recenter on the same station, keeps the chart intact.
+pub(super) fn reset_if_retuned(state: &mut DspState, previous_hz: f64, applied_hz: f64) {
+    if state.wefax_decoder.is_some() && (applied_hz - previous_hz).abs() > f64::EPSILON {
+        super::reset_wefax_decoder(state);
+    }
+}
+
 /// HF radiofax decode tap. Lazy-inits the [`WefaxDecoder`] at the
 /// `RadioModule`'s current audio sample rate, downmixes the post-
 /// `radio.process` stereo audio block to mono, feeds the decoder,
@@ -87,13 +96,8 @@ fn update_presence(state: &mut DspState) -> Option<bool> {
 /// retry (and warn-log) construction on every block. Mirrors
 /// `apt_decode_tap` / `sstv_decode_tap`'s init guard.
 fn init_wefax_decoder(state: &mut DspState) -> bool {
-    // The decoder is initialised at the RadioModule's *audio* output rate
-    // (48 kHz), which is exactly the rate `wefax_decode_tap` feeds it via
-    // `downmix_pre_gate_mono` (the post-`radio.process` audio block). Line
-    // geometry is therefore self-consistent. The WEFAX demod's 24 kHz IF
-    // rate is internal to the demod and is resampled up to the audio rate
-    // before the tap ever sees it — the two never touch, so 48 kHz here is
-    // correct, not a mismatch.
+    // Follow the actual pre-gate audio block rate even when a caller
+    // configures audio output differently from the 48 kHz WEFAX IF.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rate_hz = state.radio.audio_sample_rate() as u32;
     if state.wefax_init_failed_at_rate == Some(rate_hz) {

@@ -516,6 +516,130 @@ fn refresh_airspy_devices_always_answers_with_a_list() {
         .expect("AirspyDeviceList answered");
 }
 
+fn wefax_chart_in_progress() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.radio.set_mode(sdr_types::DemodMode::Wefax).unwrap();
+    state.bandwidth = state.radio.demod_config().default_bandwidth;
+    state.source = Some(Box::new(RecordingSource::default()));
+    state.running = true;
+    state.center_freq = 4_235_000.0;
+    wefax_decode_tap(&mut state, &tx, 0);
+    drain(&rx);
+    state.wefax_last_state = Some(WefaxState::Imaging);
+    let image = sdr_radio::wefax_image::WefaxImage::new().handle();
+    image.write_line(0, 2, &[1, 2]);
+    state.wefax_image = Some(image);
+    (state, tx, rx)
+}
+
+fn assert_wefax_chart(state: &DspState, active: bool) {
+    assert_eq!(state.wefax_decoder.is_some(), active);
+    assert_eq!(state.wefax_presence.is_some(), active);
+    assert_eq!(
+        state.wefax_last_state,
+        active.then_some(WefaxState::Imaging)
+    );
+    assert_eq!(
+        state.wefax_image.as_ref().unwrap().snapshot().is_some(),
+        active
+    );
+}
+
+#[test]
+fn airspy_wefax_live_rate_change_decimates_the_selected_rate() {
+    let (mut state, tx, rx) = wefax_chart_in_progress();
+    state.source_type = SourceType::Airspy;
+    // The source only offers 2.5 MHz. Decimating for a 4 MHz request
+    // would leave just 39,062.5 Hz for the 48 kHz WEFAX demodulator.
+    handle_command(&mut state, &tx, UiToDsp::SetSampleRate(4_000_000.0));
+    let errors = error_messages(&rx);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!((state.frontend.sample_rate() - 2_500_000.0).abs() < f64::EPSILON);
+    assert_eq!(state.frontend.decim_ratio(), 32);
+    assert!((state.frontend.effective_sample_rate() - 78_125.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
+    let (mut state, tx, rx) = wefax_chart_in_progress();
+    state.vfo_offset = -850.0;
+    state.source = Some(Box::new(RecordingSource {
+        reject_tune: true,
+        ..Default::default()
+    }));
+    handle_command(&mut state, &tx, UiToDsp::Tune(6_340_500.0));
+    assert!(matches!(drain(&rx).as_slice(), [DspToUi::Error(_)]));
+    assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
+    assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
+    assert_wefax_chart(&state, true);
+
+    state.source = Some(Box::new(RecordingSource::default()));
+    handle_command(&mut state, &tx, UiToDsp::Tune(6_340_500.0));
+    assert!((state.center_freq - 6_340_500.0).abs() < f64::EPSILON);
+    assert!(matches!(
+        drain(&rx).as_slice(),
+        [DspToUi::VfoOffsetChanged(0.0)]
+    ));
+    assert_wefax_chart(&state, false);
+}
+
+#[test]
+fn wefax_tune_compares_the_frequency_after_recentering() {
+    let (mut state, tx, _rx) = wefax_chart_in_progress();
+    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    assert_wefax_chart(&state, true);
+    state.vfo_offset = -850.0;
+    handle_command(&mut state, &tx, UiToDsp::Tune(4_234_150.0));
+    assert_wefax_chart(&state, true);
+    state.vfo_offset = -850.0;
+    handle_command(&mut state, &tx, UiToDsp::Tune(4_234_150.0));
+    assert_wefax_chart(&state, false);
+}
+
+#[test]
+fn wefax_vfo_and_converter_changes_reset_only_on_applied_changes() {
+    let (mut state, tx, _rx) = wefax_chart_in_progress();
+    handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(0.0));
+    assert_wefax_chart(&state, true);
+    handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(850.0));
+    assert_wefax_chart(&state, false);
+
+    let (mut state, tx, _rx) = wefax_chart_in_progress();
+    state.source = Some(Box::new(OffsetRejectingSource));
+    handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));
+    assert_wefax_chart(&state, true);
+    state.source = Some(Box::new(RecordingSource::default()));
+    handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));
+    assert_wefax_chart(&state, false);
+}
+
+#[test]
+fn wefax_scanner_hop_resets_only_on_success() {
+    for reject_tune in [true, false] {
+        let (mut state, tx, _rx) = wefax_chart_in_progress();
+        state.source = Some(Box::new(RecordingSource {
+            reject_tune,
+            ..Default::default()
+        }));
+        let hop = sdr_scanner::ScannerCommand::Retune {
+            freq_hz: 9_110_000,
+            demod_mode: sdr_types::DemodMode::Wefax,
+            bandwidth: state.bandwidth,
+            ctcss: None,
+            voice_squelch: None,
+        };
+        apply_scanner_commands(&mut state, &tx, vec![hop]);
+        assert_wefax_chart(&state, reject_tune);
+        let expected = if reject_tune {
+            4_235_000.0
+        } else {
+            9_110_000.0
+        };
+        assert!((state.center_freq - expected).abs() < f64::EPSILON);
+    }
+}
+
 #[test]
 fn wefax_failed_hardware_recovery_rejects_the_pass_and_stops_the_source() {
     let (tx, rx) = mpsc::channel();
