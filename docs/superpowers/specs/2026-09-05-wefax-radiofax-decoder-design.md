@@ -5,9 +5,9 @@ cousin of APT — end to end: tune in a dedicated WEFAX demod mode, decode the
 FM-subcarrier image on the DSP thread into a live-updating greyscale chart, and
 render/export it. No TLEs, no passes: continuous long-form reception.
 
-**Status:** Design approved 2026-09-05. Full end-to-end build (DSP + demod mode
-+ shared image handle + controller tap + messages + live viewer + save path) in
-one PR.
+The decoder, viewer and PNG export shipped in #907. See the
+[WEFAX reception guide](../../guides/wefax-reception.md) for setup,
+automatic capture and the offline replay example.
 
 **Ticket:** #877. Relates to #899 (signal-decode backlog) and #867 (per-mode
 surfaces — the eventual home for a dedicated WEFAX activity).
@@ -36,9 +36,8 @@ surfaces — the eventual home for a dedicated WEFAX activity).
 - **Stations (all one decoder):** NMG New Orleans (4317.9 / 8503.9 /
   12789.9 kHz — easy, near-continuous), NMC Pt. Reyes / Boston (US alternates),
   JMH Tokyo (3622.5 / 7795 / 13988.5 kHz — DX).
-- **Hardware path:** SpyVerter R2 + Airspy on HF (bias-T powered, −120 MHz
-  converter offset). The RTL "V4" direct-sampling path is dead; HF goes through
-  the upconverter.
+- For a SpyVerter R2 and Airspy, set **Upconverter Offset** to **+120 MHz**.
+  The hardware tunes to the displayed frequency plus the converter offset.
 
 > **Exact-value verification:** the tone frequencies, phasing format, and
 > durations above are the **WMO standard** nominal values — that standard is
@@ -71,9 +70,9 @@ WefaxImageHandle (sdr-radio, Arc<Mutex>)   ── snapshot / take_completed
 WefaxImageView (sdr-ui viewer)       ── Cairo greyscale surface, Pause / Export PNG
 ```
 
-The decoder runs on the controller thread only while `current_mode() ==
-DemodMode::Wefax` and the UI has set the image handle
-(`UiToDsp::SetWefaxImage`), mirroring the SSTV tap's gating discipline.
+The controller runs the decoder in `DemodMode::Wefax` even without a viewer.
+The UI supplies a shared handle with `UiToDsp::SetWefaxImage` for the chart
+pixels. Closing the viewer leaves the handle attached for automatic saves.
 
 ---
 
@@ -135,9 +134,9 @@ impl WefaxDecoder {
    - **Phasing** → locate the recurring ~25 ms white pulse on each line.
      Six agreeing pulses in a 16-line window set the **column-0 offset**
      and start `Imaging`.
-   - **Imaging** → assemble and emit lines (aligned to the locked offset) until…
-   - **Stop tone** (~450 Hz, ~5 s) → `Stopped`, signal chart-complete, reset to
-     `Idle` for the next chart.
+   - While imaging, a stop tone or 90 seconds of continuous absence ends
+     the chart. After the first 120 imaging lines, a new phasing sequence
+     can also end one chart and align the next.
 4. **Slant and line timing (#923).** WEFAX now uses the 48 kHz audio
    rate throughout the demodulator. Both Airspy R2 rates decimate to
    78,125 Hz before resampling. This avoids the 12.8 ppm error caused
@@ -263,8 +262,9 @@ public NMG/DWD reference recording.
 
 - **Decoder init failure** (bad rate): cache in `wefax_init_failed_at_rate`,
   warn once, drop audio (no spam) — same discipline as APT/SSTV.
-- **No lock / noisy band:** decoder stays in `Phasing`/`Idle` and emits nothing
-  rather than garbage lines; the status pill tells the user.
+- Without a phasing lock, the live decoder waits for 40 seconds of
+  continuous fax presence before drawing an unaligned chart. A gap
+  restarts the countdown.
 - **Mutex poison:** `lock_or_recover()` warns and continues.
 - **Library-crate rules:** no `unwrap`/`panic!`/`println!` in `sdr-dsp` /
   `sdr-radio` / `sdr-core`; `thiserror` (`DspError`) for the decoder;
@@ -293,11 +293,12 @@ no bit-exact oracle exists. py_wefax may be run on the same input as a loose
 sanity check when a bug is being chased, but disagreement with it is not by
 itself a failure (it is not known-correct either).
 
-**Integration:** `crates/sdr-dsp/tests/wefax_integration.rs` (WAV fixture →
-line count / geometry assertions), mirroring `apt_integration.rs`.
-
-**UI:** viewer is user-smoke-tested (GTK), not launched by Claude, per the
-standing workflow.
+The [decoder integration tests](../../../crates/sdr-dsp/tests/wefax_integration.rs)
+exercise line geometry and sustained drift in both directions. The
+[viewer replay tests](../../../crates/sdr-ui/src/wefax_viewer/saves/tests.rs)
+decode recorded audio in different block sizes and compare the exported PNGs.
+The Boston excerpt produces 24 rows in free-running mode and the surface
+analysis produces 893 rows in sync mode.
 
 ---
 

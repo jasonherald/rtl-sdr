@@ -130,6 +130,8 @@ Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS 
 
 ### HF weatherfax
 
+Follow the [WEFAX reception guide](docs/guides/wefax-reception.md) to set up an HF receiver or SpyVerter, try a scheduled Boston chart and troubleshoot the live image.
+
 With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fax stations** to stay on that frequency, or enable **Auto-catch WEFAX** to scan. The station list covers 17 frequencies at Boston, New Orleans, Point Reyes and Kodiak. Auto-catch checks scheduled channels first, starting with nearby stations. It keeps the others in the rotation for off-schedule broadcasts.
 
 **Next chart** shows the next transmission in UTC and the product name. While scanning, it follows the selected station or the earliest broadcast across all stations in Auto. A manual tune or signal lock narrows it to that frequency. **Scheduled now** reflects the [NWS radiofax timetable](https://www.weather.gov/media/marine/rfax.pdf). Check the receiver status for actual reception. Allow for seasonal substitutions and approximate end times.

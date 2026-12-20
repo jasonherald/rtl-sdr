@@ -293,6 +293,8 @@ on the roof but want to listen from your laptop.
 - [`sstv-reception.md`](sstv-reception.md) — receive a
   photograph from the International Space Station during an
   ARISS event.
+- [WEFAX reception](wefax-reception.md) — tune a shortwave station
+  or let auto-catch find and save a marine weather chart.
 
 The radio hobby is deep and old. SDR-RS is one tool in it; the
 broader community has decades of accumulated knowledge on
