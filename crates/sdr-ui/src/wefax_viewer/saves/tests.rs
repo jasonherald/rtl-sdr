@@ -1,5 +1,6 @@
 use super::*;
 use gtk4::cairo;
+use sdr_dsp::wefax::{PIXELS_PER_LINE, WefaxDecoder, WefaxLine};
 use std::cell::RefCell;
 use std::fs;
 use std::sync::Barrier;
@@ -18,6 +19,59 @@ fn read_pixel(path: &Path) -> u8 {
     let mut surface = cairo::ImageSurface::create_from_png(&mut file).unwrap();
     assert_eq!((surface.width(), surface.height()), (2, 1));
     surface.data().unwrap()[0]
+}
+
+fn replay_png(mut decoder: WefaxDecoder, audio: &[f32], block: usize, rows: u32) -> Vec<u8> {
+    let mut chart = WefaxSnapshot {
+        width: u32::try_from(PIXELS_PER_LINE).unwrap(),
+        height: 0,
+        pixels: Vec::new(),
+    };
+    let mut lines = vec![WefaxLine::default(); 4];
+    for samples in audio.chunks(block) {
+        let count = decoder.process(samples, &mut lines).unwrap();
+        for line in &lines[..count] {
+            chart.pixels.extend_from_slice(&line.pixels);
+            chart.height += 1;
+        }
+    }
+    assert_eq!(chart.height, rows);
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_chart(&dir.path().join("replay.png"), &chart).unwrap();
+    fs::read(path).unwrap()
+}
+
+#[test]
+fn wefax_airspy_nmf_replay_exports_the_same_png_across_block_sizes() {
+    // This 12-second excerpt from Boston starts mid-chart, without phasing.
+    let mut wav =
+        hound::WavReader::open("../sdr-dsp/tests/data/wefax_nmf_present_12k.wav").unwrap();
+    let audio = wav.samples::<f32>().collect::<Result<Vec<_>, _>>().unwrap();
+    let render = |block| {
+        let decoder = WefaxDecoder::new_free_running(wav.spec().sample_rate);
+        replay_png(decoder, &audio, block, 24)
+    };
+    assert!(render(8192) == render(997));
+}
+
+#[test]
+fn wefax_synced_surface_replay_exports_the_same_png_across_block_sizes() {
+    // The WAV header overstates the size. Read all complete samples in
+    // this fixture and fail on any earlier truncation.
+    const COMPLETE_SAMPLES: usize = 5_201_865;
+    let mut wav =
+        hound::WavReader::open("../sdr-dsp/tests/data/wefax_surface_48hr_11025hz.wav").unwrap();
+    let audio: Vec<_> = wav
+        .samples::<i16>()
+        .take(COMPLETE_SAMPLES)
+        .map(|s| f32::from(s.unwrap()) / 32_768.0)
+        .collect();
+    assert_eq!(audio.len(), COMPLETE_SAMPLES);
+    let render = |block| {
+        let decoder = WefaxDecoder::new(wav.spec().sample_rate).unwrap();
+        replay_png(decoder, &audio, block, 893)
+    };
+    assert!(render(8192) == render(997));
 }
 
 #[test]

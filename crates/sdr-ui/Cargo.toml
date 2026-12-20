@@ -97,6 +97,7 @@ tempfile.workspace = true
 # (see the top-of-file `#![cfg(target_os = "linux")]` in lib.rs).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 criterion.workspace = true
+hound.workspace = true
 
 # CPU cost of `WaterfallRenderer::push_line`, used by the epic #452
 # Phase 3a scope investigation — quantifies whether the current

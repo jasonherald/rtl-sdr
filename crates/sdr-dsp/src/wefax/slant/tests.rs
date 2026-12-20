@@ -59,6 +59,17 @@ fn drift_uses_elapsed_lines_across_gaps_wrap_and_outliers() {
 }
 
 #[test]
+fn no_separated_pulse_pairs_leave_the_clock_alone() {
+    // Repeated timestamps cannot arise from today's one-pulse-per-line
+    // collector. Exercise the estimator's empty slope set directly.
+    let fit = Preamble {
+        points: vec![(1.0, 0.0); MIN_PULSES],
+        ..Preamble::default()
+    };
+    assert_eq!(fit.drift(), None);
+}
+
+#[test]
 fn reject_short_implausible_or_incoherent_trends() {
     for n in [6, 24, 30] {
         assert_eq!(estimate((0..n).map(|i| Some(i / 5))), None);
