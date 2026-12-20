@@ -841,7 +841,7 @@ fn audio_path_for(pass: &Pass, now: Timestamp) -> PathBuf {
     pass_recording_path(pass, now, "audio", "wav")
 }
 
-/// Build the auto-save path for a completed WEFAX chart:
+/// Base path for both manual and automatic WEFAX saves.
 /// `~/sdr-recordings/wefax-2026-04-25-143015.png`.
 ///
 /// Unlike the satellite-pass artifacts above, WEFAX reception isn't

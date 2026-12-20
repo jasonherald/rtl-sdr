@@ -17,7 +17,7 @@ use scanner_events::{
 };
 
 use super::{
-    AppState, DspToUi, Rc, RefCell, StatusBar, adw, apply_rtl_tcp_connection_state, gio, glib,
+    AppState, DspToUi, Rc, RefCell, StatusBar, adw, apply_rtl_tcp_connection_state, glib,
     handle_rtl_tcp_state_toast, header, plain_toast, sidebar, spectrum,
     update_bandwidth_reset_sensitivity, update_bandwidth_row_range_for_mode,
     update_vfo_reset_button_visibility,
@@ -808,65 +808,14 @@ fn on_wefax_image_complete(ctx: &DspEventCtx, width: u32, height: u32, pixels: V
     // rendered by the previous `WefaxLineDecoded` refresh, so the
     // viewer already shows the correct end state. Per CR round 3 on
     // PR #599 (same rationale as the SSTV counterpart).
-    let completed = sdr_radio::wefax_image::CompletedWefaxImage {
+    let chart = sdr_radio::wefax_image::WefaxSnapshot {
         width,
         height,
         pixels,
     };
-    state.wefax_completed_images.borrow_mut().push(completed);
-    // Drain immediately and auto-save every accumulated chart (Task
-    // 13). WEFAX has no pass/AOS-LOS concept to batch against like
-    // APT/LRPT/SSTV, so each completed chart is saved as soon as it
-    // arrives — draining here is also what keeps
-    // `wefax_completed_images` from growing unbounded across a long
-    // session.
-    let pending: Vec<_> = state
-        .wefax_completed_images
-        .borrow_mut()
-        .drain(..)
-        .collect();
-    tracing::info!(
-        width,
-        height,
-        "WEFAX chart complete; auto-saving {} image(s)",
-        pending.len()
-    );
-    for image in pending {
-        save_wefax_png(image, &jiff::ZonedDateTime::now());
-    }
-}
-
-/// Encode one completed WEFAX chart to PNG on a `gio::spawn_blocking`
-/// worker and log the outcome. Split out of [`on_wefax_image_complete`]
-/// to keep it under the 50-NLOC gate; mirrors how the SSTV auto-record
-/// path (`window::satellites::saves::save_sstv_batch`) keeps the
-/// CPU-heavy Cairo encode off the GTK main thread. Reuses the exact
-/// encoder the viewer's manual Export button calls
-/// ([`crate::wefax_viewer::write_wefax_gray_png`]) so the two save
-/// paths can never drift in pixel format.
-fn save_wefax_png(image: sdr_radio::wefax_image::CompletedWefaxImage, now: &jiff::ZonedDateTime) {
-    let path = sidebar::satellites_recorder::wefax_output_path(now);
-    gio::spawn_blocking(move || {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            tracing::warn!("WEFAX auto-save: failed to create directory {parent:?}: {e}");
-            return;
-        }
-        match crate::wefax_viewer::write_wefax_gray_png(
-            &path,
-            &image.pixels,
-            image.width,
-            image.height,
-        ) {
-            Ok(()) => tracing::info!(
-                ?path,
-                width = image.width,
-                height = image.height,
-                "WEFAX chart auto-saved",
-            ),
-            Err(e) => tracing::warn!("WEFAX auto-save to {path:?} failed: {e}"),
-        }
+    state.wefax_saves.save(chart, move |result| match result {
+        Ok(path) => tracing::info!(?path, width, height, "WEFAX chart auto-saved"),
+        Err(error) => tracing::warn!(%error, "WEFAX auto-save failed"),
     });
 }
 

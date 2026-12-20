@@ -244,7 +244,24 @@ fn is_recording_table() {
             expected,
             "row apt={apt} lrpt={lrpt} sstv={sstv} audio={audio} iq={iq} sstv_pending={sstv_pending} wefax={wefax}",
         );
+        let save = s.wefax_saves.begin();
+        assert!(s.is_recording());
+        drop(save);
+        assert_eq!(s.is_recording(), expected);
     }
+}
+
+#[test]
+fn wefax_quit_warning_lasts_until_the_last_export_finishes() {
+    let state = make_test_state();
+    let viewer = state.wefax_saves.clone();
+    let automatic = state.wefax_saves.begin();
+    let manual = viewer.begin();
+    drop(viewer);
+    drop(manual);
+    assert!(state.is_recording());
+    drop(automatic);
+    assert!(!state.is_recording());
 }
 
 #[test]

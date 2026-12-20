@@ -913,7 +913,7 @@ pub fn build_window(
                 .transient_for(&window_for_quit)
                 .modal(true)
                 .heading("Recording in progress")
-                .body("Quit anyway? The current pass will not be saved.")
+                .body("Quitting now may interrupt a recording or leave an image unsaved.")
                 .build();
             dialog.add_response("cancel", "_Cancel");
             dialog.add_response("quit", "_Quit anyway");

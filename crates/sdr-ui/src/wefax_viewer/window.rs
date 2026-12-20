@@ -7,7 +7,6 @@
 //! window/widget wiring; the pure renderer and the `WefaxImageView`
 //! widget itself stay in the parent module.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -19,7 +18,8 @@ use crate::messages::UiToDsp;
 use crate::viewer::{plain_toast, show_toast_in};
 
 use super::{
-    VIEWER_WINDOW_HEIGHT, VIEWER_WINDOW_WIDTH, WEFAX_VIEWER_PLACEHOLDER_SUBTITLE, WefaxImageView,
+    ChartSaves, VIEWER_WINDOW_HEIGHT, VIEWER_WINDOW_WIDTH, WEFAX_VIEWER_PLACEHOLDER_SUBTITLE,
+    WefaxImageView,
 };
 
 // ─── Non-modal viewer window ─────────────────────────────────────────────────
@@ -60,7 +60,11 @@ fn build_clear_button(view: &WefaxImageView) -> gtk4::Button {
 
 /// Build the header bar's Export PNG button. Split out of
 /// [`open_wefax_viewer_window`] per the 50-NLOC gate (#832).
-fn build_export_button(view: &WefaxImageView, window: &adw::Window) -> gtk4::Button {
+fn build_export_button(
+    view: &WefaxImageView,
+    window: &adw::Window,
+    saves: ChartSaves,
+) -> gtk4::Button {
     let export_btn = gtk4::Button::builder()
         .icon_name("document-save-symbolic")
         .tooltip_text("Export the current WEFAX chart to PNG")
@@ -81,14 +85,16 @@ fn build_export_button(view: &WefaxImageView, window: &adw::Window) -> gtk4::But
         if !btn.is_sensitive() {
             return;
         }
+        let Some(chart) = export_view.renderer.borrow().snapshot_for_export() else {
+            show_toast_in(&window_for_export, plain_toast("No WEFAX chart to export"));
+            return;
+        };
         btn.set_sensitive(false);
         let btn_for_complete = btn.downgrade();
-        let path = default_export_path();
-        let path_for_msg = path.clone();
         let window_weak = window_for_export.downgrade();
-        export_view.export_png_async(path, move |result| {
+        saves.save(chart, move |result| {
             let toast = match result {
-                Ok(()) => plain_toast(&format!("Saved {}", path_for_msg.display())),
+                Ok(path) => plain_toast(&format!("Saved {}", path.display())),
                 Err(e) => plain_toast(&format!("PNG export failed: {e}")),
             };
             if let Some(window) = window_weak.upgrade() {
@@ -117,6 +123,14 @@ pub fn open_wefax_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     parent: &W,
     title: &str,
 ) -> (WefaxImageView, adw::Window) {
+    open_with_saves(parent, title, ChartSaves::default())
+}
+
+fn open_with_saves<W: gtk4::prelude::IsA<gtk4::Window>>(
+    parent: &W,
+    title: &str,
+    saves: ChartSaves,
+) -> (WefaxImageView, adw::Window) {
     let view = WefaxImageView::new();
 
     let window = adw::Window::builder()
@@ -138,7 +152,7 @@ pub fn open_wefax_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 
     header.pack_start(&build_pause_button(&view));
     header.pack_start(&build_clear_button(&view));
-    header.pack_end(&build_export_button(&view, &window));
+    header.pack_end(&build_export_button(&view, &window, saves));
 
     let scrolled = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -160,26 +174,6 @@ pub fn open_wefax_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     window.present();
 
     (view, window)
-}
-
-/// Default export path: `~/sdr-recordings/wefax-YYYY-MM-DD-HHMMSS.png`.
-///
-/// Mirrors [`crate::sstv_viewer`]'s `default_export_path` — probes
-/// for existing files and appends `-1`, `-2`, … so two manual
-/// exports inside the same wall-clock second don't collide.
-fn default_export_path() -> PathBuf {
-    let timestamp = glib::DateTime::now_local()
-        .and_then(|dt| dt.format("%Y-%m-%d-%H%M%S"))
-        .map_or_else(|_| "unknown".to_string(), |s| s.to_string());
-    let dir = glib::home_dir().join("sdr-recordings");
-    let stem = format!("wefax-{timestamp}");
-    let mut path = dir.join(format!("{stem}.png"));
-    let mut suffix = 1_u32;
-    while path.exists() {
-        path = dir.join(format!("{stem}-{suffix}.png"));
-        suffix += 1;
-    }
-    path
 }
 
 // ─── Live viewer action ──────────────────────────────────────────────────────
@@ -240,7 +234,7 @@ pub fn open_wefax_viewer_if_needed(
         tracing::warn!("wefax-open invoked with no main window available");
         return;
     };
-    let (view, window) = open_wefax_viewer_window(&parent, "WEFAX Chart");
+    let (view, window) = open_with_saves(&parent, "WEFAX Chart", state.wefax_saves.clone());
     // Attach the shared handle to the view so the Clear button wipes
     // the source-side pixel buffer too — otherwise the next
     // `update_from_handle` replays the old rows.

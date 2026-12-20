@@ -45,8 +45,10 @@ use sdr_radio::wefax_image::{WefaxImageHandle, WefaxSnapshot};
 
 use crate::viewer::ViewerError;
 
+mod saves;
 mod window;
 
+pub(crate) use saves::ChartSaves;
 pub use window::{connect_wefax_action, open_wefax_viewer_if_needed, open_wefax_viewer_window};
 
 // ─── Constants ─────────────────────────────────────────────────────────────
@@ -345,23 +347,55 @@ impl WefaxImageRenderer {
 /// # Errors
 ///
 /// Returns [`ViewerError`] on any Cairo, I/O, or PNG encoding failure.
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 pub fn write_wefax_gray_png(
     path: &Path,
     pixels: &[u8],
     width: u32,
     height: u32,
 ) -> Result<(), ViewerError> {
+    let surface = gray_surface(pixels, width, height)?;
+    let mut file = std::fs::File::create(path).map_err(|source| ViewerError::Io {
+        op: "file create",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    surface.write_to_png(&mut file)?;
+    tracing::info!(?path, width, height, "WEFAX chart exported to PNG");
+    Ok(())
+}
+
+fn encode_gray_png(
+    file: &mut std::fs::File,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), ViewerError> {
+    gray_surface(pixels, width, height)?.write_to_png(file)?;
+    Ok(())
+}
+
+fn gray_surface(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<cairo::ImageSurface, ViewerError> {
     if pixels.is_empty() || width == 0 || height == 0 {
         return Err(ViewerError::EmptyChannel { apid: None });
     }
-    let mut surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).map_err(
-            |e| ViewerError::Cairo {
-                op: "export surface",
-                source: e,
-            },
-        )?;
+    if (width as usize).checked_mul(height as usize) != Some(pixels.len()) {
+        return Err(ViewerError::InvalidBuffer(
+            "WEFAX dimensions do not match the pixels".into(),
+        ));
+    }
+    let mut surface = cairo::ImageSurface::create(
+        cairo::Format::ARgb32,
+        i32::try_from(width)?,
+        i32::try_from(height)?,
+    )
+    .map_err(|e| ViewerError::Cairo {
+        op: "export surface",
+        source: e,
+    })?;
 
     let stride = usize::try_from(surface.stride())?;
     {
@@ -374,14 +408,7 @@ pub fn write_wefax_gray_png(
             data[row_offset..row_offset + len].copy_from_slice(&argb[..len]);
         }
     }
-    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
-        op: "file create",
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    surface.write_to_png(&mut file)?;
-    tracing::info!(?path, width, height, "WEFAX chart exported to PNG");
-    Ok(())
+    Ok(surface)
 }
 
 /// Map a decoder phase to the short status label shown in the
