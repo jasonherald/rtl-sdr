@@ -278,7 +278,7 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    if state.wefax_suspended {
+    if state.wefax_handoff.is_some() {
         let _ = dsp_tx.send(DspToUi::Error(
             "Orbcomm cannot engage until the satellite pass returns the receiver".into(),
         ));

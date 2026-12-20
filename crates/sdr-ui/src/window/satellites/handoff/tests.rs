@@ -150,6 +150,22 @@ fn wefax_return_holds_the_receiver_until_confirmation_or_source_loss() {
 }
 
 #[test]
+fn wefax_stop_before_lrpt_setup_never_saves_the_previous_canvas() {
+    let (state, rx) = imaging_receiver();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let _interpret = recording_interpreter(&state, &log);
+    state
+        .lrpt_image
+        .push_line(64, &[77; sdr_lrpt::image::IMAGE_WIDTH]);
+    request_transfer(&state, &rx);
+    finish_wefax_handoff(&state, Ok(())).expect("accepted tune");
+    state.is_running.set(false);
+    interrupt_on_stop(&state, None);
+    assert!(matches!(log.borrow().as_slice(), [Action::RestoreTune(_)]));
+    assert!(!state.satellite_owns_receiver());
+}
+
+#[test]
 fn wefax_stop_mid_pass_restores_once_and_retires_late_actions_after_restart() {
     let (state, rx) = imaging_receiver();
     let log = Rc::new(RefCell::new(Vec::new()));

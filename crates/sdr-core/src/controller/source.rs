@@ -1,6 +1,7 @@
 //! Source lifecycle — open/close, RTL-TCP rebuild/reconnect, persisted
 //! tuner settings replay, and frontend/VFO rebuild helpers.
 
+use super::WefaxHandoff;
 use super::{
     AcarsHandlerOutcome, AudioSinkType, DEVICE_INDEX, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN,
     DspState, DspToUi, IqFrontend, NetworkSinkStatus, RTL_TCP_STATE_POLL_INTERVAL, RtlSdrSource,
@@ -30,6 +31,20 @@ pub(super) fn poll_rtl_tcp_connection_state(state: &mut DspState, dsp_tx: &mpsc:
         .as_ref()
         .and_then(|s| s.rtl_tcp_connection_state())
         .unwrap_or(RtlTcpConnectionState::Disconnected);
+
+    // Recheck even if a short outage began and ended within one poll.
+    // A queued replay alone cannot confirm the live return frequency.
+    if let Some(WefaxHandoff::Reconnecting(freq)) = state.wefax_handoff
+        && !matches!(
+            current,
+            RtlTcpConnectionState::Connecting | RtlTcpConnectionState::Retrying { .. }
+        )
+    {
+        handle_satellite_restore(state, dsp_tx, freq);
+        if !state.running {
+            return;
+        }
+    }
 
     // `RtlTcpConnectionState` derives PartialEq; Retrying variants
     // with a different `retry_in` compare unequal, so the poll
@@ -1077,7 +1092,7 @@ pub(super) fn handle_satellite_tune(
 ) {
     let result = try_live_tune(state, dsp_tx, freq);
     if result.is_ok() {
-        state.wefax_suspended = true;
+        state.wefax_handoff = Some(WefaxHandoff::Tuned);
     }
     let lost_tune = result
         .as_ref()
@@ -1096,15 +1111,18 @@ pub(super) fn handle_satellite_restore(
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
 ) {
-    if !state.wefax_suspended {
+    if state.wefax_handoff.is_none() {
         // Source cleanup already retired this pass.
         return;
     }
     match try_live_tune(state, dsp_tx, freq) {
         Ok(()) => {
-            state.wefax_suspended = false;
+            state.wefax_handoff = None;
             let _ = dsp_tx.send(DspToUi::SatelliteTuneRestored);
         }
+        Err(SatelliteTuneError::Source(
+            sdr_types::SourceError::NotRunning | sdr_types::SourceError::Io(_),
+        )) if queue_reconnect_restore(state, freq) => {}
         Err(error) => {
             let _ = dsp_tx.send(DspToUi::Error(format!(
                 "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
@@ -1112,6 +1130,31 @@ pub(super) fn handle_satellite_restore(
             stop_source(state, dsp_tx);
         }
     }
+}
+
+/// Preserve the original frequency in the `rtl_tcp` replay cache during
+/// backoff or a broken live write. The manager stays running, and the
+/// next connected poll requires a successful live write before release.
+fn queue_reconnect_restore(state: &mut DspState, freq: f64) -> bool {
+    let Some(source) = state.source.as_mut() else {
+        return false;
+    };
+    let retryable = matches!(
+        source.rtl_tcp_connection_state(),
+        Some(
+            RtlTcpConnectionState::Connecting
+                | RtlTcpConnectionState::Retrying { .. }
+                | RtlTcpConnectionState::Connected {
+                    granted_role: None | Some(true),
+                    ..
+                }
+        )
+    );
+    if !retryable || source.tune(freq).is_err() {
+        return false;
+    }
+    state.wefax_handoff = Some(WefaxHandoff::Reconnecting(freq));
+    true
 }
 
 /// Commit either direction of the handoff only after the source accepts

@@ -522,7 +522,7 @@ fn wefax_failed_hardware_recovery_rejects_the_pass_and_stops_the_source() {
     assert!(matches!(events.last(), Some(DspToUi::SourceStopped(None))));
     assert!(!state.running && state.source.is_none());
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
-    assert!(!state.wefax_suspended);
+    assert!(state.wefax_handoff.is_none());
     assert!(state.wefax_last_state.is_none());
 }
 
@@ -553,7 +553,7 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
                     crate::messages::SatelliteTuneError::Source(_)
                 ))]
             ));
-            assert!(!state.wefax_suspended);
+            assert!(state.wefax_handoff.is_none());
             assert_eq!(state.wefax_last_state, Some(WefaxState::Imaging));
             assert!(image.handle().snapshot().is_some());
             assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
@@ -566,7 +566,7 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
                     DspToUi::SatelliteTuneResult(Ok(()))
                 ]
             ));
-            assert!(state.wefax_suspended);
+            assert!(state.wefax_handoff.is_some());
             wefax_decode_tap(&mut state, &tx, 0);
             assert!(state.wefax_decoder.is_none());
             assert!(state.wefax_last_state.is_none());
@@ -583,14 +583,14 @@ fn assert_wefax_return(
     rx: &mpsc::Receiver<DspToUi>,
 ) {
     handle_command(state, tx, UiToDsp::ResetImagingDecoders);
-    assert!(state.wefax_suspended);
+    assert!(state.wefax_handoff.is_some());
     handle_command(state, tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     assert!(matches!(
         drain(rx).as_slice(),
         [DspToUi::SatelliteTuneRestored]
     ));
     assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
-    assert!(!state.wefax_suspended);
+    assert!(state.wefax_handoff.is_none());
 }
 
 #[test]
@@ -602,7 +602,7 @@ fn wefax_rejected_return_tune_stops_playback_without_a_false_confirmation() {
         ..Default::default()
     }));
     state.running = true;
-    state.wefax_suspended = true;
+    state.wefax_handoff = Some(WefaxHandoff::Tuned);
     state.center_freq = 137_900_000.0;
     handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     let events = drain(&rx);
@@ -614,7 +614,7 @@ fn wefax_rejected_return_tune_stops_playback_without_a_false_confirmation() {
             .iter()
             .any(|event| matches!(event, DspToUi::SatelliteTuneRestored))
     );
-    assert!(!state.running && !state.wefax_suspended && state.source.is_none());
+    assert!(!state.running && state.wefax_handoff.is_none() && state.source.is_none());
     assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
     handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     assert!(rx.try_recv().is_err());
@@ -684,6 +684,50 @@ fn wefax_deferred_audio_requires_the_same_live_handoff_at_file_creation() {
                 .any(|event| matches!(event, DspToUi::AudioRecordingStarted(_))),
             !fail_read
         );
+    }
+}
+
+#[test]
+fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
+    const APID: u16 = 64;
+    for initialized in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.source = Some(Box::new(RecordingSource {
+            fail_read: true,
+            ..Default::default()
+        }));
+        let live = sdr_radio::lrpt_image::LrptImage::new();
+        live.push_line(APID, &[55; 8]);
+        let mut old = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        old.assembler_mut().place_mcu(APID, 0, 0, &[[90_u8; 8]; 8]);
+        state.lrpt_decoder = Some(old);
+        state.lrpt_image = Some(live.clone());
+        handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+        if initialized {
+            handle_command(
+                &mut state,
+                &tx,
+                UiToDsp::ClearLrptImageContents(live.clone()),
+            );
+            assert!(state.lrpt_decoder.is_none());
+            live.push_line(APID, &[200; 8]);
+        }
+        let fft = SharedFftBuffer::new(state.frontend.fft_size());
+        process_iq_block(&mut state, &tx, &fft);
+        let events = drain(&rx);
+        assert!(matches!(
+            events.first(),
+            Some(DspToUi::SatelliteTuneResult(Ok(())))
+        ));
+        assert!(matches!(events.last(), Some(DspToUi::SourceStopped(image))
+            if image.is_some() == initialized));
+        if let Some(DspToUi::SourceStopped(Some(image))) = events.last() {
+            let channel = image.snapshot_channel(APID).unwrap();
+            assert!(channel.pixels.starts_with(&[200; 8]));
+            assert!(!channel.pixels.contains(&55) && !channel.pixels.contains(&90));
+        }
     }
 }
 

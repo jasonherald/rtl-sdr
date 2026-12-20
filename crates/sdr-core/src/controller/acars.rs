@@ -508,7 +508,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
         return Some(AcarsHandlerOutcome::Normal);
     }
 
-    if state.wefax_suspended {
+    if state.wefax_handoff.is_some() {
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::SatelliteActive,
         )));

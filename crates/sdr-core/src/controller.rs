@@ -168,6 +168,11 @@ fn dsp_thread_main(
                 }
             }
 
+            // A stop or failed tune during command dispatch already
+            // sent SourceStopped. Do not report the closed source again.
+            if !state.running {
+                continue;
+            }
             // Read and process one IQ block.
             process_iq_block(&mut state, &dsp_tx, &fft_shared);
             // Edge-emit rtl_tcp connection-state changes. Poll is
@@ -238,6 +243,18 @@ use wefax::wefax_decode_tap;
 use source::{rebuild_vfo, rtl_sdr_pre_start_settings};
 #[cfg(test)]
 use sstv::handle_sstv_event;
+
+/// A live satellite transfer owns the WEFAX receiver until a confirmed
+/// return tune or source cleanup. Decoder resets do not release it.
+#[derive(Clone, Copy)]
+enum WefaxHandoff {
+    /// The frequency was accepted. Any existing LRPT pixels predate it.
+    Tuned,
+    /// The recorder has cleared the canvas for this pass.
+    Lrpt,
+    /// A transient `rtl_tcp` outage delayed the return to the saved frequency.
+    Reconnecting(f64),
+}
 
 /// Mutable state owned by the DSP thread.
 ///
@@ -616,10 +633,7 @@ struct DspState {
     /// re-entering WEFAX mode during a session picks up where it
     /// left off. Mirrors `sstv_decoder`. Issue #877.
     wefax_decoder: Option<WefaxDecoder>,
-    /// The satellite recorder owns the WEFAX receiver from the accepted
-    /// pass tune until a confirmed restore or source cleanup. Decoder
-    /// resets between passes must not release this reservation.
-    wefax_suspended: bool,
+    wefax_handoff: Option<WefaxHandoff>,
     /// Pre-allocated mono downmix buffer for the WEFAX decoder
     /// input. Reused across DSP blocks, resized in place each call
     /// so we don't alloc inside the hot loop. Mirrors
@@ -877,7 +891,7 @@ impl DspState {
             sstv_last_vis_mode: None,
             sstv_image: None,
             wefax_decoder: None,
-            wefax_suspended: false,
+            wefax_handoff: None,
             wefax_mono_buf: Vec::new(),
             wefax_lines_buf: Vec::new(),
             wefax_init_failed_at_rate: None,
@@ -1241,7 +1255,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::StartSatelliteAudioRecording(path) => {
             // A fatal read can queue SourceStopped behind the tune ack.
             // Check ownership before opening a file or touching other taps.
-            if state.wefax_suspended && state.running && state.source.is_some() {
+            if state.wefax_handoff.is_some() && state.running && state.source.is_some() {
                 audio::handle_start_audio_recording(state, dsp_tx, path);
             }
         }
@@ -1266,6 +1280,13 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             // held-back rows of the previous profile's decoder have
             // already been flushed into `image` (CR on PR #806).
             image.clear();
+            if matches!(state.wefax_handoff, Some(WefaxHandoff::Tuned)) {
+                // Even an unchanged downlink can have pending rows
+                // from an earlier pass. Start its assembler afresh.
+                state.lrpt_decoder = None;
+                state.lrpt_init_failed = false;
+                state.wefax_handoff = Some(WefaxHandoff::Lrpt);
+            }
         }
 
         UiToDsp::ClearLrptImage => {
@@ -1425,6 +1446,9 @@ fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     let image = state
         .lrpt_image
         .as_ref()
+        // A fatal read can follow the accepted tune before GTK starts
+        // the pass. The old canvas must never be exported as this pass.
+        .filter(|_| matches!(state.wefax_handoff, None | Some(WefaxHandoff::Lrpt)))
         .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export);
     cleanup(state, dsp_tx);
     state.running = false;
@@ -1545,7 +1569,7 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     }
 
     state.source = None;
-    state.wefax_suspended = false;
+    state.wefax_handoff = None;
 
     // Hard stream discontinuity — flush imaging-decoder state so
     // a subsequent Start can't bleed pre-stop accumulator / ready

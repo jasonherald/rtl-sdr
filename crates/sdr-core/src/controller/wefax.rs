@@ -37,7 +37,9 @@ pub(super) fn wefax_decode_tap(
     dsp_tx: &mpsc::Sender<DspToUi>,
     audio_count: usize,
 ) {
-    if state.wefax_suspended || (state.wefax_decoder.is_none() && !init_wefax_decoder(state)) {
+    if state.wefax_handoff.is_some()
+        || (state.wefax_decoder.is_none() && !init_wefax_decoder(state))
+    {
         return;
     }
     let Some(decoder) = state.wefax_decoder.as_mut() else {

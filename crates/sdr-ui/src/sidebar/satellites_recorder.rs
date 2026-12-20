@@ -468,6 +468,9 @@ impl AutoRecorder {
             Interruption::Rejected => Vec::new(),
             Interruption::Tuned => vec![Action::RestoreTune(saved)],
             Interruption::Recording(image) => output
+                // Only a scheduled save may use the shared LRPT canvas.
+                // A stopped pass without detached pixels has no rows to save.
+                .filter(|output| image.is_some() || !matches!(output, PassOutput::LrptDir(_)))
                 .map(|output| save_action_for(output, image))
                 .into_iter()
                 .chain([Action::RestoreTune(saved)])
