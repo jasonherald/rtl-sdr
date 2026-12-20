@@ -4,6 +4,8 @@ use crate::sidebar::satellites_recorder::Action as RecorderAction;
 use crate::window::satellites;
 use std::sync::mpsc;
 
+mod timetable;
+
 fn receiver() -> (Rc<AppState>, mpsc::Receiver<UiToDsp>) {
     let (tx, rx) = mpsc::channel();
     let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));

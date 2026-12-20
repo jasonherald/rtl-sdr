@@ -19,8 +19,8 @@
 //! is very likely to send another chart on the same frequency shortly.
 
 use sdr_core::messages::WefaxState;
+use sdr_sat::channels_by_distance;
 use sdr_sat::wefax_stations::is_active_at_minute;
-use sdr_sat::{WefaxStation, stations_by_distance};
 use sdr_types::DemodMode;
 use std::path::PathBuf;
 
@@ -52,7 +52,7 @@ pub const IMAGING_LOSS_TICKS: u32 = 5;
 /// Which station(s) to scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StationChoice {
-    /// Scan every known station, nearest-first.
+    /// Scan scheduled channels first, nearest station first within each group.
     #[default]
     Auto,
     /// Restrict the rotation to a single named station.
@@ -305,41 +305,19 @@ impl WefaxCatcher {
             .collect()
     }
 
-    /// Build the scan rotation: all channels of every station matching
-    /// `ctx.choice`, schedule-active stations first (nice-to-have
-    /// prioritization; inactive stations remain in the rotation as
-    /// fallback rather than being dropped).
+    /// Rank scheduled frequencies first. The stable sort keeps distance and
+    /// catalog order within each group. Keep the rest for off-schedule fax.
     fn build_candidates(ctx: &TickCtx) -> Vec<Candidate> {
-        let ranked = stations_by_distance(ctx.user_lat, ctx.user_lon);
-        let matches_choice = |s: &&'static WefaxStation| match ctx.choice {
-            StationChoice::Auto => true,
-            StationChoice::Pinned(name) => s.name == name,
-        };
-        let mut stations: Vec<&'static WefaxStation> = ranked
-            .iter()
-            .map(|(s, _)| *s)
-            .filter(matches_choice)
-            .collect();
-        Self::sort_schedule_active_first(&mut stations, ctx.now_min);
-        stations
+        let mut channels = channels_by_distance(ctx.user_lat, ctx.user_lon);
+        if let StationChoice::Pinned(name) = ctx.choice {
+            channels.retain(|&(station, _, _)| station == name);
+        }
+        channels.sort_by_key(|(_, channel, _)| !is_active_at_minute(channel, ctx.now_min));
+        channels
             .into_iter()
-            .flat_map(Self::station_candidates)
-            .collect()
-    }
-
-    /// Stable-sort so schedule-active-at-`now_min` stations come first;
-    /// inactive stations stay in the rotation (stable order preserved among
-    /// ties) as fallback rather than being dropped.
-    fn sort_schedule_active_first(stations: &mut [&'static WefaxStation], now_min: u16) {
-        stations.sort_by_key(|s| !is_active_at_minute(s, now_min));
-    }
-
-    fn station_candidates(s: &'static WefaxStation) -> Vec<Candidate> {
-        s.channels_hz
-            .iter()
-            .map(|&f| Candidate {
-                station: s.name,
-                freq_hz: f,
+            .map(|(station, channel, _)| Candidate {
+                station,
+                freq_hz: channel.freq_hz,
             })
             .collect()
     }
@@ -347,7 +325,7 @@ impl WefaxCatcher {
     /// Enter `Scanning` fresh, snapshotting `ctx.saved_tune` as the tune to
     /// restore later. Only called when the *previous* state was `Idle`
     /// (i.e. a real user-facing enable) — internal resume-scanning paths
-    /// use [`Self::resume_scanning`] instead, to preserve the tune already
+    /// use [`Self::resume_next_candidate`] instead, to preserve the tune already
     /// captured at the original enable.
     fn on_idle(&mut self, ctx: &TickCtx) -> Vec<Action> {
         self.start_scanning(ctx, ctx.saved_tune.clone())
@@ -362,11 +340,17 @@ impl WefaxCatcher {
     /// ones by re-locking itself every rotation.
     fn resume_next_candidate(
         &mut self,
+        ctx: &TickCtx,
         candidates: Vec<Candidate>,
         idx: usize,
         saved: SavedTune,
     ) -> Vec<Action> {
-        let next = (idx + 1) % candidates.len();
+        // Re-read the timetable and station choice once per rotation,
+        // without interrupting a live lock or abandoning the saved tune.
+        let next = idx + 1;
+        if next == candidates.len() {
+            return self.start_scanning(ctx, saved);
+        }
         let cand = candidates[next].clone();
         self.state = CatcherState::Scanning {
             candidates,
@@ -418,15 +402,7 @@ impl WefaxCatcher {
             return Vec::new();
         }
         if dwell + 1 >= SCAN_DWELL_TICKS {
-            let next = (idx + 1) % candidates.len();
-            let cand = candidates[next].clone();
-            self.state = CatcherState::Scanning {
-                candidates,
-                idx: next,
-                dwell: 0,
-                saved,
-            };
-            return Self::tune_actions(&cand);
+            return self.resume_next_candidate(ctx, candidates, idx, saved);
         }
         self.state = CatcherState::Scanning {
             candidates,
@@ -473,7 +449,7 @@ impl WefaxCatcher {
         if waited + 1 >= limit || (!ctx.fax_present && waited + 1 >= LOCK_TIMEOUT_TICKS) {
             // Advance past it so it can't hang forever, preserving the
             // originally captured tune.
-            return self.resume_next_candidate(candidates, idx, saved);
+            return self.resume_next_candidate(ctx, candidates, idx, saved);
         }
         self.state = CatcherState::Locked {
             candidates,
@@ -517,7 +493,7 @@ impl WefaxCatcher {
             // *sustained* loss falls back to scanning — at the NEXT
             // candidate, not a fresh index-0 rotation.
             if lost + 1 >= IMAGING_LOSS_TICKS {
-                return self.resume_next_candidate(candidates, idx, saved);
+                return self.resume_next_candidate(ctx, candidates, idx, saved);
             }
             self.state = CatcherState::Imaging {
                 candidates,

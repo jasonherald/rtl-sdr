@@ -21,7 +21,6 @@ Three user-facing wins, one cohesive mechanism:
 
 ## Non-goals (v1) → deferred to #914
 
-- Per-product schedule timetables ("0600 Surface Analysis"). v1 is block-level.
 - FM-sweep confirmation in the detector. v1 is a subcarrier-band energy ratio.
 - User-editable / custom stations. v1 is a fixed built-in catalog.
 - "Draw a partial chart mid-transmission" toggle. v1 holds for the next chart
@@ -74,35 +73,26 @@ Finalizing — SavePng, then STAY on this channel (proven receivable) for the
 
 ### 1. Station catalog (`sdr-sat`)
 
-A pure, built-in catalog (mirrors `KNOWN_SATELLITES`), living in `sdr-sat`
-alongside the existing coordinate / ground-station machinery:
+The built-in catalog in `sdr-sat` covers 17 assigned RF frequencies across
+NMG New Orleans, NMF Boston, NMC Point Reyes and NOJ Kodiak. The daily UTC
+schedule is stored locally for offline use. See [NWS Worldwide Marine
+Radiofacsimile Broadcast Schedules, section III](https://www.weather.gov/media/marine/rfax.pdf)
+and the individual station sheets linked in `wefax_stations/timetables.rs`.
 
-```rust
-pub struct WefaxStation {
-    pub name: &'static str,          // "NMG New Orleans"
-    pub channels_hz: &'static [u64], // published fax freqs (real RF)
-    pub coords: (f64, f64),          // transmitter lat/lon, for geo-ranking
-    pub schedule: &'static [DailyWindow], // recurring UTC broadcast windows
-}
+Each `WefaxStation` contains `WefaxChannel` entries. Channels share recurring
+`DailyWindow` blocks only when they carry the same transmissions. Each block
+contains `ScheduledProduct` entries with UTC start times and product names.
+The last published time is a start, so allow ten minutes for that chart.
+Blocks may cross midnight. Seasonal slots can carry alternate products.
 
-pub struct DailyWindow { pub start_min_utc: u16, pub end_min_utc: u16 }
-```
+The catcher ranks scheduled channels first, retaining nearest-first order
+within each group. It rebuilds the order after each rotation. A lock continues
+across window boundaries, and off-schedule channels remain eligible.
+The detector decides whether a signal is present.
 
-- **Initial catalog:** NMG New Orleans, NMF Boston, plus a couple of other US
-  stations (NMC Point Reyes, NOJ Kodiak). The geo-filter naturally hides the
-  far ones for a given user.
-- **Geo-filter:** great-circle distance from the user's ground station (already
-  configured in the Satellites panel) to each transmitter -> **rank by
-  distance**; hide only the truly hopeless (very far). Distance is a
-  prioritization heuristic, not a hard gate — the detector makes the final call.
-- **Schedule:** block-level recurring daily UTC windows, hardcoded from the
-  published NWS/RFAX schedules (like the frequencies). Two jobs: (a) prioritize
-  channels whose station is "active now" and skip known-dead periods; (b) drive
-  a "next chart ~HH:MMZ" readout. The schedule never *blocks* a catch — it
-  focuses the search; the detector still confirms reality.
-
-Pure helpers (unit-tested): `receivable_stations(user_coords) -> ranked Vec`,
-`is_active(station, now) -> bool`, `next_window(station, now) -> Option<time>`.
+For a channel, `is_active` checks the half-open broadcast windows.
+`next_window_start` and `next_product` include a start exactly at the
+requested instant and roll over to the following UTC day as needed.
 
 ### 2. Fax-presence detector (`sdr-dsp`)
 
@@ -167,9 +157,11 @@ the next free one, e.g. `Ctrl+0`). Standard `AdwPreferencesPage` /
 - **Decode** — the enable `Switch` (mirror `orbcomm_panel::build_enable_group`).
 - **Station** — selector: "Auto (nearest receivable)" (default) or pin a
   specific station; list is the geo-ranked catalog with distances shown.
-- **Status** — current state (Scanning / Signal found — waiting for chart /
-  Imaging / Idle), current station + channel, a signal-present indicator, and
-  "next chart ~HH:MMZ".
+- **Status** shows the catcher state and the next scheduled UTC time and
+  product. A lock or manual tune selects a specific channel. Otherwise the
+  readout uses the pinned station or the earliest product across all stations.
+- **Fax stations** lists the distance, band hint and scheduled activity or
+  next transmission for each frequency, even with auto-catch off.
 - **Viewer/captures** — the live `wefax_viewer` auto-opens on imaging start;
   PNGs auto-save on completion via the existing path; an "Open viewer" button.
 
