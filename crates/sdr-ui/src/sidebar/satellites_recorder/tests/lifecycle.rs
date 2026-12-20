@@ -43,7 +43,7 @@ fn recording_advances_to_finalizing_at_los() {
     // honest about what it claims.
     assert!(matches!(
         actions[0],
-        Action::SavePng(_) | Action::SaveLrptPass(_) | Action::SaveSstvPass(_)
+        Action::SavePng(_) | Action::SaveLrptPass { .. } | Action::SaveSstvPass(_)
     ));
     assert!(
         !actions.iter().any(|a| matches!(a, Action::Toast { .. })),
@@ -190,7 +190,7 @@ fn los_during_before_pass_still_emits_reset_imaging_decoders() {
 fn assert_save_before_reset(actions: &[Action], label: &str) {
     let save_idx = actions
         .iter()
-        .position(|a| matches!(a, Action::SavePng(_) | Action::SaveLrptPass(_)))
+        .position(|a| matches!(a, Action::SavePng(_) | Action::SaveLrptPass { .. }))
         .unwrap_or_else(|| panic!("{label}: LOS must emit a save action; got {actions:?}"));
     let reset_idx = actions
         .iter()
@@ -262,4 +262,24 @@ fn two_back_to_back_passes_each_emit_reset() {
         .count();
     assert_eq!(reset_count_2, 1, "pass 2 LOS must emit exactly one reset");
     assert_save_before_reset(&los_2_actions, "pass 2 LOS");
+}
+
+#[test]
+fn wefax_interrupt_while_finalizing_only_restores_once() {
+    let mut recorder = AutoRecorder::new();
+    let now = test_time();
+    let pass = synthetic_meteor_m2_3(now, 0, 600, 65.0);
+    tick(&mut recorder, now, &pass, true, false);
+    let actions = tick(&mut recorder, pass.end, &pass, true, false);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::SaveLrptPass { .. }))
+    );
+    assert!(matches!(
+        recorder.interrupt(Interruption::Recording(None)).as_slice(),
+        [Action::RestoreTune(_)]
+    ));
+    assert!(recorder.interrupt(Interruption::Recording(None)).is_empty());
+    assert!(tick(&mut recorder, pass.end, &pass, true, false).is_empty());
 }

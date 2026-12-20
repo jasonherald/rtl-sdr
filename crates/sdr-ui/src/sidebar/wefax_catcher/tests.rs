@@ -54,16 +54,8 @@ fn enable_snapshots_tune_and_starts_scanning() {
         } => candidates[*idx].freq_hz,
         other => panic!("expected Scanning, got {other:?}"),
     };
-    // Exact order/content: ResetDecoder, Tune, SetDemodMode — Task 6's
-    // interpret layer relies on this order.
-    assert_eq!(
-        acts,
-        vec![
-            Action::ResetDecoder,
-            Action::Tune(freq),
-            Action::SetDemodMode
-        ]
-    );
+    // Drop the previous chart before tuning the next channel.
+    assert_eq!(acts, vec![Action::ResetDecoder, Action::Tune(freq),]);
 }
 
 #[test]
@@ -107,7 +99,7 @@ fn disable_restores_the_tune_captured_at_enable_not_the_disable_ticks_ctx() {
         center_hz: 14_346_000.0,
         demod_mode: sdr_types::DemodMode::Usb,
         bandwidth_hz: 3_000.0,
-        was_wefax: false,
+        vfo_offset_hz: -1_700.0,
     };
     let mut enable_ctx = ctx(true, false, WefaxState::Idle);
     enable_ctx.saved_tune = enable_saved.clone();
@@ -122,7 +114,7 @@ fn disable_restores_the_tune_captured_at_enable_not_the_disable_ticks_ctx() {
         center_hz: 999.0,
         demod_mode: sdr_types::DemodMode::Nfm,
         bandwidth_hz: 12_500.0,
-        was_wefax: true,
+        vfo_offset_hz: 100.0,
     };
     let acts = c.tick(disable_ctx);
 
@@ -244,11 +236,7 @@ fn dwell_advances_to_next_candidate_after_dwell_ticks() {
             assert_ne!(candidates[*idx].freq_hz, first_freq);
             assert_eq!(
                 acts,
-                vec![
-                    Action::ResetDecoder,
-                    Action::Tune(candidates[*idx].freq_hz),
-                    Action::SetDemodMode,
-                ]
+                vec![Action::ResetDecoder, Action::Tune(candidates[*idx].freq_hz),]
             );
         }
         other => panic!("expected Scanning, got {other:?}"),
@@ -352,11 +340,7 @@ fn locked_never_phasing_resumes_at_idle_timeout() {
     );
     assert_eq!(
         acts,
-        vec![
-            Action::ResetDecoder,
-            Action::Tune(next.freq_hz),
-            Action::SetDemodMode,
-        ],
+        vec![Action::ResetDecoder, Action::Tune(next.freq_hz),],
         "resumes on the NEXT candidate, not index 0"
     );
     match c.state() {
@@ -405,11 +389,7 @@ fn locked_carrier_without_phasing_rescans_at_idle_timeout() {
     assert!(matches!(c.state(), CatcherState::Scanning { .. }));
     assert_eq!(
         acts,
-        vec![
-            Action::ResetDecoder,
-            Action::Tune(next.freq_hz),
-            Action::SetDemodMode,
-        ]
+        vec![Action::ResetDecoder, Action::Tune(next.freq_hz),]
     );
 }
 
@@ -480,11 +460,7 @@ fn locked_holds_to_lock_max_ticks_boundary_once_phasing_seen() {
     assert!(matches!(c.state(), CatcherState::Scanning { .. }));
     assert_eq!(
         acts,
-        vec![
-            Action::ResetDecoder,
-            Action::Tune(next.freq_hz),
-            Action::SetDemodMode,
-        ]
+        vec![Action::ResetDecoder, Action::Tune(next.freq_hz),]
     );
 }
 
@@ -526,11 +502,7 @@ fn false_lock_presence_drop_resumes_at_next_candidate() {
     assert!(matches!(c.state(), CatcherState::Scanning { .. }));
     assert_eq!(
         acts,
-        vec![
-            Action::ResetDecoder,
-            Action::Tune(next.freq_hz),
-            Action::SetDemodMode,
-        ],
+        vec![Action::ResetDecoder, Action::Tune(next.freq_hz),],
         "false lock resumes on the NEXT candidate, not index 0"
     );
 }

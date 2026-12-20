@@ -71,8 +71,8 @@ pub struct SavedTune {
     /// The user's channel bandwidth (Hz), restored after the demod mode
     /// so `SetDemodMode`'s default-bandwidth reset doesn't clobber it.
     pub bandwidth_hz: f64,
-    /// Whether the user's own tune was already WEFAX before auto-catch ran.
-    pub was_wefax: bool,
+    /// A centre-frequency tune zeroes any manually dragged VFO offset.
+    pub vfo_offset_hz: f64,
 }
 
 impl Default for SavedTune {
@@ -81,7 +81,7 @@ impl Default for SavedTune {
             center_hz: 0.0,
             demod_mode: DemodMode::Wfm,
             bandwidth_hz: 0.0,
-            was_wefax: false,
+            vfo_offset_hz: 0.0,
         }
     }
 }
@@ -118,10 +118,8 @@ pub struct TickCtx {
 /// Actions the UI layer interprets.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Retune the receiver to this RF frequency, Hz.
+    /// Tune to this RF frequency (Hz) in WEFAX mode.
     Tune(u64),
-    /// Set the demod mode to WEFAX.
-    SetDemodMode,
     /// Reset the WEFAX decoder state.
     ResetDecoder,
     /// Open the live WEFAX viewer window.
@@ -289,28 +287,22 @@ impl WefaxCatcher {
 
     // --- per-state helpers (each ≤ ~44 NLOC) ---
 
-    /// The tune snapshot captured when auto-catch entered its current
-    /// active state (if any). Restoring from this — rather than from
-    /// whatever `TickCtx::saved_tune` happens to carry on the disabling
-    /// tick — keeps the machine self-contained: it always restores the
-    /// tune it captured at enable time, not a value the caller must
-    /// remember to keep supplying unchanged.
-    fn captured_saved(state: &CatcherState) -> Option<SavedTune> {
-        match state {
+    /// Release the receiver immediately, even between timer ticks. At a
+    /// satellite handoff the recorder takes over restoration at LOS.
+    pub(crate) fn release_tune(&mut self) -> Option<SavedTune> {
+        match std::mem::replace(&mut self.state, CatcherState::Idle) {
             CatcherState::Idle => None,
             CatcherState::Scanning { saved, .. }
             | CatcherState::Locked { saved, .. }
-            | CatcherState::Imaging { saved, .. } => Some(saved.clone()),
+            | CatcherState::Imaging { saved, .. } => Some(saved),
         }
     }
 
     fn go_idle(&mut self) -> Vec<Action> {
-        let captured = Self::captured_saved(&self.state);
-        self.state = CatcherState::Idle;
-        match captured {
-            Some(saved) => vec![Action::RestoreTune(saved)],
-            None => Vec::new(),
-        }
+        self.release_tune()
+            .map(Action::RestoreTune)
+            .into_iter()
+            .collect()
     }
 
     /// Build the scan rotation: all channels of every station matching
@@ -402,11 +394,7 @@ impl WefaxCatcher {
     }
 
     fn tune_actions(c: &Candidate) -> Vec<Action> {
-        vec![
-            Action::ResetDecoder,
-            Action::Tune(c.freq_hz),
-            Action::SetDemodMode,
-        ]
+        vec![Action::ResetDecoder, Action::Tune(c.freq_hz)]
     }
 
     fn on_scanning(

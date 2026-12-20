@@ -249,7 +249,7 @@ pub(super) fn connect_scanner_panel(
     wire_scanner_timing_rows(panels, state, config, scanner);
 }
 
-/// Refuse to enable the scanner while WEFAX auto-catch is running:
+/// Refuse scanner starts during a satellite handoff or WEFAX auto-catch:
 /// revert the switch and toast the user. Mirrors the other half of the
 /// mutex already enforced in `window::wefax::on_enable_toggled` (which
 /// refuses WEFAX-enable while the scanner is active) — that check alone
@@ -262,20 +262,24 @@ pub(super) fn connect_scanner_panel(
 /// so the resulting re-entrant `notify::active` is a no-op instead of
 /// recursing into a spurious disable dispatch — same idiom as
 /// `WefaxPanelHandles::suppress_switch_notify`.
-fn refuse_scanner_for_wefax(
+fn refuse_conflicting_scanner_start(
     sw: &gtk4::Switch,
     state: &AppState,
     toast_overlay: &adw::ToastOverlay,
     suppress: &Rc<std::cell::Cell<bool>>,
 ) -> bool {
-    if !state.wefax_enabled.get() {
+    let reason = if state.satellite_blocks_tuning() {
+        "Scanner is unavailable while a satellite pass has the receiver"
+    } else if state.wefax_enabled.get() {
+        "Scanner is unavailable while WEFAX auto-catch is running"
+    } else {
         return false;
-    }
+    };
     suppress.set(true);
     sw.set_active(false);
     suppress.set(false);
     let toast = adw::Toast::builder()
-        .title("Scanner is unavailable while WEFAX auto-catch is running")
+        .title(reason)
         .timeout(SCANNER_TOAST_TIMEOUT_SECS)
         .build();
     toast_overlay.add_toast(toast);
@@ -334,7 +338,7 @@ fn wire_scanner_master_switch(
         }
         let enabled = sw.is_active();
         if enabled
-            && refuse_scanner_for_wefax(
+            && refuse_conflicting_scanner_start(
                 sw,
                 &state_switch,
                 &toast_overlay_switch,

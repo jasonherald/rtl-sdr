@@ -14,7 +14,14 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 mod catcher;
+mod handoff;
+#[cfg(test)]
+mod tests;
+
 use catcher::{WefaxDeps, interpret_wefax_action};
+pub(super) use handoff::{
+    begin_satellite_pass, end_satellite_pass, on_source_stopped, original_tune, stale_update,
+};
 
 use crate::sidebar::SidebarPanels;
 use crate::sidebar::satellites_panel::{load_station_lat_deg, load_station_lon_deg};
@@ -57,16 +64,14 @@ pub(super) fn connect_wefax_panel(
     populate_station_combo(&handles, state);
 
     let deps = Rc::new(WefaxDeps {
-        state: Rc::clone(state),
+        tune: tune_ctx.clone(),
         parent_provider: build_parent_provider(panels),
         toast_overlay: toast_overlay.downgrade(),
     });
 
-    populate_stations_group(&handles, state, tune_ctx, &deps);
+    populate_stations_group(&handles, &deps);
 
     let scanner_switch = panels.scanner.master_switch.clone();
-    let bandwidth_row = panels.radio.bandwidth_row.clone();
-    let state_for_switch = Rc::clone(state);
     let handles_for_switch = Rc::clone(&handles);
     handles
         .enable_switch
@@ -75,14 +80,7 @@ pub(super) fn connect_wefax_panel(
             if handles_for_switch.suppress_switch_notify.get() {
                 return;
             }
-            on_enable_toggled(
-                sw,
-                &state_for_switch,
-                &handles_for_switch,
-                &scanner_switch,
-                &bandwidth_row,
-                &deps,
-            );
+            on_enable_toggled(sw, &handles_for_switch, &scanner_switch, &deps);
         });
 }
 
@@ -137,24 +135,15 @@ fn populate_station_combo(handles: &WefaxPanelHandles, state: &Rc<AppState>) {
 /// coordinate changes). Each row's `(station, freq_hz)` identity is
 /// baked directly into its own `connect_activated` closure, so the
 /// click handler never needs to re-rank or look the row up by index.
-fn populate_stations_group(
-    handles: &Rc<WefaxPanelHandles>,
-    state: &Rc<AppState>,
-    tune_ctx: &TuneCtx,
-    deps: &Rc<WefaxDeps>,
-) {
-    let lat = load_station_lat_deg(&state.config);
-    let lon = load_station_lon_deg(&state.config);
+fn populate_stations_group(handles: &WefaxPanelHandles, deps: &Rc<WefaxDeps>) {
+    let config = &deps.tune.state.config;
+    let lat = load_station_lat_deg(config);
+    let lon = load_station_lon_deg(config);
     for (station, freq_hz, distance_km) in sdr_sat::channels_by_distance(lat, lon) {
         let row = build_station_row(station, freq_hz, distance_km);
         handles.stations_group.add(&row);
-        let state = Rc::clone(state);
-        let handles = Rc::clone(handles);
         let deps = Rc::clone(deps);
-        let tune_ctx = tune_ctx.clone();
-        row.connect_activated(move |_| {
-            tune_and_camp(&state, &handles, &deps, &tune_ctx, station, freq_hz);
-        });
+        row.connect_activated(move |_| tune_and_camp(&deps, station, freq_hz));
     }
 }
 
@@ -170,21 +159,17 @@ fn build_station_row(station: &str, freq_hz: u64, distance_km: f64) -> adw::Acti
         .build()
 }
 
-/// A "Fax stations" row was clicked: turn auto-catch off first (a
-/// manual pick and the scan rotation are mutually exclusive), then
-/// tune-and-camp on the exact channel shown, through the same full
-/// tune path (`tune_to_target`) bookmark recall and satellite play
-/// use — header, spectrum, demod dropdown, bandwidth, and status bar
-/// all mirror the pick, unlike auto-catch's raw `UiToDsp::Tune`.
-fn tune_and_camp(
-    state: &Rc<AppState>,
-    handles: &Rc<WefaxPanelHandles>,
-    deps: &Rc<WefaxDeps>,
-    tune_ctx: &TuneCtx,
-    station: &'static str,
-    freq_hz: u64,
-) {
-    stop_auto_catch_before_manual_tune(state, handles, deps);
+/// A manual pick replaces the current rotation immediately.
+fn tune_and_camp(deps: &WefaxDeps, station: &'static str, freq_hz: u64) {
+    let state = &deps.tune.state;
+    if state.satellite_owns_receiver() {
+        return;
+    }
+    if state.wefax_enabled.get() {
+        // The manual tune supersedes the saved tune.
+        handoff::disable(state);
+    }
+    interpret_wefax_action(deps, Action::ResetDecoder);
     tracing::info!(
         target: "wefax_station_picker",
         station,
@@ -192,7 +177,7 @@ fn tune_and_camp(
         "STATION_ROW_TUNE"
     );
     tune_to_target(
-        tune_ctx,
+        &deps.tune,
         freq_hz,
         DemodMode::Wefax,
         WEFAX_TUNE_BANDWIDTH_HZ,
@@ -200,81 +185,42 @@ fn tune_and_camp(
     );
 }
 
-/// Turn auto-catch off (if on) and force any pending restore-tune to
-/// land NOW rather than on the next scheduled ~500 ms tick. Without
-/// this, the tick loop's `Action::RestoreTune` (queued for whenever it
-/// next fires) would race the manual tune `tune_and_camp` is about to
-/// send and could clobber it — the two paths must never fight over the
-/// receiver.
-fn stop_auto_catch_before_manual_tune(
-    state: &Rc<AppState>,
-    handles: &Rc<WefaxPanelHandles>,
-    deps: &Rc<WefaxDeps>,
-) {
-    if state.wefax_enabled.get() {
-        handles.suppress_switch_notify.set(true);
-        handles.enable_switch.set_active(false);
-        handles.suppress_switch_notify.set(false);
-        state.wefax_enabled.set(false);
-    }
-    // Always drive the catcher's disable tick synchronously — including
-    // when the user already switched auto-catch off and the timer hasn't
-    // ticked since — so a still-pending `RestoreTune` is interpreted (and
-    // sent to the DSP) before the manual tune. A disabled tick on an idle
-    // catcher emits nothing, so this is a no-op when nothing is pending.
-    tick_once(state, deps);
-}
-
-/// Enable-switch handler: refuse (toast + revert) while the scanner
-/// is running, otherwise snapshot the tune, arm `wefax_enabled`, and
-/// spawn the tick driver. On disable, just clear `wefax_enabled` —
-/// the next tick's `go_idle` restores the snapshotted tune.
+/// Disable immediately so no delayed restore can overwrite another tune.
 fn on_enable_toggled(
     sw: &gtk4::Switch,
-    state: &Rc<AppState>,
-    handles: &Rc<WefaxPanelHandles>,
+    handles: &WefaxPanelHandles,
     scanner_switch: &gtk4::Switch,
-    bandwidth_row: &adw::SpinRow,
     deps: &Rc<WefaxDeps>,
 ) {
-    if !sw.is_active() {
-        state.wefax_enabled.set(false);
+    let state = &deps.tune.state;
+    if state.satellite_tune_pending() {
         return;
     }
-    if scanner_switch.is_active() {
+    if !sw.is_active() {
+        if let Some(saved) = handoff::disable(state) {
+            interpret_wefax_action(deps, Action::ResetDecoder);
+            handoff::restore_tune(&deps.tune, &saved);
+        }
+        return;
+    }
+    if let Err(reason) = handoff::enable(
+        state,
+        scanner_switch.is_active(),
+        deps.tune.bandwidth_row.value(),
+        deps.tune.spectrum_handle.vfo_offset_hz(),
+    ) {
         handles.suppress_switch_notify.set(true);
         sw.set_active(false);
         handles.suppress_switch_notify.set(false);
-        interpret_wefax_action(
-            deps,
-            Action::Toast("WEFAX auto-catch is unavailable while the scanner is running".into()),
-        );
+        interpret_wefax_action(deps, Action::Toast(reason.into()));
         return;
     }
-    *state.wefax_saved_tune.borrow_mut() = snapshot_saved_tune(state, bandwidth_row);
-    state.wefax_enabled.set(true);
     spawn_wefax_tick(state, Rc::clone(deps));
-}
-
-/// Snapshot the user's current tune + demod mode + channel bandwidth as
-/// a [`SavedTune`]. The mode is stored as the [`sdr_types::DemodMode`]
-/// enum directly (the pure state machine needn't know the header
-/// dropdown's index presentation); the bandwidth is read from the radio
-/// panel's spin row so it can be restored after `SetDemodMode` resets it
-/// to the mode default.
-fn snapshot_saved_tune(state: &Rc<AppState>, bandwidth_row: &adw::SpinRow) -> SavedTune {
-    let mode = state.demod_mode.get();
-    SavedTune {
-        center_hz: state.center_frequency.get(),
-        demod_mode: mode,
-        bandwidth_hz: bandwidth_row.value(),
-        was_wefax: mode == sdr_types::DemodMode::Wefax,
-    }
 }
 
 /// Install the ~500 ms tick loop. No-op (returns immediately) if a
 /// loop is already armed — guards the enable switch being flipped
-/// off and back on before the prior loop's final (restore) tick has
+/// off and back on before the prior loop's final tick has
 /// had a chance to run and disarm it.
 fn spawn_wefax_tick(state: &Rc<AppState>, deps: Rc<WefaxDeps>) {
     if state.wefax_tick_armed.replace(true) {
@@ -297,7 +243,17 @@ fn spawn_wefax_tick(state: &Rc<AppState>, deps: Rc<WefaxDeps>) {
 /// ground-station coordinates + the station combo's current
 /// selection, advance the catcher, and interpret every action it
 /// returns.
-fn tick_once(state: &Rc<AppState>, deps: &Rc<WefaxDeps>) {
+fn tick_once(state: &AppState, deps: &WefaxDeps) {
+    for action in next_actions(state) {
+        interpret_wefax_action(deps, action);
+    }
+    refresh_status_label(state);
+}
+
+fn next_actions(state: &AppState) -> Vec<Action> {
+    if state.stop_pending() || state.satellite_owns_receiver() {
+        return Vec::new();
+    }
     let lat = load_station_lat_deg(&state.config);
     let lon = load_station_lon_deg(&state.config);
     let ctx = TickCtx {
@@ -310,11 +266,7 @@ fn tick_once(state: &Rc<AppState>, deps: &Rc<WefaxDeps>) {
         fax_present: state.wefax_present.get(),
         saved_tune: state.wefax_saved_tune.borrow().clone(),
     };
-    let actions = state.wefax_catcher.borrow_mut().tick(ctx);
-    for action in actions {
-        interpret_wefax_action(deps, action);
-    }
-    refresh_status_label(state);
+    state.wefax_catcher.borrow_mut().tick(ctx)
 }
 
 /// Read the station combo's current selection: index 0 is
@@ -323,7 +275,7 @@ fn tick_once(state: &Rc<AppState>, deps: &Rc<WefaxDeps>) {
 /// built. Resolving against the stored list — rather than a live
 /// `stations_by_distance` recompute — keeps the selection aligned with
 /// the displayed rows even if the ground-station coordinates change.
-fn current_station_choice(state: &Rc<AppState>) -> StationChoice {
+fn current_station_choice(state: &AppState) -> StationChoice {
     let Some(handles) = state.wefax_panel_handles.borrow().clone() else {
         return StationChoice::Auto;
     };
@@ -349,10 +301,22 @@ fn now_min_utc() -> u16 {
 /// `dsp_events::on_wefax_state` so a decoder-phase change between
 /// ticks (e.g. `Imaging -> Stopped`) shows up immediately rather than
 /// waiting up to [`WEFAX_TICK_INTERVAL_MS`].
-fn refresh_status_label(state: &Rc<AppState>) {
+fn refresh_status_label(state: &AppState) {
     let Some(handles) = state.wefax_panel_handles.borrow().clone() else {
         return;
     };
+    let recording = state.satellite_owns_receiver();
+    handles.stations_group.set_sensitive(!recording);
+    // A paused scan can still be cancelled during the pass.
+    handles.enable_switch.set_sensitive(
+        !state.satellite_tune_pending() && (!recording || state.wefax_enabled.get()),
+    );
+    if recording && state.wefax_enabled.get() {
+        handles
+            .status_label
+            .set_label("Paused — satellite recording");
+        return;
+    }
     let text = wefax_status_text(
         state.wefax_catcher.borrow().state(),
         state.wefax_last_state.get(),
@@ -391,6 +355,6 @@ pub(super) fn wefax_status_text(
 /// the next tick. No-op if the panel handles aren't stashed yet or
 /// auto-catch was never enabled this session (both benign — the
 /// label already shows "Idle" from `build_wefax_panel`).
-pub(super) fn on_decoder_state_changed(state: &Rc<AppState>) {
+pub(super) fn on_decoder_state_changed(state: &AppState) {
     refresh_status_label(state);
 }

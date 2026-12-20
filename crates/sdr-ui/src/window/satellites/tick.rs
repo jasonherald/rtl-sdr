@@ -48,6 +48,11 @@ struct TickDeps {
 /// integers — no per-restore rounding.
 fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTune {
     use sidebar::satellites_recorder::SavedTune;
+    let original = super::super::wefax::original_tune(
+        &deps.state,
+        deps.bandwidth_row.value(),
+        deps.spectrum.vfo_offset_hz(),
+    );
     // Round f64 SpinRow value to u32 at the snapshot
     // boundary so SavedTune carries a clean integer for
     // the eventual restore — no per-restore rounding.
@@ -58,7 +63,7 @@ fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTu
                   fits in u32 for any realistic SDR channel \
                   width; the SpinRow's own min is positive"
     )]
-    let bandwidth_hz_u32 = deps.bandwidth_row.value().round() as u32;
+    let bandwidth_hz_u32 = original.bandwidth_hz.round() as u32;
     #[allow(
         clippy::cast_possible_truncation,
         reason = "squelch SpinRow value is in dBFS, bounded by the row's \
@@ -66,9 +71,9 @@ fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTu
     )]
     let squelch_db_f32 = deps.squelch_level_row.value() as f32;
     SavedTune {
-        freq_hz: deps.state.center_frequency.get(),
-        vfo_offset_hz: deps.spectrum.vfo_offset_hz(),
-        mode: deps.state.demod_mode.get(),
+        freq_hz: original.center_hz,
+        vfo_offset_hz: original.vfo_offset_hz,
+        mode: original.demod_mode,
         bandwidth_hz: bandwidth_hz_u32,
         was_running: deps.state.is_running.get(),
         scanner_running: deps.scanner_switch.is_active(),
@@ -122,9 +127,7 @@ fn dispatch_recorder_actions(deps: &TickDeps, actions: Vec<sidebar::satellites_r
         *deps.state.pending_aos_actions.borrow_mut() = Some(actions);
         deps.state.send_dsp(UiToDsp::SetAcarsEnabled(false));
     } else {
-        for action in actions {
-            (deps.interpret)(action);
-        }
+        super::dispatch_start(&deps.state, actions, &*deps.interpret);
     }
 }
 
@@ -183,7 +186,6 @@ fn arm_recorder_tick(deps: TickDeps) {
     use sdr_sat::Pass;
     use sidebar::satellites_panel::{AutoRecordQuality, format_pass_title};
 
-    let recorder = RefCell::new(sidebar::satellites_recorder::AutoRecorder::new());
     let notify_scheduler = RefCell::new(sidebar::satellites_notify::NotifyScheduler::new());
 
     let _ = glib::timeout_add_local(SATELLITES_COUNTDOWN_TICK, move || {
@@ -226,15 +228,17 @@ fn arm_recorder_tick(deps: TickDeps) {
         // next eligible pass without a restart. Per #511.
         let min_elev_deg =
             AutoRecordQuality::from_index(panel.auto_record_quality_row.selected()).min_elev_deg();
-        let actions = recorder.borrow_mut().tick(
-            now,
-            &passes_snapshot,
-            auto_record_on,
-            audio_record_on,
-            min_elev_deg,
-            now_tune,
-        );
-        dispatch_recorder_actions(&deps, actions);
+        if !recorder_waiting(&deps.state) {
+            let actions = deps.state.auto_recorder.borrow_mut().tick(
+                now,
+                &passes_snapshot,
+                auto_record_on,
+                audio_record_on,
+                min_elev_deg,
+                now_tune,
+            );
+            dispatch_recorder_actions(&deps, actions);
+        }
 
         run_notify_tick(&deps, &notify_scheduler, now);
 
@@ -243,6 +247,14 @@ fn arm_recorder_tick(deps: TickDeps) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+/// Do not advance the recorder while a stop, tune or ACARS release
+/// still owns the next transition. Countdown notifications can continue.
+fn recorder_waiting(state: &AppState) -> bool {
+    state.stop_pending()
+        || state.satellite_tune_pending()
+        || state.pending_aos_actions.borrow().is_some()
 }
 
 /// Shared wiring state built once by [`connect_satellites_panel`]

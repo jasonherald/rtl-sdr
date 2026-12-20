@@ -219,6 +219,10 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 /// helpers can be verified without hardware.
 #[derive(Default)]
 struct RecordingSource {
+    reject_tune: bool,
+    fail_restore: bool,
+    fail_read: bool,
+    rtl_tcp_status: Option<RtlTcpConnectionState>,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
@@ -229,6 +233,19 @@ impl Source for RecordingSource {
     fn name(&self) -> &'static str {
         "recording"
     }
+    fn rtl_tcp_connection_state(&self) -> Option<RtlTcpConnectionState> {
+        self.rtl_tcp_status.clone()
+    }
+    fn tune_now(&mut self, freq: f64) -> Result<(), sdr_types::SourceError> {
+        if self
+            .rtl_tcp_status
+            .as_ref()
+            .is_some_and(|s| !s.is_connected())
+        {
+            return Err(sdr_types::SourceError::NotRunning);
+        }
+        self.tune(freq)
+    }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
         Ok(())
     }
@@ -236,6 +253,15 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+        if self.fail_restore {
+            return Err(sdr_types::SourceError::TuneRestoreFailed {
+                tune: "PLL unlocked".into(),
+                restore: "device lost".into(),
+            });
+        }
+        if self.reject_tune {
+            return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
+        }
         Ok(())
     }
     fn sample_rates(&self) -> &[f64] {
@@ -248,6 +274,9 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
+        if self.fail_read {
+            return Err(sdr_types::SourceError::NotRunning);
+        }
         Ok(0)
     }
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), sdr_types::SourceError> {
@@ -485,4 +514,319 @@ fn refresh_airspy_devices_always_answers_with_a_list() {
             _ => None,
         })
         .expect("AirspyDeviceList answered");
+}
+
+#[test]
+fn wefax_failed_hardware_recovery_rejects_the_pass_and_stops_the_source() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source = Some(Box::new(RecordingSource {
+        fail_restore: true,
+        ..Default::default()
+    }));
+    state.running = true;
+    state.center_freq = 4_235_000.0;
+    state.wefax_last_state = Some(WefaxState::Imaging);
+    handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+    let events = drain(&rx);
+    assert!(
+        matches!(events.first(), Some(DspToUi::SatelliteTuneResult(Err(error)))
+        if error.stops_playback())
+    );
+    assert!(matches!(events.last(), Some(DspToUi::SourceStopped(None))));
+    assert!(!state.running && state.source.is_none());
+    assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
+    assert!(state.wefax_handoff.is_none());
+    assert!(state.wefax_last_state.is_none());
+}
+
+#[test]
+fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() {
+    for reject_tune in [true, false] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.source = Some(Box::new(RecordingSource {
+            reject_tune,
+            ..Default::default()
+        }));
+        state.running = true;
+        state.center_freq = 4_235_000.0;
+        state.vfo_offset = -850.0;
+        state.wefax_last_state = Some(WefaxState::Imaging);
+        let image = sdr_radio::wefax_image::WefaxImage::new();
+        state.wefax_image = Some(image.handle());
+        image.handle().write_line(0, 2, &[1, 2]);
+        handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+
+        let events = drain(&rx);
+        if reject_tune {
+            assert!(state.running && state.source.is_some());
+            assert!(matches!(
+                events.as_slice(),
+                [DspToUi::SatelliteTuneResult(Err(
+                    crate::messages::SatelliteTuneError::Source(_)
+                ))]
+            ));
+            assert!(state.wefax_handoff.is_none());
+            assert_eq!(state.wefax_last_state, Some(WefaxState::Imaging));
+            assert!(image.handle().snapshot().is_some());
+            assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
+            assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
+        } else {
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    DspToUi::VfoOffsetChanged(0.0),
+                    DspToUi::SatelliteTuneResult(Ok(()))
+                ]
+            ));
+            assert!(state.wefax_handoff.is_some());
+            wefax_decode_tap(&mut state, &tx, 0);
+            assert!(state.wefax_decoder.is_none());
+            assert!(state.wefax_last_state.is_none());
+            assert!(image.handle().snapshot().is_none());
+            assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
+            assert_wefax_return(&mut state, &tx, &rx);
+        }
+    }
+}
+
+fn assert_wefax_return(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    rx: &mpsc::Receiver<DspToUi>,
+) {
+    handle_command(state, tx, UiToDsp::ResetImagingDecoders);
+    assert!(state.wefax_handoff.is_some());
+    handle_command(state, tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+    assert!(matches!(
+        drain(rx).as_slice(),
+        [DspToUi::SatelliteTuneRestored]
+    ));
+    assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
+    assert!(state.wefax_handoff.is_none());
+}
+
+#[test]
+fn wefax_return_keeps_denied_rtl_tcp_sessions_available_for_retry() {
+    for denial in [
+        RtlTcpConnectionState::ControllerBusy,
+        RtlTcpConnectionState::AuthRequired,
+        RtlTcpConnectionState::AuthFailed,
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.source_type = SourceType::RtlTcp;
+        state.source = Some(Box::new(RecordingSource {
+            rtl_tcp_status: Some(denial.clone()),
+            ..Default::default()
+        }));
+        state.center_freq = 137_900_000.0;
+        state.wefax_handoff = Some(WefaxHandoff::Tuned);
+        handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+        poll_rtl_tcp_connection_state(&mut state, &tx);
+        assert!(matches!(drain(&rx).as_slice(),
+            [DspToUi::RtlTcpConnectionState(status)] if status == &denial));
+        assert!(state.running && state.source.is_some());
+        assert!(matches!(
+            state.wefax_handoff,
+            Some(WefaxHandoff::Reconnecting(14_230_000.0))
+        ));
+        assert_eq!(state.center_freq, 137_900_000.0);
+    }
+}
+
+#[test]
+fn wefax_rejected_return_tune_stops_playback_without_a_false_confirmation() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source = Some(Box::new(RecordingSource {
+        reject_tune: true,
+        ..Default::default()
+    }));
+    state.running = true;
+    state.wefax_handoff = Some(WefaxHandoff::Tuned);
+    state.center_freq = 137_900_000.0;
+    handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+    let events = drain(&rx);
+    assert!(matches!(events.first(), Some(DspToUi::Error(msg))
+        if msg.contains("restore 14230000 Hz") && msg.contains("rejected")));
+    assert!(matches!(events.last(), Some(DspToUi::SourceStopped(None))));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, DspToUi::SatelliteTuneRestored))
+    );
+    assert!(!state.running && state.wefax_handoff.is_none() && state.source.is_none());
+    assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
+    handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn wefax_handoff_rejects_competing_decoder_locks_until_restored() {
+    use crate::acars_airband_lock::AcarsEnableError;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source = Some(Box::new(RecordingSource::default()));
+    state.running = true;
+    handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+    let _ = drain(&rx);
+    for reset in [UiToDsp::ResetWefaxDecoder, UiToDsp::ResetImagingDecoders] {
+        handle_command(&mut state, &tx, reset);
+        handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+        handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(true));
+        assert!(matches!(
+            drain(&rx).as_slice(),
+            [
+                DspToUi::AcarsEnabledChanged(Err(AcarsEnableError::SatelliteActive)),
+                DspToUi::Error(_),
+                DspToUi::OrbcommEnabledChanged(false),
+            ]
+        ));
+        assert!(state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none());
+        assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
+    }
+    assert_wefax_return(&mut state, &tx, &rx);
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    assert!(state.acars_pre_lock.is_some());
+}
+
+#[test]
+fn wefax_deferred_audio_requires_the_same_live_handoff_at_file_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    for fail_read in [true, false] {
+        let path = dir.path().join(format!("pass-{fail_read}.wav"));
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.source = Some(Box::new(RecordingSource {
+            fail_read,
+            ..Default::default()
+        }));
+        state.running = true;
+        handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+        if fail_read {
+            let fft = SharedFftBuffer::new(state.frontend.fft_size());
+            process_iq_block(&mut state, &tx, &fft);
+            assert!(!state.running);
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DspToUi::SatelliteTuneResult(Ok(())))
+        ));
+        handle_command(
+            &mut state,
+            &tx,
+            UiToDsp::StartSatelliteAudioRecording(path.clone()),
+        );
+        assert_eq!(path.exists(), !fail_read);
+        assert_eq!(state.audio_writer.is_some(), !fail_read);
+        assert_eq!(
+            drain(&rx)
+                .iter()
+                .any(|event| matches!(event, DspToUi::AudioRecordingStarted(_))),
+            !fail_read
+        );
+    }
+}
+
+#[test]
+fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
+    const APID: u16 = 64;
+    for initialized in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.source = Some(Box::new(RecordingSource {
+            fail_read: true,
+            ..Default::default()
+        }));
+        let live = sdr_radio::lrpt_image::LrptImage::new();
+        live.push_line(APID, &[55; 8]);
+        let mut old = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        old.assembler_mut().place_mcu(APID, 0, 0, &[[90_u8; 8]; 8]);
+        state.lrpt_decoder = Some(old);
+        state.lrpt_image = Some(live.clone());
+        handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+        if initialized {
+            handle_command(
+                &mut state,
+                &tx,
+                UiToDsp::ClearLrptImageContents(live.clone()),
+            );
+            assert!(state.lrpt_decoder.is_none());
+            live.push_line(APID, &[200; 8]);
+        }
+        let fft = SharedFftBuffer::new(state.frontend.fft_size());
+        process_iq_block(&mut state, &tx, &fft);
+        let events = drain(&rx);
+        assert!(matches!(
+            events.first(),
+            Some(DspToUi::SatelliteTuneResult(Ok(())))
+        ));
+        assert!(matches!(events.last(), Some(DspToUi::SourceStopped(image))
+            if image.is_some() == initialized));
+        if let Some(DspToUi::SourceStopped(Some(image))) = events.last() {
+            let channel = image.snapshot_channel(APID).unwrap();
+            assert!(channel.pixels.starts_with(&[200; 8]));
+            assert!(!channel.pixels.contains(&55) && !channel.pixels.contains(&90));
+        }
+    }
+}
+
+#[test]
+fn lrpt_source_loss_preserves_the_last_rows_for_export() {
+    const APID: u16 = 64;
+    for fail_read in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.source_type = SourceType::File;
+        state.source = Some(Box::new(RecordingSource {
+            fail_read,
+            ..Default::default()
+        }));
+        let live = sdr_radio::lrpt_image::LrptImage::new();
+        let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        decoder
+            .assembler_mut()
+            .place_mcu(APID, 0, 0, &[[200_u8; 8]; 8]);
+        state.lrpt_decoder = Some(decoder);
+        state.lrpt_image = Some(live.clone());
+        let fft_shared = SharedFftBuffer::new(state.frontend.fft_size());
+        process_iq_block(&mut state, &tx, &fft_shared);
+
+        assert!(!state.running);
+        assert_eq!(live.channel_apids(), [0_u16; 0]);
+        let events = drain(&rx);
+        assert!(
+            matches!(events.last(), Some(DspToUi::SourceStopped(Some(pass)))
+            if pass.snapshot_channel(APID).is_some_and(|channel| channel.pixels[0] == 200)),
+            "missing LRPT pass on stop: {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, DspToUi::Error(_))),
+            fail_read
+        );
+    }
+}
+
+#[test]
+fn wefax_pass_stops_an_existing_scanner_only_after_acceptance() {
+    for reject_tune in [true, false] {
+        let (tx, _rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.source = Some(Box::new(RecordingSource {
+            reject_tune,
+            ..Default::default()
+        }));
+        state.running = true;
+        handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
+        assert!(state.scanner.is_enabled());
+        handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
+        assert_eq!(state.scanner.is_enabled(), reject_tune);
+    }
 }

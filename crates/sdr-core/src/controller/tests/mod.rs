@@ -45,3 +45,4 @@ mod orbcomm;
 mod recording_acars;
 mod sstv;
 mod wefax;
+mod wefax_reconnect;

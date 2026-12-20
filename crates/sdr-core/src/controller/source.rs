@@ -1,13 +1,15 @@
 //! Source lifecycle — open/close, RTL-TCP rebuild/reconnect, persisted
 //! tuner settings replay, and frontend/VFO rebuild helpers.
 
+use super::WefaxHandoff;
 use super::{
     AcarsHandlerOutcome, AudioSinkType, DEVICE_INDEX, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN,
     DspState, DspToUi, IqFrontend, NetworkSinkStatus, RTL_TCP_STATE_POLL_INTERVAL, RtlSdrSource,
     RtlTcpConnectionState, RxVfo, Source, SourceType, acars_lock_rejects_geometry_change,
     apply_acars_geometry, apply_bias_tee_idle, cleanup, handle_set_acars_enabled,
-    iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change,
+    iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change, stop_source,
 };
+use crate::messages::SatelliteTuneError;
 
 /// Poll the active source's projected `rtl_tcp_connection_state()`
 /// and emit `DspToUi::RtlTcpConnectionState` on edge (state changed
@@ -29,6 +31,18 @@ pub(super) fn poll_rtl_tcp_connection_state(state: &mut DspState, dsp_tx: &mpsc:
         .as_ref()
         .and_then(|s| s.rtl_tcp_connection_state())
         .unwrap_or(RtlTcpConnectionState::Disconnected);
+
+    // Recheck even if a short outage began and ended within one poll.
+    // Keep the manager available on a denial so the event below can
+    // offer Retry or a role choice while the return tune stays pending.
+    if let Some(WefaxHandoff::Reconnecting(freq)) = state.wefax_handoff
+        && current.is_connected()
+    {
+        handle_satellite_restore(state, dsp_tx, freq);
+        if !state.running {
+            return;
+        }
+    }
 
     // `RtlTcpConnectionState` derives PartialEq; Retrying variants
     // with a different `retry_in` compare unequal, so the poll
@@ -186,7 +200,13 @@ fn reapply_rtl_tcp_rate_and_tune(
             "rtl_tcp rebuild set_sample_rate failed"
         );
     }
-    if let Err(e) = source.tune(state.center_freq) {
+    // Retry replaces the replay cache before a live restore can commit
+    // center_freq. Never send the superseded satellite frequency first.
+    let target = match state.wefax_handoff {
+        Some(WefaxHandoff::Reconnecting(freq)) => freq,
+        _ => state.center_freq,
+    };
+    if let Err(e) = source.tune(target) {
         tracing::warn!(
             error = %e,
             request_takeover,
@@ -756,7 +776,7 @@ pub(super) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>)
         Err(e) => {
             tracing::error!("failed to start source: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Start failed: {e}")));
-            let _ = dsp_tx.send(DspToUi::SourceStopped);
+            let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
     }
 }
@@ -962,9 +982,7 @@ fn acars_reassert_failed(
         // (no infinite recursion through
         // handle_set_acars_enabled).
         tracing::error!("tearing down source after unrecoverable ACARS reassert failure");
-        cleanup(state, dsp_tx);
-        state.running = false;
-        let _ = dsp_tx.send(DspToUi::SourceStopped);
+        stop_source(state, dsp_tx);
         // Signal the caller to skip the Start
         // success epilogue (DisplayBandwidth /
         // DeviceInfo / GainList) on a controller
@@ -1041,9 +1059,7 @@ pub(super) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
     // when the active sink was Network — same path used by the
     // file-EOF, fatal-source-error, and source-type restart
     // sites so every real stop transition reports Inactive.
-    cleanup(state, dsp_tx);
-    state.running = false;
-    let _ = dsp_tx.send(DspToUi::SourceStopped);
+    stop_source(state, dsp_tx);
 }
 
 /// Handler for `UiToDsp::Tune`, extracted from `handle_command`
@@ -1056,6 +1072,121 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     // by grepping the log alone. Pairs with `tune_to_target`'s
     // TUNE_REQUEST line on the UI side.
     tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
+    commit_tune(state, dsp_tx, freq);
+    if let Some(source) = &mut state.source
+        && let Err(e) = source.tune(freq)
+    {
+        tracing::warn!("tune failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
+    } else {
+        tracing::info!(
+            target: "tune",
+            applied_hz = state.center_freq,
+            "DSP_APPLIED"
+        );
+    }
+}
+
+/// A failed rollback leaves the receiver on an unknown frequency. Report
+/// both errors, then stop before more samples can corrupt the chart.
+pub(super) fn handle_satellite_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) {
+    let result = try_live_tune(state, dsp_tx, freq);
+    if result.is_ok() {
+        state.wefax_handoff = Some(WefaxHandoff::Tuned);
+    }
+    let lost_tune = result
+        .as_ref()
+        .is_err_and(SatelliteTuneError::stops_playback);
+    let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
+    if lost_tune {
+        stop_source(state, dsp_tx);
+    }
+}
+
+/// A rejected return tune would leave the receiver on the satellite
+/// channel. Stop before WEFAX can resume and let `SourceStopped` restore
+/// the saved settings for the next start.
+pub(super) fn handle_satellite_restore(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) {
+    if state.wefax_handoff.is_none() {
+        // Source cleanup already retired this pass.
+        return;
+    }
+    match try_live_tune(state, dsp_tx, freq) {
+        Ok(()) => {
+            state.wefax_handoff = None;
+            let _ = dsp_tx.send(DspToUi::SatelliteTuneRestored);
+        }
+        Err(SatelliteTuneError::Source(
+            sdr_types::SourceError::NotRunning | sdr_types::SourceError::Io(_),
+        )) if queue_reconnect_restore(state, freq) => {}
+        Err(error) => {
+            let _ = dsp_tx.send(DspToUi::Error(format!(
+                "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
+            )));
+            stop_source(state, dsp_tx);
+        }
+    }
+}
+
+/// Preserve the original frequency in the `rtl_tcp` replay cache during
+/// backoff or a broken live write. The manager stays running, and the
+/// next connected poll requires a successful live write before release.
+fn queue_reconnect_restore(state: &mut DspState, freq: f64) -> bool {
+    let Some(source) = state.source.as_mut() else {
+        return false;
+    };
+    let retryable = source.rtl_tcp_connection_state().is_some_and(|connection| {
+        connection.is_in_progress()
+            || connection.needs_user_action()
+            || matches!(
+                connection,
+                RtlTcpConnectionState::Connected {
+                    granted_role: None | Some(true),
+                    ..
+                }
+            )
+    });
+    if !retryable || source.tune(freq).is_err() {
+        return false;
+    }
+    state.wefax_handoff = Some(WefaxHandoff::Reconnecting(freq));
+    true
+}
+
+/// Commit either direction of the handoff only after the source accepts
+/// it. A failed takeover leaves the current chart, VFO and tune intact.
+fn try_live_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) -> Result<(), SatelliteTuneError> {
+    if !state.running {
+        return Err(SatelliteTuneError::Stopped);
+    }
+    if state.acars_pre_lock.is_some() || state.orbcomm_pre_decim.is_some() {
+        return Err(SatelliteTuneError::Locked);
+    }
+    let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
+    source.tune_now(freq)?;
+    // Manual WEFAX can coexist with an already active scanner. Stop
+    // its dwell timer before another hop can supersede the pass tune.
+    if state.scanner.is_enabled() {
+        super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
+    }
+    commit_tune(state, dsp_tx, freq);
+    super::reset_wefax_decoder(state);
+    Ok(())
+}
+
+fn commit_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
     on_tune_change(state);
     state.center_freq = freq;
     // No explicit Orbcomm invalidation needed here (issue #865, CR
@@ -1073,18 +1204,6 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
             vfo.set_offset(0.0);
         }
         let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(0.0));
-    }
-    if let Some(source) = &mut state.source
-        && let Err(e) = source.tune(freq)
-    {
-        tracing::warn!("tune failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
-    } else {
-        tracing::info!(
-            target: "tune",
-            applied_hz = state.center_freq,
-            "DSP_APPLIED"
-        );
     }
 }
 
@@ -1357,9 +1476,7 @@ pub(super) fn handle_set_source_type(
     // happen in practice). CR round 18.
     if matches!(acars_outcome, AcarsHandlerOutcome::TeardownNeeded) && !was_running {
         tracing::error!("ACARS auto-disable double-failure with !running; tearing down source");
-        cleanup(state, dsp_tx);
-        state.running = false;
-        let _ = dsp_tx.send(DspToUi::SourceStopped);
+        stop_source(state, dsp_tx);
     }
     state.source_type = source_type;
     // Force the rtl_tcp status row to reset when switching
@@ -1482,7 +1599,7 @@ fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
         Err(e) => {
             tracing::warn!("source switch failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Source switch failed: {e}")));
-            let _ = dsp_tx.send(DspToUi::SourceStopped);
+            let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
     }
 }
@@ -1739,9 +1856,7 @@ pub(super) fn handle_disconnect_rtl_tcp(state: &mut DspState, dsp_tx: &mpsc::Sen
     // leaves `state.source = None`, so
     // `rtl_tcp_connection_state` reports Disconnected on the
     // next poll and the UI row reflects reality.
-    cleanup(state, dsp_tx);
-    state.running = false;
-    let _ = dsp_tx.send(DspToUi::SourceStopped);
+    stop_source(state, dsp_tx);
 }
 
 /// Handler for `UiToDsp::RetryRtlTcpNow`, extracted from `handle_command`

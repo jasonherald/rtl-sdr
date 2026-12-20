@@ -202,6 +202,12 @@ impl Source for FileSource {
         Ok(())
     }
 
+    fn tune_now(&mut self, _frequency_hz: f64) -> Result<(), SourceError> {
+        Err(SourceError::TuneFailed(
+            "File playback cannot retune the receiver".into(),
+        ))
+    }
+
     fn sample_rates(&self) -> &[f64] {
         // Sample rate is determined by the WAV file
         &[]

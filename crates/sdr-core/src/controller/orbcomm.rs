@@ -278,6 +278,14 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
+    if state.wefax_handoff.is_some() {
+        let _ = dsp_tx.send(DspToUi::Error(
+            "Orbcomm cannot engage until the satellite pass returns the receiver".into(),
+        ));
+        let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(false));
+        return;
+    }
+
     if state.scanner.is_enabled() {
         tracing::warn!("Orbcomm engage rejected: scanner is running");
         let _ = dsp_tx.send(DspToUi::Error(

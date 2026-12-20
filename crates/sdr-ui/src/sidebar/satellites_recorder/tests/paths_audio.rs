@@ -271,14 +271,14 @@ fn pass_output_protocol_dispatch_matches_variant() {
 
 #[test]
 fn save_action_for_apt_emits_save_png() {
-    let action = save_action_for(&PassOutput::AptPng(PathBuf::from("/tmp/apt.png")));
+    let action = save_action_for(&PassOutput::AptPng(PathBuf::from("/tmp/apt.png")), None);
     assert!(matches!(action, Action::SavePng(_)));
 }
 
 #[test]
 fn save_action_for_lrpt_emits_save_lrpt_pass() {
-    let action = save_action_for(&PassOutput::LrptDir(PathBuf::from("/tmp/lrpt-dir")));
-    assert!(matches!(action, Action::SaveLrptPass(_)));
+    let action = save_action_for(&PassOutput::LrptDir(PathBuf::from("/tmp/lrpt-dir")), None);
+    assert!(matches!(action, Action::SaveLrptPass { .. }));
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn save_action_for_sstv_emits_save_sstv_pass() {
     // `Action::SaveSstvPass` or a mis-route to `SaveLrptPass`
     // fails here before it can silently discard ISS imagery.
     // Per CodeRabbit round 1 on PR #599.
-    let action = save_action_for(&PassOutput::SstvDir(PathBuf::from("/tmp/sstv-dir")));
+    let action = save_action_for(&PassOutput::SstvDir(PathBuf::from("/tmp/sstv-dir")), None);
     assert!(matches!(action, Action::SaveSstvPass(_)));
 }
 

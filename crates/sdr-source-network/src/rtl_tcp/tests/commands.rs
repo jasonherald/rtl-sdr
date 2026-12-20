@@ -591,3 +591,53 @@ fn restore_sticky_snapshot_populates_every_shared_slot() {
         .expect("rtl_tcp sources always produce a sticky snapshot");
     assert_eq!(captured, snapshot);
 }
+
+#[test]
+fn immediate_tune_only_updates_replay_after_a_live_control_write() {
+    const ORIGINAL: u32 = 4_235_000;
+    const PASS: u32 = 137_900_000;
+    let mut source = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
+    source.tune(f64::from(ORIGINAL)).unwrap();
+    assert!(source.tune_now(f64::from(PASS)).is_err());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    *source.shared.command_sink.lock().unwrap() = Some(socket.try_clone().unwrap());
+    let connected = |role| ConnectionState::Connected {
+        tuner: TunerInfo {
+            tuner: TunerTypeCode::R820t,
+            gain_count: RTLX_TEST_GAIN_COUNT,
+        },
+        codec: Codec::None,
+        granted_role: Some(role),
+    };
+    set_state(&source.shared, connected(Role::Listen));
+    assert!(source.tune_now(f64::from(PASS)).is_err());
+    assert_eq!(
+        source.shared.last_center_freq_hz.load(Ordering::Relaxed),
+        ORIGINAL
+    );
+    set_state(&source.shared, connected(Role::Control));
+    source.tune_now(f64::from(PASS)).unwrap();
+    let mut bytes = [0_u8; COMMAND_LEN];
+    peer.read_exact(&mut bytes).unwrap();
+    assert_eq!(
+        bytes,
+        Command {
+            op: CommandOp::SetCenterFreq,
+            param: PASS
+        }
+        .to_bytes()
+    );
+    socket.shutdown(std::net::Shutdown::Both).unwrap();
+    assert!(source.tune_now(f64::from(ORIGINAL)).is_err());
+    assert_eq!(
+        source.shared.last_center_freq_hz.load(Ordering::Relaxed),
+        PASS
+    );
+    assert_eq!(
+        source.shared.cached_frequency_bits.load(Ordering::Relaxed),
+        f64::from(PASS).to_bits()
+    );
+}

@@ -11,8 +11,8 @@ fn test_dsp_to_ui_variants() {
     let err = DspToUi::Error("test error".to_string());
     assert!(matches!(err, DspToUi::Error(ref s) if s == "test error"));
 
-    let stopped = DspToUi::SourceStopped;
-    assert!(matches!(stopped, DspToUi::SourceStopped));
+    let stopped = DspToUi::SourceStopped(None);
+    assert!(matches!(stopped, DspToUi::SourceStopped(_)));
 
     let sr = DspToUi::SampleRateChanged(2_400_000.0);
     assert!(matches!(sr, DspToUi::SampleRateChanged(r) if (r - 2_400_000.0).abs() < f64::EPSILON));

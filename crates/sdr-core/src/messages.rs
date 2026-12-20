@@ -46,6 +46,31 @@ pub enum SstvImageStart {
     SyncRhythm,
 }
 
+/// Why the current WEFAX reception could not yield to a satellite pass.
+#[derive(Debug, thiserror::Error)]
+pub enum SatelliteTuneError {
+    #[error("Source stopped before satellite handoff")]
+    Stopped,
+    #[error("Receiver is locked by another decoder")]
+    Locked,
+    #[error("No active source")]
+    NoSource,
+    #[error("Satellite tune failed: {0}")]
+    Source(#[from] sdr_types::SourceError),
+}
+
+impl SatelliteTuneError {
+    /// The radio could not get back to the previous channel. The DSP
+    /// stops streaming and GTK must avoid re-arming other decoders.
+    #[must_use]
+    pub fn stops_playback(&self) -> bool {
+        matches!(
+            self,
+            Self::Source(sdr_types::SourceError::TuneRestoreFailed { .. })
+        )
+    }
+}
+
 /// Messages sent from the DSP pipeline thread to the UI main loop.
 #[derive(Debug)]
 pub enum DspToUi {
@@ -56,7 +81,12 @@ pub enum DspToUi {
     /// A non-fatal error occurred in the pipeline.
     Error(String),
     /// The source has stopped (device disconnected, EOF, etc.).
-    SourceStopped,
+    /// Includes any LRPT pixels detached before decoder cleanup.
+    SourceStopped(Option<sdr_radio::lrpt_image::LrptImage>),
+    /// Result of the single outstanding WEFAX-to-satellite retune.
+    SatelliteTuneResult(Result<(), SatelliteTuneError>),
+    /// The live source accepted the frequency saved before the pass.
+    SatelliteTuneRestored,
     /// The effective sample rate changed (after decimation, device reconfiguration).
     SampleRateChanged(f64),
     /// Device information string (e.g., tuner name, USB descriptor).
@@ -360,6 +390,12 @@ pub enum UiToDsp {
     Stop,
     /// Tune to a new center frequency (Hz).
     Tune(f64),
+    /// Transfer a running WEFAX receiver only if the source accepts the
+    /// satellite frequency. The UI waits for `SatelliteTuneResult`.
+    TrySatelliteTune(f64),
+    /// Return a borrowed WEFAX receiver. A failed restore stops playback
+    /// and reports `SourceStopped` in place of `SatelliteTuneRestored`.
+    RestoreSatelliteTune(f64),
     /// Change the demodulation mode.
     SetDemodMode(DemodMode),
     /// Set the radio channel bandwidth (Hz).
@@ -543,6 +579,9 @@ pub enum UiToDsp {
     SetGainByIndex(u32),
     /// Start recording demodulated audio to a WAV file.
     StartAudioRecording(std::path::PathBuf),
+    /// Start the deferred WAV recording only if the accepted WEFAX
+    /// handoff is still live when the command reaches the DSP.
+    StartSatelliteAudioRecording(std::path::PathBuf),
     /// Stop audio recording and finalize the WAV file.
     StopAudioRecording,
     /// Start recording raw IQ samples to a WAV file.
@@ -614,6 +653,9 @@ pub enum UiToDsp {
     /// decoding and automatic chart saving continue in the background.
     /// Mirrors `ClearSstvImage`. Issue #877.
     ClearWefaxImage,
+    /// Discard an interrupted chart and its presence history without
+    /// disturbing the satellite decoders or detaching the viewer.
+    ResetWefaxDecoder,
     /// Start sending audio to the transcription engine.
     EnableTranscription(std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>),
     /// Stop sending audio to the transcription engine.

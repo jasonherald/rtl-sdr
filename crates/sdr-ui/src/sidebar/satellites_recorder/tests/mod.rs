@@ -1,7 +1,7 @@
 use super::*;
 use jiff::SignedDuration;
 
-fn test_time() -> Timestamp {
+pub(crate) fn test_time() -> Timestamp {
     "2024-06-15T18:00:00Z"
         .parse()
         .expect("valid test timestamp")
@@ -22,7 +22,7 @@ const DEFAULT_MIN_ELEV_DEG: f64 = 25.0;
 /// "METEOR-M2 3" name — the prefix the path tests check against.
 const FIXTURE_SLUG: &str = "METEOR-M2-3";
 
-fn synthetic_meteor_m2_3(
+pub(crate) fn synthetic_meteor_m2_3(
     now: Timestamp,
     aos_offset_secs: i64,
     duration_secs: i64,
@@ -51,7 +51,7 @@ fn synthetic_meteor_m2_3(
     }
 }
 
-fn default_tune() -> SavedTune {
+pub(crate) fn default_tune() -> SavedTune {
     SavedTune {
         freq_hz: 100_000_000.0,
         vfo_offset_hz: 0.0,

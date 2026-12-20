@@ -52,7 +52,9 @@ fn disconnect_rtl_tcp_runs_cleanup() {
         "cleanup() emits NetworkSinkStatus::Inactive; got {events:?}"
     );
     assert!(
-        events.iter().any(|e| matches!(e, DspToUi::SourceStopped)),
+        events
+            .iter()
+            .any(|e| matches!(e, DspToUi::SourceStopped(_))),
         "expected SourceStopped; got {events:?}"
     );
     assert!(!state.running);

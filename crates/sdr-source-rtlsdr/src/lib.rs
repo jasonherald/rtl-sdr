@@ -603,6 +603,26 @@ impl RtlSdrSource {
     }
 }
 
+/// A failed librtlsdr write can leave the tuner at zero. Reprogram the
+/// previous display frequency through the same converter-aware tune path.
+/// Even a successful recovery still rejects the proposed handoff.
+fn tune_with_recovery(
+    previous: f64,
+    requested: f64,
+    mut tune: impl FnMut(f64) -> Result<(), SourceError>,
+) -> Result<(), SourceError> {
+    if let Err(error) = tune(requested) {
+        if let Err(restore) = tune(previous) {
+            return Err(SourceError::TuneRestoreFailed {
+                tune: error.to_string(),
+                restore: restore.to_string(),
+            });
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl Source for RtlSdrSource {
     fn name(&self) -> &str {
         "RTL-SDR"
@@ -825,6 +845,16 @@ impl Source for RtlSdrSource {
         }
         self.frequency = frequency_hz;
         Ok(())
+    }
+
+    fn tune_now(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
+        if self.device.is_none() {
+            return Err(SourceError::NotRunning);
+        }
+        // Invalid converter geometry never reaches the device. Avoid
+        // interrupting the current reception with a redundant restore.
+        self.hardware_freq_hz(frequency_hz)?;
+        tune_with_recovery(self.frequency, frequency_hz, |hz| self.tune(hz))
     }
 
     fn sample_rates(&self) -> &[f64] {

@@ -74,6 +74,9 @@ pub struct PendingSstvExport {
 pub struct AppState {
     /// Whether the DSP pipeline is currently running.
     pub is_running: Cell<bool>,
+    /// While waiting for `SourceStopped`, retain the latest play-button
+    /// intent. Start can only be sent after the old tune is restored.
+    play_after_stop: Cell<Option<bool>>,
     /// Current center frequency in Hz.
     pub center_frequency: Cell<f64>,
     /// Latest VFO offset (Hz) the DSP is known to hold. Updated
@@ -352,14 +355,14 @@ pub struct AppState {
     /// `wefax_enabled` is set; each `Action` it returns is run through
     /// `window::wefax::interpret_wefax_action`.
     pub wefax_catcher: RefCell<crate::sidebar::wefax_catcher::WefaxCatcher>,
-    /// Whether WEFAX auto-catch is toggled on. Mirrors the panel's
-    /// Decode switch; the tick driver reads this each tick and, on
-    /// the on-to-off edge, lets the catcher's `go_idle` restore the
-    /// snapshotted tune before the driver's timer breaks.
+    /// User intent survives a satellite pass, but ends on source stop.
     pub wefax_enabled: Cell<bool>,
+    /// Shared so source stop can finalize an interrupted pass immediately.
+    pub(crate) auto_recorder: RefCell<crate::sidebar::satellites_recorder::AutoRecorder>,
+    pub(crate) satellite_handoff: RefCell<SatelliteHandoff>,
     /// Guards against spawning a second `glib::timeout_add_local` tick
     /// loop if the enable switch is flipped off and back on before the
-    /// prior loop's final (restore) tick has run.
+    /// prior loop's final tick has run.
     pub wefax_tick_armed: Cell<bool>,
     /// Latest decoder phase from `DspToUi::WefaxState`, fed into the
     /// next `TickCtx` so the catcher can see the `Locked -> Imaging`
@@ -579,7 +582,66 @@ pub mod sdr_ui_recorder_action {
     pub use crate::sidebar::satellites_recorder::Action as RecorderAction;
 }
 
+/// Ownership of the receiver across both physical retunes of a live
+/// WEFAX handoff. Passes on other sources keep their normal tune path.
+pub(crate) enum SatelliteHandoff {
+    Idle,
+    Waiting(Vec<sdr_ui_recorder_action::RecorderAction>),
+    /// DSP accepted the frequency. Mirror it without tuning a second time.
+    Confirmed,
+    Active,
+    FromWefax,
+    Restoring(crate::sidebar::satellites_recorder::SavedTune),
+}
+
 impl AppState {
+    pub(crate) fn stop_pending(&self) -> bool {
+        self.play_after_stop.get().is_some()
+    }
+
+    pub(crate) fn request_playback(&self, play: bool) {
+        if self.stop_pending() {
+            self.play_after_stop.set(Some(play));
+        } else if self.is_running.replace(play) != play {
+            if play {
+                self.send_dsp(UiToDsp::Start);
+            } else {
+                self.play_after_stop.set(Some(false));
+                self.send_dsp(UiToDsp::Stop);
+            }
+        }
+    }
+
+    /// Called after the interrupted recording and WEFAX have queued all
+    /// restore commands, so they precede any restart on the DSP channel.
+    pub(crate) fn finish_source_stop(&self) {
+        let restart = self.play_after_stop.take().unwrap_or(false);
+        self.is_running.set(false);
+        if restart {
+            self.request_playback(true);
+        }
+    }
+
+    pub(crate) fn satellite_owns_receiver(&self) -> bool {
+        !matches!(*self.satellite_handoff.borrow(), SatelliteHandoff::Idle)
+    }
+
+    pub(crate) fn satellite_tune_pending(&self) -> bool {
+        matches!(
+            *self.satellite_handoff.borrow(),
+            SatelliteHandoff::Waiting(_) | SatelliteHandoff::Restoring(_)
+        )
+    }
+
+    pub(crate) fn satellite_blocks_tuning(&self) -> bool {
+        matches!(
+            *self.satellite_handoff.borrow(),
+            SatelliteHandoff::Waiting(_)
+                | SatelliteHandoff::FromWefax
+                | SatelliteHandoff::Restoring(_)
+        )
+    }
+
     /// Create a new `AppState` wrapped in `Rc` for GTK closure sharing.
     ///
     /// The `ui_tx` sender is used to dispatch commands to the DSP thread.
@@ -589,6 +651,7 @@ impl AppState {
     ) -> Rc<Self> {
         Rc::new(Self {
             is_running: Cell::new(false),
+            play_after_stop: Cell::new(None),
             live_source_rates: RefCell::new(None),
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),
@@ -632,6 +695,8 @@ impl AppState {
             wefax_completed_images: RefCell::new(Vec::new()),
             wefax_catcher: RefCell::new(crate::sidebar::wefax_catcher::WefaxCatcher::new()),
             wefax_enabled: Cell::new(false),
+            auto_recorder: RefCell::default(),
+            satellite_handoff: RefCell::new(SatelliteHandoff::Idle),
             wefax_tick_armed: Cell::new(false),
             wefax_last_state: Cell::new(sdr_core::messages::WefaxState::Idle),
             wefax_present: Cell::new(false),

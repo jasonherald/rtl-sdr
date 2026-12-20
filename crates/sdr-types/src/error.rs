@@ -36,6 +36,9 @@ pub enum SourceError {
     OpenFailed(String),
     #[error("tune failed: {0}")]
     TuneFailed(String),
+    /// The hardware may no longer be receiving the displayed frequency.
+    #[error("{tune}. Restoring the previous frequency also failed ({restore})")]
+    TuneRestoreFailed { tune: String, restore: String },
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
     #[error("not running")]

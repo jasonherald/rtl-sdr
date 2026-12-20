@@ -322,6 +322,10 @@ pub enum AcarsEnableError {
     /// must disable the scanner first. CR round 16 on PR #584.
     #[error("ACARS cannot engage while the scanner is running")]
     ScannerActive,
+
+    /// The auto-recorder has an outstanding WEFAX tune to restore.
+    #[error("ACARS cannot engage until the satellite pass returns the receiver")]
+    SatelliteActive,
 }
 
 /// Current source-side configuration the airband-lock state

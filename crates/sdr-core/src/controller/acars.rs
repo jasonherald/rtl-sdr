@@ -486,7 +486,7 @@ pub(super) fn handle_set_acars_enabled(
 }
 
 /// Engage-refusal guards for [`engage_acars`]: idempotent re-ack,
-/// scanner-running and IQ-recording rejections. Returns
+/// satellite, scanner and IQ-recording rejections. Returns
 /// `Some(outcome)` when the engage must stop here. Split out per CR
 /// on PR #841.
 fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<AcarsHandlerOutcome> {
@@ -505,6 +505,13 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
         // the ACARS lock instead of the user's pre-engage
         // settings. CR round 5 on PR #584.
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(true)));
+        return Some(AcarsHandlerOutcome::Normal);
+    }
+
+    if state.wefax_handoff.is_some() {
+        let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
+            AcarsEnableError::SatelliteActive,
+        )));
         return Some(AcarsHandlerOutcome::Normal);
     }
 

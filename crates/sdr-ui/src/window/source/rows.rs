@@ -236,11 +236,36 @@ pub(super) fn wire_rtl_frontend_toggles(
             state_bias_tee.send_dsp(UiToDsp::SetBiasTee(enabled));
         });
 
-    wire_converter_offset_row(panels, state, config);
+    wire_converter_offset_row(panels, state, toast_overlay, config);
 
     wire_sampling_mode_rows(panels, state, toast_overlay, config);
 
     wire_iq_inversion_and_decimation(panels, state, config);
+}
+
+/// Both the saved frequency and the active channel depend on the same
+/// hardware path. Revert conflicting edits before config or DSP dispatch.
+fn accept_tuner_setting<T: Copy + PartialEq>(
+    state: &AppState,
+    previous: &std::cell::Cell<T>,
+    requested: T,
+    revert: impl FnOnce(T),
+    toast: &glib::WeakRef<adw::ToastOverlay>,
+) -> bool {
+    if requested == previous.get() {
+        return false;
+    }
+    if state.satellite_owns_receiver() || state.wefax_enabled.get() {
+        revert(previous.get());
+        if let Some(overlay) = toast.upgrade() {
+            overlay.add_toast(plain_toast(
+                "Stop WEFAX auto-catch or satellite recording before changing tuner settings.",
+            ));
+        }
+        return false;
+    }
+    previous.set(requested);
+    true
 }
 
 /// Upconverter offset row (#848 phase 4). Same restore-then-wire +
@@ -251,6 +276,7 @@ pub(super) fn wire_rtl_frontend_toggles(
 fn wire_converter_offset_row(
     panels: &SidebarPanels,
     state: &Rc<AppState>,
+    toast_overlay: &adw::ToastOverlay,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     /// The row edits MHz; config + wire carry Hz.
@@ -263,41 +289,51 @@ fn wire_converter_offset_row(
             .set_value(persisted_hz / HZ_PER_MHZ);
         state.send_dsp(UiToDsp::SetConverterOffset(persisted_hz));
     }
+    let toast = toast_overlay.downgrade();
+    let previous = std::cell::Cell::new(panels.source.converter_offset_row.value());
     let state_offset = Rc::clone(state);
     let config_offset = std::sync::Arc::clone(config);
     panels
         .source
         .converter_offset_row
         .connect_value_notify(move |row| {
+            if !accept_tuner_setting(
+                &state_offset,
+                &previous,
+                row.value(),
+                |value| row.set_value(value),
+                &toast,
+            ) {
+                return;
+            }
             let offset_hz = row.value() * HZ_PER_MHZ;
             sidebar::source_panel::save_source_converter_offset_hz(&config_offset, offset_hz);
             state_offset.send_dsp(UiToDsp::SetConverterOffset(offset_hz));
         });
 }
 
-/// Exclusivity guard for the source-type selector: reverts the
-/// combo when the user tries to re-select local RTL-SDR while the
-/// `rtl_tcp` server still has the dongle claimed. Returns `true`
-/// when it reverted (caller should stop processing this notify).
-/// Split out of `wire_source_type_guard` per the 50-NLOC gate
-/// (#846).
-fn revert_device_row_if_server_running(
+/// Keep the accepted tune, recorded data and eventual restore on
+/// the same source until the pass ends or playback stops.
+fn revert_conflicting_device_change(
     row: &adw::ComboRow,
-    selected: u32,
-    server_running: &Rc<std::cell::Cell<bool>>,
+    satellite_owns_receiver: bool,
+    server_running: bool,
     toast_overlay_weak: &glib::WeakRef<adw::ToastOverlay>,
     reverting: &Rc<std::cell::Cell<bool>>,
     last_legal_selection: &Rc<std::cell::Cell<u32>>,
 ) -> bool {
-    // Exclusivity guard: can't re-enter the local-source world
-    // while the rtl_tcp server has the dongle claimed.
-    if selected != DEVICE_RTLSDR || !server_running.get() {
+    let reason = if satellite_owns_receiver {
+        if row.selected() == last_legal_selection.get() {
+            return true;
+        }
+        super::SATELLITE_SOURCE_BUSY
+    } else if row.selected() == DEVICE_RTLSDR && server_running {
+        "Stop the network server first before switching to local RTL-SDR."
+    } else {
         return false;
-    }
+    };
     if let Some(overlay) = toast_overlay_weak.upgrade() {
-        overlay.add_toast(plain_toast(
-            "Stop the network server first before switching to local RTL-SDR.",
-        ));
+        overlay.add_toast(plain_toast(reason));
     }
     reverting.set(true);
     row.set_selected(last_legal_selection.get());
@@ -357,10 +393,10 @@ pub(super) fn wire_source_type_guard(
                 return;
             }
             let selected = row.selected();
-            if revert_device_row_if_server_running(
+            if revert_conflicting_device_change(
                 row,
-                selected,
-                &server_running,
+                state_source.satellite_owns_receiver(),
+                server_running.get(),
                 &toast_overlay_weak,
                 &reverting,
                 &last_legal_selection,
@@ -437,6 +473,7 @@ fn wire_sampling_mode_rows(
             state.send_dsp(UiToDsp::SetDirectSampling(persisted as i32));
         }
     }
+    let previous = std::cell::Cell::new(panels.source.direct_sampling_row.selected());
     let state_direct = Rc::clone(state);
     let config_direct = std::sync::Arc::clone(config);
     let toast_overlay_direct = toast_overlay.downgrade();
@@ -452,7 +489,15 @@ fn wire_sampling_mode_rows(
             // churn; persisting them would leave the next
             // restart pinned to a non-existent direct-sampling
             // mode. Per `CodeRabbit` round 3 on PR #558.
-            if idx > sidebar::source_panel::DIRECT_SAMPLING_MAX_IDX {
+            if idx > sidebar::source_panel::DIRECT_SAMPLING_MAX_IDX
+                || !accept_tuner_setting(
+                    &state_direct,
+                    &previous,
+                    idx,
+                    |last| row.set_selected(last),
+                    &toast_overlay_direct,
+                )
+            {
                 return;
             }
             sidebar::source_panel::save_source_rtl_direct_sampling_mode(&config_direct, idx);
@@ -479,7 +524,7 @@ fn wire_sampling_mode_rows(
             }
         });
 
-    wire_offset_tuning_toggle(panels, state, config);
+    wire_offset_tuning_toggle(panels, state, toast_overlay, config);
 }
 
 /// IQ inversion toggle + decimation selector (restore-then-wire).
@@ -612,6 +657,7 @@ fn wire_device_selector(
 fn wire_offset_tuning_toggle(
     panels: &SidebarPanels,
     state: &Rc<AppState>,
+    toast_overlay: &adw::ToastOverlay,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     // Offset tuning toggle (#539). Same restore-then-wire idiom
@@ -635,6 +681,8 @@ fn wire_offset_tuning_toggle(
             state.send_dsp(UiToDsp::SetOffsetTuning(true));
         }
     }
+    let previous = std::cell::Cell::new(panels.source.offset_tuning_row.is_active());
+    let toast = toast_overlay.downgrade();
     let state_offset = Rc::clone(state);
     let config_offset = std::sync::Arc::clone(config);
     panels
@@ -642,6 +690,15 @@ fn wire_offset_tuning_toggle(
         .offset_tuning_row
         .connect_active_notify(move |row| {
             let enabled = row.is_active();
+            if !accept_tuner_setting(
+                &state_offset,
+                &previous,
+                enabled,
+                |last| row.set_active(last),
+                &toast,
+            ) {
+                return;
+            }
             sidebar::source_panel::save_source_rtl_offset_tuning(&config_offset, enabled);
             state_offset.send_dsp(UiToDsp::SetOffsetTuning(enabled));
         });

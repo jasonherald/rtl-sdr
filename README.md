@@ -134,6 +134,14 @@ With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fa
 
 Tune the published frequency directly. WEFAX mode applies the audio offset, aligns the image using the phasing signal and saves separate charts as PNGs.
 
+Satellite auto-recording takes priority over WEFAX. Once the source accepts the satellite frequency, auto-catch drops the unfinished chart and pauses. The recorder keeps the receiver until the source accepts the original frequency again. During that time, manual retuning, the scanner, ACARS and Orbcomm are unavailable. Scanning resumes after the pass if playback and auto-catch are still on. If the source rejects the return frequency, the app stops playback and reports the error.
+
+Direct sampling, offset tuning and the converter offset stay fixed during auto-catch and satellite recordings. To switch sources during a satellite recording, stop playback first. Stopping playback turns off auto-catch and restores the frequency, mode, bandwidth and VFO offset you had before scanning. If you press Play again immediately, the app queues the restart behind that restore.
+
+If the source rejects the satellite frequency, WEFAX keeps the current chart. On a local RTL-SDR, the app retunes to the previous frequency after a driver error. If that recovery also fails, playback stops to avoid adding unrelated samples to the chart.
+
+For `rtl_tcp`, the app requires a successful command write on a live connection. If the connection drops at the end of a pass, the app queues the original frequency for reconnect and keeps WEFAX paused until the live write succeeds. The protocol does not confirm that the remote tuner changed frequency.
+
 **Received with SDR-RS** · [View the full gallery](images/README.md)
 
 | Meteor-M2 4 · LRPT | ISS · SSTV | NMF Boston · WEFAX |

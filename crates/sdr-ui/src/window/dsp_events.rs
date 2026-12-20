@@ -28,6 +28,7 @@ use super::{
 /// into the poll closure — same clones, same lifecycles as the
 /// former 30-parameter signature, minus the signature.
 pub(super) struct DspEventCtx {
+    pub(super) tune_ctx: super::TuneCtx,
     pub(super) spectrum_handle: Rc<spectrum::SpectrumHandle>,
     pub(super) play_button_weak: glib::WeakRef<gtk4::ToggleButton>,
     pub(super) state: Rc<AppState>,
@@ -78,6 +79,9 @@ pub(super) struct DspEventCtx {
 /// Handle a single message from the DSP thread — a one-line-arm
 /// dispatch into the `on_*` handlers below.
 pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
+    if super::wefax::stale_update(&ctx.state, &msg) {
+        return;
+    }
     match msg {
         DspToUi::FftData(_) => {
             // FFT data now comes via SharedFftBuffer, not the channel.
@@ -86,7 +90,13 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
-        DspToUi::SourceStopped => on_source_stopped(ctx),
+        DspToUi::SourceStopped(image) => on_source_stopped(ctx, image),
+        DspToUi::SatelliteTuneRestored => super::satellites::finish_restore(&ctx.state),
+        DspToUi::SatelliteTuneResult(result) => {
+            if let Err(message) = super::satellites::finish_wefax_handoff(&ctx.state, result) {
+                on_error(ctx, &message);
+            }
+        }
         DspToUi::SampleRateChanged(rate) => on_sample_rate_changed(ctx, rate),
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
         msg @ (DspToUi::DeviceInfo(_)
@@ -138,8 +148,6 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::OrbcommEvent(event) => on_orbcomm_event(ctx, &event),
         DspToUi::OrbcommChannelStats(ch_stats) => on_orbcomm_channel_stats(ctx, ch_stats),
         DspToUi::OrbcommEnabledChanged(enabled) => on_orbcomm_enabled_changed(ctx, enabled),
-        // WEFAX decode-tap plumbing (issue #877). Live viewer wiring
-        // landed in Task 12; chart auto-save landed in Task 13.
         DspToUi::WefaxLineDecoded(line_index) => on_wefax_line_decoded(ctx, line_index),
         DspToUi::WefaxImageComplete {
             width,
@@ -200,7 +208,7 @@ pub(super) const TOAST_TIMEOUT_SHORT_SECS: u32 = 5;
 
 /// `DspToUi::SourceStopped` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
-fn on_source_stopped(ctx: &DspEventCtx) {
+fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::LrptImage>) {
     let DspEventCtx {
         play_button_weak,
         state,
@@ -211,14 +219,16 @@ fn on_source_stopped(ctx: &DspEventCtx) {
     } = ctx;
     tracing::info!("source stopped");
     state.is_running.set(false);
-    if let Some(btn) = play_button_weak.upgrade() {
-        btn.set_active(false);
-        btn.set_icon_name("media-playback-start-symbolic");
-    }
+    super::satellites::interrupt_on_stop(state, image);
+    super::wefax::on_source_stopped(&ctx.tune_ctx);
     // Reset recording and transcription toggles when the source stops.
     record_audio_row.set_active(false);
     record_iq_row.set_active(false);
     transcription_enable_row.set_active(false);
+    state.finish_source_stop();
+    if let Some(btn) = play_button_weak.upgrade() {
+        btn.set_active(state.is_running.get());
+    }
 }
 
 /// Device-capability sub-dispatcher of [`handle_dsp_message`]: the

@@ -97,7 +97,7 @@ use wefax::connect_wefax_panel;
 const DSP_POLL_INTERVAL_MS: u64 = 16;
 
 /// Apply a manual tune originated by user UI interaction —
-/// shared between the freq-selector `connect_frequency_changed`
+/// shared between the freq-selector `connect_frequency_request`
 /// handler and the scanner-locked spectrum click callback. Both
 /// follow the same five-step recipe:
 ///
@@ -128,13 +128,17 @@ fn apply_manual_tune(
     status_bar: &Rc<StatusBar>,
     spectrum_handle: &Rc<spectrum::SpectrumHandle>,
     radio_panel: &sidebar::radio_panel::RadioPanel,
-) {
+) -> bool {
+    if state.satellite_blocks_tuning() {
+        return false;
+    }
     force_disable.trigger(reason);
     state.center_frequency.set(freq_hz);
     state.send_dsp(UiToDsp::Tune(freq_hz));
     status_bar.update_frequency(freq_hz);
     spectrum_handle.set_center_frequency(freq_hz);
     radio_panel.update_distance_frequency(freq_hz);
+    true
 }
 
 /// Signature of the shared "tune the radio" closure handed to the
@@ -212,11 +216,6 @@ fn mirror_tune_ui(ctx: &TuneCtx, mode: sdr_types::DemodMode, bw_hz: f64, freq_f6
 /// the demod dropdown's `notify::selected` handler dispatches it as
 /// a side effect of `set_selected` below. This mirrors the existing
 /// pattern that both call sites historically used.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "freq_hz is bounded by the user-tunable RTL-SDR range (≤6 GHz) and \
-              well below f64's 2^53 mantissa ceiling"
-)]
 fn tune_to_target(
     ctx: &TuneCtx,
     freq_hz: u64,
@@ -224,6 +223,26 @@ fn tune_to_target(
     bw_hz: f64,
     reason: &'static str,
 ) {
+    apply_tune_target(ctx, freq_hz, mode, bw_hz, reason, true);
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "freq_hz is bounded by the user-tunable RTL-SDR range (≤6 GHz) and \
+              well below f64's 2^53 mantissa ceiling"
+)]
+fn apply_tune_target(
+    ctx: &TuneCtx,
+    freq_hz: u64,
+    mode: sdr_types::DemodMode,
+    bw_hz: f64,
+    reason: &'static str,
+    send_tune: bool,
+) {
+    // No competing tunes while the recorder holds the WEFAX receiver.
+    if ctx.state.satellite_blocks_tuning() {
+        return;
+    }
     let TuneCtx {
         state,
         freq_selector,
@@ -250,7 +269,9 @@ fn tune_to_target(
     let freq_f64 = freq_hz as f64;
     state.center_frequency.set(freq_f64);
     state.demod_mode.set(mode);
-    state.send_dsp(UiToDsp::Tune(freq_f64));
+    if send_tune {
+        state.send_dsp(UiToDsp::Tune(freq_f64));
+    }
     freq_selector.set_frequency(freq_hz);
     spectrum_handle.set_center_frequency(freq_f64);
     // **Order is load-bearing.** `set_selected` triggers the
@@ -1131,7 +1152,7 @@ pub fn build_window(
             freq_hz,
             "scanner-locked click-to-tune: force-disable + tune"
         );
-        apply_manual_tune(
+        if !apply_manual_tune(
             freq_hz,
             "scanner spectrum click",
             &state_for_locked_click,
@@ -1139,7 +1160,9 @@ pub fn build_window(
             &status_bar_for_locked_click,
             &spectrum_for_locked_click,
             &radio_for_locked_click,
-        );
+        ) {
+            return;
+        }
         // The click originated on the spectrum — the freq
         // selector widget didn't move, so push the new value
         // into it manually. (The freq-selector handler skips
@@ -1154,7 +1177,7 @@ pub fn build_window(
     let spectrum_for_freq = Rc::clone(&spectrum_handle);
     let force_disable_freq = Rc::clone(&scanner_force_disable);
     let radio_for_freq = panels.radio.clone();
-    freq_selector.connect_frequency_changed(move |freq| {
+    freq_selector.connect_frequency_request(move |freq| {
         tracing::debug!(frequency_hz = freq, "frequency changed");
         #[allow(clippy::cast_precision_loss)]
         let freq_f64 = freq as f64;
@@ -1166,10 +1189,7 @@ pub fn build_window(
             &status_bar_for_freq,
             &spectrum_for_freq,
             &radio_for_freq,
-        );
-        // No `freq_selector.set_frequency` here — the value
-        // ORIGINATED in the selector, calling set on it would
-        // be a no-op at best and a feedback loop at worst.
+        )
     });
     // Single demod-change handler: gate → force-disable → dispatch
     // → cosmetic UI updates. Order matters: force-disable must
@@ -1358,6 +1378,7 @@ pub fn build_window(
     // idiomatic "remove this source" signal. There's no other code path
     // that needs to remove the source explicitly.
     let dsp_event_ctx = DspEventCtx {
+        tune_ctx,
         spectrum_handle: spectrum_handle.clone(),
         play_button_weak: play_button_weak.clone(),
         state: state_rx.clone(),
@@ -1454,7 +1475,18 @@ pub fn build_window(
 fn build_tune_to_satellite(tune_ctx: &TuneCtx) -> Rc<TuneFn> {
     let ctx_t = tune_ctx.clone();
     Rc::new(move |freq_hz, mode, bw_hz| {
-        tune_to_target(&ctx_t, freq_hz, mode, f64::from(bw_hz), "satellite tune");
+        let confirmed = matches!(
+            *ctx_t.state.satellite_handoff.borrow(),
+            crate::state::SatelliteHandoff::Confirmed
+        );
+        apply_tune_target(
+            &ctx_t,
+            freq_hz,
+            mode,
+            f64::from(bw_hz),
+            "satellite tune",
+            !confirmed,
+        );
     })
 }
 

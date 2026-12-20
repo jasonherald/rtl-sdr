@@ -437,6 +437,12 @@ impl Source for NetworkSource {
         Ok(())
     }
 
+    fn tune_now(&mut self, _frequency_hz: f64) -> Result<(), SourceError> {
+        Err(SourceError::TuneFailed(
+            "A raw IQ stream cannot retune the receiver".into(),
+        ))
+    }
+
     fn sample_rates(&self) -> &[f64] {
         &[]
     }

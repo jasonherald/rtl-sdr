@@ -168,6 +168,11 @@ fn dsp_thread_main(
                 }
             }
 
+            // A stop or failed tune during command dispatch already
+            // sent SourceStopped. Do not report the closed source again.
+            if !state.running {
+                continue;
+            }
             // Read and process one IQ block.
             process_iq_block(&mut state, &dsp_tx, &fft_shared);
             // Edge-emit rtl_tcp connection-state changes. Poll is
@@ -238,6 +243,18 @@ use wefax::wefax_decode_tap;
 use source::{rebuild_vfo, rtl_sdr_pre_start_settings};
 #[cfg(test)]
 use sstv::handle_sstv_event;
+
+/// A live satellite transfer owns the WEFAX receiver until a confirmed
+/// return tune or source cleanup. Decoder resets do not release it.
+#[derive(Clone, Copy)]
+enum WefaxHandoff {
+    /// The frequency was accepted. Any existing LRPT pixels predate it.
+    Tuned,
+    /// The recorder has cleared the canvas for this pass.
+    Lrpt,
+    /// A transient `rtl_tcp` outage delayed the return to the saved frequency.
+    Reconnecting(f64),
+}
 
 /// Mutable state owned by the DSP thread.
 ///
@@ -616,6 +633,7 @@ struct DspState {
     /// re-entering WEFAX mode during a session picks up where it
     /// left off. Mirrors `sstv_decoder`. Issue #877.
     wefax_decoder: Option<WefaxDecoder>,
+    wefax_handoff: Option<WefaxHandoff>,
     /// Pre-allocated mono downmix buffer for the WEFAX decoder
     /// input. Reused across DSP blocks, resized in place each call
     /// so we don't alloc inside the hot loop. Mirrors
@@ -873,6 +891,7 @@ impl DspState {
             sstv_last_vis_mode: None,
             sstv_image: None,
             wefax_decoder: None,
+            wefax_handoff: None,
             wefax_mono_buf: Vec::new(),
             wefax_lines_buf: Vec::new(),
             wefax_init_failed_at_rate: None,
@@ -910,6 +929,13 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::Stop => {
             source::handle_stop(state, dsp_tx);
+        }
+
+        UiToDsp::TrySatelliteTune(freq) => {
+            source::handle_satellite_tune(state, dsp_tx, freq);
+        }
+        UiToDsp::RestoreSatelliteTune(freq) => {
+            source::handle_satellite_restore(state, dsp_tx, freq);
         }
 
         UiToDsp::Tune(freq) => {
@@ -1226,6 +1252,13 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::StartAudioRecording(path) => {
             audio::handle_start_audio_recording(state, dsp_tx, path);
         }
+        UiToDsp::StartSatelliteAudioRecording(path) => {
+            // A fatal read can queue SourceStopped behind the tune ack.
+            // Check ownership before opening a file or touching other taps.
+            if state.wefax_handoff.is_some() && state.running && state.source.is_some() {
+                audio::handle_start_audio_recording(state, dsp_tx, path);
+            }
+        }
 
         UiToDsp::StopAudioRecording => {
             tracing::info!("stop audio recording");
@@ -1247,6 +1280,13 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             // held-back rows of the previous profile's decoder have
             // already been flushed into `image` (CR on PR #806).
             image.clear();
+            if matches!(state.wefax_handoff, Some(WefaxHandoff::Tuned)) {
+                // Even an unchanged downlink can have pending rows
+                // from an earlier pass. Start its assembler afresh.
+                state.lrpt_decoder = None;
+                state.lrpt_init_failed = false;
+                state.wefax_handoff = Some(WefaxHandoff::Lrpt);
+            }
         }
 
         UiToDsp::ClearLrptImage => {
@@ -1282,6 +1322,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             state.wefax_image = None;
             // Decoder stays alive — mirrors `ClearSstvImage`. Issue #877.
         }
+
+        UiToDsp::ResetWefaxDecoder => reset_wefax_decoder(state),
 
         UiToDsp::ResetImagingDecoders => {
             // Between-pass reset for the auto-record flow when
@@ -1366,9 +1408,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             ) && state.running
             {
                 tracing::error!("ACARS SetAcarsEnabled double-failure; tearing down source");
-                cleanup(state, dsp_tx);
-                state.running = false;
-                let _ = dsp_tx.send(DspToUi::SourceStopped);
+                stop_source(state, dsp_tx);
             }
         }
         UiToDsp::SetAcarsRegion(region) => {
@@ -1394,6 +1434,25 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             handle_set_orbcomm_enabled(state, dsp_tx, enable);
         }
     }
+}
+
+/// Finish the final row group and move the pass out of the live canvas
+/// before cleanup clears it. The stop event owns the pixels until GTK
+/// has decided whether there is a recording to save.
+fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    if let Some(decoder) = state.lrpt_decoder.as_mut() {
+        decoder.flush_pending_lines();
+    }
+    let image = state
+        .lrpt_image
+        .as_ref()
+        // A fatal read can follow the accepted tune before GTK starts
+        // the pass. The old canvas must never be exported as this pass.
+        .filter(|_| matches!(state.wefax_handoff, None | Some(WefaxHandoff::Lrpt)))
+        .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export);
+    cleanup(state, dsp_tx);
+    state.running = false;
+    let _ = dsp_tx.send(DspToUi::SourceStopped(image));
 }
 
 /// Stop the source and release resources.
@@ -1510,6 +1569,7 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     }
 
     state.source = None;
+    state.wefax_handoff = None;
 
     // Hard stream discontinuity — flush imaging-decoder state so
     // a subsequent Start can't bleed pre-stop accumulator / ready
@@ -1618,20 +1678,12 @@ fn reset_imaging_decoders(state: &mut DspState) {
     }
     state.sstv_pass_stats = SstvPassStats::default();
 
-    // WEFAX decoder reset: drop and re-init on next tap call so the
-    // next chart starts from a clean phasing-detection state.
-    // Mirrors the SSTV approach above — `WefaxDecoder` has no
-    // in-place `reset()`, so we reconstruct lazily. The
-    // `wefax_mono_buf` / `wefax_lines_buf` allocations are left in
-    // place (cleared/reused), and the `wefax_init_failed_at_rate`
-    // memo is cleared so the next source-start gets a fresh init
-    // attempt.
-    //
-    // Clear the shared image handle so stale rows from a mid-chart
-    // reset don't bleed into the next chart's live viewer. The
-    // handle itself survives (the DSP tap re-uses it if the user
-    // keeps the source running); only the in-flight buffer is
-    // wiped. Issue #877.
+    reset_wefax_decoder(state);
+}
+
+/// Drop the partial chart and detector together. The next WEFAX block
+/// starts a new acquisition, reusing the buffers and viewer handle.
+fn reset_wefax_decoder(state: &mut DspState) {
     if let Some(handle) = state.wefax_image.as_ref() {
         handle.clear();
     }
@@ -1660,9 +1712,7 @@ fn process_iq_block(
         // Tear the rest of the session down through `cleanup()` so the
         // sink / recorders / ACARS lock don't outlive the source (#693).
         tracing::warn!("process_iq_block called without source");
-        cleanup(state, dsp_tx);
-        state.running = false;
-        let _ = dsp_tx.send(DspToUi::SourceStopped);
+        stop_source(state, dsp_tx);
         return;
     }
     let Some(source) = &mut state.source else {
@@ -1674,9 +1724,7 @@ fn process_iq_block(
             // File sources return Ok(0) at EOF — stop playback cleanly
             if state.source_type == SourceType::File {
                 tracing::info!("file source reached EOF");
-                cleanup(state, dsp_tx);
-                state.running = false;
-                let _ = dsp_tx.send(DspToUi::SourceStopped);
+                stop_source(state, dsp_tx);
             }
             std::thread::yield_now();
             return;
@@ -1724,10 +1772,8 @@ fn process_iq_block(
                 sdr_types::SourceError::ReadFailed(_) | sdr_types::SourceError::NotRunning
             ) {
                 tracing::error!("fatal source error: {e}");
-                cleanup(state, dsp_tx);
-                state.running = false;
                 let _ = dsp_tx.send(DspToUi::Error(format!("Source error: {e}")));
-                let _ = dsp_tx.send(DspToUi::SourceStopped);
+                stop_source(state, dsp_tx);
             } else {
                 tracing::warn!("source read error: {e}");
             }
