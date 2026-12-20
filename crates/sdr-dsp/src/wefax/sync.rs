@@ -1,6 +1,6 @@
-//! WEFAX line-sync state machine: phasing lock → imaging → chart end.
-//! Gates line emission until the left edge is locked and segments the
-//! stream into one image per chart.
+//! WEFAX line synchronization and chart boundaries.
+//! Imaging starts on phasing lock or, without alignment, after
+//! [`UNALIGNED_START_SECS`] of continuous reported fax presence.
 //!
 //! A chart ends on any of: the 450 Hz stop tone; the *next* chart's phasing
 //! preamble (after a hold-off); or a sustained loss of fax presence (the

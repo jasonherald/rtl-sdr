@@ -88,9 +88,15 @@ pub struct WefaxDecoder { /* stateful, no I/O */ }
 pub struct WefaxLine {
     pub pixels: [u8; PIXELS_PER_LINE],  // greyscale, fixed 1809 (cheap preallocated out-slice, APT-style)
     pub line_index: u32,                // 0-based within the current chart
-    pub state: WefaxState,              // Phasing | Imaging (lines are only emitted once locked)
+    pub state: WefaxState,              // Imaging for every emitted line
 }
 ```
+
+The sync-gated decoder emits lines only in `Imaging`. A phasing lock
+aligns the left edge and starts imaging. If the caller reports 40 seconds
+of continuous fax presence through `observe_presence` without a lock,
+imaging starts without aligning the left edge. The free-running decoder
+starts in `Imaging` immediately.
 
 Pixels reach the UI through the **shared image handle** (`write_line` on the
 controller thread), not through the message channel — `WefaxLineDecoded(u32)`
@@ -108,8 +114,9 @@ impl WefaxDecoder {
     /// Feed AF samples; append completed lines to `out`. Returns count written.
     pub fn process(&mut self, input: &[f32], out: &mut [WefaxLine])
         -> Result<usize, DspError>;
+    pub fn observe_presence(&mut self, present: bool, samples: usize);
     pub fn state(&self) -> WefaxState;
-    /// True on the sample that a stop tone finalized a chart (drives ImageComplete).
+    /// Read and clear the chart completion flag.
     pub fn take_chart_complete(&mut self) -> bool;
 }
 ```
@@ -280,8 +287,10 @@ public NMG/DWD reference recording.
 - The phasing vote recovers a known injected pulse offset (column-0 lock).
 - Start/stop tone detectors fire on synthetic 300 / 450 Hz bursts and reject
   in-band image tones.
-- State-machine transitions (Idle→Phasing→Imaging→Stopped→Idle), including no
-  line emission before lock.
+- State transitions through `Idle`, `Phasing`, `Imaging` and `Stopped`.
+  In sync mode, no lines are emitted before phasing lock or 40 seconds of
+  continuous reported fax presence. Check that a gap restarts the countdown
+  and that imaging starts unaligned when the countdown expires.
 - Short votes and inconsistent drift preserve the nominal line period.
 - Sustained drift in either direction leaves a vertical stripe upright
   across 760 lines. The following chart starts at the nominal rate.

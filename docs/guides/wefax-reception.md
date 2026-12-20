@@ -31,9 +31,9 @@ with WEFAX. You can browse the timetable while the scanner runs.
    **NMF Boston — 4235 kHz** a little before **02:30 UTC**. This sets
    the frequency and selects WEFAX mode. Press **Play** if stopped.
 2. The [Boston schedule](https://www.weather.gov/media/marine/rfax.pdf#page=24)
-   starts this session with a test pattern at 02:30Z and a preliminary
-   surface analysis at 02:33Z. If 4235 kHz is quiet, try 6340.5 or
-   9110 kHz before the next chart starts.
+   (checked in December 2026) lists a test pattern at 02:30Z and a
+   preliminary surface analysis at 02:33Z. If 4235 kHz is quiet, try
+   6340.5 or 9110 kHz before the next chart starts.
 3. Watch **WEFAX Chart** (`Ctrl+Shift+F`). During **Phasing** the decoder
    looks for the repeating pulse that marks the left edge. During
    **Imaging** it draws two lines per second. Give the chart several
@@ -56,8 +56,9 @@ carry only part of a station's daily schedule.
 For stations outside the list, turn off auto-catch, select **WEFAX** in
 the header and tune manually. For example, the
 [Japan Meteorological Agency's JMH schedule](https://www.data.jma.go.jp/common/177jmh/JMH-ENG.pdf)
-lists 3622.5, 7795 and 13988.5 kHz. **No schedule available** means the
-frequency has no built-in timetable. The decoder still runs.
+(checked in December 2026) lists 3622.5, 7795 and 13988.5 kHz.
+**No schedule available** means the frequency has no built-in timetable.
+The decoder still runs.
 
 ## Let auto-catch find a signal
 

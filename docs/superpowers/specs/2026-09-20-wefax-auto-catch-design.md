@@ -64,9 +64,12 @@ Blocks may cross midnight. Seasonal slots can carry alternate products.
 The catcher ranks scheduled channels first, retaining nearest-first order
 within each group. It rebuilds the order after each rotation. A lock continues
 across window boundaries, and off-schedule channels remain eligible.
-The detector decides whether a signal is present. The catcher holds the
-first candidate with fax activity. Comparing SNR across a full rotation
-would risk missing that channel's phasing sequence.
+
+For #913, we agreed to hold the first channel with detected fax activity
+in that order. This replaces the proposed signal-to-noise ratio (SNR)
+ranking in step 2. Comparing every channel could miss the phasing
+sequence that aligns the chart. If the lock times out, scanning resumes
+at the next candidate.
 
 For a channel, `is_active` checks the half-open broadcast windows.
 `next_window_start` and `next_product` include a start exactly at the

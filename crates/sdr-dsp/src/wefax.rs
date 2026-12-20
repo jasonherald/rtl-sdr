@@ -75,13 +75,12 @@ impl Default for WefaxLine {
 /// Minimum usable input rate (Hz) — Nyquist must clear the 2300 Hz white tone.
 const MIN_INPUT_RATE_HZ: u32 = 8_000;
 
-/// WEFAX decoder: FM discriminator → pixel-clock line assembly, gated by a
-/// start-tone / phasing / stop-tone [`SyncMachine`]. When `gated` (the
-/// default from [`WefaxDecoder::new`]), no lines are emitted until the
-/// phasing signal locks the left edge, and the stop tone auto-segments the
-/// chart. When constructed with [`WefaxDecoder::new_free_running`], the sync
-/// machine is bypassed: the decoder starts in [`WefaxState::Imaging`] and
-/// emits a line every `samples_per_line` input samples regardless of content.
+/// Decodes WEFAX audio into scanlines, emitting lines only in [`WefaxState::Imaging`].
+///
+/// [`Self::new`] waits for phasing to align the left edge. If [`Self::observe_presence`]
+/// reports 40 seconds of continuous fax signal without a lock, imaging starts
+/// unaligned. [`Self::new_free_running`] bypasses synchronization and starts
+/// imaging immediately.
 pub struct WefaxDecoder {
     discriminator: Discriminator,
     afc: AfcMapper,
@@ -92,13 +91,12 @@ pub struct WefaxDecoder {
 }
 
 impl WefaxDecoder {
-    /// Sync-gated decoder: emission waits for a phasing lock and charts are
-    /// auto-segmented on the stop tone.
+    /// Create a decoder that waits for phasing or sustained fax presence
+    /// reported via [`Self::observe_presence`] and detects chart boundaries.
     ///
     /// # Errors
     ///
-    /// Returns [`DspError::InvalidParameter`] if `input_rate_hz` is below
-    /// [`MIN_INPUT_RATE_HZ`].
+    /// Returns [`DspError::InvalidParameter`] if `input_rate_hz` is below 8 kHz.
     pub fn new(input_rate_hz: u32) -> Result<Self, DspError> {
         Self::build(input_rate_hz, true)
     }
