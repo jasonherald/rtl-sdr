@@ -1,16 +1,14 @@
 use super::*;
 
-/// IF sample rate the WEFAX demod is fixed to (`WEFAX_IF_SAMPLE_RATE`
-/// in `sdr_radio::demod::wefax`, private to that module). Matching it
-/// here means `radio.process` skips the input resampler, keeping this
-/// plumbing test's setup minimal.
-const WEFAX_TEST_INPUT_RATE_HZ: f64 = 24_000.0;
+use sdr_radio::demod::WefaxDemodulator;
+
+const WEFAX_TEST_INPUT_RATE_HZ: f64 = WefaxDemodulator::SAMPLE_RATE_HZ as f64;
 
 /// One block's worth of silent IQ samples — enough for the WEFAX AF
 /// chain to produce a non-empty audio block without needing a real
 /// phasing/subcarrier tone (line assembly + sync-lock behavior is
 /// covered by `sdr_dsp::wefax`'s own fixture-based tests).
-const SILENT_IQ_BLOCK_LEN: usize = 2_400;
+const SILENT_IQ_BLOCK_LEN: usize = WefaxDemodulator::SAMPLE_RATE_HZ as usize / 10;
 
 /// Build a `DspState` switched into WEFAX mode with a matching input
 /// rate, ready to drive `state.radio.process`.
@@ -38,11 +36,11 @@ fn drive_silent_audio_block(state: &mut DspState) -> usize {
         .unwrap()
 }
 
-/// One 120-lpm phasing line at the demodulator's 24 kHz IF. The
+/// One 120-lpm phasing line at the demodulator's IF. The
 /// published center maps to 1900 Hz, so ±400 Hz selects white and black.
 /// Both segments contain an integral number of cycles for seamless replay.
 fn phasing_source(path: &std::path::Path) -> sdr_source_file::FileSource {
-    const RATE: u32 = 24_000;
+    const RATE: u32 = WefaxDemodulator::SAMPLE_RATE_HZ;
     const PERIOD: u32 = RATE / 400;
     const LINE: u32 = RATE / 2;
     let pulse = LINE / 4..LINE / 4 + LINE / 20;

@@ -67,6 +67,18 @@ pub(crate) fn pulse_column(line: &[u8; PIXELS_PER_LINE]) -> Option<usize> {
             run = 0;
         }
     }
+    // After alignment, a pulse drifting to the left straddles column 0.
+    // Treat the two halves as one run so a negative slope stays measurable.
+    if run > 0 && run < PIXELS_PER_LINE {
+        let head = line
+            .iter()
+            .take_while(|&&p| p >= PULSE_BRIGHTNESS_THRESHOLD)
+            .count();
+        if run + head > best_len {
+            best_len = run + head;
+            best_start = PIXELS_PER_LINE - run;
+        }
+    }
     #[allow(clippy::cast_precision_loss)]
     let fraction = bright as f64 / PIXELS_PER_LINE as f64;
     let plausible = (PULSE_MIN_RUN_PX..=PULSE_MAX_RUN_PX).contains(&best_len)
@@ -103,6 +115,11 @@ impl PhasingVote {
     /// Forget the window — its columns are stale once the left edge moves.
     pub(crate) fn clear(&mut self) {
         self.cols.clear();
+    }
+
+    /// Include missing lines so the clock fit measures elapsed time.
+    pub(super) fn history(&self) -> impl Iterator<Item = Option<usize>> + '_ {
+        self.cols.iter().copied()
     }
 
     /// Largest set of pulse columns in the window agreeing within the
@@ -176,6 +193,16 @@ mod tests {
     #[test]
     fn canonical_pulse_reports_its_leading_edge() {
         assert_eq!(pulse_column(&dark_with_run(300, 90)), Some(300));
+    }
+
+    #[test]
+    fn pulse_crossing_column_zero_retains_its_leading_edge_and_width() {
+        let mut line = dark_with_run(0, 90);
+        line.rotate_right(PIXELS_PER_LINE - 7);
+        assert_eq!(pulse_column(&line), Some(PIXELS_PER_LINE - 7));
+        let mut wide = dark_with_run(0, PULSE_MAX_RUN_PX + 1);
+        wide.rotate_right(PIXELS_PER_LINE - 90);
+        assert_eq!(pulse_column(&wide), None);
     }
 
     #[test]

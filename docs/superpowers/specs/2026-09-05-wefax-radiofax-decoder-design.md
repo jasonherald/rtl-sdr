@@ -59,7 +59,7 @@ an **LRPT-style shared image handle** (`Arc<Mutex<>>`, one continuous growing
 image). It is a clean hybrid of two patterns already in the repo:
 
 ```text
-USB IF/AF chain (DemodMode::Wefax, 24 kHz AF)
+USB IF/AF chain (DemodMode::Wefax, 48 kHz IF and AF)
         │  pre_gate_audio → downmix_pre_gate_mono
         ▼
 WefaxDecoder (sdr-dsp, pure)         ── discriminator → pixel clock → sync SM → lines
@@ -132,23 +132,27 @@ impl WefaxDecoder {
    At 48 kHz the nominal period is 24,000 samples per line.
 3. **Line-sync state machine** (`Idle → Phasing → Imaging → Stopped`):
    - **Start tone** (~300 Hz keying, ~5 s) → enter `Phasing`.
-   - **Phasing** → detect the recurring ~25 ms white pulse per line by
-     correlating a median-filtered line against a pulse kernel (py_wefax's
-     approach); its position sets the **column-0 offset**. Cross-correlate
-     across several phasing lines for a stable lock, then enter `Imaging`.
+   - **Phasing** → locate the recurring ~25 ms white pulse on each line.
+     Six agreeing pulses in a 16-line window set the **column-0 offset**
+     and start `Imaging`.
    - **Imaging** → assemble and emit lines (aligned to the locked offset) until…
    - **Stop tone** (~450 Hz, ~5 s) → `Stopped`, signal chart-complete, reset to
      `Idle` for the next chart.
-4. **Slant and line timing.** Since #921, phasing sets the left edge only.
-   Six agreeing pulses suffice for alignment but give a noisy estimate of
-   sample-clock mismatch. The decoder keeps the nominal line period for
-   both directions of drift. #923 tracks reliable slant estimation.
+4. **Slant and line timing (#923).** WEFAX now uses the 48 kHz audio
+   rate throughout the demodulator. Both Airspy R2 rates decimate to
+   78,125 Hz before resampling. This avoids the 12.8 ppm error caused
+   by rounding 39,062.5 Hz to whole hertz in the old 24 kHz path.
+   After lock, the decoder keeps measuring the phasing pulse across
+   column zero. It estimates drift once, after six missing pulses or
+   80 lines. The fit needs at least 24 consistent pulses spanning 30
+   line intervals, including the observations that established lock.
+   Missing pulses still count toward elapsed time.
 
-   Measure drift as the change in the unwrapped pulse column per line.
-   Positive drift means the pulse arrives later, farther right on each
-   nominal line. A timing correction would lengthen the line by
-   `drift * (sr / 2) / PIXELS_PER_LINE` samples. Negative drift would shorten
-   it. The compensating shift of the displayed pixels has the opposite sign.
+   The median slope of separated pulse pairs gives drift in columns per
+   line. A reliable positive drift means the pulse arrives later, so the
+   decoder lengthens the line by `drift * (sr / 2) / PIXELS_PER_LINE`
+   samples. A negative drift shortens it. Weak fits, unaligned reception
+   and free-running decode keep the nominal clock. Each chart starts fresh.
 
 Constants (named, no magic numbers): `WEFAX_LINES_PER_MIN = 120`,
 `WEFAX_IOC = 576`, `PIXELS_PER_LINE = 1809`, `SUBCARRIER_BLACK_HZ = 1500.0`,
@@ -184,10 +188,9 @@ exposes `to_flat_gray() -> Vec<u8>` for PNG.
 
 A USB-based demod with a **locked** passband so the user can't detune the fax
 band. Mirror `demod/usb.rs` config but `bandwidth_locked: true`,
-`default_bandwidth ≈ 2_400` Hz, `af_sample_rate: 24_000`, `vfo_reference:
-Lower`. Add the `Wefax` variant to `DemodMode` (`sdr-types`) and the
-`demod/mod.rs` enumeration; add the mode-selector entry in the UI. No IQ-rate
-pin needed (unlike LRPT) — 24 kHz AF is ample for a 2300 Hz-max subcarrier.
+`default_bandwidth ≈ 2_400` Hz, `af_sample_rate: 48_000`, `vfo_reference:
+Lower`. The source IQ rate stays selectable. The VFO resamples to the
+WEFAX IF, which matches the default audio rate.
 
 ### 4. `crates/sdr-core/src/controller/wefax.rs` — the decode tap
 
@@ -245,7 +248,7 @@ public NMG/DWD reference recording.
 
 ## Data flow (live)
 
-1. User selects **WEFAX** mode → USB-based demod delivers 24 kHz AF; UI
+1. User selects **WEFAX** mode → USB-based demod delivers 48 kHz AF. The UI
    auto-opens the viewer, which sends `SetWefaxImage(handle)`.
 2. Controller's NFM-style block additionally runs `wefax_decode_tap` while in
    WEFAX mode: AF → discriminator → sync SM → lines into the handle.
@@ -274,12 +277,14 @@ public NMG/DWD reference recording.
 **TDD on the pure DSP** (`wefax/tests.rs`):
 - Discriminator maps synthetic 1500 / 1900 / 2300 Hz tones → 0 / ~128 / 255.
 - `samples_per_line` / pixel-window math for representative rates.
-- Phasing correlation recovers a known injected pulse offset (column-0 lock).
+- The phasing vote recovers a known injected pulse offset (column-0 lock).
 - Start/stop tone detectors fire on synthetic 300 / 450 Hz bursts and reject
   in-band image tones.
 - State-machine transitions (Idle→Phasing→Imaging→Stopped→Idle), including no
   line emission before lock.
-- Positive and negative phasing drift preserve the nominal line period.
+- Short votes and inconsistent drift preserve the nominal line period.
+- Sustained drift in either direction leaves a vertical stripe upright
+  across 760 lines. The following chart starts at the nominal rate.
 
 **Real-data gate (the actual correctness bar):** `examples/wefax_decode_wav.rs`
 renders a **coherent, legible weather chart** from a real reference WAV — this

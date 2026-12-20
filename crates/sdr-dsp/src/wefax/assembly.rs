@@ -37,6 +37,14 @@ impl LineAssembler {
         self.column_offset = (self.column_offset - pulse_col as i32).rem_euclid(w);
     }
 
+    /// Called at a line boundary. A pulse moving right arrives later each
+    /// line, so the next line needs *more* samples. Preserve the fractional
+    /// sample left over from the last line when changing the clock.
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn set_line_clock(&mut self, nominal: f64, drift: f64) {
+        self.samples_per_line = nominal * (1.0 + drift / PIXELS_PER_LINE as f64);
+    }
+
     /// Accumulate one brightness sample; return a finished line when the
     /// per-line sample budget is reached.
     ///

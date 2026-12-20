@@ -10,6 +10,7 @@
 
 use super::assembly::LineAssembler;
 use super::phasing::{PhasingVote, VOTE_EVIDENCE_LINES, pulse_column};
+use super::slant::Preamble;
 use super::tones::ToneDetector;
 use super::{START_TONE_HZ, STOP_TONE_HZ, WefaxState};
 
@@ -42,6 +43,7 @@ pub(crate) struct SyncMachine {
     start: ToneDetector,
     stop: ToneDetector,
     vote: PhasingVote,
+    preamble: Option<Preamble>,
     state: WefaxState,
     chart_complete: bool,
     /// Lines emitted since entering Imaging (restart hold-off).
@@ -58,6 +60,7 @@ impl SyncMachine {
             start: ToneDetector::new(sr, START_TONE_HZ),
             stop: ToneDetector::new(sr, STOP_TONE_HZ),
             vote: PhasingVote::new(),
+            preamble: None,
             state: WefaxState::Idle,
             chart_complete: false,
             imaging_lines: 0,
@@ -91,14 +94,20 @@ impl SyncMachine {
         line: &[u8; super::PIXELS_PER_LINE],
         assembler: &mut LineAssembler,
     ) -> LineDisposition {
-        self.vote.push(pulse_column(line));
+        let col = pulse_column(line);
+        self.vote.push(col);
         match self.state {
             WefaxState::Idle | WefaxState::Phasing => {
                 self.try_lock(assembler);
                 LineDisposition::Drop
             }
-            WefaxState::Imaging => self.on_imaging_line(),
+            WefaxState::Imaging => {
+                self.track_preamble(col, assembler);
+                self.on_imaging_line()
+            }
             WefaxState::Stopped => {
+                // Even a subsequent unaligned chart starts at nominal rate.
+                assembler.set_line_clock(self.sr / 2.0, 0.0);
                 // Keep the vote window: if the next chart's preamble ended
                 // this one, the very next line can lock on it.
                 self.state = WefaxState::Idle;
@@ -136,11 +145,25 @@ impl SyncMachine {
     /// Lock the left edge once the vote agrees; show Phasing on evidence.
     fn try_lock(&mut self, assembler: &mut LineAssembler) {
         if let Some(col) = self.vote.lock() {
+            self.preamble = Some(Preamble::from_lock(&self.vote, col));
             assembler.align_to_pulse(col);
             self.vote.clear(); // columns were measured under the old offset
             self.enter_imaging();
         } else if self.state == WefaxState::Idle && self.vote.evidence() >= VOTE_EVIDENCE_LINES {
             self.state = WefaxState::Phasing;
+        }
+    }
+
+    /// The vote aligns the image immediately. Correct the line period only
+    /// once, after enough of this chart's preamble has been observed.
+    fn track_preamble(&mut self, col: Option<usize>, assembler: &mut LineAssembler) {
+        if let Some(preamble) = &mut self.preamble
+            && preamble.finished_after(col)
+        {
+            if let Some(drift) = preamble.drift() {
+                assembler.set_line_clock(self.sr / 2.0, drift);
+            }
+            self.preamble = None;
         }
     }
 
@@ -166,6 +189,7 @@ impl SyncMachine {
 
     fn finish_chart(&mut self) {
         self.state = WefaxState::Stopped;
+        self.preamble = None;
         self.chart_complete = true;
         // The unaligned-start countdown belongs to the next chart: presence
         // counted during this one must not skip the next chart's phasing.

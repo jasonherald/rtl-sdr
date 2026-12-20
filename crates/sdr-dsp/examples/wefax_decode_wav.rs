@@ -3,8 +3,8 @@
 //!
 //! The decoder is free-running by default, so the rendered chart may be
 //! horizontally offset. Pass `--sync` for the sync-gated decoder, which
-//! locks the left edge on the phasing preamble. (Neither mode corrects
-//! slant.)
+//! locks the left edge and corrects slant when the phasing preamble
+//! provides a reliable clock estimate. Free-running keeps the nominal rate.
 //!
 //! Usage:
 //!
