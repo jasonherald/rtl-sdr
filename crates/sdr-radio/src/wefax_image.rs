@@ -23,7 +23,7 @@
 //! [`WefaxImageHandle::take_completed`], which also resets the
 //! buffer for the next chart.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tracing::warn;
 
@@ -40,6 +40,8 @@ pub const MAX_WEFAX_LINES: u32 = 4000;
 
 /// Inner mutable state for the shared WEFAX image buffer.
 struct Inner {
+    /// A reset or a rewrite invalidates readers' previously copied rows.
+    revision: u64,
     /// Pixel width of the current image (set on first `write_line`).
     width: u32,
     /// Highest row index written + 1 — i.e. the buffer's current
@@ -54,6 +56,7 @@ struct Inner {
 impl Inner {
     fn new() -> Self {
         Self {
+            revision: 0,
             width: 0,
             height: 0,
             pixels: Vec::new(),
@@ -67,6 +70,7 @@ impl Inner {
 
     /// Reset to empty state, ready for a new chart.
     fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.width = 0;
         self.height = 0;
         self.pixels.clear();
@@ -109,11 +113,15 @@ impl Inner {
             // tone: drop the write rather than reallocating past the cap.
             return;
         }
+        let replacing = line_index < self.height;
         self.grow_to(line_index);
         let w = self.width as usize;
         let row_start = (line_index as usize) * w;
         let row_end = row_start + w;
         if row_end <= self.pixels.len() && pixels.len() >= w {
+            if replacing {
+                self.revision = self.revision.wrapping_add(1);
+            }
             self.pixels[row_start..row_end].copy_from_slice(&pixels[..w]);
         }
     }
@@ -173,6 +181,15 @@ fn lock_or_recover(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 #[derive(Clone)]
 pub struct WefaxImageHandle {
     inner: Arc<Mutex<Inner>>,
+}
+
+/// Position of one live reader. Each viewer can catch up independently
+/// without holding the decoder's lock while it paints.
+#[derive(Default)]
+pub struct WefaxCursor {
+    image: Weak<Mutex<Inner>>,
+    revision: u64,
+    height: u32,
 }
 
 impl std::fmt::Debug for WefaxImageHandle {
@@ -262,15 +279,37 @@ impl WefaxImageHandle {
     /// hold the lock during a render.
     #[must_use]
     pub fn snapshot(&self) -> Option<WefaxSnapshot> {
+        self.rows_since(&mut WefaxCursor::default())
+            .map(|(_, rows)| rows)
+    }
+
+    /// Copy the rows added since this reader's last refresh. Returns the
+    /// starting row and a snapshot containing just the rows to paint.
+    /// A new chart, another image or a correction to an earlier row sends
+    /// a fresh snapshot starting at row zero, even at the same height.
+    pub fn rows_since(&self, cursor: &mut WefaxCursor) -> Option<(u32, WefaxSnapshot)> {
         let g = lock_or_recover(&self.inner);
-        if g.is_empty() {
+        let image = Arc::downgrade(&self.inner);
+        let first = if cursor.image.ptr_eq(&image) && cursor.revision == g.revision {
+            cursor.height
+        } else {
+            0
+        };
+        if first >= g.height {
             return None;
         }
-        Some(WefaxSnapshot {
+        let offset = first as usize * g.width as usize;
+        let rows = WefaxSnapshot {
             width: g.width,
+            height: g.height - first,
+            pixels: g.pixels[offset..].to_vec(),
+        };
+        *cursor = WefaxCursor {
+            image,
+            revision: g.revision,
             height: g.height,
-            pixels: g.pixels.clone(),
-        })
+        };
+        Some((first, rows))
     }
 
     /// Clear the buffer without returning the pixels. Use between

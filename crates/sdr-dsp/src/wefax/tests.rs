@@ -204,6 +204,27 @@ fn phasing_line(pulse_col: usize) -> [u8; PIXELS_PER_LINE] {
     l
 }
 
+/// Phasing moves the left edge only. A short vote drifting half a
+/// column per line in either direction must leave the 120-lpm clock alone.
+#[test]
+fn phasing_drift_in_either_direction_preserves_the_nominal_line_period() {
+    const RATE: u32 = 24_000;
+    const LINE: usize = 12_000;
+    for direction in [-1_i32, 1] {
+        let mut sync = SyncMachine::new(f64::from(RATE));
+        let mut assembler = LineAssembler::new(f64::from(RATE) / 2.0);
+        for line in 0..12 {
+            let column = usize::try_from(300 + direction * (line / 2)).unwrap();
+            let _ = sync.on_line(&phasing_line(column), &mut assembler);
+        }
+        assert_eq!(sync.state(), WefaxState::Imaging);
+        let ends: Vec<_> = (1..=3 * LINE)
+            .filter(|_| assembler.push(128).is_some())
+            .collect();
+        assert_eq!(ends, [LINE, 2 * LINE, 3 * LINE]);
+    }
+}
+
 /// Real WEFAX has no audio start tone — the "300 Hz start" is the black/white
 /// keying rate, not a 300 Hz audio sine — so sync must enter Phasing directly
 /// from line content. Feed a run of mostly-dark-with-pulse lines (no tone at

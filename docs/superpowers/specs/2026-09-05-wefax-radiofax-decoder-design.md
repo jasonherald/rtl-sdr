@@ -127,9 +127,9 @@ impl WefaxDecoder {
    Greyscale (proportional) mapping is primary so halftone/satellite insets
    survive; a nearest-of-two-carriers binary threshold is the documented
    fallback.
-2. **Pixel clock.** `samples_per_line = round(sr / 2)` (2 lines/s). Each pixel
-   averages the discriminator output over its `samples_per_line / 1809 ≈
-   6.63`-sample window, indexed off the running sample counter.
+2. **Pixel clock.** `samples_per_line = sr / 2` (2 lines/s). Each pixel
+   averages discriminator samples over its share of the 1809 columns.
+   At 48 kHz the nominal period is 24,000 samples per line.
 3. **Line-sync state machine** (`Idle → Phasing → Imaging → Stopped`):
    - **Start tone** (~300 Hz keying, ~5 s) → enter `Phasing`.
    - **Phasing** → detect the recurring ~25 ms white pulse per line by
@@ -139,11 +139,16 @@ impl WefaxDecoder {
    - **Imaging** → assemble and emit lines (aligned to the locked offset) until…
    - **Stop tone** (~450 Hz, ~5 s) → `Stopped`, signal chart-complete, reset to
      `Idle` for the next chart.
-4. **Slant correction.** TX/RX sample-clock mismatch skews long charts
-   diagonally. Estimate slant from phasing-pulse drift across the phasing
-   interval (and/or a coarse search) and fold it into the effective
-   `samples_per_line` (`sr/2 + slant`, per py_wefax) so full charts render
-   straight.
+4. **Slant and line timing.** Since #921, phasing sets the left edge only.
+   Six agreeing pulses suffice for alignment but give a noisy estimate of
+   sample-clock mismatch. The decoder keeps the nominal line period for
+   both directions of drift. #923 tracks reliable slant estimation.
+
+   Measure drift as the change in the unwrapped pulse column per line.
+   Positive drift means the pulse arrives later, farther right on each
+   nominal line. A timing correction would lengthen the line by
+   `drift * (sr / 2) / PIXELS_PER_LINE` samples. Negative drift would shorten
+   it. The compensating shift of the displayed pixels has the opposite sign.
 
 Constants (named, no magic numbers): `WEFAX_LINES_PER_MIN = 120`,
 `WEFAX_IOC = 576`, `PIXELS_PER_LINE = 1809`, `SUBCARRIER_BLACK_HZ = 1500.0`,
@@ -164,7 +169,8 @@ pub struct WefaxImage { handle: WefaxImageHandle }         // owner
 
 impl WefaxImageHandle {
     pub fn write_line(&self, line_index: u32, width: u32, pixels: &[u8]);
-    pub fn snapshot(&self) -> Option<WefaxSnapshot>;        // non-destructive, for viewer
+    pub fn snapshot(&self) -> Option<WefaxSnapshot>;        // full image
+    pub fn rows_since(&self, cursor: &mut WefaxCursor) -> Option<(u32, WefaxSnapshot)>;
     pub fn take_completed(&self) -> Option<CompletedWefaxImage>; // swap+reset on stop tone
     pub fn clear(&self);
 }
@@ -203,22 +209,23 @@ New `DspState` fields (`wefax_decoder`, `wefax_mono_buf`,
 
 ### 6. `crates/sdr-ui/src/wefax_viewer.rs` — live viewer
 
-Event-driven, mirroring `sstv_viewer.rs`: a persistent Cairo greyscale
-(ARGB32, R=G=B) surface updated on `WefaxLineDecoded` via `snapshot()` +
-`queue_draw` (buffered while paused). Header bar: **Pause/Resume** and **Export
-PNG**. A small status label reflects `WefaxState`. Action `app.wefax-open`,
-accel **`Ctrl+Shift+F`**; `open_wefax_viewer_if_needed(...)` creates the window,
+On `WefaxLineDecoded`, the viewer requests new rows with `rows_since` and
+paints them into a persistent Cairo surface. Capacity doubles as needed up to
+the chart limit. A reset or a correction to an earlier row invalidates the
+reader's cursor. **Pause** buffers updates until **Resume**. **Export PNG**
+saves the buffered rows. A small status label reflects `WefaxState`.
+The `app.wefax-open` action uses **`Ctrl+Shift+F`**.
+`open_wefax_viewer_if_needed(...)` creates the window,
 sets the handle, and sends `SetWefaxImage`. Auto-suggested when the user selects
 WEFAX mode (via `on_demod_mode_changed`).
 
 ### 7. Save path
 
-- **Manual Export PNG** from the viewer (Cairo `write_to_png`).
-- **Auto-save on chart complete:** on `WefaxImageComplete`, write
-  `~/sdr-recordings/wefax-{local-timestamp}.png` (no satellite slug — WEFAX is
-  not a pass). A single `wefax_output_path(now)` helper is the source of truth,
-  alongside the existing `png_path_for` family in `satellites_recorder.rs`.
-  No auto-record state machine tie-in.
+Both the viewer's **Export PNG** button and `WefaxImageComplete` use
+`wefax_output_path(now)` to name charts under `~/sdr-recordings`. Each worker
+reserves `wefax-{local-timestamp}.png` with `File::create_new`, trying numeric
+suffixes when a name is taken. Cairo writes to that open file. The tray
+warns on Quit until all pending saves have returned.
 
 ### 8. Offline render harness (real-data gate)
 
@@ -265,7 +272,7 @@ public NMG/DWD reference recording.
   in-band image tones.
 - State-machine transitions (Idle→Phasing→Imaging→Stopped→Idle), including no
   line emission before lock.
-- Slant estimation recovers a known injected skew.
+- Positive and negative phasing drift preserve the nominal line period.
 
 **Real-data gate (the actual correctness bar):** `examples/wefax_decode_wav.rs`
 renders a **coherent, legible weather chart** from a real reference WAV — this
@@ -292,7 +299,7 @@ standing workflow.
 - **Function parameters ≤ 8** — bundle into structs (e.g. a decoder-config
   struct) rather than long signatures.
 - **Diff coverage stays green:** unit-test all new pure logic (discriminator,
-  pixel clock, phasing, tone detect, state machine, slant, path helper,
+  pixel clock, phasing, tone detect, state machine, drift, path helper,
   image-handle round-trip).
 - Each code task runs `uvx lizard <changed .rs> -T nloc=50` alongside the cargo
   gates, `cargo fmt --all -- --check` last before any push.
@@ -305,7 +312,7 @@ standing workflow.
 
 **In scope (v1):** IOC 576 / 120 lpm / greyscale; USB reception via a dedicated
 `DemodMode::Wefax`; discriminator; pixel clock; phasing/column-0 alignment;
-start–stop chart segmentation; slant correction; live viewer + manual/auto PNG
+start–stop chart segmentation, live viewer and manual/automatic PNG
 save; offline WAV→PNG harness.
 
 **Deferred (non-goals):** IOC 288 & 240 lpm; a WEFAX station catalog +

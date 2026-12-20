@@ -86,6 +86,92 @@ fn renderer_same_height_reports_unchanged() {
     assert_eq!(r.lines_written, 100);
 }
 
+fn painted_gray(renderer: &WefaxImageRenderer) -> Vec<u8> {
+    let (w, h) = renderer.content_dims();
+    let width = i32::try_from(w).unwrap();
+    let height = i32::try_from(h).unwrap();
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).unwrap();
+    let cr = cairo::Context::new(&surface).unwrap();
+    renderer.render(&cr, width, height).unwrap();
+    drop(cr);
+    surface
+        .data()
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[0])
+        .collect()
+}
+
+#[test]
+fn live_growth_reuses_the_surface_and_preserves_every_exported_row() {
+    let handle = sdr_radio::wefax_image::WefaxImage::new().handle();
+    let mut renderer = WefaxImageRenderer::new();
+    let mut allocations = 0;
+    let mut expected = Vec::new();
+    for y in 0..sdr_radio::wefax_image::MAX_WEFAX_LINES {
+        let row = [u8::try_from(y % 256).unwrap(), 92];
+        expected.extend(row);
+        handle.write_line(y, 2, &row);
+        // Simulate GTK retaining a reference to the previous frame.
+        let before = renderer.surface.clone();
+        assert!(renderer.update_from_handle(&handle));
+        let after = renderer.surface.as_ref().unwrap();
+        if before
+            .as_ref()
+            .is_none_or(|s| s.to_raw_none() != after.to_raw_none())
+        {
+            allocations += 1;
+        }
+        assert_eq!(renderer.content_dims(), (2, y + 1));
+        assert!(!renderer.update_from_handle(&handle));
+    }
+    // 1, 2, 4, ... 2048, 4000. A rebuild on every line would be 4000.
+    assert_eq!(allocations, 13);
+    assert_eq!(painted_gray(&renderer), expected);
+    assert_eq!(renderer.snapshot_for_export().unwrap().pixels, expected);
+}
+
+#[test]
+fn live_refresh_honors_gaps_corrections_and_new_charts_of_equal_height() {
+    let handle = sdr_radio::wefax_image::WefaxImage::new().handle();
+    let mut renderer = WefaxImageRenderer::new();
+    handle.write_line(0, 2, &[11, 12]);
+    assert!(renderer.update_from_handle(&handle));
+    handle.write_line(2, 2, &[31, 32]);
+    assert!(renderer.update_from_handle(&handle));
+    assert_eq!(painted_gray(&renderer), [11, 12, 0, 0, 31, 32]);
+    handle.write_line(1, 2, &[21, 22]);
+    assert!(renderer.update_from_handle(&handle));
+    let old = handle.take_completed().unwrap();
+    assert!(!renderer.update_from_handle(&handle));
+    assert_eq!(painted_gray(&renderer), old.pixels);
+    handle.write_line(2, 2, &[51, 52]);
+    assert!(renderer.update_from_handle(&handle));
+    assert_eq!(painted_gray(&renderer), [0, 0, 0, 0, 51, 52]);
+    renderer.clear();
+    assert!(renderer.update_from_handle(&handle));
+    assert_eq!(
+        renderer.snapshot_for_export().unwrap().pixels,
+        painted_gray(&renderer)
+    );
+}
+
+#[test]
+fn invalid_snapshot_does_not_advance_the_painted_row_count() {
+    let mut renderer = WefaxImageRenderer::new();
+    assert!(renderer.update_from_snapshot(snap(3, 2)));
+    let mut bad = snap(3, 3);
+    bad.pixels.pop();
+    assert!(!renderer.update_from_snapshot(bad));
+    assert_eq!(renderer.content_dims(), (3, 2));
+    let mut replacement = snap(3, 2);
+    replacement.pixels[1] = 22;
+    assert!(renderer.update_from_snapshot(replacement));
+    assert_eq!(painted_gray(&renderer)[1], 22);
+}
+
 #[test]
 fn renderer_shrunk_snapshot_resets_instead_of_suppressing() {
     // Regression for the live-hit "new lines tile in at the bottom"

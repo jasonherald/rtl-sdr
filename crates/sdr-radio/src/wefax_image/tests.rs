@@ -10,6 +10,44 @@ fn row(value: u8) -> Vec<u8> {
 }
 
 #[test]
+fn each_reader_copies_only_new_rows_including_unread_gaps() {
+    let handle = WefaxImage::new().handle();
+    let (mut live, mut slow) = (WefaxCursor::default(), WefaxCursor::default());
+    assert!(handle.rows_since(&mut live).is_none());
+    handle.write_line(0, W, &row(17));
+    assert_eq!(handle.rows_since(&mut live).unwrap().1.pixels, row(17));
+    assert!(handle.rows_since(&mut live).is_none());
+    handle.write_line(2, W, &row(19));
+    let (first, rows) = handle.clone().rows_since(&mut live).unwrap();
+    assert_eq!((first, rows.height), (1, 2));
+    assert_eq!(rows.pixels, [row(0), row(19)].concat());
+    assert_eq!(handle.rows_since(&mut slow).unwrap().1.height, 3);
+    handle.write_line(1, W, &row(18));
+    for reader in [&mut live, &mut slow] {
+        let (first, rows) = handle.rows_since(reader).unwrap();
+        assert_eq!(first, 0);
+        assert_eq!(rows.pixels, [row(17), row(18), row(19)].concat());
+    }
+}
+
+#[test]
+fn equal_height_replacement_and_handle_switch_invalidate_the_cursor() {
+    let handle = WefaxImage::new().handle();
+    let mut reader = WefaxCursor::default();
+    handle.write_line(0, W, &row(1));
+    assert_eq!(handle.rows_since(&mut reader).unwrap().0, 0);
+    assert_eq!(handle.take_completed().unwrap().pixels, row(1));
+    handle.write_line(0, W, &row(2));
+    assert_eq!(handle.rows_since(&mut reader).unwrap().1.pixels, row(2));
+    handle.clear();
+    handle.write_line(0, W, &row(3));
+    assert_eq!(handle.rows_since(&mut reader).unwrap().1.pixels, row(3));
+    let other = WefaxImage::new().handle();
+    other.write_line(0, W, &row(4));
+    assert_eq!(other.rows_since(&mut reader).unwrap().1.pixels, row(4));
+}
+
+#[test]
 fn write_then_snapshot_roundtrips_rows() {
     let img = WefaxImage::new();
     let h = img.handle();

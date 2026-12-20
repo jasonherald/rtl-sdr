@@ -244,11 +244,15 @@ fn is_recording_table() {
             expected,
             "row apt={apt} lrpt={lrpt} sstv={sstv} audio={audio} iq={iq} sstv_pending={sstv_pending} wefax={wefax}",
         );
-        let save = s.wefax_saves.begin();
-        assert!(s.is_recording());
-        drop(save);
-        assert_eq!(s.is_recording(), expected);
+        check_during_chart_save(&s, expected);
     }
+}
+
+fn check_during_chart_save(state: &AppState, otherwise_recording: bool) {
+    let save = state.wefax_saves.begin();
+    assert!(state.is_recording());
+    drop(save);
+    assert_eq!(state.is_recording(), otherwise_recording);
 }
 
 #[test]
