@@ -1,5 +1,4 @@
 use super::*;
-use sdr_sat::DailyWindow;
 
 fn ctx(enabled: bool, present: bool, wefax: WefaxState) -> TickCtx {
     TickCtx {
@@ -13,31 +12,6 @@ fn ctx(enabled: bool, present: bool, wefax: WefaxState) -> TickCtx {
         saved_tune: SavedTune::default(),
     }
 }
-
-/// Test-only station with a narrow broadcast window, for exercising
-/// schedule prioritization independent of the real (all-continuous)
-/// built-in catalog.
-const TEST_ACTIVE_WINDOW: WefaxStation = WefaxStation {
-    name: "TEST-ACTIVE-WINDOW",
-    channels_hz: &[5_000_000],
-    lat_deg: 0.0,
-    lon_deg: 0.0,
-    schedule: &[DailyWindow {
-        start_min_utc: 0,
-        end_min_utc: 360,
-    }],
-};
-
-const TEST_INACTIVE_WINDOW: WefaxStation = WefaxStation {
-    name: "TEST-INACTIVE-WINDOW",
-    channels_hz: &[6_000_000],
-    lat_deg: 0.0,
-    lon_deg: 0.0,
-    schedule: &[DailyWindow {
-        start_min_utc: 500,
-        end_min_utc: 600,
-    }],
-};
 
 /// Margin (in ticks) beyond `IDLE_LOCK_TIMEOUT_TICKS` used to prove a
 /// phasing-seen lock holds well past that short timeout. Arbitrary — just
@@ -284,17 +258,44 @@ fn pinned_choice_filters_candidates_to_one_station() {
 }
 
 #[test]
-fn is_active_now_respects_a_limited_schedule_window() {
-    assert!(is_active_at_minute(&TEST_ACTIVE_WINDOW, 180)); // 03:00Z, inside
-    assert!(!is_active_at_minute(&TEST_ACTIVE_WINDOW, 420)); // 07:00Z, outside
+fn scheduled_channels_outrank_nearer_idle_ones_but_keep_off_schedule_fallbacks() {
+    let mut t = ctx(true, false, WefaxState::Idle);
+    t.now_min = 3 * 60 + 30; // New Orleans is between broadcasts.
+    let candidates = WefaxCatcher::build_candidates(&t);
+    assert_eq!(candidates.len(), 17);
+    assert_eq!(candidates[0].freq_hz, 4_235_000);
+    t.choice = StationChoice::Pinned("NMF Boston");
+    let ranked = |t: &TickCtx| {
+        WefaxCatcher::build_candidates(t)
+            .iter()
+            .map(|c| c.freq_hz)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranked(&t), [4_235_000, 6_340_500, 9_110_000, 12_750_000]);
+    t.now_min = 14 * 60;
+    assert_eq!(ranked(&t), [6_340_500, 9_110_000, 12_750_000, 4_235_000]);
 }
 
 #[test]
-fn schedule_active_station_sorts_ahead_of_inactive_one() {
-    let mut stations: Vec<&'static WefaxStation> = vec![&TEST_INACTIVE_WINDOW, &TEST_ACTIVE_WINDOW];
-    WefaxCatcher::sort_schedule_active_first(&mut stations, 180); // 03:00Z
-    assert_eq!(stations[0].name, "TEST-ACTIVE-WINDOW");
-    assert_eq!(stations[1].name, "TEST-INACTIVE-WINDOW");
+fn next_rotation_uses_the_new_window_without_losing_the_original_tune() {
+    let mut catcher = WefaxCatcher::new();
+    let args = |minute| TickCtx {
+        choice: StationChoice::Pinned("NMF Boston"),
+        now_min: minute,
+        ..ctx(true, false, WefaxState::Idle)
+    };
+    let mut start = args(13 * 60 + 59);
+    start.saved_tune.center_hz = 14_230_000.0;
+    assert_eq!(
+        catcher.tick(start),
+        [Action::ResetDecoder, Action::Tune(4_235_000)]
+    );
+    let mut actions = vec![];
+    for _ in 0..4 * SCAN_DWELL_TICKS {
+        actions = catcher.tick(args(14 * 60));
+    }
+    assert_eq!(actions, [Action::ResetDecoder, Action::Tune(6_340_500)]);
+    assert_eq!(catcher.release_tune().unwrap().center_hz, 14_230_000.0);
 }
 
 #[test]

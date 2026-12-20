@@ -237,7 +237,11 @@ fn renderer_clear_resets_to_empty() {
     assert!(r.last_snapshot.is_none());
 }
 
-#[test]
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
 fn paused_update_freezes_canvas_and_resume_resyncs() {
     // Regression for the Pause button breaking after the scroll-follow
     // rework (commit f3eba3bb): that change moved the drawing area's
@@ -247,12 +251,6 @@ fn paused_update_freezes_canvas_and_resume_resyncs() {
     // while paused. This asserts the visible canvas (content height)
     // stays frozen while paused and re-syncs to the accumulated height
     // on resume.
-    //
-    // GTK widget test: needs an initialized GTK toolkit + a display.
-    // Skips gracefully in headless CI (no display); runs on dev boxes.
-    if gtk4::init().is_err() {
-        return;
-    }
     let view = WefaxImageView::new();
     let image = sdr_radio::wefax_image::WefaxImage::new();
     let handle = image.handle();

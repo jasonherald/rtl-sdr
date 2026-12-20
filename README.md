@@ -130,7 +130,9 @@ Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS 
 
 ### HF weatherfax
 
-With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fax stations** to stay on that frequency, or enable **Auto-catch WEFAX** to scan. The station list covers Boston, New Orleans, Point Reyes and Kodiak. Auto-catch prioritizes scheduled broadcasts and nearby stations.
+With an HF-capable setup, open **WEFAX** (`Ctrl+0`). Select a channel under **Fax stations** to stay on that frequency, or enable **Auto-catch WEFAX** to scan. The station list covers 17 frequencies at Boston, New Orleans, Point Reyes and Kodiak. Auto-catch checks scheduled channels first, starting with nearby stations. It keeps the others in the rotation for off-schedule broadcasts.
+
+**Next chart** shows the next transmission in UTC and the product name. While scanning, it follows the selected station or the earliest broadcast across all stations in Auto. A manual tune or signal lock narrows it to that frequency. **Scheduled now** reflects the [NWS radiofax timetable](https://www.weather.gov/media/marine/rfax.pdf). Check the receiver status for actual reception. Allow for seasonal substitutions and approximate end times.
 
 Tune the published frequency directly. WEFAX mode applies the audio offset and aligns the image using the phasing signal. Each finished chart saves automatically in `~/sdr-recordings`. **Export PNG** saves the current chart at any time. Saves in the same second get separate filenames ending in `-1`, `-2` and so on. The tray warns before quitting while a chart is being received, queued for saving or written to disk.
 
@@ -235,6 +237,9 @@ cargo test --locked -p sdr-radio --test pipeline_test
 
 # Run the workspace tests with the default backend
 cargo test --locked --workspace
+
+# Include the WEFAX widget tests on a virtual display, as in CI
+xvfb-run -a cargo test --locked --workspace --features sdr-ui/gtk-tests
 
 # Run formatting, Clippy, tests, dependency policy checks and the advisory scan
 cargo install --locked cargo-deny cargo-audit

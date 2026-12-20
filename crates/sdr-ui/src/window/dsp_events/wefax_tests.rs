@@ -148,8 +148,11 @@ fn cancel_tray_quit(parent: &gtk4::Window, action: &gtk4::gio::SimpleAction) {
     dialog.response("cancel");
 }
 
-#[test]
-#[ignore = "requires a GTK display (can use gtk4-broadwayd)"]
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
 fn gtk_wefax_export_reports_reserved_filename_and_protects_tray_quit() {
     adw::init().unwrap();
     let context = glib::MainContext::default();

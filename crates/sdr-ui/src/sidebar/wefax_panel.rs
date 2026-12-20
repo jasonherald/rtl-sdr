@@ -4,9 +4,7 @@
 //! deliberately NOT Orbcomm's `ScrolledWindow` layout, which exists only
 //! because that panel hosts a scrolling log).
 //!
-//! This module builds the widget only. Wiring the switch/combo/status
-//! label to the catcher state machine (`sidebar::wefax_catcher`) and the
-//! DSP presence events lands in a later task.
+//! The window wires controls, live schedules and DSP presence events.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,13 +12,21 @@ use std::rc::Rc;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-/// Per-panel runtime handles a future wiring pass drives. Stashed on
-/// [`WefaxPanel::handles`] so the connect step can reach the widgets
-/// without re-walking the tree.
+/// A stable mapping between each picker row and the channel it tunes.
+pub(crate) struct ChannelRow {
+    pub station: &'static str,
+    pub channel: &'static sdr_sat::WefaxChannel,
+    pub details: String,
+    pub widget: adw::ActionRow,
+}
+
+/// Per-panel runtime handles for auto-catch and the station picker.
 pub struct WefaxPanelHandles {
     pub enable_switch: gtk4::Switch,
     pub station_row: adw::ComboRow,
     pub status_label: gtk4::Label,
+    pub next_chart: adw::ActionRow,
+    pub(crate) channels: RefCell<Vec<ChannelRow>>,
     /// The station names shown in `station_row`, in row order AFTER the
     /// row-0 "Auto" entry (so row `i` maps to `station_names[i - 1]`).
     /// Captured once when the combo model is populated so
@@ -84,18 +90,23 @@ fn build_station_group() -> (adw::PreferencesGroup, adw::ComboRow) {
 fn build_fax_stations_group() -> adw::PreferencesGroup {
     adw::PreferencesGroup::builder()
         .title("Fax stations")
-        .description("Pick a channel to tune and camp on it (no scanning).")
+        .description("Pick a channel to stay tuned. Times are scheduled in UTC. Reception varies.")
         .build()
 }
 
 /// Build the "Status" group holding the catcher state-machine label.
-fn build_status_group() -> (adw::PreferencesGroup, gtk4::Label) {
+fn build_status_group() -> (adw::PreferencesGroup, gtk4::Label, adw::ActionRow) {
     let status_group = adw::PreferencesGroup::builder().title("Status").build();
     let status_label = gtk4::Label::builder().label("Idle").xalign(0.0).build();
     let status_row = adw::ActionRow::builder().title("State").build();
     status_row.add_suffix(&status_label);
     status_group.add(&status_row);
-    (status_group, status_label)
+    let next_chart = adw::ActionRow::builder()
+        .title("Next chart")
+        .use_markup(false)
+        .build();
+    status_group.add(&next_chart);
+    (status_group, status_label, next_chart)
 }
 
 /// Build the WEFAX activity panel: Decode enable switch, station picker,
@@ -110,7 +121,7 @@ pub fn build_wefax_panel() -> WefaxPanel {
     let (station_group, station_row) = build_station_group();
     page.add(&station_group);
 
-    let (status_group, status_label) = build_status_group();
+    let (status_group, status_label, next_chart) = build_status_group();
     page.add(&status_group);
 
     let fax_stations_group = build_fax_stations_group();
@@ -122,6 +133,8 @@ pub fn build_wefax_panel() -> WefaxPanel {
             enable_switch,
             station_row,
             status_label,
+            next_chart,
+            channels: RefCell::new(Vec::new()),
             station_names: RefCell::new(Vec::new()),
             suppress_switch_notify: Cell::new(false),
             stations_group: fax_stations_group,

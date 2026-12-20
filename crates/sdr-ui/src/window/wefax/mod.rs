@@ -15,6 +15,7 @@ use libadwaita::prelude::*;
 
 mod catcher;
 mod handoff;
+mod schedule;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +27,7 @@ pub(super) use handoff::{
 use crate::sidebar::SidebarPanels;
 use crate::sidebar::satellites_panel::{load_station_lat_deg, load_station_lon_deg};
 use crate::sidebar::wefax_catcher::{Action, CatcherState, SavedTune, StationChoice, TickCtx};
-use crate::sidebar::wefax_panel::WefaxPanelHandles;
+use crate::sidebar::wefax_panel::{ChannelRow, WefaxPanelHandles};
 use crate::state::AppState;
 use sdr_types::DemodMode;
 
@@ -70,6 +71,7 @@ pub(super) fn connect_wefax_panel(
     });
 
     populate_stations_group(&handles, &deps);
+    schedule::connect(&panels.wefax.widget, &handles, state);
 
     let scanner_switch = panels.scanner.master_switch.clone();
     let handles_for_switch = Rc::clone(&handles);
@@ -139,24 +141,25 @@ fn populate_stations_group(handles: &WefaxPanelHandles, deps: &Rc<WefaxDeps>) {
     let config = &deps.tune.state.config;
     let lat = load_station_lat_deg(config);
     let lon = load_station_lon_deg(config);
-    for (station, freq_hz, distance_km) in sdr_sat::channels_by_distance(lat, lon) {
-        let row = build_station_row(station, freq_hz, distance_km);
+    for (station, channel, distance_km) in sdr_sat::channels_by_distance(lat, lon) {
+        let freq_hz = channel.freq_hz;
+        let row = adw::ActionRow::builder()
+            .title(format!(
+                "{station} — {}",
+                sdr_sat::format_channel_khz(freq_hz)
+            ))
+            .activatable(true)
+            .build();
         handles.stations_group.add(&row);
         let deps = Rc::clone(deps);
         row.connect_activated(move |_| tune_and_camp(&deps, station, freq_hz));
+        handles.channels.borrow_mut().push(ChannelRow {
+            station,
+            channel,
+            details: format!("{distance_km:.0} km · {} band", sdr_sat::band_hint(freq_hz)),
+            widget: row,
+        });
     }
-}
-
-/// Build one "Fax stations" row: title = station + channel frequency,
-/// subtitle = distance + rough propagation-vs-time band hint.
-fn build_station_row(station: &str, freq_hz: u64, distance_km: f64) -> adw::ActionRow {
-    let title = format!("{station} — {}", sdr_sat::format_channel_khz(freq_hz));
-    let subtitle = format!("{distance_km:.0} km · {} band", sdr_sat::band_hint(freq_hz));
-    adw::ActionRow::builder()
-        .title(title)
-        .subtitle(subtitle)
-        .activatable(true)
-        .build()
 }
 
 /// A manual pick replaces the current rotation immediately.
@@ -183,6 +186,7 @@ fn tune_and_camp(deps: &WefaxDeps, station: &'static str, freq_hz: u64) {
         WEFAX_TUNE_BANDWIDTH_HZ,
         "WEFAX station picker",
     );
+    schedule::refresh(state, jiff::Timestamp::now());
 }
 
 /// Disable immediately so no delayed restore can overwrite another tune.

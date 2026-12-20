@@ -4,6 +4,8 @@ use crate::sidebar::satellites_recorder::Action as RecorderAction;
 use crate::window::satellites;
 use std::sync::mpsc;
 
+mod timetable;
+
 fn receiver() -> (Rc<AppState>, mpsc::Receiver<UiToDsp>) {
     let (tx, rx) = mpsc::channel();
     let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
@@ -129,10 +131,13 @@ fn recording_without_wefax_does_not_reset_or_enable_it() {
     assert!(rx.try_recv().is_err());
 }
 
-/// Run separately on a GTK display. Exercises the real enable switch,
+/// Exercises the real enable switch,
 /// signal suppression, dropdown, frequency selector and DSP command order.
-#[test]
-#[ignore = "requires a GTK display (can use gtk4-broadwayd)"]
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
 fn gtk_wefax_source_stop_and_satellite_handoff() {
     adw::init().expect("GTK display");
     check_manual_wefax_controls();
