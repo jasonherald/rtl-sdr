@@ -64,6 +64,73 @@ fn every_scheduled_product_is_unique_and_reachable_on_its_channel() {
 }
 
 #[test]
+fn channel_windows_do_not_overlap_and_products_follow_transmission_order() {
+    for (_, c, _) in channels_by_distance(0.0, 0.0) {
+        let mut occupied = [false; 1440];
+        for w in c.windows {
+            // Measure from this block's start so 00:08 follows 23:58.
+            let elapsed = |m: u16| (m + 1440 - w.start_min_utc) % 1440;
+            let duration = elapsed(w.end_min_utc);
+            assert!(duration > 0);
+            for offset in 0..duration {
+                let minute = (w.start_min_utc + offset) % 1440;
+                let active = &mut occupied[usize::from(minute)];
+                assert!(!*active, "overlapping blocks on {} Hz", c.freq_hz);
+                *active = true;
+            }
+            let mut previous = None;
+            for product in w.products {
+                let offset = elapsed(product.start_min_utc);
+                assert!(offset < duration);
+                assert!(
+                    previous.is_none_or(|last| last < offset),
+                    "out of order at {product:?}"
+                );
+                previous = Some(offset);
+            }
+        }
+        for minute in 0..1440 {
+            assert_eq!(
+                is_active_at_minute(c, minute),
+                occupied[usize::from(minute)]
+            );
+        }
+    }
+}
+
+#[test]
+fn representative_starts_on_all_seventeen_assigned_frequencies() {
+    // Expected session counts and first transmissions after midnight.
+    for (hz, blocks, first) in [
+        (4_317_900, 4, "00:00:00"),
+        (8_503_900, 4, "00:00:00"),
+        (12_789_900, 4, "00:00:00"),
+        (17_146_400, 2, "12:00:00"),
+        (4_235_000, 2, "02:30:00"),
+        (6_340_500, 4, "02:30:00"),
+        (9_110_000, 4, "02:30:00"),
+        (12_750_000, 2, "14:00:00"),
+        (4_346_000, 4, "01:40:00"),
+        (8_682_000, 6, "01:40:00"),
+        (12_786_000, 6, "01:40:00"),
+        (17_151_200, 6, "01:40:00"),
+        (22_527_000, 2, "18:42:00"),
+        (2_054_000, 4, "00:08:00"),
+        (4_298_000, 4, "00:08:00"),
+        (8_459_000, 4, "00:08:00"),
+        (12_412_500, 4, "00:08:00"),
+    ] {
+        let c = channel(hz);
+        assert_eq!(c.windows.len(), blocks, "{hz} Hz");
+        assert_eq!(
+            next_product(c, utc("00:00:00")).unwrap().0,
+            utc(first),
+            "{hz} Hz"
+        );
+    }
+}
+
+#[test]
 fn no_schedule_has_no_activity_or_upcoming_events() {
     let c = WefaxChannel {
         freq_hz: 4_235_000,

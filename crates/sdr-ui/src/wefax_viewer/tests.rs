@@ -239,6 +239,10 @@ fn renderer_clear_resets_to_empty() {
 
 #[test]
 fn paused_update_freezes_canvas_and_resume_resyncs() {
+    crate::with_gtk_display(check_paused_update);
+}
+
+fn check_paused_update() {
     // Regression for the Pause button breaking after the scroll-follow
     // rework (commit f3eba3bb): that change moved the drawing area's
     // `set_content_width/height` growth *outside* the `paused` gate, and
@@ -247,12 +251,6 @@ fn paused_update_freezes_canvas_and_resume_resyncs() {
     // while paused. This asserts the visible canvas (content height)
     // stays frozen while paused and re-syncs to the accumulated height
     // on resume.
-    //
-    // GTK widget test: needs an initialized GTK toolkit + a display.
-    // Skips gracefully in headless CI (no display); runs on dev boxes.
-    if gtk4::init().is_err() {
-        return;
-    }
     let view = WefaxImageView::new();
     let image = sdr_radio::wefax_image::WefaxImage::new();
     let handle = image.handle();

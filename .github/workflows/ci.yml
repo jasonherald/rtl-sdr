@@ -29,7 +29,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config cmake \
             libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev \
-            libpipewire-0.3-dev libclang-dev libdbus-1-dev
+            libpipewire-0.3-dev libclang-dev libdbus-1-dev xvfb xauth
       - name: Install cargo tools
         run: cargo install --locked cargo-deny cargo-audit
 
@@ -42,8 +42,8 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked
 
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Test with a virtual GTK display
+        run: xvfb-run -a cargo test --workspace --locked
 
       - name: cargo-deny
         run: cargo deny check
@@ -151,11 +151,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config cmake \
             libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev \
-            libpipewire-0.3-dev libclang-dev libdbus-1-dev
+            libpipewire-0.3-dev libclang-dev libdbus-1-dev xvfb xauth
       - name: Install cargo-llvm-cov
         run: cargo install --locked cargo-llvm-cov
       - name: Workspace coverage (LCOV)
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: xvfb-run -a cargo llvm-cov --workspace --lcov --output-path lcov.info
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lcov
