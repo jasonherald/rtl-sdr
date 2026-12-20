@@ -23,7 +23,7 @@
 //! [`WefaxImageHandle::take_completed`], which also resets the
 //! buffer for the next chart.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tracing::warn;
 
@@ -40,6 +40,11 @@ pub const MAX_WEFAX_LINES: u32 = 4000;
 
 /// Inner mutable state for the shared WEFAX image buffer.
 struct Inner {
+    /// Completed charts owned by events awaiting dispatch. A decoder
+    /// reset clears only the live buffer, never earlier deliveries.
+    deliveries: usize,
+    /// A reset or a rewrite invalidates readers' previously copied rows.
+    revision: u64,
     /// Pixel width of the current image (set on first `write_line`).
     width: u32,
     /// Highest row index written + 1 — i.e. the buffer's current
@@ -54,6 +59,8 @@ struct Inner {
 impl Inner {
     fn new() -> Self {
         Self {
+            deliveries: 0,
+            revision: 0,
             width: 0,
             height: 0,
             pixels: Vec::new(),
@@ -67,6 +74,7 @@ impl Inner {
 
     /// Reset to empty state, ready for a new chart.
     fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.width = 0;
         self.height = 0;
         self.pixels.clear();
@@ -109,11 +117,15 @@ impl Inner {
             // tone: drop the write rather than reallocating past the cap.
             return;
         }
+        let replacing = line_index < self.height;
         self.grow_to(line_index);
         let w = self.width as usize;
         let row_start = (line_index as usize) * w;
         let row_end = row_start + w;
         if row_end <= self.pixels.len() && pixels.len() >= w {
+            if replacing {
+                self.revision = self.revision.wrapping_add(1);
+            }
             self.pixels[row_start..row_end].copy_from_slice(&pixels[..w]);
         }
     }
@@ -132,9 +144,36 @@ pub struct CompletedWefaxImage {
     pub height: u32,
     /// Row-major greyscale pixels, length `width * height`.
     pub pixels: Vec<u8>,
+    delivery: Arc<Delivery>,
+}
+
+/// The last copy of the completion releases the queued-chart count,
+/// including when the DSP channel disconnects or drops an unread event.
+#[derive(Debug)]
+struct Delivery {
+    image: Weak<Mutex<Inner>>,
+    revision: u64,
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(image) = self.image.upgrade() {
+            lock_or_recover(&image).deliveries -= 1;
+        }
+    }
 }
 
 impl CompletedWefaxImage {
+    /// A delayed UI event can still supply the last rows unless a clear
+    /// or a new chart has superseded this one.
+    #[must_use]
+    pub fn is_latest(&self) -> bool {
+        self.delivery.image.upgrade().is_some_and(|image| {
+            let g = lock_or_recover(&image);
+            g.revision == self.delivery.revision && g.is_empty()
+        })
+    }
+
     /// Flatten the pixels into a contiguous greyscale byte slice
     /// suitable for PNG encoding. Already flat (one `u8` per
     /// pixel) — this is a cheap clone, matching the shape of
@@ -175,6 +214,15 @@ pub struct WefaxImageHandle {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// Position of one live reader. Each viewer can catch up independently
+/// without holding the decoder's lock while it paints.
+#[derive(Default)]
+pub struct WefaxCursor {
+    image: Weak<Mutex<Inner>>,
+    revision: u64,
+    height: u32,
+}
+
 impl std::fmt::Debug for WefaxImageHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WefaxImageHandle").finish_non_exhaustive()
@@ -213,6 +261,14 @@ impl WefaxImage {
         self.handle.clone()
     }
 
+    /// Covers live manual reception and the interval between the DSP
+    /// draining the chart and the UI starting its asynchronous save.
+    #[must_use]
+    pub fn has_unsaved_chart(&self) -> bool {
+        let g = lock_or_recover(&self.handle.inner);
+        !g.is_empty() || g.deliveries != 0
+    }
+
     /// Clear the buffer without returning the pixels. Convenience
     /// wrapper around [`WefaxImageHandle::clear`]; equivalent to
     /// `self.handle().clear()` but avoids cloning the Arc handle.
@@ -248,13 +304,19 @@ impl WefaxImageHandle {
         if g.is_empty() {
             return None;
         }
-        let completed = CompletedWefaxImage {
-            width: g.width,
-            height: g.height,
-            pixels: std::mem::take(&mut g.pixels),
-        };
+        let (width, height) = (g.width, g.height);
+        let pixels = std::mem::take(&mut g.pixels);
+        g.deliveries += 1;
         g.clear();
-        Some(completed)
+        Some(CompletedWefaxImage {
+            width,
+            height,
+            pixels,
+            delivery: Arc::new(Delivery {
+                image: Arc::downgrade(&self.inner),
+                revision: g.revision,
+            }),
+        })
     }
 
     /// Non-destructive snapshot of the in-flight image for the
@@ -262,15 +324,37 @@ impl WefaxImageHandle {
     /// hold the lock during a render.
     #[must_use]
     pub fn snapshot(&self) -> Option<WefaxSnapshot> {
+        self.rows_since(&mut WefaxCursor::default())
+            .map(|(_, rows)| rows)
+    }
+
+    /// Copy the rows added since this reader's last refresh. Returns the
+    /// starting row and a snapshot containing just the rows to paint.
+    /// A new chart, another image or a correction to an earlier row sends
+    /// a fresh snapshot starting at row zero, even at the same height.
+    pub fn rows_since(&self, cursor: &mut WefaxCursor) -> Option<(u32, WefaxSnapshot)> {
         let g = lock_or_recover(&self.inner);
-        if g.is_empty() {
+        let image = Arc::downgrade(&self.inner);
+        let first = if cursor.image.ptr_eq(&image) && cursor.revision == g.revision {
+            cursor.height
+        } else {
+            0
+        };
+        if first >= g.height {
             return None;
         }
-        Some(WefaxSnapshot {
+        let offset = first as usize * g.width as usize;
+        let rows = WefaxSnapshot {
             width: g.width,
+            height: g.height - first,
+            pixels: g.pixels[offset..].to_vec(),
+        };
+        *cursor = WefaxCursor {
+            image,
+            revision: g.revision,
             height: g.height,
-            pixels: g.pixels.clone(),
-        })
+        };
+        Some((first, rows))
     }
 
     /// Clear the buffer without returning the pixels. Use between

@@ -244,7 +244,34 @@ fn is_recording_table() {
             expected,
             "row apt={apt} lrpt={lrpt} sstv={sstv} audio={audio} iq={iq} sstv_pending={sstv_pending} wefax={wefax}",
         );
+        check_during_chart_save(&s, expected);
     }
+}
+
+fn check_during_chart_save(state: &AppState, otherwise_recording: bool) {
+    let handle = state.wefax_image.handle();
+    handle.write_line(0, 2, &[1, 2]);
+    assert!(state.is_recording());
+    let queued = handle.take_completed().expect("one decoded row");
+    assert!(state.is_recording());
+    let save = state.wefax_saves.begin();
+    drop(queued);
+    assert!(state.is_recording());
+    drop(save);
+    assert_eq!(state.is_recording(), otherwise_recording);
+}
+
+#[test]
+fn wefax_quit_warning_lasts_until_the_last_export_finishes() {
+    let state = make_test_state();
+    let viewer = state.wefax_saves.clone();
+    let automatic = state.wefax_saves.begin();
+    let manual = viewer.begin();
+    drop(viewer);
+    drop(manual);
+    assert!(state.is_recording());
+    drop(automatic);
+    assert!(!state.is_recording());
 }
 
 #[test]

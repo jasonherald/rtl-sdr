@@ -38,6 +38,116 @@ fn drive_silent_audio_block(state: &mut DspState) -> usize {
         .unwrap()
 }
 
+/// One 120-lpm phasing line at the demodulator's 24 kHz IF. The
+/// published center maps to 1900 Hz, so ±400 Hz selects white and black.
+/// Both segments contain an integral number of cycles for seamless replay.
+fn phasing_source(path: &std::path::Path) -> sdr_source_file::FileSource {
+    const RATE: u32 = 24_000;
+    const PERIOD: u32 = RATE / 400;
+    const LINE: u32 = RATE / 2;
+    let pulse = LINE / 4..LINE / 4 + LINE / 20;
+    let samples: Vec<_> = (0..LINE)
+        .map(|i| {
+            let direction = if pulse.contains(&i) { 1.0 } else { -1.0 };
+            let angle =
+                direction * std::f64::consts::TAU * f64::from(i % PERIOD) / f64::from(PERIOD);
+            #[allow(clippy::cast_possible_truncation)]
+            Complex::new(angle.cos() as f32, angle.sin() as f32)
+        })
+        .collect();
+    let mut writer = WavWriter::new(path, RATE, IQ_CHANNELS).unwrap();
+    for _ in 0..16 {
+        writer.write_iq(&samples).unwrap();
+    }
+    drop(writer);
+    let mut source = sdr_source_file::FileSource::new(path);
+    source.set_looping(false);
+    source.start().unwrap();
+    source
+}
+
+fn set_up_phasing_replay(state: &mut DspState, path: &std::path::Path) {
+    state.source = Some(Box::new(phasing_source(path)));
+    state.source_type = SourceType::File;
+    state.running = true;
+    state.audio_sink_offline = true;
+    state.frontend = IqFrontend::new(
+        WEFAX_TEST_INPUT_RATE_HZ,
+        1,
+        DEFAULT_FFT_SIZE,
+        FftWindow::Nuttall,
+        false,
+    )
+    .unwrap();
+    state.iq_buf.truncate(SILENT_IQ_BLOCK_LEN);
+}
+
+fn check_live_rows(events: &[DspToUi], chart: &sdr_radio::wefax_image::WefaxSnapshot) {
+    assert!(
+        events
+            .iter()
+            .any(|m| matches!(m, DspToUi::WefaxState(WefaxState::Imaging)))
+    );
+    let rows: Vec<_> = events
+        .iter()
+        .filter_map(|m| match m {
+            DspToUi::WefaxLineDecoded(row) => Some(*row),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, (0..chart.height).collect::<Vec<_>>());
+    assert!(chart.pixels.iter().any(|&v| v < 60));
+    assert!(chart.pixels.iter().any(|&v| v > 200));
+}
+
+#[test]
+fn wefax_iq_replay_emits_live_rows_then_one_complete_chart() {
+    let (mut state, tx, rx) = wefax_test_state();
+    let dir = tempfile::tempdir().unwrap();
+    set_up_phasing_replay(&mut state, &dir.path().join("phasing.wav"));
+    let fft = SharedFftBuffer::new(DEFAULT_FFT_SIZE);
+    let image = sdr_radio::wefax_image::WefaxImage::new();
+    handle_command(&mut state, &tx, UiToDsp::SetWefaxImage(image.handle()));
+    // Fourteen lines allow time for the demodulator to settle and lock.
+    for _ in 0..70 {
+        process_iq_block(&mut state, &tx, &fft);
+    }
+    let events = drain(&rx);
+    assert!(state.running);
+    assert!(
+        !events
+            .iter()
+            .any(|m| matches!(m, DspToUi::WefaxImageComplete(_))),
+        "the chart must remain open until the presence gap"
+    );
+    let chart = image
+        .handle()
+        .snapshot()
+        .expect("phasing lock produced image rows");
+    check_live_rows(&events, &chart);
+    // Advance the detector's gap timer without replaying two minutes
+    // of silence. The ordinary controller loop must consume the edge.
+    state
+        .wefax_decoder
+        .as_mut()
+        .unwrap()
+        .observe_presence(false, 120 * 48_000);
+    process_iq_block(&mut state, &tx, &fft);
+    process_iq_block(&mut state, &tx, &fft);
+    assert!(image.handle().snapshot().is_none());
+    assert!(image.has_unsaved_chart(), "queued completion protects Quit");
+    let done: Vec<_> = rx
+        .try_iter()
+        .filter(|m| matches!(m, DspToUi::WefaxImageComplete(_)))
+        .collect();
+    assert!(
+        matches!(done.as_slice(), [DspToUi::WefaxImageComplete(saved)]
+        if (saved.width, saved.height, &saved.pixels) == (chart.width, chart.height, &chart.pixels))
+    );
+    drop(done);
+    assert!(!image.has_unsaved_chart());
+}
+
 /// The decode tap must lazily construct the decoder and run cleanly
 /// even with no `WefaxImageHandle` wired — the handle-dependent line
 /// writes / chart-complete sends are silently skipped, mirroring the

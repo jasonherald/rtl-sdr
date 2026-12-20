@@ -10,6 +10,69 @@ fn row(value: u8) -> Vec<u8> {
 }
 
 #[test]
+fn queued_charts_survive_resets_until_the_last_delivery_is_released() {
+    let image = WefaxImage::new();
+    let handle = image.handle();
+    assert!(!image.has_unsaved_chart());
+    handle.write_line(0, W, &row(1));
+    assert!(image.has_unsaved_chart());
+    let first = handle.take_completed().unwrap();
+    assert!(first.is_latest());
+    assert!(image.has_unsaved_chart());
+    handle.write_line(0, W, &row(2));
+    assert!(!first.is_latest());
+    let second = handle.take_completed().unwrap();
+    assert!(second.is_latest());
+    assert!(!first.is_latest());
+    let copy = second.clone();
+    image.clear();
+    assert!(!second.is_latest());
+    drop(second);
+    drop(first);
+    assert!(image.has_unsaved_chart());
+    drop(copy);
+    assert!(!image.has_unsaved_chart());
+}
+
+#[test]
+fn each_reader_copies_only_new_rows_including_unread_gaps() {
+    let handle = WefaxImage::new().handle();
+    let (mut live, mut slow) = (WefaxCursor::default(), WefaxCursor::default());
+    assert!(handle.rows_since(&mut live).is_none());
+    handle.write_line(0, W, &row(17));
+    assert_eq!(handle.rows_since(&mut live).unwrap().1.pixels, row(17));
+    assert!(handle.rows_since(&mut live).is_none());
+    handle.write_line(2, W, &row(19));
+    let (first, rows) = handle.clone().rows_since(&mut live).unwrap();
+    assert_eq!((first, rows.height), (1, 2));
+    assert_eq!(rows.pixels, [row(0), row(19)].concat());
+    assert_eq!(handle.rows_since(&mut slow).unwrap().1.height, 3);
+    handle.write_line(1, W, &row(18));
+    for reader in [&mut live, &mut slow] {
+        let (first, rows) = handle.rows_since(reader).unwrap();
+        assert_eq!(first, 0);
+        assert_eq!(rows.pixels, [row(17), row(18), row(19)].concat());
+    }
+}
+
+#[test]
+fn equal_height_replacement_and_handle_switch_invalidate_the_cursor() {
+    let handle = WefaxImage::new().handle();
+    let mut reader = WefaxCursor::default();
+    handle.write_line(0, W, &row(1));
+    assert_eq!(handle.rows_since(&mut reader).unwrap().0, 0);
+    assert_eq!(handle.take_completed().unwrap().pixels, row(1));
+    handle.write_line(0, W, &row(2));
+    assert_eq!(handle.rows_since(&mut reader).unwrap().1.pixels, row(2));
+    handle.clear();
+    handle.write_line(0, W, &row(3));
+    assert_eq!(handle.rows_since(&mut reader).unwrap().1.pixels, row(3));
+    let other = WefaxImage::new().handle();
+    other.write_line(0, W, &row(4));
+    assert_eq!(other.rows_since(&mut reader).unwrap().1.pixels, row(4));
+}
+
+#[test]
 fn write_then_snapshot_roundtrips_rows() {
     let img = WefaxImage::new();
     let h = img.handle();

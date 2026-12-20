@@ -1,15 +1,9 @@
 //! Live WEFAX (radiofax) chart viewer + per-chart PNG export.
 //!
-//! WEFAX counterpart to [`crate::sstv_viewer`]. Displays the growing
-//! greyscale radiofax chart decoded by `wefax_decode_tap` via the
-//! shared [`sdr_radio::wefax_image::WefaxImageHandle`] as it
-//! accumulates during reception. WEFAX charts are greyscale-only —
-//! one `u8` per pixel, replicated to R = G = B — where SSTV pushes
-//! an RGB triple; that's the main structural difference from
-//! `sstv_viewer`. The other difference: a WEFAX chart has no fixed
-//! total-line-count (unlike SSTV's per-mode height), so the
-//! renderer's surface grows with every snapshot rather than staying
-//! a fixed size while a `lines_written` cursor advances inside it.
+//! The live viewer copies new greyscale lines from the shared image.
+//! It keeps an ARGB32 surface for GTK and the original greyscale rows
+//! for manual PNG exports. The decoder can reset the shared image as
+//! soon as it sends a completed chart to the automatic save worker.
 //!
 //! Three pieces:
 //!
@@ -19,7 +13,7 @@
 //!   lines arrive). No GTK dependency, fully unit-testable.
 //! * [`WefaxImageView`] — GTK widget wrapping a renderer. Driven by
 //!   the `DspToUi::WefaxLineDecoded` handler in
-//!   `window/dsp_events.rs`, which triggers a `snapshot()` + redraw
+//!   `window/dsp_events.rs`, which requests new rows
 //!   on each new line. Cloneable (all state is `Rc`-shared) so
 //!   toolbar closures can hold their own handle.
 //! * [`open_wefax_viewer_window`] — opens the view in a non-modal
@@ -41,12 +35,15 @@ use gtk4::{cairo, gio, glib};
 use libadwaita as adw;
 
 use sdr_dsp::wefax::WefaxState;
-use sdr_radio::wefax_image::{WefaxImageHandle, WefaxSnapshot};
+use sdr_radio::wefax_image::{WefaxCursor, WefaxImageHandle, WefaxSnapshot};
 
 use crate::viewer::ViewerError;
 
+mod rows;
+mod saves;
 mod window;
 
+pub(crate) use saves::ChartSaves;
 pub use window::{connect_wefax_action, open_wefax_viewer_if_needed, open_wefax_viewer_window};
 
 // ─── Constants ─────────────────────────────────────────────────────────────
@@ -89,41 +86,33 @@ const SCROLL_BOTTOM_TOLERANCE_PX: f64 = 1.0;
 /// testing on its own; the GTK widgets around it are smoke-tested.
 #[must_use]
 pub fn gray_to_argb(gray: &[u8], width: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(width * 4);
-    for col in 0..width {
-        let g = gray.get(col).copied().unwrap_or(0);
-        out.push(g); // B
-        out.push(g); // G
-        out.push(g); // R
-        out.push(0xFF); // A
-    }
+    let mut out = vec![0; width * 4];
+    pack_gray(gray, &mut out);
     out
+}
+
+/// Pack straight into a Cairo row to avoid a temporary ARGB allocation
+/// per scan line during display and export.
+fn pack_gray(gray: &[u8], out: &mut [u8]) {
+    for (column, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let value = gray.get(column).copied().unwrap_or(0);
+        *pixel = [value, value, value, 255];
+    }
 }
 
 // ─── Pure Cairo renderer ────────────────────────────────────────────────────
 
 /// Pure Cairo renderer for a live WEFAX chart.
 ///
-/// Owns a Cairo ARGB32 [`cairo::ImageSurface`] sized to the current
-/// snapshot. Unlike [`crate::sstv_viewer::SstvImageRenderer`] (fixed
-/// per-mode dimensions, incremental row writes), a WEFAX chart's
-/// height grows with every snapshot, so `update_from_snapshot`
-/// rebuilds the surface and re-blits the full buffer whenever new
-/// rows have arrived. Cadence is ~2 lines/sec (120 lpm), so a full
-/// re-blit is cheap in practice.
+/// The surface grows geometrically. Only the decoded rows are visible,
+/// and an ordinary append converts each incoming pixel once.
 pub struct WefaxImageRenderer {
-    /// Persistent ARGB32 surface, sized to `(width, height)`. `None`
-    /// before the first snapshot / after [`Self::clear`].
     surface: Option<cairo::ImageSurface>,
-    /// Chart width in pixels of the current surface.
     width: u32,
-    /// Chart height (rows) of the current surface.
+    /// Allocated row capacity, including unused rows.
     height: u32,
-    /// Rows currently painted into `surface` — mirrors `height`
-    /// after every successful update; kept as a separate field to
-    /// match the shape of the SSTV renderer's "how much has been
-    /// drawn" tracking.
     lines_written: u32,
+    cursor: WefaxCursor,
     /// Most recently received snapshot, cached for PNG export.
     last_snapshot: Option<WefaxSnapshot>,
 }
@@ -143,99 +132,14 @@ impl WefaxImageRenderer {
             width: 0,
             height: 0,
             lines_written: 0,
+            cursor: WefaxCursor::default(),
             last_snapshot: None,
-        }
-    }
-
-    /// Update the renderer from a live [`WefaxSnapshot`].
-    ///
-    /// Rebuilds the surface and re-blits every row whenever the
-    /// chart has grown (more rows than last time) or its width
-    /// changed (a new chart started). Returns `true` when the
-    /// surface was repainted (the view should queue a redraw);
-    /// `false` when nothing changed or on a surface error (logged,
-    /// not propagated — a failed redraw shouldn't kill the UI).
-    pub fn update_from_snapshot(&mut self, snap: WefaxSnapshot) -> bool {
-        if snap.width == 0 {
-            // `WefaxSnapshot` is public, so a caller could hand us a
-            // zero-width snapshot; `chunks_exact(0)` below would panic.
-            // There is nothing to render — drop it at the boundary.
-            return false;
-        }
-        if snap.height < self.lines_written {
-            // The shared buffer shrank — `WefaxImageHandle::take_completed`
-            // reset it to start a new chart (or `clear()` reset it
-            // directly). Drop the stale watermark + surface so the
-            // fresh/shorter chart repaints from the top instead of
-            // being silently swallowed by the `==` check below, which
-            // otherwise wouldn't fire again until the new chart's
-            // height happened to reach the old one's — the live-hit
-            // "new lines tile in at the bottom" bug from the
-            // whole-branch review.
-            self.clear();
-        } else if snap.height == self.lines_written && snap.width == self.width {
-            self.last_snapshot = Some(snap);
-            return false;
-        }
-        self.rebuild_surface(snap.width, snap.height);
-        let Some(ref mut surface) = self.surface else {
-            return false;
-        };
-
-        let stride = match usize::try_from(surface.stride()) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("WEFAX renderer: invalid stride: {e}");
-                return false;
-            }
-        };
-        let mut data = match surface.data() {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!("WEFAX renderer: surface data lock failed: {e}");
-                return false;
-            }
-        };
-
-        let w = snap.width as usize;
-        for (row, row_pixels) in snap.pixels.chunks_exact(w).enumerate() {
-            let argb = gray_to_argb(row_pixels, w);
-            let row_offset = row * stride;
-            let len = argb.len().min(data.len().saturating_sub(row_offset));
-            data[row_offset..row_offset + len].copy_from_slice(&argb[..len]);
-        }
-        drop(data);
-
-        self.lines_written = snap.height;
-        self.last_snapshot = Some(snap);
-        true
-    }
-
-    /// Rebuild the Cairo surface for new chart dimensions.
-    #[allow(clippy::cast_possible_wrap)]
-    fn rebuild_surface(&mut self, width: u32, height: u32) {
-        match cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32) {
-            Ok(s) => {
-                self.surface = Some(s);
-                self.width = width;
-                self.height = height;
-            }
-            Err(e) => {
-                tracing::warn!("WEFAX renderer: surface creation failed ({width}×{height}): {e}");
-                self.surface = None;
-                self.width = 0;
-                self.height = 0;
-            }
         }
     }
 
     /// Reset to empty (ready for a new chart).
     pub fn clear(&mut self) {
-        self.surface = None;
-        self.width = 0;
-        self.height = 0;
-        self.lines_written = 0;
-        self.last_snapshot = None;
+        *self = Self::new();
     }
 
     /// Current painted chart dimensions `(width, rows)` — the size the
@@ -326,7 +230,7 @@ impl WefaxImageRenderer {
         write_wefax_gray_png(path, &snap.pixels, snap.width, snap.height)
     }
 
-    /// Cheap clone of the latest snapshot for handing to a
+    /// Clone the latest chart for handing to a
     /// `gio::spawn_blocking` worker.
     #[must_use]
     pub fn snapshot_for_export(&self) -> Option<WefaxSnapshot> {
@@ -336,52 +240,72 @@ impl WefaxImageRenderer {
 
 /// Write a greyscale WEFAX chart to `path` as a PNG via Cairo.
 ///
-/// Mirrors [`crate::sstv_viewer::write_sstv_rgb_png`] but packs a
-/// flat `Vec<u8>` (one byte per pixel) via [`gray_to_argb`] instead
-/// of RGB triples. `Cairo` objects are `!Send` but we only create
-/// and use them within this function, so calling it from a
-/// `gio::spawn_blocking` worker is safe.
+/// This explicit-path API replaces the requested file. The viewer and
+/// auto-save use `ChartSaves` to reserve distinct generated filenames.
 ///
 /// # Errors
 ///
 /// Returns [`ViewerError`] on any Cairo, I/O, or PNG encoding failure.
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 pub fn write_wefax_gray_png(
     path: &Path,
     pixels: &[u8],
     width: u32,
     height: u32,
 ) -> Result<(), ViewerError> {
+    let surface = gray_surface(pixels, width, height)?;
+    let mut file = std::fs::File::create(path).map_err(|source| ViewerError::Io {
+        op: "file create",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    surface.write_to_png(&mut file)?;
+    tracing::info!(?path, width, height, "WEFAX chart exported to PNG");
+    Ok(())
+}
+
+fn encode_gray_png(
+    file: &mut std::fs::File,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), ViewerError> {
+    gray_surface(pixels, width, height)?.write_to_png(file)?;
+    Ok(())
+}
+
+fn gray_surface(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<cairo::ImageSurface, ViewerError> {
     if pixels.is_empty() || width == 0 || height == 0 {
         return Err(ViewerError::EmptyChannel { apid: None });
     }
-    let mut surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).map_err(
-            |e| ViewerError::Cairo {
-                op: "export surface",
-                source: e,
-            },
-        )?;
+    if (width as usize).checked_mul(height as usize) != Some(pixels.len()) {
+        return Err(ViewerError::InvalidBuffer(
+            "WEFAX dimensions do not match the pixels".into(),
+        ));
+    }
+    let mut surface = cairo::ImageSurface::create(
+        cairo::Format::ARgb32,
+        i32::try_from(width)?,
+        i32::try_from(height)?,
+    )
+    .map_err(|e| ViewerError::Cairo {
+        op: "export surface",
+        source: e,
+    })?;
 
     let stride = usize::try_from(surface.stride())?;
     {
         let mut data = surface.data()?;
         let w = width as usize;
         for (row, row_pixels) in pixels.chunks_exact(w).enumerate() {
-            let argb = gray_to_argb(row_pixels, w);
             let row_offset = row * stride;
-            let len = argb.len().min(data.len().saturating_sub(row_offset));
-            data[row_offset..row_offset + len].copy_from_slice(&argb[..len]);
+            pack_gray(row_pixels, &mut data[row_offset..row_offset + w * 4]);
         }
     }
-    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
-        op: "file create",
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    surface.write_to_png(&mut file)?;
-    tracing::info!(?path, width, height, "WEFAX chart exported to PNG");
-    Ok(())
+    Ok(surface)
 }
 
 /// Map a decoder phase to the short status label shown in the
@@ -509,14 +433,21 @@ impl WefaxImageView {
     /// viewer is not paused. Always buffers data even when paused so
     /// nothing is lost while the user inspects the chart.
     pub fn update_from_handle(&self, handle: &WefaxImageHandle) {
-        let Some(snap) = handle.snapshot() else {
-            return;
+        self.refresh(|renderer| renderer.update_from_handle(handle));
+    }
+
+    pub(crate) fn finish_chart(&self, chart: &WefaxSnapshot) {
+        self.refresh(|renderer| renderer.update_full(std::borrow::Cow::Borrowed(chart)));
+    }
+
+    fn refresh(&self, update: impl FnOnce(&mut WefaxImageRenderer) -> bool) {
+        let (width, height) = {
+            let mut renderer = self.renderer.borrow_mut();
+            if !update(&mut renderer) {
+                return;
+            }
+            renderer.content_dims()
         };
-        let (width, height) = (snap.width, snap.height);
-        let changed = self.renderer.borrow_mut().update_from_snapshot(snap);
-        if !changed {
-            return;
-        }
         // While paused, the renderer keeps accumulating (above) but the
         // visible canvas stays frozen — `set_paused` re-syncs it on
         // resume. The size-growth MUST stay inside this gate: growing a
@@ -621,7 +552,7 @@ impl WefaxImageView {
 
     /// Asynchronously export the current chart to PNG.
     ///
-    /// Snapshots the pixel data on the GTK main thread (cheap clone),
+    /// Snapshots the pixel data on the GTK main thread,
     /// spawns a `gio::spawn_blocking` worker for the CPU-heavy encode,
     /// then marshals the result back to the main context where
     /// `on_complete` fires. Mirrors

@@ -55,6 +55,7 @@ mod display;
 mod dsp_events;
 mod layout;
 mod navigation;
+mod quit;
 mod radio;
 mod satellites;
 mod scanner;
@@ -899,47 +900,12 @@ pub fn build_window(
     // window. Once the hold guard is dropped and the window is gone,
     // the GApplication's reference count drops to zero and the main
     // loop exits naturally.
-    let tray_quit = gio::SimpleAction::new("tray-quit", None);
     let app_for_quit = app.clone();
     let state_for_quit = Rc::clone(&state);
     let window_for_quit = window.clone();
     let transcription_for_quit = Rc::clone(&transcription_engine);
     let config_for_quit = std::sync::Arc::clone(config);
-    tray_quit.connect_activate(move |_, _| {
-        if state_for_quit.is_recording() {
-            // Confirmation modal. WM-close (clicking the dialog's X)
-            // maps to "cancel" via `set_close_response`.
-            let dialog = adw::MessageDialog::builder()
-                .transient_for(&window_for_quit)
-                .modal(true)
-                .heading("Recording in progress")
-                .body("Quit anyway? The current pass will not be saved.")
-                .build();
-            dialog.add_response("cancel", "_Cancel");
-            dialog.add_response("quit", "_Quit anyway");
-            dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
-            dialog.set_default_response(Some("cancel"));
-            dialog.set_close_response("cancel");
-            let app_for_response = app_for_quit.clone();
-            let state_for_response = Rc::clone(&state_for_quit);
-            let window_for_response = window_for_quit.clone();
-            let transcription_for_response = Rc::clone(&transcription_for_quit);
-            let config_for_response = std::sync::Arc::clone(&config_for_quit);
-            dialog.connect_response(None, move |dlg, response| {
-                if response == "quit" {
-                    perform_real_quit(
-                        &app_for_response,
-                        &state_for_response,
-                        &window_for_response,
-                        &transcription_for_response,
-                        &config_for_response,
-                    );
-                }
-                dlg.close();
-            });
-            dialog.present();
-            return;
-        }
+    let tray_quit = quit::tray_quit_action(&state, &window, move || {
         perform_real_quit(
             &app_for_quit,
             &state_for_quit,

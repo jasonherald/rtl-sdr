@@ -343,13 +343,8 @@ pub struct AppState {
     /// the viewer reads it. Cleared between charts by
     /// `take_completed` inside the DSP tap. Issue #877.
     pub wefax_image: sdr_radio::wefax_image::WefaxImage,
-    /// Completed WEFAX charts, pushed by the `DspToUi::WefaxImageComplete`
-    /// handler and drained by it in the same call to auto-save every
-    /// chart received during a session (Task 13) — mirrors
-    /// `sstv_completed_images` in shape, but WEFAX has no pass/AOS-LOS
-    /// concept to batch against, so this never holds more than the
-    /// just-arrived chart in practice. Issue #877.
-    pub wefax_completed_images: RefCell<Vec<sdr_radio::wefax_image::CompletedWefaxImage>>,
+    /// Automatic saves and manual viewer exports can outlive the viewer.
+    pub(crate) wefax_saves: crate::wefax_viewer::ChartSaves,
     /// Pure WEFAX auto-catch state machine (epic #913, Task 6). Ticked
     /// by `window::wefax::spawn_wefax_tick` every ~500 ms while
     /// `wefax_enabled` is set; each `Action` it returns is run through
@@ -692,7 +687,7 @@ impl AppState {
             wefax_viewer: RefCell::new(None),
             wefax_viewer_window: RefCell::new(None),
             wefax_image: sdr_radio::wefax_image::WefaxImage::new(),
-            wefax_completed_images: RefCell::new(Vec::new()),
+            wefax_saves: crate::wefax_viewer::ChartSaves::default(),
             wefax_catcher: RefCell::new(crate::sidebar::wefax_catcher::WefaxCatcher::new()),
             wefax_enabled: Cell::new(false),
             auto_recorder: RefCell::default(),
@@ -758,9 +753,8 @@ impl AppState {
     /// `true` if the app is actively writing pass artifacts to disk
     /// OR holds in-memory imagery that hasn't been flushed yet — any
     /// APT pass, LRPT pass, SSTV pass, audio recording, IQ recording,
-    /// queued [`PendingSstvExport`] retry batches, or a WEFAX chart
-    /// currently imaging under auto-catch (whose in-flight lines would
-    /// be lost on a silent Quit).
+    /// queued [`PendingSstvExport`] retry batches, a live or queued WEFAX
+    /// chart, a pending save or a chart imaging under auto-catch.
     /// Used to gate the tray-Quit confirmation modal.
     ///
     /// Maintenance contract: every new "we're writing pass artifacts"
@@ -779,6 +773,8 @@ impl AppState {
             || !self.sstv_pending_export.borrow().is_empty()
             || self.audio_recording_active.get()
             || self.iq_recording_active.get()
+            || self.wefax_image.has_unsaved_chart()
+            || self.wefax_saves.in_progress()
             || matches!(
                 self.wefax_catcher.borrow().state(),
                 crate::sidebar::wefax_catcher::CatcherState::Imaging { .. }
