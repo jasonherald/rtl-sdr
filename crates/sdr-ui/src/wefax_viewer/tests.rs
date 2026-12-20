@@ -237,12 +237,12 @@ fn renderer_clear_resets_to_empty() {
     assert!(r.last_snapshot.is_none());
 }
 
-#[test]
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
 fn paused_update_freezes_canvas_and_resume_resyncs() {
-    crate::with_gtk_display(check_paused_update);
-}
-
-fn check_paused_update() {
     // Regression for the Pause button breaking after the scroll-follow
     // rework (commit f3eba3bb): that change moved the drawing area's
     // `set_content_width/height` growth *outside* the `paused` gate, and

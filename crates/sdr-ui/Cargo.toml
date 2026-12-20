@@ -8,6 +8,8 @@ repository.workspace = true
 
 [features]
 default = []
+# Include the GTK widget tests when a display is available.
+gtk-tests = []
 pipewire = ["sdr-sink-audio/pipewire"]
 
 whisper = ["sdr-transcription/whisper"]

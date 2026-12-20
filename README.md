@@ -238,6 +238,9 @@ cargo test --locked -p sdr-radio --test pipeline_test
 # Run the workspace tests with the default backend
 cargo test --locked --workspace
 
+# Include the WEFAX widget tests on a virtual display, as in CI
+xvfb-run -a cargo test --locked --workspace --features sdr-ui/gtk-tests
+
 # Run formatting, Clippy, tests, dependency policy checks and the advisory scan
 cargo install --locked cargo-deny cargo-audit
 make lint

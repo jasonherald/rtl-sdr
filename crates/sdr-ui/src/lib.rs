@@ -9,18 +9,6 @@
 
 #![cfg(target_os = "linux")]
 
-/// GTK must be initialized and used on the same thread across tests.
-/// CI supplies Xvfb. Developers can also use Broadway or a desktop session.
-#[cfg(test)]
-fn with_gtk_display(test: fn()) {
-    if ["DISPLAY", "WAYLAND_DISPLAY", "BROADWAY_DISPLAY"]
-        .iter()
-        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
-    {
-        gtk4::test_synced(test);
-    }
-}
-
 pub mod acars_config;
 pub mod acars_viewer;
 pub mod antenna;

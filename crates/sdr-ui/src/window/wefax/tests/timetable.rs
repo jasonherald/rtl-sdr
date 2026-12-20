@@ -26,11 +26,6 @@ fn assert_day_channel_tune(rx: &mpsc::Receiver<UiToDsp>) {
     assert_eq!(tunes, [12_750_000.0]);
 }
 
-#[test]
-fn gtk_wefax_timetable_tracks_channel_selection_and_utc_boundaries() {
-    crate::with_gtk_display(check_timetable);
-}
-
 fn check_picker_rows(handles: &WefaxPanelHandles) {
     let rows = handles.channels.borrow();
     assert_eq!(rows.len(), 17);
@@ -64,7 +59,12 @@ fn check_live_timer(panel: &adw::PreferencesPage, handles: &WefaxPanelHandles, s
     window.close();
 }
 
-fn check_timetable() {
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_timetable_tracks_channel_selection_and_utc_boundaries() {
     adw::init().expect("GTK display");
     let (state, rx) = receiver();
     let panels = crate::sidebar::build_panels();
