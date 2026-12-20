@@ -1,5 +1,7 @@
 use super::*;
 use crate::messages::{UiToDsp, WefaxState};
+use crate::sidebar::satellites_recorder::Action as RecorderAction;
+use crate::window::satellites;
 use std::sync::mpsc;
 
 fn receiver() -> (Rc<AppState>, mpsc::Receiver<UiToDsp>) {
@@ -329,22 +331,32 @@ fn exercise_satellite_tune(
     tune(14_230_000, DemodMode::Usb, 3_100);
     assert!(rx.try_recv().is_err());
     assert_eq!(deps.tune.freq_selector.frequency(), 137_900_000);
+    check_satellite_return(deps, rx, &*interpret);
+    tick_once(state, deps);
+    assert!(handles.stations_group.is_sensitive());
+    assert!(handles.status_label.text().starts_with("Scanning"));
+}
+
+fn check_satellite_return(
+    deps: &WefaxDeps,
+    rx: &mpsc::Receiver<UiToDsp>,
+    interpret: &dyn Fn(RecorderAction),
+) {
+    let state = &deps.tune.state;
     let saved = crate::sidebar::satellites_recorder::SavedTune {
         freq_hz: 14_230_000.0,
         mode: DemodMode::Usb,
         bandwidth_hz: 3_100,
         ..crate::sidebar::satellites_recorder::default_tune()
     };
-    interpret(crate::sidebar::satellites_recorder::Action::RestoreTune(
-        saved,
-    ));
+    interpret(RecorderAction::RestoreTune(saved));
     assert!(matches!(
         rx.try_recv(),
         Ok(UiToDsp::RestoreSatelliteTune(14_230_000.0))
     ));
     tick_once(state, deps);
     assert!(rx.try_recv().is_err());
-    crate::window::satellites::finish_restore(state);
+    satellites::finish_restore(state);
     assert_eq!(deps.tune.freq_selector.frequency(), 14_230_000);
     assert!(matches!(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
@@ -353,19 +365,12 @@ fn exercise_satellite_tune(
             UiToDsp::SetBandwidth(3_100.0),
         ]
     ));
-    tick_once(state, deps);
-    assert!(handles.stations_group.is_sensitive());
-    assert!(handles.status_label.text().starts_with("Scanning"));
 }
 
-fn confirm_satellite_tune(
+fn widget_recorder_interpreter(
     state: &Rc<AppState>,
     tune: &Rc<super::super::TuneFn>,
-    rx: &mpsc::Receiver<UiToDsp>,
-) -> Rc<dyn Fn(crate::sidebar::satellites_recorder::Action)> {
-    use crate::sidebar::satellites_recorder::Action as RecorderAction;
-    use crate::window::satellites;
-
+) -> Rc<dyn Fn(RecorderAction)> {
     let interpret: Rc<dyn Fn(RecorderAction)> = {
         let state = Rc::clone(state);
         let tune = Rc::clone(tune);
@@ -391,6 +396,15 @@ fn confirm_satellite_tune(
     state
         .recorder_action_interpreter
         .replace(Some(Rc::downgrade(&interpret)));
+    interpret
+}
+
+fn confirm_satellite_tune(
+    state: &Rc<AppState>,
+    tune: &Rc<super::super::TuneFn>,
+    rx: &mpsc::Receiver<UiToDsp>,
+) -> Rc<dyn Fn(RecorderAction)> {
+    let interpret = widget_recorder_interpreter(state, tune);
     let start = RecorderAction::StartAutoRecord {
         satellite: "METEOR-M2 4".into(),
         norad_id: sdr_sat::METEOR_M2_4_NORAD_ID,

@@ -572,17 +572,25 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
             assert!(state.wefax_last_state.is_none());
             assert!(image.handle().snapshot().is_none());
             assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
-            handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
-            assert!(state.wefax_suspended);
-            handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
-            assert!(matches!(
-                drain(&rx).as_slice(),
-                [DspToUi::SatelliteTuneRestored]
-            ));
-            assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
-            assert!(!state.wefax_suspended);
+            assert_wefax_return(&mut state, &tx, &rx);
         }
     }
+}
+
+fn assert_wefax_return(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    rx: &mpsc::Receiver<DspToUi>,
+) {
+    handle_command(state, tx, UiToDsp::ResetImagingDecoders);
+    assert!(state.wefax_suspended);
+    handle_command(state, tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+    assert!(matches!(
+        drain(rx).as_slice(),
+        [DspToUi::SatelliteTuneRestored]
+    ));
+    assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
+    assert!(!state.wefax_suspended);
 }
 
 #[test]
@@ -636,7 +644,7 @@ fn wefax_handoff_rejects_competing_decoder_locks_until_restored() {
         assert!(state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none());
         assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
     }
-    handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+    assert_wefax_return(&mut state, &tx, &rx);
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
     assert!(state.acars_pre_lock.is_some());
 }
