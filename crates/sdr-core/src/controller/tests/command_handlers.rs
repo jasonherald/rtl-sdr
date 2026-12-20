@@ -520,6 +520,7 @@ fn wefax_chart_in_progress() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.radio.set_mode(sdr_types::DemodMode::Wefax).unwrap();
+    state.bandwidth = state.radio.demod_config().default_bandwidth;
     state.source = Some(Box::new(RecordingSource::default()));
     state.running = true;
     state.center_freq = 4_235_000.0;
@@ -543,6 +544,20 @@ fn assert_wefax_chart(state: &DspState, active: bool) {
         state.wefax_image.as_ref().unwrap().snapshot().is_some(),
         active
     );
+}
+
+#[test]
+fn airspy_wefax_live_rate_change_decimates_the_selected_rate() {
+    let (mut state, tx, rx) = wefax_chart_in_progress();
+    state.source_type = SourceType::Airspy;
+    // The source only offers 2.5 MHz. Decimating for a 4 MHz request
+    // would leave just 39,062.5 Hz for the 48 kHz WEFAX demodulator.
+    handle_command(&mut state, &tx, UiToDsp::SetSampleRate(4_000_000.0));
+    let errors = error_messages(&rx);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!((state.frontend.sample_rate() - 2_500_000.0).abs() < f64::EPSILON);
+    assert_eq!(state.frontend.decim_ratio(), 32);
+    assert!((state.frontend.effective_sample_rate() - 78_125.0).abs() < f64::EPSILON);
 }
 
 #[test]

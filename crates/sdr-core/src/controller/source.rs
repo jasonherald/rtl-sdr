@@ -1248,16 +1248,16 @@ pub(super) fn handle_set_sample_rate(
         state.sample_rate = rate;
     }
 
-    apply_rate_to_frontend(state, dsp_tx, rate);
+    apply_rate_to_frontend(state, dsp_tx);
 }
 /// Frontend follow-through for [`handle_set_sample_rate`]: auto-pick
 /// the decimation ratio for the new rate, rebuild the frontend and
 /// VFO, and echo the applied rates. Split out per the 50-NLOC gate
 /// (#816 PR B).
-fn apply_rate_to_frontend(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rate: f64) {
-    // Auto-select decimation ratio so the effective rate is close to
-    // the demod IF rate. This prevents the VFO from having to process
-    // all raw samples when the sample rate is much higher than needed.
+fn apply_rate_to_frontend(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    // Match open_source. A device can clamp the request to a lower
+    // firmware rate, changing the largest usable decimation ratio.
+    let rate = state.sample_rate;
     let if_rate = state.radio.demod_config().if_sample_rate;
     let auto_decim = auto_decimation_ratio(rate, if_rate);
     if auto_decim != state.frontend.decim_ratio() {
