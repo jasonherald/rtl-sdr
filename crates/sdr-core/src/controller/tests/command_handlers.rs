@@ -1014,12 +1014,18 @@ fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
         &tx,
         vec![
             hop,
-            sdr_scanner::ScannerCommand::ActiveChannelChanged(Some(key)),
+            sdr_scanner::ScannerCommand::ActiveChannelChanged(Some(key.clone())),
         ],
     );
     assert_eq!(state.radio.current_mode(), sdr_types::DemodMode::Wefax);
     assert_wefax_chart(&state, true);
-    assert!(!rx.try_iter().any(|msg| matches!(
+    let events: Vec<_> = rx.try_iter().collect();
+    assert!(
+        events
+            .iter()
+            .any(|msg| matches!(msg,DspToUi::ScannerRetuneFailed(target) if *target == key))
+    );
+    assert!(!events.iter().any(|msg| matches!(
         msg,
         DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
     )));

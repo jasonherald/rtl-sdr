@@ -139,6 +139,12 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
         DspToUi::NetworkSinkStatus(status) => on_network_sink_status(ctx, &status),
         // --- Scanner (#317) ---
+        DspToUi::ScannerRetuneFailed(key) => scanner_events::on_scanner_retune_failed(
+            &ctx.state,
+            &ctx.scanner_panel,
+            &ctx.spectrum_handle,
+            key,
+        ),
         msg @ DspToUi::ScannerActiveChannelChanged { .. } => {
             on_scanner_active_channel_changed(ctx, msg);
         }

@@ -39,8 +39,11 @@ pub(super) fn apply_scanner_commands(
                 // Retune and the accompanying channel notification are
                 // issued in one batch. A failed hop must not advertise
                 // the requested mode's bandwidth lock to GTK.
-                if retune_applied || key.is_none() {
-                    emit_scanner_active_channel(state, dsp_tx, key);
+                match key {
+                    Some(key) if !retune_applied => {
+                        let _ = dsp_tx.send(DspToUi::ScannerRetuneFailed(key));
+                    }
+                    key => emit_scanner_active_channel(state, dsp_tx, key),
                 }
             }
             sdr_scanner::ScannerCommand::StateChanged(scanner_state) => {
