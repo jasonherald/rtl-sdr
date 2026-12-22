@@ -156,7 +156,9 @@ pub(super) fn interpret_recorder_action(
             tracing::info!("auto-record LOS: resetting imaging decoders");
             deps.state.send_dsp(UiToDsp::ResetImagingDecoders);
         }
-        RecorderAction::SavePng(path) => on_save_apt_png(deps, path),
+        RecorderAction::SavePng(path) => {
+            on_save_apt_png(&deps.state, deps.cache.as_ref(), &deps.toast_overlay, path);
+        }
         RecorderAction::SaveLrptPass { dir, stopped_image } => {
             on_save_lrpt_pass(
                 deps,
@@ -303,43 +305,10 @@ fn aos_apt(
     // selector, and status bar; no manual
     // mirror needed.
     deps.state.dispatch_vfo_offset(0.0);
-    crate::apt_viewer::open_apt_viewer_if_needed(&deps.parent_provider, &deps.state);
-    // Clear the canvas at AOS so a back-to-back
-    // pass (e.g. NOAA 18 → NOAA 19 with
-    // overlapping viewer sessions) starts on a
-    // clean image. The viewer was either just
-    // opened above (already empty) or carried
-    // over from a previous pass — either way,
-    // an explicit clear keeps the image we're
-    // about to save scoped to *this* pass.
-    if let Some(view) = deps.state.apt_viewer.borrow().as_ref() {
-        view.clear();
-    }
-    // Stash recording-pass info for the LOS-side
-    // SavePng wiring to compute the auto-rotation
-    // flag (B2 of the noaa-apt parity work). The
-    // exact AOS time matters less than "around
-    // when" — `is_ascending` checks the lat
-    // derivative over a 30 s window, which is
-    // valid anywhere mid-pass. NORAD id arrives
-    // pre-resolved on the recorder action — no
-    // name → catalog lookup at this layer means
-    // no silent rotation breakage if the catalog
-    // ever picks up alias drift. Per CR round 3
-    // on PR #571.
     let aos = jiff::Timestamp::now();
-    *deps.state.apt_recording_pass.borrow_mut() = Some((norad_id, aos));
-    // Push the rotate-180 flag down to the
-    // renderer so the toolbar's manual `Export
-    // PNG` button matches the auto-record
-    // orientation. Without this, manual exports
-    // of ascending passes come out upside-down
-    // even though the auto-record save rotates
-    // them. Per CR round 1 on PR #571.
     let rotate_180 = compute_apt_rotate_180_for_pass(deps.cache.as_ref(), norad_id, aos);
-    if let Some(view) = deps.state.apt_viewer.borrow().as_ref() {
-        view.set_rotate_180(rotate_180);
-    }
+    crate::apt_viewer::start_apt_pass(&deps.state, norad_id, aos, rotate_180);
+    crate::apt_viewer::open_apt_viewer_if_needed(&deps.parent_provider, &deps.state);
 }
 
 /// LRPT AOS wiring. Split out of [`on_recorder_aos`] per the 50-NLOC
@@ -436,7 +405,7 @@ fn aos_lrpt(
     // pass-N's encode doesn't have its `is_recording`
     // flag clobbered when pass-N's completion
     // fires. Mirrors the APT
-    // `apt_recording_pass` pattern from PR #571
+    // APT pass pattern from PR #571
     // round 4. Per CR round 2 on PR #575.
     let aos = jiff::Timestamp::now();
     *deps.state.lrpt_recording_pass.borrow_mut() = Some((norad_id, aos));

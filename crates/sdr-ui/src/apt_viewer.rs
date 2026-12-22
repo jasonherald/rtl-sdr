@@ -4,7 +4,10 @@
 //! during a satellite pass. Width is fixed at the APT scan width
 //! (2080 px); height grows downward as new lines arrive at 2 Hz.
 //!
-//! Three pieces:
+//! During automatic recording the recorder keeps the whole pass independently
+//! of the viewer. Reopening the viewer restores the recorded lines.
+//!
+//! Viewer components
 //!
 //! * [`AptImageRenderer`] — pure Cairo renderer. Owns the ARGB32
 //!   pixel buffer and knows how to paint it into a cairo context
@@ -40,6 +43,24 @@ use sdr_dsp::apt::{AptLine, LINE_PIXELS};
 use sdr_radio::apt_image::{AptImage, BrightnessMode, rotate_180_per_channel};
 
 use crate::viewer::{ViewerError, plain_toast, show_toast_in};
+
+mod recording;
+pub(crate) use recording::AptRecording;
+
+/// Start capture before attempting to open a viewer. An already-open
+/// viewer belongs to the new pass from this point on.
+pub(crate) fn start_apt_pass(
+    state: &crate::state::AppState,
+    norad_id: u32,
+    aos: jiff::Timestamp,
+    rotate_180: bool,
+) {
+    state.apt_recording.start(norad_id, aos, rotate_180);
+    if let Some(view) = state.apt_viewer.borrow().as_ref() {
+        view.clear();
+        view.set_rotate_180(rotate_180);
+    }
+}
 
 /// Maximum lines we'll keep in the renderer. NOAA APT bounds a pass
 /// at ~1800 lines (15 min × 2 lines/sec); 2048 leaves headroom for
@@ -149,8 +170,8 @@ impl AptImageRenderer {
         // Try the live-preview write first, but never let a Cairo
         // failure here strip the line out of the export-state mirror
         // (`AptImage`). The two are independent rails: the preview
-        // drives the on-screen viewer; the mirror drives PNG export
-        // and auto-record save. A transient surface-data lock
+        // drives the on-screen viewer and the mirror drives manual
+        // PNG export. A transient surface-data lock
         // failure should at worst cost us one rendered row in the
         // live view — it must not silently delete the line from
         // disk output. Per CR round 3 on PR #571.
@@ -644,26 +665,7 @@ impl AptImageView {
         on_complete: impl FnOnce(Result<(), ViewerError>) + 'static,
     ) {
         let snapshot = self.renderer.borrow().snapshot_apt_image();
-        glib::spawn_future_local(async move {
-            let join = gio::spawn_blocking(move || {
-                render_and_save_apt_png(&snapshot, &path, mode, rotate_180)
-            })
-            .await;
-            // `gio::spawn_blocking::JoinHandle` returns `Result<T, JoinError>`
-            // where the outer error is "the worker panicked". Treat a
-            // panic as an Internal-style failure so the on_complete
-            // callback's caller can still toast it.
-            let result = match join {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!("APT PNG export worker panicked: {e:?}");
-                    Err(ViewerError::InvalidBuffer(
-                        "PNG export worker panicked — see logs".to_string(),
-                    ))
-                }
-            };
-            on_complete(result);
-        });
+        export_snapshot_async(snapshot.into(), path, mode, rotate_180, on_complete);
     }
 
     /// Number of lines currently in the buffer.
@@ -755,7 +757,7 @@ pub fn open_apt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     // just wires it to a control. Per issue #515.
     let clear_btn = gtk4::Button::builder()
         .icon_name("edit-clear-all-symbolic")
-        .tooltip_text("Clear the image buffer and start fresh")
+        .tooltip_text("Clear the preview without affecting automatic recording")
         .build();
     clear_btn.update_property(&[gtk4::accessible::Property::Label("Clear APT image buffer")]);
     let clear_view = view.clone();
@@ -849,6 +851,37 @@ pub fn open_apt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     Ok((view, window))
 }
 
+/// Manual export snapshots the viewer. Automatic export shares the
+/// frozen pass without copying the full image on the GTK thread.
+pub(crate) fn export_snapshot_async(
+    snapshot: std::sync::Arc<AptImage>,
+    path: PathBuf,
+    mode: BrightnessMode,
+    rotate_180: bool,
+    on_complete: impl FnOnce(Result<(), ViewerError>) + 'static,
+) {
+    glib::spawn_future_local(async move {
+        let join = gio::spawn_blocking(move || {
+            render_and_save_apt_png(&snapshot, &path, mode, rotate_180)
+        })
+        .await;
+        // `gio::spawn_blocking::JoinHandle` returns `Result<T, JoinError>`
+        // where the outer error is "the worker panicked". Treat a
+        // panic as an Internal-style failure so the on_complete
+        // callback's caller can still toast it.
+        let result = match join {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("APT PNG export worker panicked: {e:?}");
+                Err(ViewerError::InvalidBuffer(
+                    "PNG export worker panicked — see logs".to_string(),
+                ))
+            }
+        };
+        on_complete(result);
+    });
+}
+
 /// Default path the Export PNG button writes to:
 /// `~/sdr-recordings/apt-YYYY-MM-DD-HHMMSS.png`.
 fn default_export_path() -> PathBuf {
@@ -917,6 +950,7 @@ pub fn open_apt_viewer_if_needed(
             return;
         }
     };
+    state.apt_recording.restore_view(&view);
     // Stash a clone in AppState so the DSP→UI handler can find
     // it. The clone is cheap (every field is `Rc`-shared).
     *state.apt_viewer.borrow_mut() = Some(view);

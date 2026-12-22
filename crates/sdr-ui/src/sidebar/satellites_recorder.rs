@@ -296,9 +296,8 @@ pub enum Action {
     /// to `UiToDsp::StartAudioRecording(path)`. Per #533.
     StartAutoAudioRecord(PathBuf),
     /// Save the in-flight APT image to `png_path`. Fired on
-    /// `Recording → Finalizing` for APT passes. Caller is
-    /// expected to call `AptImageView::export_png` against the
-    /// open viewer.
+    /// `Recording → Finalizing` for APT passes. The recorder owns
+    /// the full image even when the viewer is closed.
     SavePng(PathBuf),
     /// Save the in-flight LRPT pass into the given directory.
     /// Fired on `Recording → Finalizing` for LRPT passes.

@@ -1,0 +1,246 @@
+//! Exercise the production line router, close handler and asynchronous LOS writer.
+use super::*;
+use crate::apt_viewer::{AptImageView, open_apt_viewer_if_needed, start_apt_pass};
+use crate::window::satellites::on_save_apt_png;
+use sdr_dsp::apt::{AptLine, LINE_PIXELS};
+use sdr_radio::apt_image::{AptImage, BrightnessMode};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const NORAD_ID: u32 = 33_591;
+const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+fn new_state() -> Rc<AppState> {
+    let (tx, _) = std::sync::mpsc::channel();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    AppState::new_shared(tx, std::sync::Arc::new(config))
+}
+
+fn line(seed: u8) -> AptLine {
+    let mut line = AptLine {
+        sync_quality: 0.95,
+        ..AptLine::default()
+    };
+    for ((pixel, sample), offset) in line
+        .pixels
+        .iter_mut()
+        .zip(&mut line.raw_samples)
+        .zip((0..=u8::MAX).cycle())
+    {
+        *pixel = seed.wrapping_add(offset);
+        *sample = f32::from(*pixel);
+    }
+    line
+}
+
+fn assert_chart(path: &Path, seeds: &[u8]) {
+    let mut expected = AptImage::with_capacity(Instant::now(), seeds.len());
+    for &seed in seeds {
+        expected.push_line(&line(seed), Instant::now());
+    }
+    let gray = expected.finalize_grayscale(BrightnessMode::default());
+    let mut file = std::fs::File::open(path).unwrap();
+    let mut png = gtk4::cairo::ImageSurface::create_from_png(&mut file).unwrap();
+    assert_eq!(usize::try_from(png.width()).unwrap(), LINE_PIXELS);
+    assert_eq!(usize::try_from(png.height()).unwrap(), seeds.len());
+    let data = png.data().unwrap();
+    assert!(
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[0])
+            .eq(gray)
+    );
+}
+
+fn open(state: &Rc<AppState>) -> AptImageView {
+    let parent = gtk4::Window::new();
+    let provider: Rc<dyn Fn() -> Option<gtk4::Window>> = Rc::new(move || Some(parent.clone()));
+    open_apt_viewer_if_needed(&provider, state);
+    state.apt_viewer.borrow().clone().unwrap()
+}
+
+fn close(state: &AppState) {
+    let window = state
+        .apt_viewer_window
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .upgrade()
+        .unwrap();
+    window.close();
+    assert!(state.apt_viewer.borrow().is_none());
+    assert!(state.apt_viewer_window.borrow().is_none());
+}
+
+fn save(state: &Rc<AppState>, path: &Path) {
+    on_save_apt_png(state, None, &glib::WeakRef::new(), path.to_owned());
+    assert!(state.is_recording(), "tray quit must guard the pending PNG");
+}
+
+fn wait_for(done: impl Fn() -> bool) {
+    let context = glib::MainContext::ref_thread_default();
+    let deadline = Instant::now() + SAVE_TIMEOUT;
+    while !done() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for APT export"
+        );
+        if !context.iteration(false) {
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+#[test]
+fn apt_recording_caps_lines_and_isolates_overlapping_exports() {
+    let state = new_state();
+    let recording = &state.apt_recording;
+    let aos = jiff::Timestamp::now();
+    let row = line(17);
+    recording.start(NORAD_ID, aos, false);
+    for _ in 0..=crate::apt_viewer::MAX_LINES {
+        recording.push_line(&row);
+    }
+    let first = recording.finish().unwrap();
+    assert_eq!(first.image.len(), crate::apt_viewer::MAX_LINES);
+    assert!(recording.finish().is_none());
+    // Reusing the exact same identifiers must not give an earlier callback
+    // ownership of the new pass or its window.
+    recording.start(NORAD_ID, aos, false);
+    recording.push_line(&line(55));
+    let second = recording.finish().unwrap();
+    assert_eq!(second.image.len(), 1);
+    assert_eq!(second.image.lines()[0].pixels[0], 55);
+    assert!(!recording.complete(&first, true));
+    assert!(state.is_recording());
+    assert!(recording.complete(&second, true));
+    assert!(!state.is_recording());
+}
+
+#[test]
+fn apt_recording_guards_an_older_save_that_finishes_last() {
+    let state = new_state();
+    let recording = &state.apt_recording;
+    recording.start(NORAD_ID, jiff::Timestamp::now(), false);
+    recording.push_line(&line(9));
+    let first = recording.finish().unwrap();
+    recording.start(NORAD_ID, jiff::Timestamp::now(), false);
+    recording.push_line(&line(99));
+    let second = recording.finish().unwrap();
+    assert!(recording.complete(&second, true));
+    assert!(state.is_recording());
+    assert!(!recording.complete(&first, true));
+    assert!(!state.is_recording());
+}
+
+#[test]
+fn apt_pass_saves_without_ever_opening_a_viewer() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pass.png");
+            let state = new_state();
+            on_apt_line(&state, &line(100));
+            start_apt_pass(&state, NORAD_ID, jiff::Timestamp::now(), false);
+            on_apt_line(&state, &line(10));
+            on_apt_line(&state, &line(70));
+            save(&state, &path);
+            on_apt_line(&state, &line(170));
+            wait_for(|| !state.is_recording());
+            assert_chart(&path, &[10, 70]);
+        })
+        .unwrap();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_apt_closed_at_los_preserves_lines_and_next_pass_starts_empty() {
+    adw::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first.png");
+    let state = new_state();
+    start_apt_pass(&state, NORAD_ID, jiff::Timestamp::now(), false);
+    open(&state);
+    on_apt_line(&state, &line(12));
+    close(&state);
+    on_apt_line(&state, &line(75));
+    save(&state, &path);
+    wait_for(|| !state.is_recording());
+    assert!(state.apt_viewer.borrow().is_none());
+    assert_chart(&path, &[12, 75]);
+
+    start_apt_pass(&state, NORAD_ID, jiff::Timestamp::now(), false);
+    assert_eq!(open(&state).n_lines(), 0);
+    on_apt_line(&state, &line(98));
+    let next = dir.path().join("second.png");
+    save(&state, &next);
+    wait_for(|| !state.is_recording());
+    assert_chart(&next, &[98]);
+    assert!(state.apt_viewer.borrow().is_none());
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_apt_reopen_restores_pass_and_orientation_without_duplicate_lines() {
+    adw::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pass.png");
+    let state = new_state();
+    let view = open(&state);
+    on_apt_line(&state, &line(150));
+    start_apt_pass(&state, NORAD_ID, jiff::Timestamp::now(), true);
+    assert_eq!(view.n_lines(), 0);
+    view.set_paused(true);
+    on_apt_line(&state, &line(19));
+    view.clear();
+    close(&state);
+    on_apt_line(&state, &line(81));
+    let reopened = open(&state);
+    assert!(reopened.rotate_180());
+    assert_eq!(reopened.n_lines(), 2);
+    on_apt_line(&state, &line(117));
+    assert_eq!(reopened.n_lines(), 3);
+    let manual = dir.path().join("manual.png");
+    reopened
+        .export_png_full(&manual, BrightnessMode::default(), false)
+        .unwrap();
+    assert_chart(&manual, &[19, 81, 117]);
+    save(&state, &path);
+    close(&state);
+    assert_eq!(open(&state).n_lines(), 3);
+    wait_for(|| !state.is_recording());
+    assert_chart(&path, &[19, 81, 117]);
+    assert!(state.apt_viewer.borrow().is_some());
+    close(&state);
+    assert_eq!(open(&state).n_lines(), 0);
+    close(&state);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_apt_failed_closed_export_remains_available_for_manual_retry() {
+    adw::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let state = new_state();
+    start_apt_pass(&state, NORAD_ID, jiff::Timestamp::now(), false);
+    on_apt_line(&state, &line(40));
+    save(&state, dir.path());
+    wait_for(|| !state.is_recording());
+    on_apt_line(&state, &line(70));
+    let retry = dir.path().join("retry.png");
+    open(&state).export_png(&retry).unwrap();
+    assert_chart(&retry, &[40]);
+    close(&state);
+}

@@ -1,4 +1,10 @@
-# Receive your first NOAA APT pass
+# NOAA APT reception and replay
+
+The current satellite catalog has no active APT transmitters. NOAA 15, 18
+and 19 no longer appear in the pass list. Use **Ctrl+Shift+A** to open
+the viewer for a compatible replay. The frequencies, schedule and
+auto-record steps below describe how NOAA passes worked. For current
+weather satellite reception, see the [Meteor LRPT guide](lrpt-reception.md).
 
 A walkthrough from "I have an RTL-SDR and the app installed" to "I just
 received a satellite image off my own antenna." Aimed at a first-timer
@@ -192,6 +198,11 @@ LOS." From here you can walk away — the recorder will:
 You'll get a status toast when the pass starts and a save toast
 when the PNG is written.
 
+During an automatic recording, closing or clearing the viewer leaves the
+recording intact. Reopen it with **Ctrl+Shift+A** to see the lines received
+so far. The recorder saves the entire pass even if the window stays closed.
+For manual reception, export the image before closing the viewer.
+
 ### 5. Watch it build
 
 The image fills top-to-bottom at exactly 2 lines per second —
@@ -312,9 +323,9 @@ clients, so don't refresh more than once a day.
 
 ### Auto-record toast says "PNG save failed"
 
-Check disk space and permissions on `~/sdr-recordings/`. The
-decoder kept the in-memory image around so you can still
-hand-export from the viewer after fixing the underlying issue.
+Check disk space and permissions on `~/sdr-recordings/`. Reopen the viewer
+with **Ctrl+Shift+A** and select **Export PNG** to retry. The recorder keeps
+the failed pass in memory until the next APT recording starts or you quit.
 
 ---
 
