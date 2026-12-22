@@ -204,6 +204,9 @@ enum ScanMode {
     Continuous,
     Once,
     Tuning,
+    /// Wait until the satellite request settles. An accepted pass takes
+    /// the snapshot, a rejected pass leaves it here for the next tick.
+    Interrupted,
     /// The DSP delivered a chart between ticks. Its Stopped phase
     /// can already have returned to Idle by the next tick.
     ChartReceived,
@@ -262,6 +265,10 @@ impl WefaxCatcher {
         self.mode == ScanMode::Once
     }
 
+    pub(crate) fn defer_restore(&mut self) {
+        self.mode = ScanMode::Interrupted;
+    }
+
     /// The owned image has already been dispatched to the save queue.
     /// Ignore completions from a previous tune while still searching.
     pub(crate) fn chart_received(&mut self) {
@@ -314,7 +321,7 @@ impl WefaxCatcher {
         if self.mode == ScanMode::Tuning {
             return Vec::new();
         }
-        if self.mode == ScanMode::ChartReceived {
+        if matches!(self.mode, ScanMode::ChartReceived | ScanMode::Interrupted) {
             let mut actions = vec![Action::ResetDecoder];
             actions.extend(self.go_idle());
             return actions;
@@ -425,7 +432,7 @@ impl WefaxCatcher {
                 return vec![
                     Action::ResetDecoder,
                     Action::RestoreTune(saved),
-                    Action::Toast("Scan finished without a chart".into()),
+                    Action::Toast("No chart decoded during this scan".into()),
                 ];
             }
             return self.start_scanning(ctx, saved);

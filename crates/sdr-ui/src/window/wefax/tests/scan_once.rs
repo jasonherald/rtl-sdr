@@ -114,6 +114,79 @@ fn requested_tune(rx: &mpsc::Receiver<UiToDsp>) -> u64 {
     not(feature = "gtk-tests"),
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
+fn gtk_manual_tune_supersedes_an_outstanding_scan_reply() {
+    adw::init().expect("GTK display");
+    let (state, rx) = receiver();
+    let panels = crate::sidebar::build_panels();
+    let overlay = adw::ToastOverlay::new();
+    let (deps, _) = widget_deps(&state, &panels, &overlay);
+    let ctx = &deps.tune;
+    start_once(&state);
+    let id = state.wefax_catcher.borrow_mut().begin_live_tune();
+    let _ = rx.try_iter().count();
+    assert!(crate::window::apply_manual_tune(
+        9_500_000.0,
+        "test manual tune",
+        &state,
+        &ctx.scanner_force_disable,
+        &ctx.status_bar,
+        &ctx.spectrum_handle,
+        &ctx.radio_panel,
+    ));
+    finish_tune(ctx, id, Ok(())).expect("ignore old scan reply");
+    assert_released(&state);
+    assert_eq!(state.center_frequency.get(), 9_500_000.0);
+    assert_eq!(next_actions(&state), [] as [Action; 0]);
+    assert!(matches!(
+        rx.try_iter().collect::<Vec<_>>().as_slice(),
+        [UiToDsp::Tune(9_500_000.0)]
+    ));
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_rejected_satellite_and_scan_tunes_still_restore_the_original_channel() {
+    use crate::messages::SatelliteTuneError;
+    use crate::state::SatelliteHandoff;
+    adw::init().expect("GTK display");
+    let (state, rx) = receiver();
+    let panels = crate::sidebar::build_panels();
+    let overlay = adw::ToastOverlay::new();
+    let (deps, _) = widget_deps(&state, &panels, &overlay);
+    let saved = start_once(&state);
+    let first = state.wefax_catcher.borrow_mut().begin_live_tune();
+    finish_tune(&deps.tune, first, Ok(())).expect("first channel tuned");
+    for _ in 0..crate::sidebar::wefax_catcher::SCAN_DWELL_TICKS {
+        next_actions(&state);
+    }
+    let second = state.wefax_catcher.borrow_mut().begin_live_tune();
+    let _ = rx.try_iter().count();
+    state
+        .satellite_handoff
+        .replace(SatelliteHandoff::Waiting(Vec::new()));
+    assert!(finish_tune(&deps.tune, second, Err("lost connection".into())).is_err());
+    assert_eq!(next_actions(&state), [] as [Action; 0]);
+    assert!(
+        rx.try_recv().is_err(),
+        "no competing restore during handoff"
+    );
+    assert!(satellites::finish_wefax_handoff(&state, Err(SatelliteTuneError::NoSource)).is_err());
+    assert_eq!(
+        next_actions(&state),
+        [Action::ResetDecoder, Action::RestoreTune(saved)]
+    );
+    assert_released(&state);
+    assert_eq!(next_actions(&state), [] as [Action; 0]);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
 fn gtk_scan_waits_for_control_and_stops_on_a_lost_connection() {
     adw::init().expect("GTK display");
     let (state, rx) = receiver();

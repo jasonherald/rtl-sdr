@@ -223,6 +223,12 @@ fn check_manual_wefax_controls() {
         &state.config,
         &Rc::default(),
     );
+    crate::window::dsp_events::apply_converter_offset(
+        &state,
+        &panels.source.converter_offset_row,
+        0.0,
+        0.0,
+    );
     let _ = rx.try_iter().count();
     state.demod_mode.set(DemodMode::Wefax);
     state
@@ -329,6 +335,20 @@ fn check_converter_confirmation(
     apply_converter_offset(state, row, -30_000_000.0, 1_000_000.0);
     assert_eq!(row.value(), 1.0);
     assert_eq!(load_source_converter_offset_hz(&state.config), 1_000_000.0);
+    row.set_value(-20.0);
+    row.set_value(0.0);
+    row.set_value(-20.0);
+    let _ = rx.try_iter().count();
+    apply_converter_offset(state, row, -20_000_000.0, 1_000_000.0);
+    assert_eq!(row.value(), -20.0, "the repeated edit is still pending");
+    apply_converter_offset(state, row, 0.0, 0.0);
+    apply_converter_offset(state, row, -20_000_000.0, -20_000_000.0);
+    assert_eq!(state.converter_edits_pending.get(), 0);
+    assert_eq!(row.value(), -20.0);
+    assert_eq!(
+        load_source_converter_offset_hz(&state.config),
+        -20_000_000.0
+    );
     assert!(
         rx.try_recv().is_err(),
         "rollback must not trigger another tune"

@@ -237,6 +237,13 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
     }
 }
 
+/// An explicit user tune supersedes the snapshot and all pending replies.
+pub(super) fn supersede_single_pass(state: &AppState) {
+    if state.wefax_catcher.borrow().is_single_pass() {
+        handoff::disable(state);
+    }
+}
+
 fn cancel_scan(deps: &WefaxDeps) {
     if let Some(saved) = handoff::disable(&deps.tune.state) {
         interpret_wefax_action(deps, Action::ResetDecoder);

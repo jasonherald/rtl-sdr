@@ -27,12 +27,17 @@ pub(in crate::window) fn finish_tune(
     let Some((freq_hz, first)) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
         return Ok(());
     };
+    if state.satellite_owns_receiver() {
+        // No competing tune or mode change while the satellite request is
+        // in flight. Its rejection must still leave us a tune to restore.
+        state.wefax_catcher.borrow_mut().defer_restore();
+        return result.map_err(|reason| format!("WEFAX scan stopped. {reason}"));
+    }
     if let Err(reason) = result {
         // On a first rejection we never moved. In particular, do not
         // enqueue a restore on a disconnected or listen-only session.
         if let Some(saved) = handoff::disable(state)
             && !first
-            && !state.satellite_owns_receiver()
         {
             handoff::restore_tune(ctx, &saved);
         }
@@ -58,7 +63,6 @@ pub(in crate::window) fn on_connection_change(
 ) -> bool {
     let state = &ctx.state;
     if !state.wefax_catcher.borrow().needs_live_signal()
-        || state.satellite_owns_receiver()
         || matches!(
             connection,
             sdr_types::RtlTcpConnectionState::Connected {
@@ -68,6 +72,10 @@ pub(in crate::window) fn on_connection_change(
         )
     {
         return false;
+    }
+    if state.satellite_owns_receiver() {
+        state.wefax_catcher.borrow_mut().defer_restore();
+        return true;
     }
     if let Some(saved) = handoff::disable(state) {
         state.send_dsp(UiToDsp::ResetWefaxDecoder);

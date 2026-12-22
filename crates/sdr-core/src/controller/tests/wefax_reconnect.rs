@@ -102,6 +102,7 @@ fn single_pass_requires_a_live_tunable_source() {
 fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     const OFFSET: u32 = 120_000_000;
     const RF: u32 = 4_235_000;
+    const NEXT_RF: u32 = 6_340_500;
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -142,12 +143,27 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
         UiToDsp::RestoreSatelliteTune(f64::from(RF)),
     );
     expect_tune(&mut peer, RF + OFFSET);
+    check_live_scan_tune(&mut state, &tx, &rx, &mut peer, NEXT_RF, OFFSET);
+    handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(0.0));
+    expect_tune(&mut peer, NEXT_RF);
+    assert_eq!(state.center_freq, f64::from(NEXT_RF));
+    stop_source(&mut state, &tx);
+}
+
+fn check_live_scan_tune(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    rx: &mpsc::Receiver<DspToUi>,
+    peer: &mut TcpStream,
+    rf: u32,
+    offset: u32,
+) {
     handle_command(
-        &mut state,
-        &tx,
+        state,
+        tx,
         UiToDsp::TryWefaxTune {
             id: 18,
-            freq_hz: u64::from(RF),
+            freq_hz: u64::from(rf),
         },
     );
     assert!(rx.try_iter().any(|msg| matches!(
@@ -157,11 +173,8 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
             result: Ok(())
         }
     )));
-    expect_tune(&mut peer, RF + OFFSET);
-    handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(0.0));
-    expect_tune(&mut peer, RF);
-    assert_eq!(state.center_freq, f64::from(RF));
-    stop_source(&mut state, &tx);
+    expect_tune(peer, rf + offset);
+    assert_eq!(state.center_freq, f64::from(rf));
 }
 
 fn queue_return_during_outage(tx: &mpsc::Sender<DspToUi>, state: &mut DspState) -> TcpListener {

@@ -71,13 +71,16 @@ With playback running, select **Auto (nearest)** under **Station** to
 search all four stations, or choose one station to search just its
 frequencies.
 
-- **Scan now** checks each selected frequency once. After the first
+- **Scan now** requests each selected frequency once. After the first
   completed chart or the end of the list, SDR-RS restores the original
   frequency, mode, bandwidth and VFO offset. **Cancel scan** returns
   early and discards an unfinished chart. A satellite recording ends a
   single scan and restores the original tune when the pass ends.
   With `rtl_tcp`, use a live connection with tuner control. If the
-  connection drops, reconnect and start a new scan.
+  connection drops, reconnect and start a new scan. The protocol
+  confirms only that the client wrote the command. If no chart decodes,
+  check the server log for tuning errors, including converter offsets
+  that put a channel outside the tuner's range.
   Saving runs in the background. If it fails, check that the output
   folder is writable and choose **Retry save** in the notification.
   The notification retains the most recent failed chart until you

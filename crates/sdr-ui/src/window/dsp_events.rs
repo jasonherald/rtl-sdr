@@ -194,10 +194,14 @@ pub(super) fn apply_converter_offset(
     active_hz: f64,
 ) {
     const HZ_PER_MHZ: f64 = 1_000_000.0;
-    sidebar::source_panel::save_source_converter_offset_hz(&state.config, active_hz);
-    if requested_hz.to_bits() != active_hz.to_bits()
-        && (row.value() * HZ_PER_MHZ).to_bits() == requested_hz.to_bits()
+    let pending = state.converter_edits_pending.get().saturating_sub(1);
+    state.converter_edits_pending.set(pending);
+    if sidebar::source_panel::load_source_converter_offset_hz(&state.config).to_bits()
+        != active_hz.to_bits()
     {
+        sidebar::source_panel::save_source_converter_offset_hz(&state.config, active_hz);
+    }
+    if pending == 0 && requested_hz.to_bits() != active_hz.to_bits() {
         state.converter_offset_mhz.set(active_hz / HZ_PER_MHZ);
         row.set_value(state.converter_offset_mhz.get());
     }

@@ -163,6 +163,9 @@ pub struct AppState {
     pub pending_channel_marker: RefCell<Option<(jiff::Timestamp, String)>>,
     /// Last converter row value, including any edit awaiting DSP acceptance.
     pub(crate) converter_offset_mhz: Cell<f64>,
+    /// The DSP returns one confirmation per edit in FIFO order, even if
+    /// an edit is rejected or a previous value is requested again.
+    pub(crate) converter_edits_pending: Cell<usize>,
     /// Previous `rtl_tcp` connection state discriminant, used to
     /// detect edge transitions into terminal role-denial states
     /// (`ControllerBusy`, `AuthRequired`, `AuthFailed`). The toast
@@ -664,6 +667,7 @@ impl AppState {
             // real transition into ControllerBusy / AuthRequired /
             // AuthFailed is correctly detected as an edge.
             converter_offset_mhz: Cell::new(0.0),
+            converter_edits_pending: Cell::new(0),
             last_rtl_tcp_state_disc: Cell::new(RTL_TCP_STATE_DISC_DISCONNECTED),
             rtl_tcp_active_server: RefCell::new(String::new()),
             rtl_tcp_hydration_in_progress: std::cell::Cell::new(false),
@@ -733,8 +737,12 @@ impl AppState {
 
     /// Send a command to the DSP thread, logging on failure.
     pub fn send_dsp(&self, msg: UiToDsp) {
+        let converter_edit = matches!(msg, UiToDsp::SetConverterOffset(_));
         if let Err(e) = self.ui_tx.send(msg) {
             tracing::warn!("failed to send DSP command: {e}");
+        } else if converter_edit {
+            self.converter_edits_pending
+                .set(self.converter_edits_pending.get() + 1);
         }
     }
 

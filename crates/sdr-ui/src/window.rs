@@ -133,6 +133,7 @@ fn apply_manual_tune(
     if state.satellite_blocks_tuning() {
         return false;
     }
+    wefax::supersede_single_pass(state);
     force_disable.trigger(reason);
     state.center_frequency.set(freq_hz);
     state.send_dsp(UiToDsp::Tune(freq_hz));
@@ -244,14 +245,7 @@ fn apply_tune_target(
     if ctx.state.satellite_blocks_tuning() {
         return;
     }
-    let TuneCtx {
-        state,
-        freq_selector,
-        demod_dropdown,
-        spectrum_handle,
-        scanner_force_disable,
-        ..
-    } = ctx;
+    let state = &ctx.state;
     // Verification logging: print the entire tune request as a
     // single structured line so a `grep tune_to_target ~/.cache/sdr-rs/sdr.log`
     // gives a complete picture of every retune (manual or auto-record).
@@ -266,15 +260,16 @@ fn apply_tune_target(
         reason = reason,
         "TUNE_REQUEST"
     );
-    scanner_force_disable.trigger(reason);
+    ctx.scanner_force_disable.trigger(reason);
     let freq_f64 = freq_hz as f64;
     state.center_frequency.set(freq_f64);
     state.demod_mode.set(mode);
     if send_tune {
+        wefax::supersede_single_pass(state);
         state.send_dsp(UiToDsp::Tune(freq_f64));
     }
-    freq_selector.set_frequency(freq_hz);
-    spectrum_handle.set_center_frequency(freq_f64);
+    ctx.freq_selector.set_frequency(freq_hz);
+    ctx.spectrum_handle.set_center_frequency(freq_f64);
     // **Order is load-bearing.** `set_selected` triggers the
     // dropdown's `notify::selected` handler which dispatches
     // `UiToDsp::SetDemodMode(mode)` synchronously. The DSP's
@@ -289,7 +284,7 @@ fn apply_tune_target(
     // the decoder hears static. Per silent-fail investigation
     // following the NOAA 15 pass.
     if let Some(idx) = demod_selector::demod_mode_to_index(mode) {
-        demod_dropdown.set_selected(idx);
+        ctx.demod_dropdown.set_selected(idx);
     }
     state.send_dsp(UiToDsp::SetBandwidth(bw_hz));
     // Update the bandwidth row's allowed range for the new mode

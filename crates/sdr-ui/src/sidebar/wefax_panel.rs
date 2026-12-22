@@ -122,6 +122,7 @@ pub fn build_wefax_panel() -> WefaxPanel {
     let (station_group, station_row) = build_station_group();
     let scan_now = gtk4::Button::builder()
         .label("Scan now")
+        .tooltip_text("Remote rtl_tcp tuners cannot confirm hardware tuning. Check the server log if a channel is missing.")
         .valign(gtk4::Align::Center)
         .build();
     let one_chart = adw::ActionRow::builder()
