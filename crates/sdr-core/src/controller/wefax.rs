@@ -5,7 +5,7 @@
 //! two decoders' APIs allow. Issue #877.
 
 use super::{DspState, DspToUi, WefaxDecoder, WefaxLine, mpsc};
-use sdr_dsp::wefax::{PIXELS_PER_LINE, WefaxPresenceDetector};
+use sdr_dsp::wefax::{PIXELS_PER_LINE, WefaxPresenceDetector, WefaxState};
 use sdr_radio::wefax_image::{MAX_WEFAX_LINES, WefaxImageHandle};
 
 /// Max scan lines a single [`WefaxDecoder::process`] call can emit
@@ -80,15 +80,18 @@ pub(super) fn wefax_decode_tap(
     emit_presence_if_changed(state, dsp_tx, present);
 }
 
-/// Run the presence detector over the pre-gate mono block the decoder
-/// just processed and hand the verdict to the decoder. `None` before the
-/// detector is initialised.
+/// The decoder counts carrier time even when manual tuning missed the
+/// preamble. Auto-catch needs modulation to acquire, then follows the
+/// carrier through phasing, imaging and the wait between charts. Each
+/// scan candidate resets the decoder and must qualify independently.
 fn update_presence(state: &mut DspState) -> Option<bool> {
-    let present = state.wefax_presence.as_mut()?.update(&state.wefax_mono_buf);
-    if let Some(decoder) = state.wefax_decoder.as_mut() {
-        decoder.observe_presence(present, state.wefax_mono_buf.len());
-    }
-    Some(present)
+    let detector = state.wefax_presence.as_mut()?;
+    let acquired = detector.update(&state.wefax_mono_buf);
+    let carrier = detector.has_carrier();
+    let decoder = state.wefax_decoder.as_mut()?;
+    decoder.observe_presence(carrier, state.wefax_mono_buf.len());
+    state.wefax_channel_confirmed |= acquired || decoder.state() == WefaxState::Imaging;
+    Some(state.wefax_channel_confirmed && carrier)
 }
 
 /// Lazy-init `state.wefax_decoder`. Caches a failing rate in
@@ -257,12 +260,161 @@ fn presence_edge(last: &mut Option<bool>, current: bool) -> Option<bool> {
 mod tests {
     use super::{
         DspState, DspToUi, MAX_WEFAX_LINES, PIXELS_PER_LINE, WefaxDecoder, WefaxLine,
-        emit_complete_if_ready, emit_lines, image_row, mpsc, presence_edge,
+        WefaxPresenceDetector, WefaxState, emit_complete_if_ready, emit_lines, image_row, mpsc,
+        presence_edge, update_presence,
     };
     use sdr_radio::wefax_image::WefaxImage;
 
     /// Audio rate the tap runs the decoder at in production.
     const TEST_AUDIO_RATE_HZ: u32 = 48_000;
+
+    /// One tenth of a second. The test frequencies fit a whole number
+    /// of cycles so repeating the block introduces no phase changes.
+    #[allow(clippy::cast_possible_truncation)]
+    fn tone_block(hz: f64) -> Vec<f32> {
+        (0..TEST_AUDIO_RATE_HZ / 10)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(TEST_AUDIO_RATE_HZ);
+                (std::f64::consts::TAU * hz * t).sin() as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wefax_uniform_audio_preserves_manual_start_and_active_chart() {
+        let (mut state, _, _) = state_with_image();
+        state.wefax_decoder = Some(WefaxDecoder::new(TEST_AUDIO_RATE_HZ).unwrap());
+        state.wefax_presence = Some(WefaxPresenceDetector::new(f64::from(TEST_AUDIO_RATE_HZ)));
+        state.wefax_mono_buf = tone_block(1900.0);
+
+        // Auto-catch cannot acquire this carrier. A manual tune still
+        // counts continuous reception from the first tonal streak.
+        for _ in 0..400 {
+            assert_eq!(update_presence(&mut state), Some(false));
+        }
+        for _ in 0..3 {
+            update_presence(&mut state);
+        }
+        assert_eq!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Imaging
+        );
+
+        // A short fade drops the carrier but leaves the chart open. The
+        // uniform signal must be usable again without another FM sweep.
+        state.wefax_mono_buf.fill(0.0);
+        for _ in 0..6 {
+            update_presence(&mut state);
+        }
+        assert!(!state.wefax_presence.as_ref().unwrap().has_carrier());
+        state.wefax_mono_buf = tone_block(1900.0);
+        for _ in 0..3 {
+            update_presence(&mut state);
+        }
+        // Longer than both the catcher's five ticks and the decoder's
+        // 90-second chart boundary. Neither should report signal loss.
+        for _ in 0..920 {
+            assert_eq!(update_presence(&mut state), Some(true));
+        }
+        let decoder = state.wefax_decoder.as_mut().unwrap();
+        assert_eq!(decoder.state(), WefaxState::Imaging);
+        assert!(!decoder.take_chart_complete());
+    }
+
+    fn process_block(state: &mut DspState) -> bool {
+        state
+            .wefax_decoder
+            .as_mut()
+            .unwrap()
+            .process(&state.wefax_mono_buf, &mut [])
+            .unwrap();
+        update_presence(state).unwrap()
+    }
+
+    /// A carrier that returns before the catcher's timeout must keep
+    /// the channel through the decoder's unaligned start.
+    fn assert_carrier_recovers(state: &mut DspState) {
+        state.wefax_mono_buf.fill(0.0);
+        for _ in 0..9 {
+            process_block(state);
+        }
+        assert!(
+            !process_block(state),
+            "carrier loss must still reach the UI"
+        );
+        assert!(!state.wefax_presence.as_ref().unwrap().has_carrier());
+        assert_ne!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Imaging
+        );
+        state.wefax_mono_buf = tone_block(1900.0);
+        for _ in 0..3 {
+            process_block(state);
+        }
+        for _ in 0..400 {
+            assert!(process_block(state), "lost the channel after a brief fade");
+        }
+        assert_eq!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Imaging
+        );
+    }
+
+    #[test]
+    fn wefax_returning_carrier_recovers_during_phasing() {
+        let (mut state, _, _) = state_with_image();
+        assert!(super::init_wefax_decoder(&mut state));
+        // Four phasing lines qualify the channel but fall short of the
+        // six votes needed to enter imaging. Place a 25 ms white pulse
+        // 100 ms into each half-second line.
+        let black = tone_block(1500.0);
+        let white = tone_block(2300.0);
+        for block in 0..20 {
+            state.wefax_mono_buf.clone_from(&black);
+            if block % 5 == 1 {
+                let n = white.len() / 4;
+                state.wefax_mono_buf[..n].copy_from_slice(&white[..n]);
+            }
+            process_block(&mut state);
+        }
+        assert_eq!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Phasing
+        );
+        assert!(state.wefax_presence.as_ref().unwrap().is_present());
+        assert_carrier_recovers(&mut state);
+    }
+
+    #[test]
+    fn wefax_returning_carrier_holds_a_completed_channel_until_retune() {
+        let (mut state, _, _) = state_with_image();
+        assert!(super::init_wefax_decoder(&mut state));
+        let decoder = state.wefax_decoder.as_mut().unwrap();
+        decoder.observe_presence(true, 40 * TEST_AUDIO_RATE_HZ as usize);
+        state.wefax_mono_buf = tone_block(1900.0);
+        for _ in 0..3 {
+            process_block(&mut state);
+        }
+        assert_eq!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Imaging
+        );
+
+        // Stop the first chart, then lose the carrier for less than the
+        // catcher's five-second timeout while waiting for the next chart.
+        state.wefax_mono_buf = tone_block(sdr_dsp::wefax::STOP_TONE_HZ);
+        process_block(&mut state);
+        process_block(&mut state);
+        assert!(state.wefax_decoder.as_mut().unwrap().take_chart_complete());
+        assert_carrier_recovers(&mut state);
+
+        super::reset_if_retuned(&mut state, 6_340_500.0, 9_110_000.0);
+        assert!(super::init_wefax_decoder(&mut state));
+        state.wefax_mono_buf = tone_block(1900.0);
+        for _ in 0..15 {
+            assert!(!process_block(&mut state), "stale lock on a new channel");
+        }
+    }
 
     /// A fresh `DspState` with a WEFAX image handle wired.
     fn state_with_image() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {

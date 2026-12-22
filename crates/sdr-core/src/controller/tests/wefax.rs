@@ -36,6 +36,25 @@ fn drive_silent_audio_block(state: &mut DspState) -> usize {
         .unwrap()
 }
 
+#[test]
+fn wefax_center_carrier_never_signals_a_fax_to_auto_catch() {
+    let (mut state, tx, rx) = wefax_test_state();
+    // At the published frequency a fixed IQ phasor becomes a 1900 Hz tone.
+    let iq = vec![Complex::new(0.5, 0.0); SILENT_IQ_BLOCK_LEN];
+    let max_out = state.radio.max_output_samples(iq.len());
+    state.audio_buf.resize(max_out, Stereo::default());
+    for _ in 0..20 {
+        let count = state.radio.process(&iq, &mut state.audio_buf).unwrap();
+        wefax_decode_tap(&mut state, &tx, count);
+    }
+    assert!(state.wefax_mono_buf.iter().any(|s| s.abs() > 0.01));
+    assert_eq!(state.wefax_presence_last, Some(false));
+    assert!(
+        !rx.try_iter()
+            .any(|m| matches!(m, DspToUi::WefaxPresence(true)))
+    );
+}
+
 /// One 120-lpm phasing line at the demodulator's IF. The
 /// published center maps to 1900 Hz, so ±400 Hz selects white and black.
 /// Both segments contain an integral number of cycles for seamless replay.
@@ -81,6 +100,12 @@ fn set_up_phasing_replay(state: &mut DspState, path: &std::path::Path) {
 }
 
 fn check_live_rows(events: &[DspToUi], chart: &sdr_radio::wefax_image::WefaxSnapshot) {
+    assert!(
+        events
+            .iter()
+            .any(|m| matches!(m, DspToUi::WefaxPresence(true))),
+        "the auto-catcher must see the phasing signal"
+    );
     assert!(
         events
             .iter()

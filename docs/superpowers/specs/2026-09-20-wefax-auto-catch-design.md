@@ -12,8 +12,6 @@ available for manual tuning when auto-catch is off.
 
 ## Non-goals (v1) → deferred to #914
 
-- FM-sweep confirmation in the detector. The current detector checks
-  subcarrier energy and tonality.
 - User-editable / custom stations. v1 is a fixed built-in catalog.
 - A user control for drawing partial charts. The decoder has an automatic
   fallback for sustained fax reception without phasing.
@@ -82,11 +80,30 @@ run on the same pre-gate WEFAX demod audio the decode tap already uses.
 
 The detector compares mean Goertzel power inside the 1500–2300 Hz band
 with power outside it. It also checks how strongly the most energetic
-in-band probe stands out from the mean. At 48 kHz, 12 consecutive positive
-blocks take about 0.26 seconds and 22 negative blocks take about 0.47
-seconds. The UI receives changes through `DspToUi::WefaxPresence(bool)`.
+in-band probe stands out from the mean. A steady carrier can pass both
+tests, so the detector also checks for FM variation (#914).
 
-A steady tone can pass these checks. The catcher moves on after about
+At 48 kHz, acquisition requires 12 consecutive tonal blocks (256 ms).
+The detector averages the instantaneous frequency over 256 samples at
+a time. It looks for a swing of at least 40 Hz in the last 11 blocks,
+excluding the first block because it can mix static with a new carrier.
+Two consecutive estimates must support each end of the swing.
+
+Once acquired, the signal stays present through uniform chart regions.
+After 22 consecutive blocks failing the energy or tonality check (about
+470 ms at 48 kHz) the detector reports carrier loss.
+
+The controller remembers a confirmed channel until the decoder resets.
+After FM acquisition or the start of imaging, `DspToUi::WefaxPresence(bool)`
+follows the carrier through phasing, imaging and the wait between charts.
+A uniform signal returning before the catcher's timeout can restore
+reception without a new sweep. Each scan candidate resets the decoder
+and must qualify independently.
+
+The decoder uses carrier presence independently for its 40-second
+unaligned start and 90-second gap timers.
+
+Other modulated signals may still pass. The catcher moves on after about
 eight seconds without evidence of phasing. Seeing phasing extends the
 wait for imaging to at most a minute. The decoder itself can start an
 unaligned chart after 40 seconds of continuous presence, which is useful
@@ -137,8 +154,9 @@ Open the **WEFAX** activity with `Ctrl+0`.
 
 - State machine tests cover rotation, false locks, signal loss, chart
   completion and tune restoration.
-- Detector tests exercise a real NMF recording, synthetic sweeps, steady
-  tones and noise. Catalog tests check distance and UTC boundaries.
+- Detector tests replay an NMF recording at its original 12 kHz and at
+  48 kHz. They also cover phasing pulses, sweeps, steady carriers and
+  synthetic noise. Catalog tests check distance and UTC boundaries.
 - With `sdr-ui/gtk-tests` enabled, GTK tests cover the 17 picker rows,
   timetable updates, source stops, satellite handoff, viewer pause
   and PNG export.
