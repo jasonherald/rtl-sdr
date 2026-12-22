@@ -11,6 +11,7 @@ use super::super::{
     update_bandwidth_row_range_for_mode,
 };
 use super::DspEventCtx;
+use crate::state::ScannerTarget;
 
 /// `DspToUi::ScannerActiveChannelChanged` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
@@ -37,7 +38,9 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
     // click handler in `connect_scanner_panel`. Written
     // before the widget sync below so a racing user click
     // during this frame sees the latest key.
-    state.scanner_active_key.borrow_mut().clone_from(&key);
+    state
+        .scanner_target
+        .replace(key.clone().map(ScannerTarget::Tuned));
     // Buffer the channel name + hop time for lazy marker
     // emission. The transcription text-event handler will
     // consume this when the next transcribed line arrives
@@ -100,7 +103,9 @@ pub(super) fn on_scanner_retune_failed(
     key: sdr_scanner::ChannelKey,
 ) {
     let message = format!("Tune failed — {}", key.name);
-    state.scanner_active_key.replace(Some(key));
+    state
+        .scanner_target
+        .replace(Some(ScannerTarget::Rejected(key)));
     state.pending_channel_marker.take();
     spectrum.clear_scanner_active_channel();
     panel.active_channel_row.set_subtitle(&message);
@@ -378,11 +383,19 @@ mod tests {
             144_000.0,
         );
         state
-            .scanner_active_key
-            .replace(Some(sdr_scanner::ChannelKey {
+            .scanner_target
+            .replace(Some(ScannerTarget::Tuned(sdr_scanner::ChannelKey {
                 name: "Meteor".into(),
                 frequency_hz: 137_900_000,
-            }));
+            })));
+        assert!(
+            state
+                .scanner_target
+                .borrow()
+                .as_ref()
+                .and_then(ScannerTarget::tuned_key)
+                .is_some()
+        );
         state
             .pending_channel_marker
             .replace(Some((jiff::Timestamp::now(), "Meteor".into())));
@@ -391,7 +404,9 @@ mod tests {
             frequency_hz: 146_520_000,
         };
         on_scanner_retune_failed(&state, &panel, &spectrum, rejected.clone());
-        assert_eq!(state.scanner_active_key.borrow().as_ref(), Some(&rejected));
+        let target = state.scanner_target.borrow();
+        assert_eq!(target.as_ref().map(ScannerTarget::key), Some(&rejected));
+        assert!(target.as_ref().and_then(ScannerTarget::tuned_key).is_none());
         assert!(state.pending_channel_marker.borrow().is_none());
         assert_eq!(
             panel.active_channel_row.subtitle().as_deref(),
