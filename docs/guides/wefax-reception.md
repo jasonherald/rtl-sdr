@@ -128,8 +128,9 @@ Closing the viewer leaves reception and automatic saving active.
 
 **Recent captures** lists the last five successful saves in this session,
 newest first. This includes manual exports and successful retries. Select
-a row to open its PNG in your default image viewer. Older files stay in
-the recordings folder after they leave the list or you restart SDR-RS.
+a row to open its PNG in your default image viewer. If the file is missing
+or has changed, the panel shows an error. Older files stay in the recordings
+folder after they leave the list or you restart SDR-RS.
 
 - **Pause** freezes the display while new lines accumulate. Resume to catch up.
 - **Export PNG** saves the buffered chart, including a partial image. Use it

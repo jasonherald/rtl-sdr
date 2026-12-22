@@ -157,16 +157,12 @@ fn gtk_wefax_history_orders_late_thumbnails_by_publication() {
     adw::init().expect("GTK display");
     let panel = build_wefax_panel();
     let captures = &panel.handles.captures;
-    let overlay = adw::ToastOverlay::new();
     // #5 arrives between visible entries, #7 evicts #2, then #1 is too old.
     for sequence in [2, 4, 6, 3, 5, 7, 1] {
-        let name = format!("{sequence}.png");
-        captures.record(
-            sequence,
-            Path::new(&name),
-            &Thumbnail::default(),
-            &overlay.downgrade(),
-        );
+        let row = adw::ActionRow::builder()
+            .title(format!("{sequence}.png"))
+            .build();
+        captures.insert_row(sequence, &row);
     }
     for (index, expected) in (0..MAX_RECENT).zip([7, 6, 5, 4, 3]) {
         let row = captures
@@ -206,12 +202,11 @@ fn gtk_wefax_history_reports_a_missing_png_when_activated() {
     let panel = build_wefax_panel();
     let overlay = adw::ToastOverlay::new();
     let captures = &panel.handles.captures;
-    captures.record(
-        1,
-        &dir.path().join("missing.png"),
-        &Thumbnail::default(),
-        &overlay.downgrade(),
-    );
+    let path = dir.path().join("missing.png");
+    let saves = ChartSaves::new(move || path.clone());
+    panel.handles.connect_history(&saves, &overlay);
+    save_and_wait(&saves, vec![15, 30], true);
+    dir.close().expect("remove saved PNG");
     let row = captures
         .rows
         .row_at_index(0)

@@ -114,6 +114,22 @@ fn concurrent_charts_preserve_existing_files_and_each_others_pixels() {
 }
 
 #[test]
+fn wefax_history_rejects_a_reused_path_and_in_place_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let first = save_chart(&path, &chart(10)).unwrap();
+    assert_eq!(first.clone().verified_path().unwrap(), path);
+    // Keep the old file on disk so the two inodes are guaranteed distinct,
+    // even on filesystems with coarse timestamps and immediate inode reuse.
+    fs::rename(&path, dir.path().join("moved.png")).unwrap();
+    let second = save_chart(&path, &chart(20)).unwrap();
+    assert!(first.verified_path().is_err());
+    assert_eq!(second.clone().verified_path().unwrap(), path);
+    fs::write(&path, b"edited").unwrap();
+    assert!(second.verified_path().is_err());
+}
+
+#[test]
 fn invalid_chart_leaves_no_partial_export_and_the_name_can_be_reused() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("charts/wefax.png");

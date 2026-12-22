@@ -5,17 +5,41 @@ use super::{Cell, Path, PathBuf, Rc, RefCell, Thumbnail, ViewerError, WefaxSnaps
 use crate::sidebar::satellites_recorder::wefax_output_path;
 use std::fs::File;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex, PoisonError};
 use tempfile::NamedTempFile;
 
 const SAVED_THUMBNAIL_MAX_WIDTH: usize = 56;
 
-struct PublishedChart {
-    path: PathBuf,
-    sequence: u64,
+#[derive(Clone)]
+pub(crate) struct PublishedChart {
+    pub(crate) path: PathBuf,
+    pub(crate) sequence: u64,
+    original: Option<std::fs::Metadata>,
 }
 
-type SavedHandler = Rc<dyn Fn(u64, &Path, &Thumbnail)>;
+impl PublishedChart {
+    /// Check the original file and its contents' modification time just
+    /// before launching. A deleted PNG's name can be reused by a later save.
+    pub(crate) fn verified_path(self) -> Result<PathBuf, String> {
+        let current = std::fs::symlink_metadata(&self.path).map_err(|err| err.to_string())?;
+        let Some(original) = self.original else {
+            return Err("Could not verify the saved PNG.".into());
+        };
+        if !current.is_file()
+            || current.dev() != original.dev()
+            || current.ino() != original.ino()
+            || current.len() != original.len()
+            || current.mtime() != original.mtime()
+            || current.mtime_nsec() != original.mtime_nsec()
+        {
+            return Err("The saved PNG has changed or been replaced.".into());
+        }
+        Ok(self.path)
+    }
+}
+
+type SavedHandler = Rc<dyn Fn(&PublishedChart, &Thumbnail)>;
 
 /// All open viewers and auto-save share the application's counter and history.
 #[derive(Clone)]
@@ -54,7 +78,7 @@ impl ChartSaves {
         self.pending.get() != 0
     }
 
-    pub(crate) fn connect_saved(&self, handler: impl Fn(u64, &Path, &Thumbnail) + 'static) {
+    pub(crate) fn connect_saved(&self, handler: impl Fn(&PublishedChart, &Thumbnail) + 'static) {
         self.saved.replace(Some(Rc::new(handler)));
     }
 
@@ -116,7 +140,7 @@ impl ChartSaves {
             drop(pending);
             on_complete(result.map(|(published, thumb)| {
                 if let (Some(saved), Some(thumb)) = (saved, thumb) {
-                    saved(published.sequence, &published.path, &thumb);
+                    saved(&published, &thumb);
                 }
                 published.path
             }));
@@ -160,6 +184,9 @@ fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PublishedChar
     // Only the final filename claim and its sequence number must agree.
     // PNG encoding and thumbnail generation can finish in any order.
     static PUBLICATION: Mutex<u64> = Mutex::new(0);
+    // Snapshot the finished file through its descriptor before the name
+    // becomes visible. A metadata failure must never prevent a PNG save.
+    let original = staged.as_file().metadata().ok();
     let stem = base
         .file_stem()
         .ok_or_else(|| ViewerError::InvalidBuffer("Missing WEFAX filename".into()))?;
@@ -178,6 +205,7 @@ fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PublishedChar
                 return Ok(PublishedChart {
                     path: candidate,
                     sequence: *sequence,
+                    original,
                 });
             }
             Err(err) if err.error.kind() == ErrorKind::AlreadyExists => staged = err.file,

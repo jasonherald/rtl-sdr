@@ -1,14 +1,13 @@
 //! A separate live reader keeps the sidebar independent of viewer pause,
-//! close and export. Only saved paths and small textures survive a retune.
+//! close and export. Only file metadata and small textures survive a retune.
 
 use super::{Rc, WefaxPanelHandles};
-use crate::wefax_viewer::{ChartSaves, Thumbnail};
+use crate::wefax_viewer::{ChartSaves, PublishedChart, Thumbnail};
 use gtk4::{gdk, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use sdr_radio::wefax_image::{WefaxCursor, WefaxImageHandle};
 use std::cell::RefCell;
-use std::path::Path;
 
 const MAX_RECENT: i32 = 5;
 const LIVE_PICTURE_HEIGHT: i32 = 120;
@@ -44,9 +43,9 @@ impl WefaxPanelHandles {
     ) {
         let weak = Rc::downgrade(self);
         let overlay = overlay.downgrade();
-        saves.connect_saved(move |sequence, path, thumbnail| {
+        saves.connect_saved(move |published, thumbnail| {
             if let Some(handles) = weak.upgrade() {
-                handles.captures.record(sequence, path, thumbnail, &overlay);
+                handles.captures.record(published, thumbnail, &overlay);
             }
         });
     }
@@ -134,28 +133,32 @@ impl Captures {
 
     // A slow thumbnail may arrive after several newer PNGs. Keep the
     // sequence of each visible row in descending publication order.
-    fn insert_publication(&self, sequence: u64) -> Option<i32> {
+    fn insert_row(&self, sequence: u64, row: &adw::ActionRow) {
         let mut entries = self.publications.borrow_mut();
         let index = entries.partition_point(|&other| other > sequence);
-        let position = i32::try_from(index).ok()?;
+        let Ok(position) = i32::try_from(index) else {
+            return;
+        };
         if position >= MAX_RECENT {
-            return None;
+            return;
         }
         entries.insert(index, sequence);
         entries.truncate(MAX_RECENT as usize);
-        Some(position)
+        drop(entries);
+        self.rows.insert(row, position);
+        if let Some(oldest) = self.rows.row_at_index(MAX_RECENT) {
+            self.rows.remove(&oldest);
+        }
+        self.recent.set_visible(true);
     }
 
     fn record(
         &self,
-        sequence: u64,
-        path: &Path,
+        published: &PublishedChart,
         thumb: &Thumbnail,
         overlay: &glib::WeakRef<adw::ToastOverlay>,
     ) {
-        let Some(position) = self.insert_publication(sequence) else {
-            return;
-        };
+        let path = &published.path;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let (title, subtitle) = capture_labels(&name, thumb.dimensions());
         let row = adw::ActionRow::builder()
@@ -172,14 +175,15 @@ impl Captures {
             row.add_prefix(&icon);
         }
         row.add_suffix(&gtk4::Image::from_icon_name("document-open-symbolic"));
-        let file = gio::File::for_path(path);
+        let sequence = published.sequence;
+        let published = published.clone();
         let overlay = overlay.clone();
         row.connect_activated(move |row| {
-            let file = file.clone();
+            let published = published.clone();
             let overlay = overlay.clone();
             let parent = row.root().and_downcast::<gtk4::Window>();
             glib::spawn_future_local(async move {
-                if let Err(error) = open_chart(&file, parent.as_ref()).await
+                if let Err(error) = open_chart(published, parent.as_ref()).await
                     && let Some(overlay) = overlay.upgrade()
                 {
                     overlay.add_toast(crate::viewer::plain_toast(&format!(
@@ -188,26 +192,22 @@ impl Captures {
                 }
             });
         });
-        self.rows.insert(&row, position);
-        if let Some(oldest) = self.rows.row_at_index(MAX_RECENT) {
-            self.rows.remove(&oldest);
-        }
-        self.recent.set_visible(true);
+        self.insert_row(sequence, &row);
     }
 }
 
-async fn open_chart(file: &gio::File, parent: Option<&gtk4::Window>) -> Result<(), glib::Error> {
-    // Launchers can report success as soon as they start an external
-    // viewer, even if the user has since moved or deleted the PNG.
-    file.query_info_future(
-        gio::FILE_ATTRIBUTE_STANDARD_TYPE,
-        gio::FileQueryInfoFlags::NONE,
-        glib::Priority::DEFAULT,
-    )
-    .await?;
-    gtk4::FileLauncher::new(Some(file))
+async fn open_chart(
+    published: PublishedChart,
+    parent: Option<&gtk4::Window>,
+) -> Result<(), String> {
+    let path = gio::spawn_blocking(move || published.verified_path())
+        .await
+        .map_err(|_| "Could not check the saved PNG.")??;
+    let file = gio::File::for_path(path);
+    gtk4::FileLauncher::new(Some(&file))
         .launch_future(parent)
         .await
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
