@@ -1031,18 +1031,8 @@ fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
     )));
 }
 
-#[test]
-fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
-    use sdr_scanner::{SETTLE_MS, ScannerEvent, ScannerState};
-    const DWELL_MS: u32 = 500;
-    let (tx, _rx) = mpsc::channel();
-    let mut state = DspState::new(tx.clone()).unwrap();
-    state.running = true;
-    state.source = Some(Box::new(RecordingSource {
-        reject_tune: true,
-        ..Default::default()
-    }));
-    let channels = [
+fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
+    [
         (137_900_000, sdr_types::DemodMode::Lrpt),
         (146_520_000, sdr_types::DemodMode::Nfm),
     ]
@@ -1056,9 +1046,23 @@ fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
         ctcss: None,
         voice_squelch: None,
         priority: 0,
-        dwell_ms: DWELL_MS,
+        dwell_ms,
         hang_ms: 250,
-    });
+    })
+}
+
+#[test]
+fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
+    use sdr_scanner::{SETTLE_MS, ScannerEvent, ScannerState};
+    const DWELL_MS: u32 = 500;
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource {
+        reject_tune: true,
+        ..Default::default()
+    }));
+    let channels = lrpt_scanner_channels(DWELL_MS);
     handle_command(
         &mut state,
         &tx,
