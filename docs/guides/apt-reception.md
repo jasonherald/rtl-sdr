@@ -328,8 +328,10 @@ Check disk space and permissions on `~/sdr-recordings/`. In the APT viewer
 original location. The banner names the file. If more than one save failed,
 retry each file in turn. **Export PNG** saves the current preview.
 
-Unsaved recordings stay in memory even if another pass starts. Quitting
-after the warning discards them.
+The recorder keeps up to four failed saves in memory, even across passes.
+If a fifth save fails, it discards the oldest queued image and shows a
+warning. Quitting after the confirmation discards any remaining unsaved
+images. Manual replay starts with a fresh preview and leaves retries intact.
 
 ---
 

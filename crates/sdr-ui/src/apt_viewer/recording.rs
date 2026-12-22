@@ -16,6 +16,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Each full image holds about 20 MiB of uncompressed samples. Keep
+/// retries bounded during unattended recording on an unwritable disk.
+pub(crate) const MAX_FAILED_EXPORTS: usize = 4;
+
+pub(crate) struct SaveOutcome {
+    pub(crate) retire: bool,
+    pub(crate) message: String,
+}
+
 #[derive(Default)]
 pub(crate) struct AptRecording {
     pass: RefCell<Option<Pass>>,
@@ -70,7 +79,9 @@ impl AptRecording {
 
     pub(super) fn restore_view(&self, view: &AptImageView) {
         let pass = self.pass.borrow();
-        let Some(pass) = pass.as_ref() else { return };
+        let Some(pass) = pass.as_ref().filter(|p| p.receiving) else {
+            return;
+        };
         let mut renderer = view.renderer.borrow_mut();
         renderer.set_rotate_180(pass.rotate_180);
         for row in pass.image.lines() {
@@ -107,19 +118,47 @@ impl AptRecording {
 
     /// The worker owns its original destination and image even if another
     /// pass has since taken over the viewer. Never queue an empty pass.
-    fn complete(&self, export: AptExport, success: bool) -> bool {
+    fn complete(&self, export: AptExport, result: Result<(), ViewerError>) -> SaveOutcome {
         self.pending.set(self.pending.get() - 1);
-        let mut slot = self.pass.borrow_mut();
-        let current = slot
-            .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(&p.image, &export.image));
-        if current && (success || export.image.is_empty()) {
-            *slot = None;
+        let current = self
+            .pass
+            .borrow_mut()
+            .take_if(|p| Arc::ptr_eq(&p.image, &export.image))
+            .is_some();
+        let retire = current && result.is_ok();
+        let message = match result {
+            Ok(()) => {
+                tracing::info!("APT PNG saved to {}", export.path.display());
+                format!("Pass complete — image saved to {}", export.path.display())
+            }
+            Err(error) if export.image.is_empty() => {
+                format!("No APT image to save: {error}")
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "APT PNG export to {} failed: {error}",
+                    export.path.display()
+                );
+                self.queue_retry(export, &error)
+            }
+        };
+        SaveOutcome { retire, message }
+    }
+
+    fn queue_retry(&self, export: AptExport, error: &ViewerError) -> String {
+        let mut failed = self.failed.borrow_mut();
+        let mut message = format!("PNG save failed: {error}. Use Retry PNG in the APT viewer.");
+        if failed.len() >= MAX_FAILED_EXPORTS
+            && let Some(oldest) = failed.pop_front()
+        {
+            tracing::warn!(path = ?oldest.path, "APT retry queue full, discarding oldest failed pass");
+            message = format!(
+                "Retry queue full. Discarded {}. {message}",
+                oldest.path.display()
+            );
         }
-        if !success && !export.image.is_empty() {
-            self.failed.borrow_mut().push_back(export);
-        }
-        current && success
+        failed.push_back(export);
+        message
     }
 
     fn refresh_retry(&self, banner: &adw::Banner) {
@@ -139,11 +178,7 @@ impl AptRecording {
 }
 
 impl AptExport {
-    pub(crate) fn write(
-        self,
-        state: &Rc<AppState>,
-        done: impl FnOnce(bool, Result<(), ViewerError>) + 'static,
-    ) {
+    pub(crate) fn write(self, state: &Rc<AppState>, done: impl FnOnce(SaveOutcome) + 'static) {
         let state = Rc::clone(state);
         export_snapshot_async(
             Arc::clone(&self.image),
@@ -151,11 +186,11 @@ impl AptExport {
             BrightnessMode::default(),
             self.rotate_180,
             move |result| {
-                let retire = state.apt_recording.complete(self, result.is_ok());
+                let outcome = state.apt_recording.complete(self, result);
                 if let Some(view) = state.apt_viewer.borrow().as_ref() {
                     state.apt_recording.refresh_retry(&view.retry);
                 }
-                done(retire, result);
+                done(outcome);
             },
         );
     }
@@ -172,15 +207,10 @@ pub(super) fn connect_retry(view: &AptImageView, window: &adw::Window, state: &R
             return;
         };
         state.apt_recording.refresh_retry(banner);
-        let path = export.path.clone();
         let window = window.clone();
-        export.write(&state, move |_, result| {
-            let message = match result {
-                Ok(()) => format!("Saved {}", path.display()),
-                Err(error) => format!("PNG retry failed: {error}"),
-            };
+        export.write(&state, move |outcome| {
             if let Some(window) = window.upgrade() {
-                show_toast_in(&window, plain_toast(&message));
+                show_toast_in(&window, plain_toast(&outcome.message));
             }
         });
     });

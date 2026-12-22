@@ -180,7 +180,7 @@ fn gtk_apt_reopen_restores_pass_and_orientation_without_duplicate_lines() {
     assert_chart(&manual, &[19, 81, 117]);
     save(&state, &path);
     close(&state);
-    assert_eq!(open(&state).n_lines(), 3);
+    assert_eq!(open(&state).n_lines(), 0);
     wait_for(|| !state.is_recording());
     assert_oriented_chart(&path, &[19, 81, 117], true);
     assert!(state.apt_viewer.borrow().is_some());
@@ -198,7 +198,7 @@ fn gtk_apt_failed_closed_export_remains_available_for_manual_retry() {
     adw::init().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let state = new_state();
-    start_apt_pass(&state, false);
+    start_apt_pass(&state, true);
     on_apt_line(&state, &line(40));
     let path = dir.path().join("blocked/pass.png");
     let blocker = dir.path().join("blocked");
@@ -206,8 +206,10 @@ fn gtk_apt_failed_closed_export_remains_available_for_manual_retry() {
     save(&state, &path);
     wait_for(|| state.apt_recording.has_failed());
     assert!(state.is_recording());
+    cancel_apt_close(&state);
     let view = open(&state);
-    assert_eq!(view.n_lines(), 1);
+    assert_eq!(view.n_lines(), 0);
+    assert!(!view.rotate_180());
     on_apt_line(&state, &line(70));
     assert!(view.retry_banner().is_revealed());
     view.retry_banner()
@@ -219,7 +221,14 @@ fn gtk_apt_failed_closed_export_remains_available_for_manual_retry() {
         .emit_by_name::<()>("button-clicked", &[]);
     wait_for(|| !state.is_recording());
     assert!(!view.retry_banner().is_revealed());
-    assert_chart(&path, &[40]);
+    assert_oriented_chart(&path, &[40], true);
+    let manual = dir.path().join("manual.png");
+    view.export_png(&manual).unwrap();
+    assert_chart(&manual, &[70]);
+    assert!(!crate::window::quit::confirm_apt_close(
+        &state,
+        &gtk4::gio::SimpleActionGroup::new()
+    ));
     close(&state);
 }
 
@@ -246,12 +255,65 @@ fn gtk_apt_retry_keeps_the_earlier_pass_after_clear_and_a_new_aos() {
     wait_for(|| view.retry_banner().is_revealed());
     assert_eq!(view.n_lines(), 1);
     assert!(!view.rotate_180());
+    let next = dir.path().join("second.png");
+    save(&state, &next);
+    wait_for(|| state.apt_viewer.borrow().is_none());
+    assert_chart(&next, &[133]);
+    assert!(state.is_recording(), "the first image still needs a retry");
+
+    let view = open(&state);
+    assert_eq!(view.n_lines(), 0);
+    assert!(view.retry_banner().is_revealed());
     std::fs::remove_dir(&path).unwrap();
     view.retry_banner()
         .emit_by_name::<()>("button-clicked", &[]);
-    let next = dir.path().join("second.png");
-    save(&state, &next);
     wait_for(|| !state.is_recording());
     assert_oriented_chart(&path, &[27, 59], true);
-    assert_chart(&next, &[133]);
+    close(&state);
+}
+
+fn cancel_apt_close(state: &Rc<AppState>) {
+    use crate::window::quit::{confirm_apt_close, tray_quit_action};
+    let parent = gtk4::Window::new();
+    let actions = gtk4::gio::SimpleActionGroup::new();
+    let quit_called = Rc::new(std::cell::Cell::new(false));
+    let flag = Rc::clone(&quit_called);
+    actions.add_action(&tray_quit_action(state, &parent, move || flag.set(true)));
+    assert!(confirm_apt_close(state, &actions));
+    let dialog = gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
+        .find(|d| d.transient_for().as_ref() == Some(&parent))
+        .expect("closing with a failed save should offer recovery");
+    assert!(dialog.body().contains("Retry PNG"));
+    assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+    dialog.response("cancel");
+    assert!(!quit_called.get());
+    parent.destroy();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_apt_replay_during_export_starts_fresh_and_stays_open() {
+    adw::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pass.png");
+    let state = new_state();
+    start_apt_pass(&state, true);
+    let view = open(&state);
+    on_apt_line(&state, &line(7));
+    save(&state, &path);
+    on_apt_line(&state, &line(37));
+    wait_for(|| !state.is_recording());
+    assert!(state.apt_viewer.borrow().is_some());
+    assert!(!view.rotate_180());
+    assert_eq!(view.n_lines(), 1);
+    let manual = dir.path().join("manual.png");
+    view.export_png(&manual).unwrap();
+    assert_chart(&manual, &[37]);
+    assert_oriented_chart(&path, &[7], true);
+    close(&state);
 }

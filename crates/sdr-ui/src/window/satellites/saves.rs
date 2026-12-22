@@ -178,32 +178,26 @@ pub(in crate::window) fn on_save_apt_png(
     overlay: &glib::WeakRef<adw::ToastOverlay>,
     path: std::path::PathBuf,
 ) {
-    let Some(export) = state.apt_recording.finish(path.clone()) else {
+    let Some(export) = state.apt_recording.finish(path) else {
         tracing::warn!("Ignoring APT save without a receiving pass");
         return;
     };
+    if let Some(view) = state.apt_viewer.borrow().as_ref() {
+        view.finish_pass();
+    }
     let window = state.apt_viewer_window.borrow().clone();
     let overlay = overlay.clone();
     let owner = Rc::clone(state);
-    export.write(state, move |retire, result| {
-        let message = match result {
-            Ok(()) => {
-                tracing::info!("auto-record PNG saved to {}", path.display());
-                format!("Pass complete — image saved to {}", path.display())
-            }
-            Err(e) => {
-                tracing::warn!("auto-record PNG export to {} failed: {e}", path.display());
-                if owner.apt_recording.has_failed() {
-                    format!("PNG save failed: {e}. Use Retry PNG in the APT viewer.")
-                } else {
-                    format!("Pass complete but PNG save failed: {e}")
-                }
-            }
-        };
+    export.write(state, move |outcome| {
         // A different pass can reuse the same viewer. A user can also
         // close the original window and reopen one during the write.
-        if retire
-            && !owner.apt_recording.has_failed()
+        let finished_preview = owner
+            .apt_viewer
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::apt_viewer::AptImageView::shows_finished_pass);
+        if outcome.retire
+            && finished_preview
             && let Some(window) = window.and_then(|weak| weak.upgrade())
         {
             let current = owner
@@ -215,7 +209,7 @@ pub(in crate::window) fn on_save_apt_png(
                 window.close();
             }
         }
-        post_toast(&overlay, &message);
+        post_toast(&overlay, &outcome.message);
     });
 }
 

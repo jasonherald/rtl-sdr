@@ -4,6 +4,16 @@ use super::{AppState, Rc, adw, gio};
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
+/// Use the same confirmation for an actual main-window close as for Quit.
+/// The confirmed action destroys the window directly.
+pub(super) fn confirm_apt_close(state: &AppState, actions: &impl IsA<gio::ActionGroup>) -> bool {
+    if !state.apt_recording.in_progress() {
+        return false;
+    }
+    actions.activate_action("tray-quit", None);
+    true
+}
+
 pub(super) fn tray_quit_action(
     state: &Rc<AppState>,
     window: &impl IsA<gtk4::Window>,
@@ -18,11 +28,16 @@ pub(super) fn tray_quit_action(
             quit();
             return;
         }
+        let body = if state.apt_recording.has_failed() {
+            format!("Quitting will discard unsaved APT images and may interrupt a recording. The recorder keeps up to {} failed passes. Use Retry PNG in the APT viewer before quitting.", crate::apt_viewer::MAX_FAILED_EXPORTS)
+        } else {
+            "Quitting now may interrupt a recording or leave an image unsaved.".to_owned()
+        };
         let dialog = adw::MessageDialog::builder()
             .transient_for(&window)
             .modal(true)
             .heading("Recording in progress")
-            .body("Quitting now may interrupt a recording or leave an image unsaved.")
+            .body(body)
             .build();
         dialog.add_response("cancel", "_Cancel");
         dialog.add_response("quit", "_Quit anyway");

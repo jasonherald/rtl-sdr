@@ -45,7 +45,7 @@ use sdr_radio::apt_image::{AptImage, BrightnessMode, rotate_180_per_channel};
 use crate::viewer::{ViewerError, plain_toast, show_toast_in};
 
 mod recording;
-pub(crate) use recording::AptRecording;
+pub(crate) use recording::{AptRecording, MAX_FAILED_EXPORTS};
 
 /// Start capture before attempting to open a viewer. An already-open
 /// viewer belongs to the new pass from this point on.
@@ -114,6 +114,8 @@ pub struct AptImageRenderer {
     /// so AOS sees the new value either way. Per CR rounds 1 and
     /// 4 on PR #571.
     rotate_180: bool,
+    // Keep the last preview visible until manual replay supplies a new row.
+    finished_pass: bool,
 }
 
 impl AptImageRenderer {
@@ -141,6 +143,7 @@ impl AptImageRenderer {
             n_lines: 0,
             apt_image: AptImage::with_capacity(std::time::Instant::now(), MAX_LINES),
             rotate_180: false,
+            finished_pass: false,
         })
     }
 
@@ -152,6 +155,9 @@ impl AptImageRenderer {
     /// the row directly into the pre-allocated surface. No-op once
     /// [`MAX_LINES`] is reached.
     pub fn push_line(&mut self, line: &AptLine) {
+        if self.finished_pass {
+            self.clear();
+        }
         // Cap on the export-state mirror's length, NOT `n_lines`.
         // `n_lines` only advances on a successful Cairo preview
         // write — if the preview rail has been failing for a
@@ -232,15 +238,13 @@ impl AptImageRenderer {
     /// transparent everywhere) so subsequent passes start from a
     /// clean canvas; the surface itself is preserved. Also resets
     /// the parallel `AptImage` so PNG export sees only the new
-    /// pass's lines (per-pass calibration). Preserves the
-    /// `rotate_180` flag — the AOS flow always calls
-    /// [`AptImageView::set_rotate_180`] right after `clear`, so
-    /// the AOS path doesn't depend on this reset; meanwhile a
-    /// mid-pass user Clear must NOT lose the AOS-stamped pass
-    /// orientation, otherwise a manual export of a half-cleared
-    /// ascending pass comes out unrotated. Per CR round 4 on
-    /// PR #571.
+    /// pass's lines (per-pass calibration). Preserve orientation on a
+    /// mid-pass Clear. Once the pass ends, manual replay starts with
+    /// its own clean, unrotated preview.
     pub fn clear(&mut self) {
+        if std::mem::take(&mut self.finished_pass) {
+            self.rotate_180 = false;
+        }
         if let Ok(mut data) = self.surface.data() {
             data.fill(0);
         }
@@ -589,6 +593,14 @@ impl AptImageView {
         if !self.paused.get() {
             self.drawing_area.queue_draw();
         }
+    }
+
+    pub(crate) fn finish_pass(&self) {
+        self.renderer.borrow_mut().finished_pass = true;
+    }
+
+    pub(crate) fn shows_finished_pass(&self) -> bool {
+        self.renderer.borrow().finished_pass
     }
 
     /// Wipe all buffered scan lines and queue a redraw.
