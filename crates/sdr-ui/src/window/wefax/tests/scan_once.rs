@@ -76,9 +76,12 @@ fn gtk_scan_now_starts_immediately_and_cancel_restores_the_previous_tune() {
     assert!(state.wefax_enabled.get() && state.wefax_tick_armed.get());
     assert!(!handles.enable_switch.is_active() && !handles.enable_switch.is_sensitive());
     assert!(!handles.station_row.is_sensitive());
+    let id = requested_tune(&rx);
+    assert_eq!(mode.get(), DemodMode::Usb);
+    finish_tune(&deps.tune, id, Ok(())).expect("tuned first candidate");
     assert_eq!(mode.get(), DemodMode::Wefax);
     assert_eq!(handles.scan_now.label().as_deref(), Some("Cancel scan"));
-    let _ = rx.try_iter().count();
+    assert!(!rx.try_iter().any(|cmd| matches!(cmd, UiToDsp::Tune(_))));
     handles.scan_now.emit_clicked();
     assert!(!state.wefax_enabled.get());
     assert!(handles.enable_switch.is_sensitive() && handles.station_row.is_sensitive());
@@ -94,6 +97,97 @@ fn gtk_scan_now_starts_immediately_and_cancel_restores_the_previous_tune() {
             UiToDsp::SetVfoOffset(-1_250.0),
         ]
     ));
+}
+
+fn requested_tune(rx: &mpsc::Receiver<UiToDsp>) -> u64 {
+    rx.try_recv()
+        .ok()
+        .and_then(|command| match command {
+            UiToDsp::TryWefaxTune { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("expected a live tune request")
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_scan_waits_for_control_and_stops_on_a_lost_connection() {
+    adw::init().expect("GTK display");
+    let (state, rx) = receiver();
+    let panels = crate::sidebar::build_panels();
+    let overlay = adw::ToastOverlay::new();
+    let (deps, _) = widget_deps(&state, &panels, &overlay);
+    connect_wefax_panel(&panels, &state, &deps.tune, &overlay);
+    let button = &panels.wefax.handles.scan_now;
+    let _ = rx.try_iter().count();
+    button.emit_clicked();
+    let rejected = requested_tune(&rx);
+    for _ in 0..100 {
+        tick_once(&state, &deps);
+    }
+    assert!(rx.try_recv().is_err(), "no dwell before confirmation");
+    assert!(finish_tune(&deps.tune, rejected, Err("listen-only".into())).is_err());
+    assert_released(&state);
+    assert!(rx.try_recv().is_err(), "no queued tune or restore");
+    button.emit_clicked();
+    let first = requested_tune(&rx);
+    button.emit_clicked();
+    let _ = rx.try_iter().count();
+    button.emit_clicked();
+    let second = requested_tune(&rx);
+    finish_tune(&deps.tune, first, Ok(())).expect("ignore stale acknowledgement");
+    assert!(rx.try_recv().is_err(), "stale acknowledgement");
+    finish_tune(&deps.tune, second, Ok(())).expect("tuned on second attempt");
+    let _ = rx.try_iter().count();
+    assert!(on_connection_change(
+        &deps.tune,
+        &sdr_types::RtlTcpConnectionState::Disconnected
+    ));
+    assert_released(&state);
+    assert!(
+        rx.try_iter()
+            .any(|cmd| matches!(cmd, UiToDsp::Tune(14_230_000.0)))
+    );
+}
+
+#[test]
+fn a_delayed_chart_saves_without_finishing_a_later_scan() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let dir = tempfile::tempdir().expect("chart output directory");
+            let path = dir.path().join("prior.png");
+            let (mut state, _rx) = receiver();
+            Rc::get_mut(&mut state)
+                .expect("sole state owner")
+                .wefax_saves = crate::wefax_viewer::ChartSaves::new(move || path.clone());
+            let handle = state.wefax_image.handle();
+            handle.write_line(0, 2, &[12, 34]);
+            let prior = handle.take_completed().expect("completed chart");
+            handle.clear();
+            start_once(&state);
+            enter_imaging(&state);
+            crate::window::dsp_events::on_wefax_image_complete(&state, prior, |result, _| {
+                result.expect("save previous chart");
+            });
+            assert_eq!(next_actions(&state), [] as [Action; 0]);
+            assert!(matches!(
+                state.wefax_catcher.borrow().state(),
+                CatcherState::Imaging { .. }
+            ));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while state.wefax_saves.in_progress() {
+                assert!(std::time::Instant::now() < deadline, "chart save timed out");
+                if !context.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            assert!(dir.path().join("prior.png").is_file());
+        })
+        .expect("own the chart delivery context");
 }
 
 fn check_conflicts(state: &AppState, panels: &SidebarPanels) {

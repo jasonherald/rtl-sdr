@@ -76,6 +76,12 @@ frequencies.
   frequency, mode, bandwidth and VFO offset. **Cancel scan** returns
   early and discards an unfinished chart. A satellite recording ends a
   single scan and restores the original tune when the pass ends.
+  With `rtl_tcp`, use a live connection with tuner control. If the
+  connection drops, reconnect and start a new scan.
+  Saving runs in the background. If it fails, check that the output
+  folder is writable and choose **Retry save** in the notification.
+  The notification retains the most recent failed chart until you
+  dismiss it or close the app.
 - **Auto-catch WEFAX** stays on a working channel for more charts and
   repeats the search when it reaches the end of the list.
 

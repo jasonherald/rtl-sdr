@@ -50,10 +50,59 @@ fn expect_tune(peer: &mut TcpStream, hz: u32) {
 }
 
 #[test]
+fn rtl_tcp_rejects_invalid_converter_before_connecting() {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::RtlTcp;
+    state.converter_offset_hz = f64::NAN;
+    let error = source::open_source(&mut state, &tx).unwrap_err();
+    assert!(error.contains("non-finite converter offset"), "{error}");
+    assert!(state.source.is_none());
+}
+
+#[test]
+fn single_pass_requires_a_live_tunable_source() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.running = true;
+    state.center_freq = f64::from(ORIGINAL);
+    state.source = Some(Box::new(sdr_source_network::RtlTcpSource::new(
+        "127.0.0.1",
+        1234,
+    )));
+    for kind in [SourceType::RtlTcp, SourceType::Network, SourceType::File] {
+        state.source_type = kind;
+        handle_command(
+            &mut state,
+            &tx,
+            UiToDsp::TryWefaxTune {
+                id: 17,
+                freq_hz: 4_235_000,
+            },
+        );
+        assert!(rx.try_iter().any(|msg| matches!(
+            msg,
+            DspToUi::WefaxTuneResult {
+                id: 17,
+                result: Err(_)
+            }
+        )));
+        assert_eq!(state.center_freq, f64::from(ORIGINAL));
+        let replay = state
+            .source
+            .as_ref()
+            .unwrap()
+            .rtl_tcp_sticky_snapshot()
+            .unwrap();
+        assert_eq!(replay.replay_mask, 0);
+    }
+}
+
+#[test]
 fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     const OFFSET: u32 = 120_000_000;
     const RF: u32 = 4_235_000;
-    let (tx, _rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -92,6 +141,22 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
         &tx,
         UiToDsp::RestoreSatelliteTune(f64::from(RF)),
     );
+    expect_tune(&mut peer, RF + OFFSET);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::TryWefaxTune {
+            id: 18,
+            freq_hz: u64::from(RF),
+        },
+    );
+    assert!(rx.try_iter().any(|msg| matches!(
+        msg,
+        DspToUi::WefaxTuneResult {
+            id: 18,
+            result: Ok(())
+        }
+    )));
     expect_tune(&mut peer, RF + OFFSET);
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(0.0));
     expect_tune(&mut peer, RF);

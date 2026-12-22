@@ -319,6 +319,7 @@ fn spawn_command_flooder(shared: Arc<SharedState>, flooding: Arc<AtomicBool>) ->
 }
 
 mod commands;
+mod converter;
 mod data_pump;
 mod handshake;
 mod handshake_flags;

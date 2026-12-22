@@ -161,6 +161,8 @@ pub struct AppState {
     /// drifts past the real channel switch. Per `CodeRabbit`
     /// round 1 on PR #558.
     pub pending_channel_marker: RefCell<Option<(jiff::Timestamp, String)>>,
+    /// Last converter row value, including any edit awaiting DSP acceptance.
+    pub(crate) converter_offset_mhz: Cell<f64>,
     /// Previous `rtl_tcp` connection state discriminant, used to
     /// detect edge transitions into terminal role-denial states
     /// (`ControllerBusy`, `AuthRequired`, `AuthFailed`). The toast
@@ -661,6 +663,7 @@ impl AppState {
             // as the connection manager's initial state so the first
             // real transition into ControllerBusy / AuthRequired /
             // AuthFailed is correctly detected as an edge.
+            converter_offset_mhz: Cell::new(0.0),
             last_rtl_tcp_state_disc: Cell::new(RTL_TCP_STATE_DISC_DISCONNECTED),
             rtl_tcp_active_server: RefCell::new(String::new()),
             rtl_tcp_hydration_in_progress: std::cell::Cell::new(false),

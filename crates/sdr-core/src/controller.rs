@@ -936,6 +936,9 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             source::handle_stop(state, dsp_tx);
         }
 
+        UiToDsp::TryWefaxTune { id, freq_hz } => {
+            source::handle_wefax_tune(state, dsp_tx, id, freq_hz);
+        }
         UiToDsp::TrySatelliteTune(freq) => {
             source::handle_satellite_tune(state, dsp_tx, freq);
         }

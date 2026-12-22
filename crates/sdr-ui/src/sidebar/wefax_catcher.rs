@@ -203,6 +203,7 @@ struct LockProgress {
 enum ScanMode {
     Continuous,
     Once,
+    Tuning,
     /// The DSP delivered a chart between ticks. Its Stopped phase
     /// can already have returned to Idle by the next tick.
     ChartReceived,
@@ -212,6 +213,7 @@ enum ScanMode {
 pub struct WefaxCatcher {
     state: CatcherState,
     mode: ScanMode,
+    tune_id: u64,
 }
 
 impl WefaxCatcher {
@@ -221,6 +223,7 @@ impl WefaxCatcher {
         Self {
             state: CatcherState::Idle,
             mode: ScanMode::Continuous,
+            tune_id: 0,
         }
     }
 
@@ -231,6 +234,32 @@ impl WefaxCatcher {
 
     pub(crate) fn is_single_pass(&self) -> bool {
         self.mode != ScanMode::Continuous
+    }
+
+    /// A cancelled pass can still have a reply in the GTK queue.
+    pub(crate) fn begin_live_tune(&mut self) -> u64 {
+        self.tune_id = self.tune_id.wrapping_add(1);
+        self.mode = ScanMode::Tuning;
+        self.tune_id
+    }
+
+    /// Return the channel and whether this was the first request.
+    pub(crate) fn finish_live_tune(&mut self, id: u64) -> Option<(u64, bool)> {
+        if self.mode != ScanMode::Tuning || id != self.tune_id {
+            return None;
+        }
+        let CatcherState::Scanning {
+            candidates, idx, ..
+        } = &self.state
+        else {
+            return None;
+        };
+        self.mode = ScanMode::Once;
+        Some((candidates[*idx].freq_hz, *idx == 0))
+    }
+
+    pub(crate) fn needs_live_signal(&self) -> bool {
+        self.mode == ScanMode::Once
     }
 
     /// The owned image has already been dispatched to the save queue.
@@ -281,6 +310,9 @@ impl WefaxCatcher {
         // Disable from any active state -> restore + Idle.
         if !ctx.enabled {
             return self.go_idle();
+        }
+        if self.mode == ScanMode::Tuning {
+            return Vec::new();
         }
         if self.mode == ScanMode::ChartReceived {
             let mut actions = vec![Action::ResetDecoder];

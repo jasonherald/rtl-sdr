@@ -1359,6 +1359,7 @@ pub fn build_window(
         demod_dropdown: demod_dropdown_for_dsp.clone(),
         sample_rate_row: sample_rate_row_for_dsp.clone(),
         airspy_device_row: panels.source.airspy_device_row.clone(),
+        converter_offset_row: panels.source.converter_offset_row.clone(),
         config: std::sync::Arc::clone(config),
         decimation_row: decimation_row_for_dsp.clone(),
         volume_button: volume_button_for_dsp.clone(),

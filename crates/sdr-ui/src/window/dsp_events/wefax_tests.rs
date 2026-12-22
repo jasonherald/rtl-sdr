@@ -54,7 +54,7 @@ fn deliver_chart(context: &glib::MainContext, state: &AppState) -> Result<PathBu
     let result = Rc::new(RefCell::new(None));
     let report = Rc::clone(&result);
     let saves = state.wefax_saves.clone();
-    on_wefax_image_complete(state, image, move |outcome| {
+    on_wefax_image_complete(state, image, move |outcome, _| {
         report.replace(Some((saves.in_progress(), outcome)));
     });
     assert!(!state.wefax_image.has_unsaved_chart());
@@ -80,6 +80,45 @@ fn check_chart(path: &Path) {
         .map(|p| u32::from_ne_bytes(*p) & 0xff)
         .collect();
     assert_eq!(pixels, [12, 34, 56, 78]);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_retry_saves_the_received_pixels_after_a_retune() {
+    adw::init().expect("GTK display");
+    let context = glib::MainContext::ref_thread_default();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("retry.png");
+    let state = state_saving_to(path.clone());
+    let overlay = adw::ToastOverlay::new();
+    let chart = std::sync::Arc::new(sdr_radio::wefax_image::WefaxSnapshot {
+        width: 2,
+        height: 2,
+        pixels: vec![12, 34, 56, 78],
+    });
+    let failed = || Err(ViewerError::InvalidBuffer("simulated save failure".into()));
+    wefax_save::report(
+        &overlay.downgrade(),
+        &state.wefax_saves,
+        chart.clone(),
+        failed(),
+    );
+    let first = state.wefax_saves.retry_toast().expect("first retry");
+    let dismissed = Rc::new(Cell::new(false));
+    let flag = dismissed.clone();
+    first.connect_dismissed(move |_| flag.set(true));
+    wefax_save::report(&overlay.downgrade(), &state.wefax_saves, chart, failed());
+    assert!(dismissed.get());
+    let toast = state.wefax_saves.retry_toast().expect("replacement retry");
+    assert_eq!(toast.button_label().as_deref(), Some("Retry save"));
+    state.wefax_image.handle().write_line(0, 2, &[99, 99]);
+    toast.emit_by_name::<()>("button-clicked", &[]);
+    assert!(state.wefax_saves.in_progress());
+    wait_for(&context, || !state.wefax_saves.in_progress());
+    check_chart(&path);
 }
 
 #[test]

@@ -452,6 +452,13 @@ fn handle_set_converter_offset_rolls_back_state_on_live_rejection() {
         .find(|m| matches!(m, DspToUi::Error(_)))
         .expect("error toast dispatched");
     assert!(matches!(toast, DspToUi::Error(msg) if msg.contains("offset")));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DspToUi::ConverterOffsetApplied {
+            requested_hz: REJECTED_OFFSET_HZ,
+            active_hz: ESTABLISHED_OFFSET_HZ,
+        })
+    ));
 }
 
 // ── Airspy serial selection + device-reported rates (#848 phase 5) ──

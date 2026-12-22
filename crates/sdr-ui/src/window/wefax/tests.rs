@@ -302,11 +302,36 @@ fn check_source_switch_on_stop(
         rx.try_iter()
             .any(|cmd| matches!(cmd, UiToDsp::SetConverterOffset(1_000_000.0)))
     );
+    check_converter_confirmation(state, converter, rx);
     row.set_selected(file);
     assert_eq!(row.selected(), file);
     assert!(
         rx.try_iter()
             .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+    );
+}
+
+fn check_converter_confirmation(
+    state: &AppState,
+    row: &adw::SpinRow,
+    rx: &mpsc::Receiver<UiToDsp>,
+) {
+    use crate::sidebar::source_panel::load_source_converter_offset_hz;
+    use crate::window::dsp_events::apply_converter_offset;
+    assert_eq!(load_source_converter_offset_hz(&state.config), 0.0);
+    apply_converter_offset(state, row, 1_000_000.0, 1_000_000.0);
+    assert_eq!(load_source_converter_offset_hz(&state.config), 1_000_000.0);
+    row.set_value(-20.0);
+    row.set_value(-30.0);
+    let _ = rx.try_iter().count();
+    apply_converter_offset(state, row, -20_000_000.0, 1_000_000.0);
+    assert_eq!(row.value(), -30.0, "a newer edit is pending");
+    apply_converter_offset(state, row, -30_000_000.0, 1_000_000.0);
+    assert_eq!(row.value(), 1.0);
+    assert_eq!(load_source_converter_offset_hz(&state.config), 1_000_000.0);
+    assert!(
+        rx.try_recv().is_err(),
+        "rollback must not trigger another tune"
     );
 }
 

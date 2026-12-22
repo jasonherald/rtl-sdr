@@ -290,16 +290,17 @@ fn wire_converter_offset_row(
         state.send_dsp(UiToDsp::SetConverterOffset(persisted_hz));
     }
     let toast = toast_overlay.downgrade();
-    let previous = std::cell::Cell::new(panels.source.converter_offset_row.value());
+    state
+        .converter_offset_mhz
+        .set(panels.source.converter_offset_row.value());
     let state_offset = Rc::clone(state);
-    let config_offset = std::sync::Arc::clone(config);
     panels
         .source
         .converter_offset_row
         .connect_value_notify(move |row| {
             if !accept_tuner_setting(
                 &state_offset,
-                &previous,
+                &state_offset.converter_offset_mhz,
                 row.value(),
                 |value| row.set_value(value),
                 &toast,
@@ -307,7 +308,7 @@ fn wire_converter_offset_row(
                 return;
             }
             let offset_hz = row.value() * HZ_PER_MHZ;
-            sidebar::source_panel::save_source_converter_offset_hz(&config_offset, offset_hz);
+            // Only persist the value that the DSP actually accepted.
             state_offset.send_dsp(UiToDsp::SetConverterOffset(offset_hz));
         });
 }

@@ -80,6 +80,10 @@ pub enum DspToUi {
     SignalLevel(f32),
     /// A non-fatal error occurred in the pipeline.
     Error(String),
+    /// Echo the effective value even if the tuner rejected an edit.
+    ConverterOffsetApplied { requested_hz: f64, active_hz: f64 },
+    /// Only a live tune can start a one-pass WEFAX dwell.
+    WefaxTuneResult { id: u64, result: Result<(), String> },
     /// The source has stopped (device disconnected, EOF, etc.).
     /// Includes any LRPT pixels detached before decoder cleanup.
     SourceStopped(Option<sdr_radio::lrpt_image::LrptImage>),
@@ -382,6 +386,8 @@ pub enum UiToDsp {
     Stop,
     /// Tune to a new center frequency (Hz).
     Tune(f64),
+    /// Retune for one WEFAX dwell without queueing a disconnected tune.
+    TryWefaxTune { id: u64, freq_hz: u64 },
     /// Transfer a running WEFAX receiver only if the source accepts the
     /// satellite frequency. The UI waits for `SatelliteTuneResult`.
     TrySatelliteTune(f64),

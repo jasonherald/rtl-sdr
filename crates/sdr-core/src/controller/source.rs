@@ -518,13 +518,8 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
     }
 }
 
-/// Open the active IQ source and configure it for streaming.
-pub(super) fn open_source(
-    state: &mut DspState,
-    dsp_tx: &mpsc::Sender<DspToUi>,
-) -> Result<(), String> {
-    let mut source: Box<dyn Source> = create_source_instance(state);
-
+/// Set the initial sample rate and display frequency before opening a device.
+fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
     if let Err(e) = source.set_sample_rate(state.configured_sample_rate) {
         if state.source_type == SourceType::File {
             tracing::warn!("file source sample rate mismatch: {e}");
@@ -546,15 +541,22 @@ pub(super) fn open_source(
     ) {
         source.tune(state.center_freq).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
 
+fn start_configured_source(
+    state: &DspState,
+    source: &mut dyn Source,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) -> Result<(), String> {
     // Settings the driver programs during `start()` must reach the
     // source BEFORE it, not in the post-start replay below — see
     // `rtl_sdr_pre_start_settings` for why each one is there.
     if state.source_type == SourceType::RtlSdr {
-        rtl_sdr_pre_start_settings(state, source.as_mut());
+        rtl_sdr_pre_start_settings(state, source);
     }
     if state.source_type == SourceType::Airspy {
-        airspy_pre_start_settings(state, source.as_mut());
+        airspy_pre_start_settings(state, source);
     }
 
     source.start().map_err(|e| e.to_string())?;
@@ -585,11 +587,23 @@ pub(super) fn open_source(
     // Per #551 (and CR round 2 on PR #550 for the bias-T
     // template).
     if state.source_type == SourceType::RtlSdr {
-        rtl_sdr_replay_persisted_settings(state, source.as_mut(), dsp_tx);
+        rtl_sdr_replay_persisted_settings(state, source, dsp_tx);
     }
     if state.source_type == SourceType::Airspy {
-        airspy_replay_persisted_settings(state, source.as_mut(), dsp_tx);
+        airspy_replay_persisted_settings(state, source, dsp_tx);
     }
+    Ok(())
+}
+
+/// Open the active IQ source and configure it for streaming.
+pub(super) fn open_source(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) -> Result<(), String> {
+    let mut source: Box<dyn Source> = create_source_instance(state);
+
+    configure_initial_tune(state, source.as_mut())?;
+    start_configured_source(state, source.as_mut(), dsp_tx)?;
 
     // Sync sample rate from the source (file sources have fixed rates).
     state.sample_rate = source.sample_rate();
@@ -1080,6 +1094,39 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
             applied_hz = state.center_freq,
             "DSP_APPLIED"
         );
+    }
+}
+
+/// A single pass must not count a queued tune, an untunable input, or
+/// a listen-only session as a channel visit. Leave other owners alone.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "WEFAX station frequencies are below 2^53 Hz"
+)]
+pub(super) fn handle_wefax_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
+    freq_hz: u64,
+) {
+    let mut lost_tune = false;
+    let result = if state.scanner.is_enabled() || state.wefax_handoff.is_some() {
+        Err("Receiver in use".into())
+    } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
+        Err("Choose a tunable source".into())
+    } else {
+        try_live_tune(state, dsp_tx, freq_hz as f64).map_err(|error| {
+            lost_tune = error.stops_playback();
+            match error {
+                SatelliteTuneError::Source(e) => e.to_string(),
+                SatelliteTuneError::Stopped => "Playback stopped".into(),
+                other => other.to_string(),
+            }
+        })
+    };
+    let _ = dsp_tx.send(DspToUi::WefaxTuneResult { id, result });
+    if lost_tune {
+        stop_source(state, dsp_tx);
     }
 }
 
@@ -1673,6 +1720,10 @@ pub(super) fn handle_set_converter_offset(
     } else {
         super::wefax::reset_if_retuned(state, previous_offset_hz, offset_hz);
     }
+    let _ = dsp_tx.send(DspToUi::ConverterOffsetApplied {
+        requested_hz: offset_hz,
+        active_hz: state.converter_offset_hz,
+    });
 }
 
 /// Handler for `UiToDsp::SetAirspyDeviceSerial` (#848 phase 5).

@@ -20,6 +20,7 @@ mod schedule;
 mod tests;
 
 use catcher::{WefaxDeps, interpret_wefax_action};
+pub(super) use catcher::{finish_tune, on_connection_change};
 pub(super) use handoff::{
     begin_satellite_pass, end_satellite_pass, on_source_stopped, original_tune, stale_update,
 };
@@ -300,7 +301,21 @@ fn spawn_wefax_tick(state: &Rc<AppState>, deps: Rc<WefaxDeps>) {
 /// selection, advance the catcher, and interpret every action it
 /// returns.
 fn tick_once(state: &AppState, deps: &WefaxDeps) {
-    for action in next_actions(state) {
+    let actions = next_actions(state);
+    // The DSP resets the decoder only on success. Do not clear another
+    // channel's chart or start the dwell before the live tune succeeds.
+    if let [Action::ResetDecoder, Action::Tune(freq_hz)] = actions.as_slice()
+        && state.wefax_catcher.borrow().is_single_pass()
+    {
+        let id = state.wefax_catcher.borrow_mut().begin_live_tune();
+        state.send_dsp(crate::messages::UiToDsp::TryWefaxTune {
+            id,
+            freq_hz: *freq_hz,
+        });
+        refresh_status_label(state);
+        return;
+    }
+    for action in actions {
         interpret_wefax_action(deps, action);
     }
     refresh_status_label(state);
