@@ -73,6 +73,11 @@ pub(super) fn connect_wefax_panel(
     populate_stations_group(&handles, &deps);
     schedule::connect(&panels.wefax.widget, &handles, state);
 
+    let scan_deps = Rc::clone(&deps);
+    let scanner = panels.scanner.master_switch.clone();
+    handles.scan_now.connect_clicked(move |_| {
+        on_scan_now(&scan_deps, scanner.is_active());
+    });
     let scanner_switch = panels.scanner.master_switch.clone();
     let handles_for_switch = Rc::clone(&handles);
     handles
@@ -189,6 +194,55 @@ fn tune_and_camp(deps: &WefaxDeps, station: &'static str, freq_hz: u64) {
     schedule::refresh(state, jiff::Timestamp::now());
 }
 
+/// A one-pass search shares the normal receiver locks, tune snapshot and
+/// timer. Its button doubles as Cancel while the continuous switch is off.
+fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
+    let state = &deps.tune.state;
+    if state.satellite_owns_receiver() || state.stop_pending() {
+        return;
+    }
+    if state.wefax_catcher.borrow().is_single_pass() {
+        cancel_scan(deps);
+        return;
+    }
+    let blocked = if state.wefax_enabled.get() {
+        Some("Turn off auto-catch before scanning once")
+    } else if !state.is_running.get() {
+        Some("Start playback before scanning for a chart")
+    } else if state.wefax_image.has_unsaved_chart()
+        || (state.demod_mode.get() == DemodMode::Wefax
+            && state.wefax_last_state.get() == sdr_dsp::wefax::WefaxState::Imaging)
+    {
+        Some("Wait for the current chart to finish")
+    } else if state.acars_enabled.get() || state.acars_pending.get() {
+        Some("Turn off ACARS before scanning for a chart")
+    } else {
+        handoff::enable(
+            state,
+            scanner_running,
+            deps.tune.bandwidth_row.value(),
+            deps.tune.spectrum_handle.vfo_offset_hz(),
+        )
+        .err()
+    };
+    if let Some(reason) = blocked {
+        interpret_wefax_action(deps, Action::Toast(reason.into()));
+        return;
+    }
+    state.wefax_catcher.borrow_mut().scan_once();
+    tick_once(state, deps);
+    if state.wefax_enabled.get() {
+        spawn_wefax_tick(state, Rc::clone(deps));
+    }
+}
+
+fn cancel_scan(deps: &WefaxDeps) {
+    if let Some(saved) = handoff::disable(&deps.tune.state) {
+        interpret_wefax_action(deps, Action::ResetDecoder);
+        handoff::restore_tune(&deps.tune, &saved);
+    }
+}
+
 /// Disable immediately so no delayed restore can overwrite another tune.
 fn on_enable_toggled(
     sw: &gtk4::Switch,
@@ -201,10 +255,7 @@ fn on_enable_toggled(
         return;
     }
     if !sw.is_active() {
-        if let Some(saved) = handoff::disable(state) {
-            interpret_wefax_action(deps, Action::ResetDecoder);
-            handoff::restore_tune(&deps.tune, &saved);
-        }
+        cancel_scan(deps);
         return;
     }
     if let Err(reason) = handoff::enable(
@@ -220,6 +271,7 @@ fn on_enable_toggled(
         return;
     }
     spawn_wefax_tick(state, Rc::clone(deps));
+    refresh_status_label(state);
 }
 
 /// Install the ~500 ms tick loop. No-op (returns immediately) if a
@@ -270,7 +322,15 @@ fn next_actions(state: &AppState) -> Vec<Action> {
         fax_present: state.wefax_present.get(),
         saved_tune: state.wefax_saved_tune.borrow().clone(),
     };
-    state.wefax_catcher.borrow_mut().tick(ctx)
+    let mut catcher = state.wefax_catcher.borrow_mut();
+    let single = catcher.is_single_pass();
+    let actions = catcher.tick(ctx);
+    let finished = single && matches!(catcher.state(), CatcherState::Idle);
+    drop(catcher);
+    if finished {
+        handoff::disable(state);
+    }
+    actions
 }
 
 /// Read the station combo's current selection: index 0 is
@@ -310,10 +370,18 @@ fn refresh_status_label(state: &AppState) {
         return;
     };
     let recording = state.satellite_owns_receiver();
+    let single = state.wefax_catcher.borrow().is_single_pass();
+    handles
+        .scan_now
+        .set_label(if single { "Cancel scan" } else { "Scan now" });
+    handles
+        .scan_now
+        .set_sensitive(!recording && (single || !state.wefax_enabled.get()));
+    handles.station_row.set_sensitive(!single);
     handles.stations_group.set_sensitive(!recording);
     // A paused scan can still be cancelled during the pass.
     handles.enable_switch.set_sensitive(
-        !state.satellite_tune_pending() && (!recording || state.wefax_enabled.get()),
+        !single && !state.satellite_tune_pending() && (!recording || state.wefax_enabled.get()),
     );
     if recording && state.wefax_enabled.get() {
         handles

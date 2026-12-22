@@ -3,7 +3,8 @@
 Weatherfax (WEFAX) stations send maps over shortwave, one line at a time.
 For a first chart, pick a frequency just before a scheduled transmission
 and stay there. If you don't know which band is coming through, use
-**Auto-catch WEFAX**. Both paths save completed charts as PNGs.
+**Scan now** for one chart or **Auto-catch WEFAX** for continuous reception.
+Completed charts save automatically as PNGs.
 
 ## Set up the receiver
 
@@ -17,6 +18,10 @@ with WEFAX. You can browse the timetable while the scanner runs.
    [SpyVerter R2](https://airspy.com/spyverter-r2/), enter **+120 MHz**.
    SDR-RS adds this value at the tuner. For Boston on 4.235 MHz, the
    display stays at 4.235 MHz and the Airspy tunes to 124.235 MHz.
+   The offset is shared across Airspy, RTL-SDR and `rtl_tcp`. For a remote
+   receiver, enter the offset for the converter at that receiver. Use
+   **0 MHz** if the server already applies the correction. File playback
+   and raw network streams have no tuner to adjust.
 3. **Bias-T** supplies power over the antenna cable. Enable it only for a
    connected device designed to receive that power, such as a SpyVerter
    powered through the Airspy. Leave it off for an externally powered
@@ -64,7 +69,17 @@ The decoder still runs.
 
 With playback running, select **Auto (nearest)** under **Station** to
 search all four stations, or choose one station to search just its
-frequencies. Turn on **Auto-catch WEFAX**.
+frequencies.
+
+- **Scan now** checks each selected frequency once. After the first
+  completed chart or the end of the list, SDR-RS restores the original
+  frequency, mode, bandwidth and VFO offset. **Cancel scan** returns
+  early and discards an unfinished chart. A satellite recording ends a
+  single scan and restores the original tune when the pass ends.
+- **Auto-catch WEFAX** stays on a working channel for more charts and
+  repeats the search when it reaches the end of the list.
+
+Watch **State** to follow reception.
 
 - **Scanning** tries scheduled channels first, nearest stations first within
   each group. Other channels stay in the rotation.

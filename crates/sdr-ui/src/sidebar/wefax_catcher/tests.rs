@@ -19,6 +19,62 @@ fn ctx(enabled: bool, present: bool, wefax: WefaxState) -> TickCtx {
 const POST_IDLE_TIMEOUT_MARGIN_TICKS: u32 = 4;
 
 #[test]
+fn one_pass_visits_each_selected_channel_once_and_restores() {
+    for choice in [StationChoice::Auto, StationChoice::Pinned("NMF Boston")] {
+        let make_ctx = || TickCtx {
+            choice,
+            ..ctx(true, false, WefaxState::Idle)
+        };
+        let expected = WefaxCatcher::build_candidates(&make_ctx());
+        let mut c = WefaxCatcher::new();
+        c.scan_once();
+        for channel in expected {
+            assert_eq!(
+                c.tick(make_ctx()),
+                [Action::ResetDecoder, Action::Tune(channel.freq_hz)]
+            );
+            // A queued save from a previous tune cannot end the search.
+            c.chart_received();
+            for _ in 1..SCAN_DWELL_TICKS {
+                assert_eq!(c.tick(make_ctx()), [] as [Action; 0]);
+            }
+        }
+        assert!(matches!(
+            c.tick(make_ctx()).as_slice(),
+            [
+                Action::ResetDecoder,
+                Action::RestoreTune(_),
+                Action::Toast(_)
+            ]
+        ));
+        assert!(matches!(c.state(), CatcherState::Idle));
+        assert!(!c.is_single_pass());
+    }
+}
+
+#[test]
+fn single_pass_exits_after_false_locks_instead_of_repeating() {
+    let mut c = WefaxCatcher::new();
+    c.scan_once();
+    let tick = || ctx(true, true, WefaxState::Idle);
+    let n = WefaxCatcher::build_candidates(&tick()).len();
+    let mut tunes = 0;
+    for _ in 0..=n * (IDLE_LOCK_TIMEOUT_TICKS as usize + 1) {
+        for action in c.tick(tick()) {
+            match action {
+                Action::Tune(_) => tunes += 1,
+                Action::RestoreTune(_) => {
+                    assert_eq!(tunes, n);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    panic!("did not restore the original tune");
+}
+
+#[test]
 fn enable_snapshots_tune_and_starts_scanning() {
     let mut c = WefaxCatcher::new();
     let acts = c.tick(ctx(true, false, WefaxState::Idle));

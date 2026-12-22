@@ -23,6 +23,7 @@ pub(crate) struct ChannelRow {
 /// Per-panel runtime handles for auto-catch and the station picker.
 pub struct WefaxPanelHandles {
     pub enable_switch: gtk4::Switch,
+    pub scan_now: gtk4::Button,
     pub station_row: adw::ComboRow,
     pub status_label: gtk4::Label,
     pub next_chart: adw::ActionRow,
@@ -119,6 +120,17 @@ pub fn build_wefax_panel() -> WefaxPanel {
     page.add(&enable_group);
 
     let (station_group, station_row) = build_station_group();
+    let scan_now = gtk4::Button::builder()
+        .label("Scan now")
+        .valign(gtk4::Align::Center)
+        .build();
+    let one_chart = adw::ActionRow::builder()
+        .title("One chart")
+        .subtitle("Scan once, then return to your previous tune")
+        .build();
+    one_chart.add_suffix(&scan_now);
+    one_chart.set_activatable_widget(Some(&scan_now));
+    station_group.add(&one_chart);
     page.add(&station_group);
 
     let (status_group, status_label, next_chart) = build_status_group();
@@ -131,6 +143,7 @@ pub fn build_wefax_panel() -> WefaxPanel {
         widget: page,
         handles: Rc::new(WefaxPanelHandles {
             enable_switch,
+            scan_now,
             station_row,
             status_label,
             next_chart,

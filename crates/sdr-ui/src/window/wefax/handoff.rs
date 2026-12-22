@@ -102,7 +102,14 @@ pub(in crate::window) fn begin_satellite_pass(state: &AppState) {
         }
         state.satellite_handoff.replace(SatelliteHandoff::Active);
     }
-    let was_scanning = state.wefax_catcher.borrow_mut().release_tune().is_some();
+    // The recorder already owns the original tune. An interrupted single
+    // pass must not start another rotation when the satellite leaves.
+    let single = state.wefax_catcher.borrow().is_single_pass();
+    let was_scanning = if single {
+        disable(state).is_some()
+    } else {
+        state.wefax_catcher.borrow_mut().release_tune().is_some()
+    };
     if !confirmed && (was_scanning || state.demod_mode.get() == sdr_types::DemodMode::Wefax) {
         state.send_dsp(UiToDsp::ResetWefaxDecoder);
     }

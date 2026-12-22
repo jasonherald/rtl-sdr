@@ -199,9 +199,19 @@ struct LockProgress {
     saw_phasing: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Continuous,
+    Once,
+    /// The DSP delivered a chart between ticks. Its Stopped phase
+    /// can already have returned to Idle by the next tick.
+    ChartReceived,
+}
+
 /// The pure WEFAX auto-catch state machine.
 pub struct WefaxCatcher {
     state: CatcherState,
+    mode: ScanMode,
 }
 
 impl WefaxCatcher {
@@ -210,6 +220,29 @@ impl WefaxCatcher {
     pub fn new() -> Self {
         Self {
             state: CatcherState::Idle,
+            mode: ScanMode::Continuous,
+        }
+    }
+
+    /// Limit the next rotation to a single search and at most one chart.
+    pub(crate) fn scan_once(&mut self) {
+        self.mode = ScanMode::Once;
+    }
+
+    pub(crate) fn is_single_pass(&self) -> bool {
+        self.mode != ScanMode::Continuous
+    }
+
+    /// The owned image has already been dispatched to the save queue.
+    /// Ignore completions from a previous tune while still searching.
+    pub(crate) fn chart_received(&mut self) {
+        if self.mode == ScanMode::Once
+            && matches!(
+                self.state,
+                CatcherState::Locked { .. } | CatcherState::Imaging { .. }
+            )
+        {
+            self.mode = ScanMode::ChartReceived;
         }
     }
 
@@ -248,6 +281,11 @@ impl WefaxCatcher {
         // Disable from any active state -> restore + Idle.
         if !ctx.enabled {
             return self.go_idle();
+        }
+        if self.mode == ScanMode::ChartReceived {
+            let mut actions = vec![Action::ResetDecoder];
+            actions.extend(self.go_idle());
+            return actions;
         }
         match std::mem::replace(&mut self.state, CatcherState::Idle) {
             CatcherState::Idle => self.on_idle(&ctx),
@@ -290,6 +328,7 @@ impl WefaxCatcher {
     /// Release the receiver immediately, even between timer ticks. At a
     /// satellite handoff the recorder takes over restoration at LOS.
     pub(crate) fn release_tune(&mut self) -> Option<SavedTune> {
+        self.mode = ScanMode::Continuous;
         match std::mem::replace(&mut self.state, CatcherState::Idle) {
             CatcherState::Idle => None,
             CatcherState::Scanning { saved, .. }
@@ -349,6 +388,14 @@ impl WefaxCatcher {
         // without interrupting a live lock or abandoning the saved tune.
         let next = idx + 1;
         if next == candidates.len() {
+            if self.is_single_pass() {
+                self.mode = ScanMode::Continuous;
+                return vec![
+                    Action::ResetDecoder,
+                    Action::RestoreTune(saved),
+                    Action::Toast("Scan finished without a chart".into()),
+                ];
+            }
             return self.start_scanning(ctx, saved);
         }
         let cand = candidates[next].clone();
@@ -364,6 +411,7 @@ impl WefaxCatcher {
     fn start_scanning(&mut self, ctx: &TickCtx, saved: SavedTune) -> Vec<Action> {
         let candidates = Self::build_candidates(ctx);
         if candidates.is_empty() {
+            self.mode = ScanMode::Continuous;
             self.state = CatcherState::Idle;
             return vec![Action::Toast("No receivable WEFAX stations".into())];
         }

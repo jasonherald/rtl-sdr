@@ -820,6 +820,7 @@ fn on_wefax_image_complete(
     }
     // Dispatch before the queued chart's delivery guard drops.
     state.wefax_saves.save(chart, report);
+    state.wefax_catcher.borrow_mut().chart_received();
 }
 
 /// `DspToUi::WefaxState` arm of [`handle_dsp_message`], split out
