@@ -51,6 +51,7 @@ pub struct LrptImageView {
     /// so the viewer's poll tick is O(new lines), not O(total
     /// lines)).
     last_seen_lines: Rc<RefCell<HashMap<u16, usize>>>,
+    last_correction: Rc<Cell<u64>>,
     /// `glib` source IDs of timeouts spawned by the view (the
     /// drain tick) and by `open_lrpt_viewer_window` (the
     /// channel-dropdown refresh tick). [`Self::shutdown`]
@@ -90,6 +91,7 @@ impl LrptImageView {
             image,
             paused,
             last_seen_lines,
+            last_correction: Rc::default(),
             timeout_ids,
         };
 
@@ -317,6 +319,10 @@ impl LrptImageView {
     /// the DSP thread on the lock for any longer than the
     /// strict copy time.
     pub fn drain_new_lines(&self) {
+        let revision = self.image.corrections();
+        if self.last_correction.replace(revision) != revision {
+            self.rewind_corrected_rows();
+        }
         // Two-phase to keep the shared `LrptImage` mutex hold
         // bounded. Phase 1 (under lock): walk the assembler and
         // copy out the new rows per APID into owned `Vec<u8>`s.
@@ -331,6 +337,19 @@ impl LrptImageView {
         let visible_dirty = self.push_pending_channels(pending);
         if visible_dirty && !self.paused.get() {
             self.drawing_area.queue_draw();
+        }
+    }
+
+    // A correction only touches the last group that was published at
+    // the time. At most eight previously drawn rows per APID need repainting.
+    fn rewind_corrected_rows(&self) {
+        let mut renderer = self.renderer.borrow_mut();
+        for (&apid, seen) in self.last_seen_lines.borrow_mut().iter_mut() {
+            *seen = seen.saturating_sub(sdr_lrpt::image::MCU_SIDE);
+            renderer.rewind_tail(apid, *seen);
+        }
+        if let Some(recipe) = renderer.active_composite() {
+            renderer.mark_composite_pending(recipe);
         }
     }
 

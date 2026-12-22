@@ -349,6 +349,14 @@ impl LrptImageRenderer {
         self.composite_gen = self.composite_gen.wrapping_add(1);
     }
 
+    /// Repaint only the suffix that could have changed after a signal
+    /// gap. Retain the surfaces, selected APID or composite recipe.
+    pub(super) fn rewind_tail(&mut self, apid: u16, lines: usize) {
+        if let Some(surface) = self.channels.get_mut(&apid) {
+            surface.n_lines = surface.n_lines.min(lines);
+        }
+    }
+
     /// Mark composite mode as "selected but cache not yet
     /// built". Bumps the generation counter so any in-flight
     /// worker sees its captured generation no longer matches

@@ -30,7 +30,7 @@
 //!   line-watermark map all flush cleanly. Same idiom the
 //!   APT decoder uses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sdr_dsp::lrpt::{LrptDemod, LrptMode};
 use sdr_lrpt::LrptPipeline;
@@ -81,6 +81,9 @@ pub struct LrptDecoder {
     /// (`channel.lines > watermark`) get pushed and the
     /// watermark advances.
     last_pushed_lines: HashMap<u16, usize>,
+    /// Channels whose most recent incomplete group was shown due to
+    /// a signal gap. Reconcile it before advancing the watermark.
+    stale_groups: HashSet<u16>,
     /// Per-APID line count at the last growth check.
     seen_lines: HashMap<u16, usize>,
     /// Per-APID IQ samples consumed since that channel last grew.
@@ -108,6 +111,7 @@ impl LrptDecoder {
             downlink,
             last_pushed_lines: HashMap::new(),
             seen_lines: HashMap::new(),
+            stale_groups: HashSet::new(),
             samples_since_growth: HashMap::new(),
         })
     }
@@ -187,8 +191,17 @@ impl LrptDecoder {
         let assembler = self.pipeline.assembler();
         for (&apid, channel) in assembler.channels() {
             let already = self.last_pushed_lines.get(&apid).copied().unwrap_or(0);
-            // Signal gone: nothing will finish this group, and the LOS
-            // snapshot is taken before any reset — release it.
+            // A late packet can fill the released group without changing
+            // the channel height. Reconcile before publishing newer rows.
+            if self.stale_groups.contains(&apid) {
+                let start = already.saturating_sub(MCU_SIDE) * IMAGE_WIDTH;
+                if let Some(group) = channel.pixels.get(start..already * IMAGE_WIDTH) {
+                    self.image.correct_last_group(apid, group);
+                }
+                if channel.lines > already || include_in_progress {
+                    self.stale_groups.remove(&apid);
+                }
+            }
             let stale = self
                 .samples_since_growth
                 .get(&apid)
@@ -224,6 +237,9 @@ impl LrptDecoder {
                 pushed = line_idx + 1;
             }
             self.last_pushed_lines.insert(apid, pushed);
+            if stale && !include_in_progress && pushed == channel.lines {
+                self.stale_groups.insert(apid);
+            }
         }
     }
 
@@ -249,6 +265,7 @@ impl LrptDecoder {
         self.pipeline.reset();
         self.image.clear();
         self.last_pushed_lines.clear();
+        self.stale_groups.clear();
         self.seen_lines.clear();
         self.samples_since_growth.clear();
         Ok(())
@@ -426,5 +443,41 @@ mod tests {
         decoder.process(&silence);
         let snap = image.snapshot_channel(APID_TEST).expect("released");
         assert_eq!(snap.lines, MCU_SIDE);
+    }
+
+    #[test]
+    fn lrpt_stale_group_accepts_late_blocks_once_before_growth_or_stop() {
+        for growth in [false, true] {
+            let image = LrptImage::new();
+            let mut decoder =
+                LrptDecoder::new(image.clone(), LrptDownlink::new(LrptMode::Qpsk, false)).unwrap();
+            let block = [[111_u8; MCU_SIDE]; MCU_SIDE];
+            decoder.assembler_mut().place_mcu(APID_TEST, 0, 0, &block);
+            decoder.samples_since_growth.insert(APID_TEST, u64::MAX);
+            decoder.harvest_new_lines();
+            assert_eq!(
+                image.snapshot_channel(APID_TEST).unwrap().pixels[MCU_SIDE],
+                0
+            );
+            decoder.assembler_mut().place_mcu(APID_TEST, 0, 1, &block);
+            if growth {
+                decoder.assembler_mut().place_mcu(APID_TEST, 1, 0, &block);
+                decoder.note_growth(0);
+                decoder.harvest_new_lines();
+            } else {
+                decoder.flush_pending_lines();
+            }
+            decoder.harvest_new_lines();
+            let snap = image.snapshot_channel(APID_TEST).unwrap();
+            assert_eq!(snap.lines, MCU_SIDE);
+            assert_eq!(snap.pixels[MCU_SIDE], 111);
+            assert_eq!(image.corrections(), 1);
+            decoder.flush_pending_lines();
+            let stopped = image.take_for_export().unwrap();
+            assert_eq!(
+                stopped.snapshot_channel(APID_TEST).unwrap().pixels[MCU_SIDE],
+                111
+            );
+        }
     }
 }
