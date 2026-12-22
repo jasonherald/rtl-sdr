@@ -2,8 +2,8 @@
 //! preview and can be cleared, closed or recreated independently.
 
 use super::{
-    AptImage, AptImageView, AptLine, BrightnessMode, MAX_LINES, ViewerError, export_snapshot_async,
-    plain_toast, show_toast_in,
+    AptImage, AptImageView, AptLine, BrightnessMode, MAX_LINES, ViewerError, plain_toast,
+    png_parent, render_apt_surface, run_png_worker, show_toast_in,
 };
 use crate::state::AppState;
 use gtk4::prelude::ObjectExt;
@@ -11,7 +11,7 @@ use gtk4::prelude::WidgetExt;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -147,7 +147,17 @@ impl AptRecording {
 
     fn queue_retry(&self, export: AptExport, error: &ViewerError) -> String {
         let mut failed = self.failed.borrow_mut();
-        let mut message = format!("PNG save failed: {error}. Use Retry PNG in the APT viewer.");
+        let mut message = match error {
+            ViewerError::Io { source, .. }
+                if source.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                format!(
+                    "PNG save failed. Move the existing file at {} and use Retry PNG in the APT viewer.",
+                    export.path.display()
+                )
+            }
+            _ => format!("PNG save failed: {error}. Use Retry PNG in the APT viewer."),
+        };
         if failed.len() >= MAX_FAILED_EXPORTS
             && let Some(oldest) = failed.pop_front()
         {
@@ -177,14 +187,35 @@ impl AptRecording {
     }
 }
 
+/// Stage the complete image next to its destination. A file restored
+/// between attempts must survive a retry, including a racing restore.
+fn save_recording(image: &AptImage, path: &Path, rotate_180: bool) -> Result<(), ViewerError> {
+    let surface = render_apt_surface(image, BrightnessMode::default(), rotate_180)?;
+    let parent = png_parent(path)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|source| ViewerError::Io {
+        op: "stage APT image",
+        path: parent.to_owned(),
+        source,
+    })?;
+    surface.write_to_png(staged.as_file_mut())?;
+    staged
+        .persist_noclobber(path)
+        .map_err(|err| ViewerError::Io {
+            op: "save APT image",
+            path: path.to_owned(),
+            source: err.error,
+        })?;
+    Ok(())
+}
+
 impl AptExport {
     pub(crate) fn write(self, state: &Rc<AppState>, done: impl FnOnce(SaveOutcome) + 'static) {
         let state = Rc::clone(state);
-        export_snapshot_async(
-            Arc::clone(&self.image),
-            self.path.clone(),
-            BrightnessMode::default(),
-            self.rotate_180,
+        let image = Arc::clone(&self.image);
+        let path = self.path.clone();
+        let rotate_180 = self.rotate_180;
+        run_png_worker(
+            move || save_recording(&image, &path, rotate_180),
             move |result| {
                 let outcome = state.apt_recording.complete(self, result);
                 if let Some(view) = state.apt_viewer.borrow().as_ref() {

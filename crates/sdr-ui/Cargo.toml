@@ -92,7 +92,7 @@ cairo-rs.workspace = true
 # Nonblocking, no-follow opens for saved WEFAX captures.
 libc.workspace = true
 
-# Stage WEFAX PNGs beside their destination for no-clobber publication.
+# Stage WEFAX and automatic APT PNGs without overwriting saved images.
 tempfile.workspace = true
 
 # Benchmarks — Linux only because `sdr-ui` itself is Linux-gated

@@ -144,6 +144,8 @@ fn gtk_apt_closed_at_los_preserves_lines_and_next_pass_starts_empty() {
     on_apt_line(&state, &line(98));
     let next = dir.path().join("second.png");
     save(&state, &next);
+    // A delayed decoder row must not cancel auto-close.
+    on_apt_line(&state, &line(99));
     wait_for(|| !state.is_recording());
     assert_chart(&next, &[98]);
     assert!(state.apt_viewer.borrow().is_none());
@@ -217,6 +219,18 @@ fn gtk_apt_failed_closed_export_remains_available_for_manual_retry() {
     wait_for(|| state.apt_recording.has_failed());
     assert!(state.is_recording(), "a failed retry remains guarded");
     std::fs::remove_file(blocker).unwrap();
+    // Another application restored a file at the destination between retries.
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"recovered image").unwrap();
+    view.retry_banner()
+        .emit_by_name::<()>("button-clicked", &[]);
+    wait_for(|| state.apt_recording.has_failed());
+    assert_eq!(std::fs::read(&path).unwrap(), b"recovered image");
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+    std::fs::rename(&path, dir.path().join("recovered.png")).unwrap();
     view.retry_banner()
         .emit_by_name::<()>("button-clicked", &[]);
     wait_for(|| !state.is_recording());
@@ -306,6 +320,12 @@ fn gtk_apt_replay_during_export_starts_fresh_and_stays_open() {
     let view = open(&state);
     on_apt_line(&state, &line(7));
     save(&state, &path);
+    on_apt_line(&state, &line(25));
+    assert_eq!(view.n_lines(), 1);
+    assert!(view.rotate_180());
+    assert!(view.shows_finished_pass());
+    // The explicit viewer open action starts a fresh manual replay.
+    assert_eq!(open(&state).n_lines(), 0);
     on_apt_line(&state, &line(37));
     wait_for(|| !state.is_recording());
     assert!(state.apt_viewer.borrow().is_some());

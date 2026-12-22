@@ -325,13 +325,16 @@ clients, so don't refresh more than once a day.
 
 Check disk space and permissions on `~/sdr-recordings/`. In the APT viewer
 (**Ctrl+Shift+A**), select **Retry PNG** to save the full recording to its
-original location. The banner names the file. If more than one save failed,
-retry each file in turn. **Export PNG** saves the current preview.
+original location. The banner names the file. Automatic saves and retries
+leave existing files intact. If the filename is already in use, move the
+existing file before retrying. If more than one save failed, retry each
+file in turn. **Export PNG** saves the current preview.
 
 The recorder keeps up to four failed saves in memory, even across passes.
 If a fifth save fails, it discards the oldest queued image and shows a
 warning. Quitting after the confirmation discards any remaining unsaved
-images. Manual replay starts with a fresh preview and leaves retries intact.
+images. If the finished preview is still open, use **Ctrl+Shift+A** or
+**Clear** to start a fresh manual replay. Both leave retries intact.
 
 ---
 
