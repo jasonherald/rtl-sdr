@@ -40,6 +40,7 @@ use crate::viewer::ViewerError;
 /// bump.
 #[derive(Clone)]
 pub struct LrptImageView {
+    pub(super) retry: libadwaita::Banner,
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<LrptImageRenderer>>,
     image: LrptImage,
@@ -85,6 +86,11 @@ impl LrptImageView {
         });
 
         let view = Self {
+            retry: libadwaita::Banner::builder()
+                .title("Unsaved LRPT images")
+                .button_label("Retry PNG")
+                .use_markup(false)
+                .build(),
             drawing_area,
             renderer,
             image,

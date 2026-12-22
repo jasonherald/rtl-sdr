@@ -245,6 +245,7 @@ pub struct AppState {
     /// pass's slot to `None` and `is_recording()` would lie about
     /// the in-flight pass. Per CR round 2 on PR #575.
     pub lrpt_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
+    pub(crate) lrpt_saves: crate::lrpt_viewer::recording::LrptSaves,
     /// Owned handle to the tray service. Held in `AppState` so the
     /// `tray-quit` action can `shutdown()` to join the worker thread
     /// before `app.release()`. Per #512.
@@ -658,6 +659,7 @@ impl AppState {
             audio_recording_active: Cell::new(false),
             iq_recording_active: Cell::new(false),
             lrpt_recording_pass: RefCell::new(None),
+            lrpt_saves: crate::lrpt_viewer::recording::LrptSaves::default(),
             tray_handle: RefCell::new(None),
             app_hold_guard: RefCell::new(None),
             lrpt_viewer: RefCell::new(None),
@@ -758,6 +760,7 @@ impl AppState {
     pub fn is_recording(&self) -> bool {
         self.apt_recording.in_progress()
             || self.lrpt_recording_pass.borrow().is_some()
+            || self.lrpt_saves.in_progress()
             || self.sstv_recording_pass.borrow().is_some()
             || !self.sstv_pending_export.borrow().is_empty()
             || self.audio_recording_active.get()

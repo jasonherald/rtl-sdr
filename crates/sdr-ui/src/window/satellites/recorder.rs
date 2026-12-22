@@ -141,8 +141,8 @@ pub(super) fn interpret_recorder_action(
         RecorderAction::ResetImagingDecoders => {
             // Between-pass decoder flush. The state machine
             // emits this at every `Recording → Finalizing`
-            // transition (LOS), AFTER the save action's
-            // snapshot read of the shared `LrptImage`. When
+            // transition (LOS), after the save action has queued
+            // LRPT finalization on this same DSP channel. When
             // `was_running == true` pre-AOS this is the only
             // hook between passes — `RestoreTune` keeps the
             // source open across LOS → AOS, so the
@@ -160,11 +160,7 @@ pub(super) fn interpret_recorder_action(
             on_save_apt_png(&deps.state, &deps.toast_overlay, path);
         }
         RecorderAction::SaveLrptPass { dir, stopped_image } => {
-            on_save_lrpt_pass(
-                deps,
-                dir,
-                stopped_image.as_ref().unwrap_or(&deps.state.lrpt_image),
-            );
+            on_save_lrpt_pass(deps, dir, stopped_image);
         }
         RecorderAction::SaveSstvPass(dir) => on_save_sstv_pass(deps, dir),
         RecorderAction::RestoreTune(saved) => {

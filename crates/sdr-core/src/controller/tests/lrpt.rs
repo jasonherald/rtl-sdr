@@ -152,3 +152,44 @@ fn reset_imaging_decoders_clears_lrpt_image_without_a_decoder() {
         "stale pixels survived the between-pass reset"
     );
 }
+
+#[test]
+fn lrpt_scheduled_los_flushes_final_rows_once_before_reset() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let live = sdr_radio::lrpt_image::LrptImage::new();
+    let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+    for id in [64, 65, 68] {
+        for row in 0..2 {
+            for col in 0..196 {
+                decoder
+                    .assembler_mut()
+                    .place_mcu(id, row, col, &[[200; 8]; 8]);
+            }
+        }
+    }
+    decoder.process(&[]);
+    assert_eq!(live.snapshot_channel(64).unwrap().lines, 8);
+    state.lrpt_image = Some(live.clone());
+    state.lrpt_decoder = Some(decoder);
+    handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+    handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
+    let pass = rx
+        .try_iter()
+        .find_map(|event| match event {
+            DspToUi::LrptPassFinalized(image) => image,
+            _ => None,
+        })
+        .expect("expected a detached pass");
+    for id in [64, 65, 68] {
+        let channel = pass.snapshot_channel(id).unwrap();
+        assert_eq!(channel.lines, 16);
+        assert!(channel.pixels.iter().all(|&p| p == 200));
+    }
+    assert_eq!(live.channel_apids(), [] as [u16; 0]);
+    handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DspToUi::LrptPassFinalized(None))
+    ));
+}

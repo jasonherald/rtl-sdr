@@ -388,6 +388,7 @@ pub fn open_lrpt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&view.retry);
     toolbar.set_content(Some(view.drawing_area()));
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -585,6 +586,7 @@ pub fn open_lrpt_viewer_if_needed(
     };
     let image = state.lrpt_image.clone();
     let (view, window) = open_lrpt_viewer_window(&parent, "Meteor-M LRPT", image.clone());
+    super::recording::connect_retry(state, &view.retry);
     *state.lrpt_viewer.borrow_mut() = Some(view);
     *state.lrpt_viewer_window.borrow_mut() = Some(window.downgrade());
     state.send_dsp(UiToDsp::SetLrptImage(image));

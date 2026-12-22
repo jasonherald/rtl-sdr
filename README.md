@@ -128,6 +128,13 @@ Open **Satellites** (`Ctrl+7`) and set your ground station by coordinates or US 
 
 Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS pass prediction tells you when the station is in range. SSTV transmissions depend on the event schedule.
 
+If a Meteor pass fails to save, check disk space and permissions. Open the
+LRPT viewer (`Ctrl+Shift+L`) and select **Retry PNG**. Only failed files
+are retried. If the pass folder already exists, the recorder creates a
+numbered folder alongside it. If a file appears at a retry destination,
+move it aside first. The app holds up to two failed passes in memory
+and warns when it discards the oldest. Quitting discards pending retries.
+
 ### HF weatherfax
 
 Follow the [WEFAX reception guide](docs/guides/wefax-reception.md) to set up an HF receiver or SpyVerter, try a scheduled Boston chart and troubleshoot the live image.

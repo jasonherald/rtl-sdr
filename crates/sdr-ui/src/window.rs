@@ -826,7 +826,7 @@ pub fn build_window(
             return glib::Propagation::Stop;
         }
 
-        if quit::confirm_apt_close(&state_for_close, &app_for_close) {
+        if quit::confirm_image_close(&state_for_close, &app_for_close) {
             return glib::Propagation::Stop;
         }
 
