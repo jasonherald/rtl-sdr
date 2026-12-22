@@ -2,7 +2,7 @@
 //! close and export. Only file metadata and small textures survive a retune.
 
 use super::{Rc, WefaxPanelHandles};
-use crate::wefax_viewer::{ChartSaves, PublishedChart, Thumbnail};
+use crate::wefax_viewer::{ChartSaves, OpenChartError, PublishedChart, Thumbnail};
 use gtk4::{gdk, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -199,15 +199,15 @@ impl Captures {
 async fn open_chart(
     published: PublishedChart,
     parent: Option<&gtk4::Window>,
-) -> Result<(), String> {
+) -> Result<(), OpenChartError> {
     let path = gio::spawn_blocking(move || published.verified_path())
         .await
-        .map_err(|_| "Could not check the saved PNG.")??;
+        .map_err(|_| OpenChartError::Worker)??;
     let file = gio::File::for_path(path);
     gtk4::FileLauncher::new(Some(&file))
         .launch_future(parent)
         .await
-        .map_err(|err| err.to_string())
+        .map_err(OpenChartError::Launch)
 }
 
 #[cfg(test)]

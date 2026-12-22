@@ -5,39 +5,14 @@ use super::{Cell, Path, PathBuf, Rc, RefCell, Thumbnail, ViewerError, WefaxSnaps
 use crate::sidebar::satellites_recorder::wefax_output_path;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex, PoisonError};
 use tempfile::NamedTempFile;
 
+mod verified;
+use verified::PngWriter;
+pub(crate) use verified::{OpenChartError, PublishedChart};
+
 const SAVED_THUMBNAIL_MAX_WIDTH: usize = 56;
-
-#[derive(Clone)]
-pub(crate) struct PublishedChart {
-    pub(crate) path: PathBuf,
-    pub(crate) sequence: u64,
-    original: Option<std::fs::Metadata>,
-}
-
-impl PublishedChart {
-    /// Check the original file and its contents' modification time just
-    /// before launching. A deleted PNG's name can be reused by a later save.
-    pub(crate) fn verified_path(self) -> Result<PathBuf, String> {
-        let current = std::fs::symlink_metadata(&self.path).map_err(|err| err.to_string())?;
-        let Some(original) = self.original else {
-            return Err("Could not verify the saved PNG.".into());
-        };
-        if !current.is_file()
-            || current.dev() != original.dev()
-            || current.ino() != original.ino()
-            || current.len() != original.len()
-            || current.mtime() != original.mtime()
-            || current.mtime_nsec() != original.mtime_nsec()
-        {
-            return Err("The saved PNG has changed or been replaced.".into());
-        }
-        Ok(self.path)
-    }
-}
 
 type SavedHandler = Rc<dyn Fn(&PublishedChart, &Thumbnail)>;
 
@@ -158,7 +133,7 @@ fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PublishedChart, View
 /// No failure path ever unlinks a generated chart name.
 fn save_png(
     base: &Path,
-    encode: impl FnOnce(&mut File) -> Result<(), ViewerError>,
+    encode: impl FnOnce(&mut PngWriter<&mut File>) -> Result<(), ViewerError>,
 ) -> Result<PublishedChart, ViewerError> {
     let parent = base
         .parent()
@@ -174,13 +149,19 @@ fn save_png(
         path: parent.to_owned(),
         source,
     })?;
-    encode(staged.as_file_mut())?;
-    publish_chart(base, staged)
+    let mut writer = PngWriter::new(staged.as_file_mut());
+    encode(&mut writer)?;
+    let digest = writer.digest();
+    publish_chart(base, staged, digest)
 }
 
 /// Claim a final filename only after the encoder succeeds. A collision
 /// returns the same finished file for another attempt without re-encoding.
-fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PublishedChart, ViewerError> {
+fn publish_chart(
+    base: &Path,
+    mut staged: NamedTempFile,
+    digest: Option<Vec<u8>>,
+) -> Result<PublishedChart, ViewerError> {
     // Only the final filename claim and its sequence number must agree.
     // PNG encoding and thumbnail generation can finish in any order.
     static PUBLICATION: Mutex<u64> = Mutex::new(0);
@@ -206,6 +187,7 @@ fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PublishedChar
                     path: candidate,
                     sequence: *sequence,
                     original,
+                    digest,
                 });
             }
             Err(err) if err.error.kind() == ErrorKind::AlreadyExists => staged = err.file,
