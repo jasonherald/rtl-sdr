@@ -265,6 +265,7 @@ fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::Lrp
     } = ctx;
     tracing::info!("source stopped");
     state.is_running.set(false);
+    crate::lrpt_viewer::LrptImageView::on_source_stop(state, image.as_ref());
     super::satellites::interrupt_on_stop(state, image);
     super::wefax::on_source_stopped(&ctx.tune_ctx);
     // Reset recording and transcription toggles when the source stops.

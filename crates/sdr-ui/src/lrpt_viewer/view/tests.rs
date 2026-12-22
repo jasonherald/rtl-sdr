@@ -1,0 +1,160 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+
+const APID: u16 = 64;
+const HEIGHT: usize = 8;
+
+fn push(image: &LrptImage, count: usize, grey: u8) {
+    for _ in 0..count {
+        image.push_line(APID, &[grey; IMAGE_WIDTH]);
+    }
+}
+
+/// Compare both the export button's snapshot and the actual Cairo surface.
+fn assert_rows(view: &LrptImageView, expected: &[u8]) {
+    assert!(matches!(
+        view.snapshot_for_export(),
+        Some(ExportSnapshot::Channel { apid: APID, .. })
+    ));
+    let (apid, buffer) = view
+        .snapshot_active_channel()
+        .expect("an exportable channel");
+    assert_eq!(apid, APID);
+    assert_eq!(buffer.lines, expected.len());
+    for (row, &pixel) in buffer
+        .pixels
+        .as_chunks::<IMAGE_WIDTH>()
+        .0
+        .iter()
+        .zip(expected)
+    {
+        assert!(row.iter().all(|&v| v == pixel));
+    }
+    assert_eq!(view.renderer.borrow().n_lines(APID), expected.len());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rendered.png");
+    view.export_png(&path).unwrap();
+    let mut file = std::fs::File::open(path).unwrap();
+    let mut png = gtk4::cairo::ImageSurface::create_from_png(&mut file).unwrap();
+    assert_eq!(usize::try_from(png.height()).unwrap(), expected.len());
+    let stride = usize::try_from(png.stride()).unwrap();
+    let pixels = png.data().unwrap();
+    for (row, &pixel) in pixels.chunks_exact(stride).zip(expected) {
+        let value = u32::from_ne_bytes(row[..4].try_into().unwrap());
+        assert_eq!(value & 0xff, u32::from(pixel));
+    }
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_stop_exports_tail_then_replaces_shorter_same_apid() {
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    push(&image, HEIGHT, 77);
+    assert_rows(&view, &[77; HEIGHT]);
+    push(&image, 1, 78);
+    let stopped = image.take_for_export().unwrap();
+    image.clear();
+    view.retain_stopped(stopped);
+    assert_rows(&view, &[77, 77, 77, 77, 77, 77, 77, 77, 78]);
+    push(&image, 4, 88);
+    assert_rows(&view, &[88; 4]);
+    assert!(view.stopped.borrow().is_none());
+    push(&image, 8, 99);
+    assert_rows(&view, &[88, 88, 88, 88, 99, 99, 99, 99, 99, 99, 99, 99]);
+    view.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_late_stop_cannot_restore_old_pixels_at_same_height() {
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    push(&image, HEIGHT, 77);
+    view.drain_new_lines();
+    let old = image.take_for_export().unwrap();
+    push(&image, HEIGHT, 88);
+    assert_rows(&view, &[88; HEIGHT]);
+    view.retain_stopped(old);
+    assert_rows(&view, &[88; HEIGHT]);
+    image.clear();
+    push(&image, HEIGHT, 99);
+    assert_rows(&view, &[99; HEIGHT]);
+    view.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_restart_invalidates_composite_and_resets_selection() {
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+    for id in [recipe.r_apid, recipe.g_apid, recipe.b_apid] {
+        image.push_line(id, &[77; IMAGE_WIDTH]);
+    }
+    view.drain_new_lines();
+    view.retain_stopped(image.take_for_export().unwrap());
+    assert!(
+        view.renderer
+            .borrow_mut()
+            .set_composite(recipe, &view.displayed_image())
+    );
+    assert!(matches!(
+        view.snapshot_for_export(),
+        Some(ExportSnapshot::Composite { .. })
+    ));
+    assert_eq!(view.cached_composite_min_height(), Some(1));
+    assert_eq!(view.current_composite_min_height(recipe), Some(1));
+    let generation = view.renderer.borrow().composite_gen();
+    push(&image, 1, 99);
+    assert_rows(&view, &[99]);
+    assert_eq!(view.known_apids(), vec![APID]);
+    assert!(view.active_composite().is_none());
+    assert_eq!(view.cached_composite_min_height(), None);
+    assert_ne!(generation, view.renderer.borrow().composite_gen());
+    view.retain_stopped(image.take_for_export().unwrap());
+    view.clear();
+    assert!(view.snapshot_for_export().is_none());
+    assert!(view.stopped.borrow().is_none());
+    view.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_stop_leaves_scheduled_export_to_recorder() {
+    libadwaita::init().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let state = crate::state::AppState::new_shared(tx, std::sync::Arc::new(config));
+    let view = LrptImageView::new(state.lrpt_image.clone());
+    state.lrpt_viewer.replace(Some(view.clone()));
+    push(&state.lrpt_image, HEIGHT, 77);
+    let stopped = state.lrpt_image.take_for_export();
+    state.lrpt_recording_pass.replace(Some((
+        sdr_sat::METEOR_M2_3_NORAD_ID,
+        jiff::Timestamp::UNIX_EPOCH,
+    )));
+    LrptImageView::on_source_stop(&state, stopped.as_ref());
+    assert!(view.stopped.borrow().is_none());
+    state.lrpt_recording_pass.take();
+    LrptImageView::on_source_stop(&state, stopped.as_ref());
+    drop(stopped);
+    LrptImageView::on_source_stop(&state, None);
+    assert_rows(&view, &[77; HEIGHT]);
+    view.shutdown();
+}
