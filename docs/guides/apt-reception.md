@@ -1,8 +1,8 @@
 # NOAA APT reception and replay
 
-The current satellite catalog has no active APT transmitters. NOAA 15, 18
-and 19 no longer appear in the pass list. Use **Ctrl+Shift+A** to open
-the viewer for a compatible replay. The frequencies, schedule and
+As of December 2026, the satellite catalog has no active APT transmitters.
+NOAA 15, 18 and 19 no longer appear in the pass list. Use **Ctrl+Shift+A**
+to open the viewer for a compatible replay. The frequencies, schedule and
 auto-record steps below describe how NOAA passes worked. For current
 weather satellite reception, see the [Meteor LRPT guide](lrpt-reception.md).
 
@@ -323,9 +323,13 @@ clients, so don't refresh more than once a day.
 
 ### Auto-record toast says "PNG save failed"
 
-Check disk space and permissions on `~/sdr-recordings/`. Reopen the viewer
-with **Ctrl+Shift+A** and select **Export PNG** to retry. The recorder keeps
-the failed pass in memory until the next APT recording starts or you quit.
+Check disk space and permissions on `~/sdr-recordings/`. In the APT viewer
+(**Ctrl+Shift+A**), select **Retry PNG** to save the full recording to its
+original location. The banner names the file. If more than one save failed,
+retry each file in turn. **Export PNG** saves the current preview.
+
+Unsaved recordings stay in memory even if another pass starts. Quitting
+after the warning discards them.
 
 ---
 

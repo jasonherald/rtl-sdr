@@ -49,13 +49,8 @@ pub(crate) use recording::AptRecording;
 
 /// Start capture before attempting to open a viewer. An already-open
 /// viewer belongs to the new pass from this point on.
-pub(crate) fn start_apt_pass(
-    state: &crate::state::AppState,
-    norad_id: u32,
-    aos: jiff::Timestamp,
-    rotate_180: bool,
-) {
-    state.apt_recording.start(norad_id, aos, rotate_180);
+pub(crate) fn start_apt_pass(state: &crate::state::AppState, rotate_180: bool) {
+    state.apt_recording.start(rotate_180);
     if let Some(view) = state.apt_viewer.borrow().as_ref() {
         view.clear();
         view.set_rotate_180(rotate_180);
@@ -535,6 +530,7 @@ pub struct AptImageView {
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<AptImageRenderer>>,
     paused: Rc<Cell<bool>>,
+    retry: adw::Banner,
 }
 
 impl AptImageView {
@@ -562,7 +558,17 @@ impl AptImageView {
             drawing_area,
             renderer,
             paused,
+            retry: adw::Banner::builder()
+                .title("Unsaved APT recording")
+                .button_label("Retry PNG")
+                .use_markup(false)
+                .build(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retry_banner(&self) -> &adw::Banner {
+        &self.retry
     }
 
     /// The underlying `GtkDrawingArea`. Pack this into a layout
@@ -840,6 +846,7 @@ pub fn open_apt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&view.retry);
     toolbar.set_content(Some(view.drawing_area()));
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -865,21 +872,19 @@ pub(crate) fn export_snapshot_async(
             render_and_save_apt_png(&snapshot, &path, mode, rotate_180)
         })
         .await;
-        // `gio::spawn_blocking::JoinHandle` returns `Result<T, JoinError>`
-        // where the outer error is "the worker panicked". Treat a
-        // panic as an Internal-style failure so the on_complete
-        // callback's caller can still toast it.
-        let result = match join {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("APT PNG export worker panicked: {e:?}");
-                Err(ViewerError::InvalidBuffer(
-                    "PNG export worker panicked — see logs".to_string(),
-                ))
-            }
-        };
-        on_complete(result);
+        on_complete(png_worker_result(join));
     });
+}
+
+fn png_worker_result(
+    join: std::thread::Result<Result<(), ViewerError>>,
+) -> Result<(), ViewerError> {
+    join.unwrap_or_else(|error| {
+        tracing::warn!("APT PNG export worker panicked: {error:?}");
+        Err(ViewerError::InvalidBuffer(
+            "PNG export worker panicked — see logs".to_string(),
+        ))
+    })
 }
 
 /// Default path the Export PNG button writes to:
@@ -951,6 +956,7 @@ pub fn open_apt_viewer_if_needed(
         }
     };
     state.apt_recording.restore_view(&view);
+    recording::connect_retry(&view, &window, state);
     // Stash a clone in AppState so the DSP→UI handler can find
     // it. The clone is cheap (every field is `Rc`-shared).
     *state.apt_viewer.borrow_mut() = Some(view);

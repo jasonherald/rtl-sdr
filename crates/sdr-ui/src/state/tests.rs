@@ -178,7 +178,6 @@ fn is_recording_is_false_when_idle() {
 // PR #599. Module-scoped so the test body stays within the Codacy NLOC
 // budget.
 const ISS_NORAD_ID: u32 = 25_544;
-const NOAA_19_NORAD_ID: u32 = 33_591;
 const NOAA_LRPT_PLACEHOLDER_ID: u32 = 33_592;
 
 #[test]
@@ -211,8 +210,7 @@ fn is_recording_table() {
     for (apt, lrpt, sstv, audio, iq, sstv_pending, wefax, expected) in cases {
         let s = make_test_state();
         if apt {
-            s.apt_recording
-                .start(NOAA_19_NORAD_ID, jiff::Timestamp::now(), false);
+            s.apt_recording.start(false);
         }
         if lrpt {
             *s.lrpt_recording_pass.borrow_mut() =

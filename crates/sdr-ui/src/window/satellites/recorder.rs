@@ -157,7 +157,7 @@ pub(super) fn interpret_recorder_action(
             deps.state.send_dsp(UiToDsp::ResetImagingDecoders);
         }
         RecorderAction::SavePng(path) => {
-            on_save_apt_png(&deps.state, deps.cache.as_ref(), &deps.toast_overlay, path);
+            on_save_apt_png(&deps.state, &deps.toast_overlay, path);
         }
         RecorderAction::SaveLrptPass { dir, stopped_image } => {
             on_save_lrpt_pass(
@@ -307,7 +307,7 @@ fn aos_apt(
     deps.state.dispatch_vfo_offset(0.0);
     let aos = jiff::Timestamp::now();
     let rotate_180 = compute_apt_rotate_180_for_pass(deps.cache.as_ref(), norad_id, aos);
-    crate::apt_viewer::start_apt_pass(&deps.state, norad_id, aos, rotate_180);
+    crate::apt_viewer::start_apt_pass(&deps.state, rotate_180);
     crate::apt_viewer::open_apt_viewer_if_needed(&deps.parent_provider, &deps.state);
 }
 
@@ -522,6 +522,9 @@ fn force_audio_chain_off(deps: &RecorderDeps) {
         deps.radio.notch_enabled_row.set_active(false);
     }
 }
+
+#[cfg(test)]
+mod apt_tests;
 
 /// LOS restore: put the radio + audio chain + scanner back the way
 /// the user had them before AOS.

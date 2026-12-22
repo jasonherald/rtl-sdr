@@ -175,51 +175,48 @@ pub(in crate::window) fn save_sstv_batch(
 /// Freeze the recording at LOS. Save even if the viewer never opened.
 pub(in crate::window) fn on_save_apt_png(
     state: &Rc<AppState>,
-    cache: Option<&std::sync::Arc<sdr_sat::TleCache>>,
     overlay: &glib::WeakRef<adw::ToastOverlay>,
     path: std::path::PathBuf,
 ) {
-    let Some(export) = state.apt_recording.finish() else {
+    let Some(export) = state.apt_recording.finish(path.clone()) else {
         tracing::warn!("Ignoring APT save without a receiving pass");
         return;
     };
-    let rotate = compute_apt_rotate_180_for_pass(cache, export.norad_id, export.aos);
-    let mode = sdr_radio::apt_image::BrightnessMode::default();
     let window = state.apt_viewer_window.borrow().clone();
     let overlay = overlay.clone();
-    let state = Rc::clone(state);
-    crate::apt_viewer::export_snapshot_async(
-        std::sync::Arc::clone(&export.image),
-        path.clone(),
-        mode,
-        rotate,
-        move |result| {
-            let retire = state.apt_recording.complete(&export, result.is_ok());
-            let message = match result {
-                Ok(()) => {
-                    tracing::info!(rotate, ?mode, "auto-record PNG saved to {}", path.display());
-                    format!("Pass complete — image saved to {}", path.display())
-                }
-                Err(e) => {
-                    tracing::warn!("auto-record PNG export to {} failed: {e}", path.display());
+    let owner = Rc::clone(state);
+    export.write(state, move |retire, result| {
+        let message = match result {
+            Ok(()) => {
+                tracing::info!("auto-record PNG saved to {}", path.display());
+                format!("Pass complete — image saved to {}", path.display())
+            }
+            Err(e) => {
+                tracing::warn!("auto-record PNG export to {} failed: {e}", path.display());
+                if owner.apt_recording.has_failed() {
+                    format!("PNG save failed: {e}. Use Retry PNG in the APT viewer.")
+                } else {
                     format!("Pass complete but PNG save failed: {e}")
                 }
-            };
-            // A different pass can reuse the same viewer. A user can also
-            // close the original window and reopen one during the write.
-            if retire && let Some(window) = window.and_then(|weak| weak.upgrade()) {
-                let current = state
-                    .apt_viewer_window
-                    .borrow()
-                    .as_ref()
-                    .and_then(glib::WeakRef::upgrade);
-                if current.as_ref() == Some(&window) {
-                    window.close();
-                }
             }
-            post_toast(&overlay, &message);
-        },
-    );
+        };
+        // A different pass can reuse the same viewer. A user can also
+        // close the original window and reopen one during the write.
+        if retire
+            && !owner.apt_recording.has_failed()
+            && let Some(window) = window.and_then(|weak| weak.upgrade())
+        {
+            let current = owner
+                .apt_viewer_window
+                .borrow()
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade);
+            if current.as_ref() == Some(&window) {
+                window.close();
+            }
+        }
+        post_toast(&overlay, &message);
+    });
 }
 
 /// Fallback [`SstvSaveOutcome`] when the `spawn_blocking` PNG worker
@@ -482,19 +479,8 @@ pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::
     });
 }
 
-/// Compute the rotate-180 flag for the currently-recording APT pass:
-/// `true` when the satellite is on the ascending leg of its orbit,
-/// which means the assembled image is upside-down + mirrored
-/// east/west (per `sdr_radio::apt_image::rotate_180_per_channel`).
-/// Falls back to `false` (no rotation) on any failure — TLE cache
-/// miss, parse failure, propagation error, or recording-pass info
-/// missing. The default is safe: NOAA satellites are sun-synchronous,
-/// so the descending pass is the typical case for daytime captures
-/// and no-rotation preserves north-at-top. Takes the pass tuple
-/// directly (`norad_id`, `aos`) so callers compute rotation against
-/// an explicit snapshot — reading `AppState` here could race a
-/// back-to-back AOS and export the older pass's image with the newer
-/// pass's orientation (CR round 6 on PR #571).
+/// Pin rotation at AOS so preview, automatic export and retries agree
+/// even if the TLE cache changes mid-pass. Default to no rotation.
 pub(in crate::window) fn compute_apt_rotate_180_for_pass(
     cache: Option<&std::sync::Arc<sdr_sat::TleCache>>,
     norad_id: u32,
