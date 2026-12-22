@@ -37,8 +37,8 @@ fn replay_png(mut decoder: WefaxDecoder, audio: &[f32], block: usize, rows: u32)
     }
     assert_eq!(chart.height, rows);
     let dir = tempfile::tempdir().unwrap();
-    let path = save_chart(&dir.path().join("replay.png"), &chart).unwrap();
-    fs::read(path).unwrap()
+    let published = save_chart(&dir.path().join("replay.png"), &chart).unwrap();
+    fs::read(published.path).unwrap()
 }
 
 #[test]
@@ -80,15 +80,14 @@ fn concurrent_charts_preserve_existing_files_and_each_others_pixels() {
     let base = dir.path().join("wefax-2026-12-19-180002.png");
     fs::write(&base, b"previous chart").unwrap();
     let barrier = Barrier::new(4);
-    let paths = std::thread::scope(|scope| {
+    let mut results = std::thread::scope(|scope| {
         let workers: Vec<_> = [12, 45, 78, 111]
             .into_iter()
             .map(|value| {
                 let (base, barrier) = (&base, &barrier);
                 scope.spawn(move || {
                     barrier.wait();
-                    let path = save_chart(base, &chart(value)).unwrap();
-                    (path, value)
+                    (save_chart(base, &chart(value)).unwrap(), value)
                 })
             })
             .collect();
@@ -97,16 +96,20 @@ fn concurrent_charts_preserve_existing_files_and_each_others_pixels() {
             .map(|w| w.join().unwrap())
             .collect::<Vec<_>>()
     });
-    for (path, value) in paths {
-        assert_eq!(read_pixel(&path), value);
-    }
+    results.sort_by_key(|(published, _)| published.sequence);
+    assert!(
+        results
+            .windows(2)
+            .all(|pair| pair[0].0.sequence < pair[1].0.sequence)
+    );
     assert_eq!(fs::read(&base).unwrap(), b"previous chart");
-    for suffix in 1..=4 {
-        assert!(
+    for (suffix, (published, value)) in (1..).zip(results) {
+        assert_eq!(
+            published.path,
             dir.path()
                 .join(format!("wefax-2026-12-19-180002-{suffix}.png"))
-                .is_file()
         );
+        assert_eq!(read_pixel(&published.path), value);
     }
 }
 
@@ -121,7 +124,7 @@ fn invalid_chart_leaves_no_partial_export_and_the_name_can_be_reused() {
         Err(ViewerError::InvalidBuffer(_))
     ));
     assert!(!base.exists());
-    assert_eq!(save_chart(&base, &chart(55)).unwrap(), base);
+    assert_eq!(save_chart(&base, &chart(55)).unwrap().path, base);
     assert_eq!(read_pixel(&base), 55);
 }
 
@@ -133,7 +136,7 @@ fn failed_encoder_leaves_a_concurrent_success_and_no_partial_file() {
     let result = save_png(&base, |file| {
         file.write_all(b"partial").unwrap();
         assert!(!base.exists(), "the incomplete chart must remain private");
-        assert_eq!(save_chart(&base, &chart(71)).unwrap(), base);
+        assert_eq!(save_chart(&base, &chart(71)).unwrap().path, base);
         Err(ViewerError::InvalidBuffer(
             "simulated encoder failure".into(),
         ))

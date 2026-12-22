@@ -11,6 +11,11 @@ use std::cell::RefCell;
 use std::path::Path;
 
 const MAX_RECENT: i32 = 5;
+const LIVE_PICTURE_HEIGHT: i32 = 120;
+const LIVE_THUMBNAIL_MAX_WIDTH: usize = 256;
+const LIVE_THUMBNAIL_MAX_HEIGHT: i32 = 144;
+const HISTORY_THUMBNAIL_MAX_HEIGHT: i32 = 48;
+const HISTORY_ICON_SIZE: i32 = 40;
 
 /// Put the local time and collision suffix first so two saves in the
 /// same second remain distinguishable in the narrow sidebar.
@@ -39,9 +44,9 @@ impl WefaxPanelHandles {
     ) {
         let weak = Rc::downgrade(self);
         let overlay = overlay.downgrade();
-        saves.connect_saved(move |path, thumbnail| {
+        saves.connect_saved(move |sequence, path, thumbnail| {
             if let Some(handles) = weak.upgrade() {
-                handles.captures.record(path, thumbnail, &overlay);
+                handles.captures.record(sequence, path, thumbnail, &overlay);
             }
         });
     }
@@ -55,6 +60,7 @@ pub(crate) struct Captures {
     thumbnail: RefCell<Thumbnail>,
     recent: adw::PreferencesGroup,
     rows: gtk4::ListBox,
+    publications: RefCell<Vec<u64>>,
 }
 
 impl Captures {
@@ -66,7 +72,7 @@ impl Captures {
             .visible(false)
             .build();
         let picture = gtk4::Picture::builder()
-            .height_request(120)
+            .height_request(LIVE_PICTURE_HEIGHT)
             .content_fit(gtk4::ContentFit::Contain)
             .can_shrink(true)
             .build();
@@ -99,6 +105,7 @@ impl Captures {
             thumbnail: RefCell::default(),
             recent,
             rows,
+            publications: RefCell::default(),
         }
     }
 
@@ -113,11 +120,11 @@ impl Captures {
         };
         let mut thumb = self.thumbnail.borrow_mut();
         if first == 0 {
-            *thumb = Thumbnail::new(rows.width, 256);
+            *thumb = Thumbnail::new(rows.width, LIVE_THUMBNAIL_MAX_WIDTH);
         }
         thumb.append(&rows);
         let (_, lines) = thumb.dimensions();
-        let texture = thumb.texture(144);
+        let texture = thumb.texture(LIVE_THUMBNAIL_MAX_HEIGHT);
         drop(thumb);
         let unit = if lines == 1 { "line" } else { "lines" };
         self.progress.set_label(&format!("{lines} {unit}"));
@@ -125,7 +132,30 @@ impl Captures {
         self.live.set_visible(texture.is_some());
     }
 
-    fn record(&self, path: &Path, thumb: &Thumbnail, overlay: &glib::WeakRef<adw::ToastOverlay>) {
+    // A slow thumbnail may arrive after several newer PNGs. Keep the
+    // sequence of each visible row in descending publication order.
+    fn insert_publication(&self, sequence: u64) -> Option<i32> {
+        let mut entries = self.publications.borrow_mut();
+        let index = entries.partition_point(|&other| other > sequence);
+        let position = i32::try_from(index).ok()?;
+        if position >= MAX_RECENT {
+            return None;
+        }
+        entries.insert(index, sequence);
+        entries.truncate(MAX_RECENT as usize);
+        Some(position)
+    }
+
+    fn record(
+        &self,
+        sequence: u64,
+        path: &Path,
+        thumb: &Thumbnail,
+        overlay: &glib::WeakRef<adw::ToastOverlay>,
+    ) {
+        let Some(position) = self.insert_publication(sequence) else {
+            return;
+        };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let (title, subtitle) = capture_labels(&name, thumb.dimensions());
         let row = adw::ActionRow::builder()
@@ -136,37 +166,48 @@ impl Captures {
             .activatable(true)
             .tooltip_text(path.to_string_lossy())
             .build();
-        if let Some(texture) = thumb.texture(48) {
+        if let Some(texture) = thumb.texture(HISTORY_THUMBNAIL_MAX_HEIGHT) {
             let icon = gtk4::Image::from_paintable(Some(&texture));
-            icon.set_pixel_size(40);
+            icon.set_pixel_size(HISTORY_ICON_SIZE);
             row.add_prefix(&icon);
         }
         row.add_suffix(&gtk4::Image::from_icon_name("document-open-symbolic"));
         let file = gio::File::for_path(path);
         let overlay = overlay.clone();
         row.connect_activated(move |row| {
+            let file = file.clone();
             let overlay = overlay.clone();
             let parent = row.root().and_downcast::<gtk4::Window>();
-            gtk4::FileLauncher::new(Some(&file)).launch(
-                parent.as_ref(),
-                gio::Cancellable::NONE,
-                move |result| {
-                    if let Err(error) = result
-                        && let Some(overlay) = overlay.upgrade()
-                    {
-                        overlay.add_toast(crate::viewer::plain_toast(&format!(
-                            "Could not open chart. {error}"
-                        )));
-                    }
-                },
-            );
+            glib::spawn_future_local(async move {
+                if let Err(error) = open_chart(&file, parent.as_ref()).await
+                    && let Some(overlay) = overlay.upgrade()
+                {
+                    overlay.add_toast(crate::viewer::plain_toast(&format!(
+                        "Could not open chart. {error}"
+                    )));
+                }
+            });
         });
-        self.rows.prepend(&row);
+        self.rows.insert(&row, position);
         if let Some(oldest) = self.rows.row_at_index(MAX_RECENT) {
             self.rows.remove(&oldest);
         }
         self.recent.set_visible(true);
     }
+}
+
+async fn open_chart(file: &gio::File, parent: Option<&gtk4::Window>) -> Result<(), glib::Error> {
+    // Launchers can report success as soon as they start an external
+    // viewer, even if the user has since moved or deleted the PNG.
+    file.query_info_future(
+        gio::FILE_ATTRIBUTE_STANDARD_TYPE,
+        gio::FileQueryInfoFlags::NONE,
+        glib::Priority::DEFAULT,
+    )
+    .await?;
+    gtk4::FileLauncher::new(Some(file))
+        .launch_future(parent)
+        .await
 }
 
 #[cfg(test)]

@@ -5,10 +5,17 @@ use super::{Cell, Path, PathBuf, Rc, RefCell, Thumbnail, ViewerError, WefaxSnaps
 use crate::sidebar::satellites_recorder::wefax_output_path;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use tempfile::NamedTempFile;
 
-type SavedHandler = Rc<dyn Fn(&Path, &Thumbnail)>;
+const SAVED_THUMBNAIL_MAX_WIDTH: usize = 56;
+
+struct PublishedChart {
+    path: PathBuf,
+    sequence: u64,
+}
+
+type SavedHandler = Rc<dyn Fn(u64, &Path, &Thumbnail)>;
 
 /// All open viewers and auto-save share the application's counter and history.
 #[derive(Clone)]
@@ -47,7 +54,7 @@ impl ChartSaves {
         self.pending.get() != 0
     }
 
-    pub(crate) fn connect_saved(&self, handler: impl Fn(&Path, &Thumbnail) + 'static) {
+    pub(crate) fn connect_saved(&self, handler: impl Fn(u64, &Path, &Thumbnail) + 'static) {
         self.saved.replace(Some(Rc::new(handler)));
     }
 
@@ -91,13 +98,13 @@ impl ChartSaves {
         let saved = self.saved.borrow().clone();
         let preview = saved.is_some();
         let worker = gio::spawn_blocking(move || {
-            let path = save_chart(&path, &chart)?;
+            let published = save_chart(&path, &chart)?;
             let thumb = preview.then(|| {
-                let mut thumb = Thumbnail::new(chart.width, 56);
+                let mut thumb = Thumbnail::new(chart.width, SAVED_THUMBNAIL_MAX_WIDTH);
                 thumb.append(&chart);
                 thumb
             });
-            Ok((path, thumb))
+            Ok((published, thumb))
         });
         glib::spawn_future_local(async move {
             let result = worker.await.unwrap_or_else(|error| {
@@ -107,17 +114,17 @@ impl ChartSaves {
                 ))
             });
             drop(pending);
-            on_complete(result.map(|(path, thumb)| {
+            on_complete(result.map(|(published, thumb)| {
                 if let (Some(saved), Some(thumb)) = (saved, thumb) {
-                    saved(&path, &thumb);
+                    saved(published.sequence, &published.path, &thumb);
                 }
-                path
+                published.path
             }));
         });
     }
 }
 
-fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PathBuf, ViewerError> {
+fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PublishedChart, ViewerError> {
     save_png(base, |file| {
         super::encode_gray_png(file, &chart.pixels, chart.width, chart.height)
     })
@@ -128,7 +135,7 @@ fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PathBuf, ViewerError
 fn save_png(
     base: &Path,
     encode: impl FnOnce(&mut File) -> Result<(), ViewerError>,
-) -> Result<PathBuf, ViewerError> {
+) -> Result<PublishedChart, ViewerError> {
     let parent = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -149,7 +156,10 @@ fn save_png(
 
 /// Claim a final filename only after the encoder succeeds. A collision
 /// returns the same finished file for another attempt without re-encoding.
-fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PathBuf, ViewerError> {
+fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PublishedChart, ViewerError> {
+    // Only the final filename claim and its sequence number must agree.
+    // PNG encoding and thumbnail generation can finish in any order.
+    static PUBLICATION: Mutex<u64> = Mutex::new(0);
     let stem = base
         .file_stem()
         .ok_or_else(|| ViewerError::InvalidBuffer("Missing WEFAX filename".into()))?;
@@ -161,8 +171,15 @@ fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PathBuf, View
             name.push(format!("-{suffix}.png"));
             base.with_file_name(name)
         };
+        let mut sequence = PUBLICATION.lock().unwrap_or_else(PoisonError::into_inner);
         match staged.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
+            Ok(_) => {
+                *sequence += 1;
+                return Ok(PublishedChart {
+                    path: candidate,
+                    sequence: *sequence,
+                });
+            }
             Err(err) if err.error.kind() == ErrorKind::AlreadyExists => staged = err.file,
             Err(err) => {
                 return Err(ViewerError::Io {

@@ -3,6 +3,9 @@ use crate::sidebar::build_wefax_panel;
 use sdr_radio::wefax_image::{WefaxImage, WefaxSnapshot};
 use std::time::{Duration, Instant};
 
+const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(1);
+
 #[test]
 fn wefax_capture_history_shows_the_time_and_reserved_suffix() {
     let (title, subtitle) = capture_labels("wefax-2026-09-27-041340-1.png", (1809, 888));
@@ -52,23 +55,56 @@ fn gtk_wefax_preview_tracks_corrections_and_disappears_when_drained() {
     assert!(captures.picture.paintable().is_none());
 }
 
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_preview_continues_while_the_viewer_is_paused() {
+    adw::init().expect("GTK display");
+    let panel = build_wefax_panel();
+    let captures = &panel.handles.captures;
+    let input = WefaxImage::new().handle();
+    let viewer = crate::wefax_viewer::WefaxImageView::new();
+    input.write_line(0, 2, &[20, 40]);
+    viewer.update_from_handle(&input);
+    captures.refresh(&input);
+    let first = captures.picture.paintable().expect("first line");
+    viewer.set_paused(true);
+    input.write_line(1, 2, &[100, 200]);
+    viewer.update_from_handle(&input);
+    captures.refresh(&input);
+    assert_eq!(viewer.drawing_area().content_height(), 1);
+    assert_eq!(captures.progress.text(), "2 lines");
+    assert_ne!(captures.picture.paintable().expect("second line"), first);
+    viewer.set_paused(false);
+    assert_eq!(viewer.drawing_area().content_height(), 2);
+}
+
+fn wait_for(description: &str, ready: impl Fn() -> bool) {
+    let context = glib::MainContext::ref_thread_default();
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while !ready() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+        if !context.iteration(false) {
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
 fn save_and_wait(saves: &ChartSaves, pixels: Vec<u8>, success: bool) {
     let chart = WefaxSnapshot {
         width: 2,
         height: 1,
         pixels,
     };
-    let context = glib::MainContext::ref_thread_default();
     let result = Rc::new(std::cell::Cell::new(None));
     let done = Rc::clone(&result);
     saves.save(chart, move |outcome| done.set(Some(outcome.is_ok())));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while result.get().is_none() {
-        assert!(Instant::now() < deadline, "timed out saving test chart");
-        if !context.iteration(false) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
+    wait_for("chart save", || result.get().is_some());
     assert_eq!(result.get(), Some(success));
 }
 
@@ -110,4 +146,80 @@ fn gtk_wefax_capture_history_uses_final_paths_and_bounds_the_session() {
     assert!(dir.path().join("chart & map.png").is_file());
     let next = build_wefax_panel();
     assert!(next.handles.captures.rows.row_at_index(0).is_none());
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_history_orders_late_thumbnails_by_publication() {
+    adw::init().expect("GTK display");
+    let panel = build_wefax_panel();
+    let captures = &panel.handles.captures;
+    let overlay = adw::ToastOverlay::new();
+    // #5 arrives between visible entries, #7 evicts #2, then #1 is too old.
+    for sequence in [2, 4, 6, 3, 5, 7, 1] {
+        let name = format!("{sequence}.png");
+        captures.record(
+            sequence,
+            Path::new(&name),
+            &Thumbnail::default(),
+            &overlay.downgrade(),
+        );
+    }
+    for (index, expected) in (0..MAX_RECENT).zip([7, 6, 5, 4, 3]) {
+        let row = captures
+            .rows
+            .row_at_index(index)
+            .and_downcast::<adw::ActionRow>()
+            .expect("saved chart");
+        assert_eq!(row.title(), format!("{expected}.png"));
+    }
+    assert!(captures.rows.row_at_index(MAX_RECENT).is_none());
+}
+
+fn contains_open_error(widget: &gtk4::Widget) -> bool {
+    if let Some(label) = widget.downcast_ref::<gtk4::Label>()
+        && label.text().starts_with("Could not open chart.")
+    {
+        return true;
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if contains_open_error(&widget) {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_history_reports_a_missing_png_when_activated() {
+    adw::init().expect("GTK display");
+    let dir = tempfile::tempdir().expect("capture directory");
+    let panel = build_wefax_panel();
+    let overlay = adw::ToastOverlay::new();
+    let captures = &panel.handles.captures;
+    captures.record(
+        1,
+        &dir.path().join("missing.png"),
+        &Thumbnail::default(),
+        &overlay.downgrade(),
+    );
+    let row = captures
+        .rows
+        .row_at_index(0)
+        .and_downcast::<adw::ActionRow>()
+        .expect("saved chart");
+    assert!(!contains_open_error(overlay.upcast_ref()));
+    adw::prelude::ActionRowExt::activate(&row);
+    wait_for("open failure toast", || {
+        contains_open_error(overlay.upcast_ref())
+    });
 }

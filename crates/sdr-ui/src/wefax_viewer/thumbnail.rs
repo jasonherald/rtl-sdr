@@ -82,6 +82,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_and_mismatched_widths_leave_the_thumbnail_empty() {
+        let line = WefaxSnapshot {
+            width: 2,
+            height: 1,
+            pixels: vec![10, 20],
+        };
+        for width in [0, 3] {
+            let mut thumb = Thumbnail::new(width, 2);
+            thumb.append(&line);
+            assert_eq!(thumb.dimensions().1, 0);
+            assert!(thumb.texture(2).is_none());
+        }
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn tall_chart_texture_is_bounded_without_losing_source_dimensions() {
+        use gtk4::prelude::TextureExt;
+        let mut thumb = Thumbnail::new(4, 4);
+        thumb.append(&WefaxSnapshot {
+            width: 4,
+            height: 16,
+            pixels: vec![100; 64],
+        });
+        let scaled = thumb.texture(8).expect("scaled chart");
+        assert_eq!((scaled.width(), scaled.height()), (2, 8));
+        let narrow = thumb.texture(2).expect("at least one pixel wide");
+        assert_eq!((narrow.width(), narrow.height()), (1, 2));
+        assert_eq!(thumb.dimensions(), (4, 16));
+    }
+
+    #[test]
     fn partial_blocks_match_a_single_pass_including_the_right_edge() {
         let mut thumb = Thumbnail::new(3, 2);
         let line = |v: &[u8]| WefaxSnapshot {
