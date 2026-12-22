@@ -72,7 +72,7 @@ pub(super) fn connect_wefax_panel(
     });
 
     populate_stations_group(&handles, &deps);
-    schedule::connect(&panels.wefax.widget, &handles, state);
+    connect_updates(&panels.wefax.widget, &handles, state, toast_overlay);
 
     let scan_deps = Rc::clone(&deps);
     let scanner = panels.scanner.master_switch.clone();
@@ -90,6 +90,47 @@ pub(super) fn connect_wefax_panel(
             }
             on_enable_toggled(sw, &handles_for_switch, &scanner_switch, &deps);
         });
+}
+
+/// Manual reception and export also update the panel when auto-catch is off.
+fn connect_updates(
+    page: &adw::PreferencesPage,
+    handles: &Rc<WefaxPanelHandles>,
+    state: &Rc<AppState>,
+    overlay: &adw::ToastOverlay,
+) {
+    handles.connect_history(&state.wefax_saves, overlay);
+    schedule::refresh(state, jiff::Timestamp::now());
+    let weak = Rc::downgrade(state);
+    handles.station_row.connect_selected_notify(move |_| {
+        if let Some(state) = weak.upgrade() {
+            schedule::refresh(&state, jiff::Timestamp::now());
+        }
+    });
+    let weak = Rc::downgrade(state);
+    page.connect_map(move |_| {
+        if let Some(state) = weak.upgrade() {
+            refresh_panel(&state);
+        }
+    });
+    let page = page.downgrade();
+    let weak = Rc::downgrade(state);
+    glib::timeout_add_seconds_local(1, move || {
+        let (Some(page), Some(state)) = (page.upgrade(), weak.upgrade()) else {
+            return glib::ControlFlow::Break;
+        };
+        if page.is_mapped() {
+            refresh_panel(&state);
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn refresh_panel(state: &AppState) {
+    schedule::refresh(state, jiff::Timestamp::now());
+    if let Some(handles) = state.wefax_panel_handles.borrow().as_ref() {
+        handles.captures.refresh(&state.wefax_image.handle());
+    }
 }
 
 /// Parent-window resolver for [`Action::OpenViewer`]. Walks up the

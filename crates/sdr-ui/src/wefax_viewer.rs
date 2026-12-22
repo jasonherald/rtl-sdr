@@ -41,9 +41,11 @@ use crate::viewer::ViewerError;
 
 mod rows;
 mod saves;
+mod thumbnail;
 mod window;
 
-pub(crate) use saves::ChartSaves;
+pub(crate) use saves::{ChartSaves, OpenChartError, PublishedChart, SavedCapture};
+pub(crate) use thumbnail::Thumbnail;
 pub use window::{connect_wefax_action, open_wefax_viewer_if_needed, open_wefax_viewer_window};
 
 // ─── Constants ─────────────────────────────────────────────────────────────
@@ -264,7 +266,7 @@ pub fn write_wefax_gray_png(
 }
 
 fn encode_gray_png(
-    file: &mut std::fs::File,
+    file: &mut impl std::io::Write,
     pixels: &[u8],
     width: u32,
     height: u32,

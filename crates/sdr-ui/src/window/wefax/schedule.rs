@@ -1,43 +1,9 @@
 //! Timetable display, independent of whether the receiver is running.
 
-use super::{AppState, Rc, WefaxPanelHandles, adw, current_station_choice, glib};
-use gtk4::prelude::*;
+use super::{AppState, current_station_choice};
 use jiff::Timestamp;
 use libadwaita::prelude::*;
 use sdr_sat::next_product;
-
-pub(super) fn connect(
-    page: &adw::PreferencesPage,
-    handles: &WefaxPanelHandles,
-    state: &Rc<AppState>,
-) {
-    refresh(state, Timestamp::now());
-    let weak = Rc::downgrade(state);
-    handles.station_row.connect_selected_notify(move |_| {
-        if let Some(state) = weak.upgrade() {
-            refresh(&state, Timestamp::now());
-        }
-    });
-    let weak = Rc::downgrade(state);
-    page.connect_map(move |_| {
-        if let Some(state) = weak.upgrade() {
-            refresh(&state, Timestamp::now());
-        }
-    });
-    // Manual tuning needs a live readout even with auto-catch disabled.
-    // Keep the timer independent of the scanner and the lifetime of its tune.
-    let page = page.downgrade();
-    let state = Rc::downgrade(state);
-    glib::timeout_add_seconds_local(1, move || {
-        let (Some(page), Some(state)) = (page.upgrade(), state.upgrade()) else {
-            return glib::ControlFlow::Break;
-        };
-        if page.is_mapped() {
-            refresh(&state, Timestamp::now());
-        }
-        glib::ControlFlow::Continue
-    });
-}
 
 mod selection;
 use selection::{ScheduleScope, row_status, upcoming};

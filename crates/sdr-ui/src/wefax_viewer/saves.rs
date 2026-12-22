@@ -1,19 +1,45 @@
 //! Manual exports and completed charts share the same local timestamp
 //! and the same atomic filename reservation.
 
-use super::{Cell, Path, PathBuf, Rc, ViewerError, WefaxSnapshot, gio, glib};
+use super::{Cell, Path, PathBuf, Rc, Thumbnail, ViewerError, WefaxSnapshot, gio, glib};
 use crate::sidebar::satellites_recorder::wefax_output_path;
+use gio::prelude::*;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use tempfile::NamedTempFile;
 
-/// All open viewers and auto-save share the application's counter.
+mod verified;
+use verified::PngWriter;
+pub(crate) use verified::{OpenChartError, PublishedChart};
+
+const SAVED_THUMBNAIL_MAX_WIDTH: usize = 56;
+const MAX_RECENT: u32 = 5;
+
+pub(crate) struct SavedCapture {
+    pub(crate) published: PublishedChart,
+    pub(crate) thumb: Thumbnail,
+}
+
+impl SavedCapture {
+    pub(crate) fn from_item(item: &glib::Object) -> Option<std::cell::Ref<'_, Self>> {
+        item.downcast_ref::<glib::BoxedAnyObject>()?
+            .try_borrow()
+            .ok()
+    }
+
+    fn sequence(item: &glib::Object) -> Option<u64> {
+        Self::from_item(item).map(|capture| capture.published.sequence)
+    }
+}
+
+/// All open viewers and auto-save share the application's counter and history.
 #[derive(Clone)]
 pub(crate) struct ChartSaves {
     pending: Rc<Cell<usize>>,
     output: Rc<dyn Fn() -> PathBuf>,
     retry: Rc<glib::WeakRef<libadwaita::Toast>>,
+    history: gio::ListStore,
 }
 
 impl Default for ChartSaves {
@@ -36,11 +62,28 @@ impl ChartSaves {
             pending: Rc::default(),
             output: Rc::new(output),
             retry: Rc::default(),
+            history: gio::ListStore::new::<glib::BoxedAnyObject>(),
         }
     }
 
     pub(crate) fn in_progress(&self) -> bool {
         self.pending.get() != 0
+    }
+
+    pub(crate) fn history(&self) -> &gio::ListModel {
+        self.history.upcast_ref()
+    }
+
+    /// Thumbnail work can complete out of order. The model owns the
+    /// newest publications regardless of when their workers finish.
+    fn record(&self, capture: SavedCapture) {
+        let item = glib::BoxedAnyObject::new(capture);
+        self.history.insert_sorted(&item, |left, right| {
+            SavedCapture::sequence(right).cmp(&SavedCapture::sequence(left))
+        });
+        if self.history.n_items() > MAX_RECENT {
+            self.history.remove(MAX_RECENT);
+        }
     }
 
     /// A full disk during unattended auto-catch must not queue an
@@ -80,7 +123,13 @@ impl ChartSaves {
         // Count before dispatch so a tray Quit in the same main-loop
         // iteration sees the save. Keep filesystem work off GTK.
         let pending = self.begin();
-        let worker = gio::spawn_blocking(move || save_chart(&path, &chart));
+        let saves = self.clone();
+        let worker = gio::spawn_blocking(move || {
+            let published = save_chart(&path, &chart)?;
+            let mut thumb = Thumbnail::new(chart.width, SAVED_THUMBNAIL_MAX_WIDTH);
+            thumb.append(&chart);
+            Ok(SavedCapture { published, thumb })
+        });
         glib::spawn_future_local(async move {
             let result = worker.await.unwrap_or_else(|error| {
                 tracing::warn!("WEFAX save worker panicked: {error:?}");
@@ -89,12 +138,16 @@ impl ChartSaves {
                 ))
             });
             drop(pending);
-            on_complete(result);
+            on_complete(result.map(|capture| {
+                let path = capture.published.path.clone();
+                saves.record(capture);
+                path
+            }));
         });
     }
 }
 
-fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PathBuf, ViewerError> {
+fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PublishedChart, ViewerError> {
     save_png(base, |file| {
         super::encode_gray_png(file, &chart.pixels, chart.width, chart.height)
     })
@@ -104,8 +157,8 @@ fn save_chart(base: &Path, chart: &WefaxSnapshot) -> Result<PathBuf, ViewerError
 /// No failure path ever unlinks a generated chart name.
 fn save_png(
     base: &Path,
-    encode: impl FnOnce(&mut File) -> Result<(), ViewerError>,
-) -> Result<PathBuf, ViewerError> {
+    encode: impl FnOnce(&mut PngWriter<&mut File>) -> Result<(), ViewerError>,
+) -> Result<PublishedChart, ViewerError> {
     let parent = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -120,13 +173,25 @@ fn save_png(
         path: parent.to_owned(),
         source,
     })?;
-    encode(staged.as_file_mut())?;
-    publish_chart(base, staged)
+    let mut writer = PngWriter::new(staged.as_file_mut());
+    encode(&mut writer)?;
+    let digest = writer.digest();
+    publish_chart(base, staged, digest)
 }
 
 /// Claim a final filename only after the encoder succeeds. A collision
 /// returns the same finished file for another attempt without re-encoding.
-fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PathBuf, ViewerError> {
+fn publish_chart(
+    base: &Path,
+    mut staged: NamedTempFile,
+    digest: Option<Vec<u8>>,
+) -> Result<PublishedChart, ViewerError> {
+    // Only the final filename claim and its sequence number must agree.
+    // PNG encoding and thumbnail generation can finish in any order.
+    static PUBLICATION: Mutex<u64> = Mutex::new(0);
+    // Snapshot the finished file through its descriptor before the name
+    // becomes visible. A metadata failure must never prevent a PNG save.
+    let original = staged.as_file().metadata().ok();
     let stem = base
         .file_stem()
         .ok_or_else(|| ViewerError::InvalidBuffer("Missing WEFAX filename".into()))?;
@@ -138,8 +203,17 @@ fn publish_chart(base: &Path, mut staged: NamedTempFile) -> Result<PathBuf, View
             name.push(format!("-{suffix}.png"));
             base.with_file_name(name)
         };
+        let mut sequence = PUBLICATION.lock().unwrap_or_else(PoisonError::into_inner);
         match staged.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
+            Ok(_) => {
+                *sequence += 1;
+                return Ok(PublishedChart {
+                    path: candidate,
+                    sequence: *sequence,
+                    original,
+                    digest,
+                });
+            }
             Err(err) if err.error.kind() == ErrorKind::AlreadyExists => staged = err.file,
             Err(err) => {
                 return Err(ViewerError::Io {

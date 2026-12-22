@@ -146,7 +146,14 @@ They keep the other channels in the rotation for off-schedule broadcasts.
 
 Tune the published frequency directly. WEFAX mode applies the audio offset and aligns the image using the phasing signal. When the pulses show steady drift, the decoder adjusts the line timing to keep the chart upright. Short or noisy signals leave the timing at 120 lines per minute.
 
-Each finished chart saves automatically in `~/sdr-recordings`. **Export PNG** saves the current chart at any time. Saves in the same second get separate filenames ending in `-1`, `-2` and so on. The tray warns before quitting while a chart is being received, queued for saving or written to disk.
+Select the **Live chart** thumbnail to open the full viewer. **Recent captures**
+lists the five most recent PNGs saved in this session. Select one to open it
+in a separate SDR-RS window.
+
+Each finished chart saves automatically in `~/sdr-recordings`. **Export PNG**
+saves the current chart at any time. Saves in the same second get separate
+filenames ending in `-1`, `-2` and so on. The tray warns before quitting while
+a chart is being received, queued for saving or written to disk.
 
 Satellite auto-recording takes priority over WEFAX. Once the source accepts the satellite frequency, auto-catch drops the unfinished chart and pauses. The recorder keeps the receiver until the source accepts the original frequency again. During that time, manual retuning, the scanner, ACARS and Orbcomm are unavailable. Scanning resumes after the pass if playback and auto-catch are still on. If the source rejects the return frequency, the app stops playback and reports the error.
 

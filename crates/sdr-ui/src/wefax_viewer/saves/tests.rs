@@ -37,8 +37,8 @@ fn replay_png(mut decoder: WefaxDecoder, audio: &[f32], block: usize, rows: u32)
     }
     assert_eq!(chart.height, rows);
     let dir = tempfile::tempdir().unwrap();
-    let path = save_chart(&dir.path().join("replay.png"), &chart).unwrap();
-    fs::read(path).unwrap()
+    let published = save_chart(&dir.path().join("replay.png"), &chart).unwrap();
+    published.verified_png().unwrap()
 }
 
 #[test]
@@ -80,15 +80,14 @@ fn concurrent_charts_preserve_existing_files_and_each_others_pixels() {
     let base = dir.path().join("wefax-2026-12-19-180002.png");
     fs::write(&base, b"previous chart").unwrap();
     let barrier = Barrier::new(4);
-    let paths = std::thread::scope(|scope| {
+    let mut results = std::thread::scope(|scope| {
         let workers: Vec<_> = [12, 45, 78, 111]
             .into_iter()
             .map(|value| {
                 let (base, barrier) = (&base, &barrier);
                 scope.spawn(move || {
                     barrier.wait();
-                    let path = save_chart(base, &chart(value)).unwrap();
-                    (path, value)
+                    (save_chart(base, &chart(value)).unwrap(), value)
                 })
             })
             .collect();
@@ -97,17 +96,169 @@ fn concurrent_charts_preserve_existing_files_and_each_others_pixels() {
             .map(|w| w.join().unwrap())
             .collect::<Vec<_>>()
     });
-    for (path, value) in paths {
-        assert_eq!(read_pixel(&path), value);
-    }
+    results.sort_by_key(|(published, _)| published.sequence);
+    assert!(
+        results
+            .windows(2)
+            .all(|pair| pair[0].0.sequence < pair[1].0.sequence)
+    );
     assert_eq!(fs::read(&base).unwrap(), b"previous chart");
-    for suffix in 1..=4 {
-        assert!(
+    for (suffix, (published, value)) in (1..).zip(results) {
+        assert_eq!(
+            published.path,
             dir.path()
                 .join(format!("wefax-2026-12-19-180002-{suffix}.png"))
-                .is_file()
+        );
+        assert_eq!(read_pixel(&published.path), value);
+    }
+}
+
+#[test]
+fn wefax_history_orders_late_thumbnails_by_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let saves = ChartSaves::default();
+    let mut publications = (0..7)
+        .map(|value| {
+            let path = dir.path().join(format!("{value}.png"));
+            Some(save_chart(&path, &chart(value)).unwrap())
+        })
+        .collect::<Vec<_>>();
+    // #4 goes between visible entries, #6 evicts #1, then #0 is too old.
+    for index in [1, 3, 5, 2, 4, 6, 0] {
+        saves.record(SavedCapture {
+            published: publications[index].take().unwrap(),
+            thumb: Thumbnail::default(),
+        });
+    }
+    assert_eq!(saves.history().n_items(), MAX_RECENT);
+    for (index, expected) in (0..MAX_RECENT).zip([6, 5, 4, 3, 2]) {
+        let item = saves.history().item(index).unwrap();
+        let capture = SavedCapture::from_item(&item).unwrap();
+        assert_eq!(
+            capture.published.path,
+            dir.path().join(format!("{expected}.png"))
         );
     }
+}
+
+#[test]
+fn wefax_history_rejects_a_reused_path_and_in_place_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let first = save_chart(&path, &chart(10)).unwrap();
+    assert_eq!(
+        first.clone().verified_png().unwrap(),
+        fs::read(&path).unwrap()
+    );
+    // Keep the old file on disk so the two inodes are guaranteed distinct,
+    // even on filesystems with coarse timestamps and immediate inode reuse.
+    fs::rename(&path, dir.path().join("moved.png")).unwrap();
+    let second = save_chart(&path, &chart(20)).unwrap();
+    assert!(matches!(first.verified_png(), Err(OpenChartError::Changed)));
+    assert_eq!(
+        second.clone().verified_png().unwrap(),
+        fs::read(&path).unwrap()
+    );
+    fs::write(&path, b"edited").unwrap();
+    assert!(matches!(
+        second.verified_png(),
+        Err(OpenChartError::Changed)
+    ));
+}
+
+#[test]
+fn wefax_history_rejects_a_fifo_without_waiting_for_a_writer() {
+    use std::sync::mpsc;
+    const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let saved = save_chart(&path, &chart(42)).unwrap();
+    fs::rename(&path, dir.path().join("moved.png")).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || tx.send(saved.verified_png()));
+    let result = rx.recv_timeout(OPEN_TIMEOUT);
+    // Release a regressed blocking open so a failure cannot hang the suite.
+    let _release = result
+        .is_err()
+        .then(|| File::options().read(true).write(true).open(&path).unwrap());
+    worker.join().unwrap().unwrap();
+    assert!(matches!(result, Ok(Err(OpenChartError::Changed))));
+}
+
+#[test]
+fn wefax_history_rejects_a_link_back_to_the_original_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let saved = save_chart(&path, &chart(42)).unwrap();
+    let moved = dir.path().join("moved.png");
+    fs::rename(&path, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, path).unwrap();
+    assert!(
+        matches!(saved.verified_png(), Err(OpenChartError::Read(e)) if e.raw_os_error() == Some(libc::ELOOP))
+    );
+}
+
+#[test]
+fn wefax_digest_counts_only_bytes_accepted_by_the_writer() {
+    use std::io::Write;
+
+    let mut output = [0; 3];
+    let mut writer = PngWriter::new(&mut output[..]);
+    assert_eq!(writer.write(&[1, 2, 3, 4]).unwrap(), 3);
+    writer.flush().unwrap();
+    let digest = writer.digest().unwrap();
+    let mut expected = glib::Checksum::new(glib::ChecksumType::Sha256).unwrap();
+    expected.update(&output);
+    assert_eq!(digest, expected.digest());
+}
+
+#[test]
+fn wefax_history_checks_contents_even_if_length_and_mtime_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let saved = save_chart(&path, &chart(42)).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert!(matches!(saved.verified_png(), Err(OpenChartError::Changed)));
+}
+
+#[test]
+fn wefax_history_distinguishes_missing_files_and_unavailable_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let mut saved = save_chart(&path, &chart(25)).unwrap();
+    let mut no_digest = saved.clone();
+    no_digest.digest = None;
+    assert!(matches!(
+        no_digest.verified_png(),
+        Err(OpenChartError::Unverified)
+    ));
+    let missing = saved.clone();
+    saved.original = None;
+    assert!(matches!(
+        saved.verified_png(),
+        Err(OpenChartError::Unverified)
+    ));
+    dir.close().unwrap();
+    assert!(
+        matches!(missing.verified_png(), Err(OpenChartError::Read(e)) if e.kind() == ErrorKind::NotFound)
+    );
 }
 
 #[test]
@@ -121,7 +272,7 @@ fn invalid_chart_leaves_no_partial_export_and_the_name_can_be_reused() {
         Err(ViewerError::InvalidBuffer(_))
     ));
     assert!(!base.exists());
-    assert_eq!(save_chart(&base, &chart(55)).unwrap(), base);
+    assert_eq!(save_chart(&base, &chart(55)).unwrap().path, base);
     assert_eq!(read_pixel(&base), 55);
 }
 
@@ -133,7 +284,7 @@ fn failed_encoder_leaves_a_concurrent_success_and_no_partial_file() {
     let result = save_png(&base, |file| {
         file.write_all(b"partial").unwrap();
         assert!(!base.exists(), "the incomplete chart must remain private");
-        assert_eq!(save_chart(&base, &chart(71)).unwrap(), base);
+        assert_eq!(save_chart(&base, &chart(71)).unwrap().path, base);
         Err(ViewerError::InvalidBuffer(
             "simulated encoder failure".into(),
         ))

@@ -239,6 +239,8 @@ pub fn open_wefax_viewer_if_needed(
     // the source-side pixel buffer too — otherwise the next
     // `update_from_handle` replays the old rows.
     view.set_handle(state.wefax_image.handle());
+    // The sidebar can reopen a chart halfway through a transmission.
+    view.update_from_handle(&state.wefax_image.handle());
     *state.wefax_viewer.borrow_mut() = Some(view);
     *state.wefax_viewer_window.borrow_mut() = Some(window.downgrade());
 
