@@ -20,7 +20,7 @@
 //!   Scale-invariant across fading.
 //!
 //! Both run on the post-demod mono 48 kHz signal in
-//! [`sdr_radio::af_chain::AfChain`] and produce a boolean gate
+//! `sdr_radio::af_chain::AfChain` and produce a boolean gate
 //! state via [`VoiceSquelch::is_open`]. The gate state is
 //! sampled per block; block-level AND-gating with other squelch
 //! stages lives in the AF chain, not here.
@@ -137,8 +137,8 @@ const SYLLABIC_BPF_Q: f32 = 1.5;
 
 /// Default detection threshold for the syllabic detector —
 /// unitless because the syllabic envelope RMS is normalized by
-/// the full-signal RMS to make it scale-invariant. See
-/// [`SyllabicDetector::process`] for the exact ratio definition.
+/// the full-signal RMS to make it scale-invariant. The detector
+/// rejects silence before comparing the ratio to the threshold.
 ///
 /// 0.15 is an empirically reasonable starting point; the value
 /// will likely want tuning once real-world scanner audio is
@@ -577,7 +577,7 @@ impl VoiceSquelch {
     ///
     /// Returns [`DspError::InvalidParameter`] if `sample_rate_hz`
     /// differs from [`VOICE_SQUELCH_SAMPLE_RATE_HZ`] by more than
-    /// [`SAMPLE_RATE_MATCH_EPSILON_HZ`], or if the mode fails
+    /// `SAMPLE_RATE_MATCH_EPSILON_HZ`, or if the mode fails
     /// [`VoiceSquelchMode::validate`]: a `Syllabic` threshold must be
     /// finite and strictly positive, an `Snr` threshold finite.
     pub fn new(mode: VoiceSquelchMode, sample_rate_hz: f32) -> Result<Self, DspError> {

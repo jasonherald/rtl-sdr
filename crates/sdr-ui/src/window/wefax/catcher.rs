@@ -18,6 +18,72 @@ pub(super) struct WefaxDeps {
     pub(super) toast_overlay: glib::WeakRef<adw::ToastOverlay>,
 }
 
+pub(in crate::window) fn finish_tune(
+    ctx: &TuneCtx,
+    id: u64,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    let state = &ctx.state;
+    let Some((freq_hz, first)) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
+        return Ok(());
+    };
+    if state.satellite_owns_receiver() {
+        // No competing tune or mode change while the satellite request is
+        // in flight. Its rejection must still leave us a tune to restore.
+        state.wefax_catcher.borrow_mut().defer_restore();
+        return result.map_err(|reason| format!("WEFAX scan stopped. {reason}"));
+    }
+    if let Err(reason) = result {
+        // On a first rejection we never moved. In particular, do not
+        // enqueue a restore on a disconnected or listen-only session.
+        if let Some(saved) = handoff::disable(state)
+            && !first
+        {
+            handoff::restore_tune(ctx, &saved);
+        }
+        return Err(format!("WEFAX scan stopped. {reason}"));
+    }
+    handoff::forget_signal(state);
+    super::super::apply_tune_target(
+        ctx,
+        freq_hz,
+        DemodMode::Wefax,
+        WEFAX_TUNE_BANDWIDTH_HZ,
+        "WEFAX scan",
+        false,
+    );
+    Ok(())
+}
+
+/// A lost dwell is inconclusive, even on the last channel. Restore the
+/// original tune through the normal replay queue while disconnected.
+pub(in crate::window) fn on_connection_change(
+    ctx: &TuneCtx,
+    connection: &sdr_types::RtlTcpConnectionState,
+) -> bool {
+    let state = &ctx.state;
+    if !state.wefax_catcher.borrow().needs_live_signal()
+        || matches!(
+            connection,
+            sdr_types::RtlTcpConnectionState::Connected {
+                granted_role: None | Some(true),
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    if state.satellite_owns_receiver() {
+        state.wefax_catcher.borrow_mut().defer_restore();
+        return true;
+    }
+    if let Some(saved) = handoff::disable(state) {
+        state.send_dsp(UiToDsp::ResetWefaxDecoder);
+        handoff::restore_tune(ctx, &saved);
+    }
+    true
+}
+
 pub(super) fn interpret_wefax_action(deps: &WefaxDeps, action: Action) {
     let state = &deps.tune.state;
     match action {

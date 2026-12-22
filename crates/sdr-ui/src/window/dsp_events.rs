@@ -7,6 +7,7 @@ use libadwaita::prelude::*;
 mod acars_events;
 mod orbcomm_events;
 mod scanner_events;
+mod wefax_save;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod wefax_tests;
@@ -46,6 +47,7 @@ pub(super) struct DspEventCtx {
     pub(super) demod_dropdown: gtk4::DropDown,
     pub(super) sample_rate_row: adw::ComboRow,
     pub(super) airspy_device_row: adw::ComboRow,
+    pub(super) converter_offset_row: adw::SpinRow,
     pub(super) config: std::sync::Arc<sdr_config::ConfigManager>,
     pub(super) decimation_row: adw::ComboRow,
     pub(super) volume_button: gtk4::ScaleButton,
@@ -93,6 +95,22 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
+        DspToUi::ConverterOffsetApplied {
+            requested_hz,
+            active_hz,
+        } => {
+            apply_converter_offset(
+                &ctx.state,
+                &ctx.converter_offset_row,
+                requested_hz,
+                active_hz,
+            );
+        }
+        DspToUi::WefaxTuneResult { id, result } => {
+            if let Err(message) = super::wefax::finish_tune(&ctx.tune_ctx, id, result) {
+                on_error(ctx, &message);
+            }
+        }
         DspToUi::SourceStopped(image) => on_source_stopped(ctx, image),
         DspToUi::SatelliteTuneRestored => super::satellites::finish_restore(&ctx.state),
         DspToUi::SatelliteTuneResult(result) => {
@@ -153,10 +171,10 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::OrbcommEnabledChanged(enabled) => on_orbcomm_enabled_changed(ctx, enabled),
         DspToUi::WefaxLineDecoded(line_index) => on_wefax_line_decoded(ctx, line_index),
         DspToUi::WefaxImageComplete(image) => {
-            let (width, height) = (image.width, image.height);
-            on_wefax_image_complete(&ctx.state, image, move |result| match result {
-                Ok(path) => tracing::info!(?path, width, height, "WEFAX chart auto-saved"),
-                Err(error) => tracing::warn!(%error, "WEFAX auto-save failed"),
+            let overlay = ctx.toast_overlay_weak.clone();
+            let saves = ctx.state.wefax_saves.clone();
+            on_wefax_image_complete(&ctx.state, image, move |result, chart| {
+                wefax_save::report(&overlay, &saves, chart, result);
             });
         }
         DspToUi::WefaxState(wefax_state) => on_wefax_state(ctx, wefax_state),
@@ -164,6 +182,28 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         // auto-catch tick driver (`window::wefax`), which reads
         // `state.wefax_present` on its next ~500 ms tick.
         DspToUi::WefaxPresence(present) => on_wefax_presence(ctx, present),
+    }
+}
+
+/// Confirm edits in DSP order. Never overwrite a newer pending edit or
+/// dispatch another retune while rolling the row back after a rejection.
+pub(super) fn apply_converter_offset(
+    state: &AppState,
+    row: &adw::SpinRow,
+    requested_hz: f64,
+    active_hz: f64,
+) {
+    const HZ_PER_MHZ: f64 = 1_000_000.0;
+    let pending = state.converter_edits_pending.get().saturating_sub(1);
+    state.converter_edits_pending.set(pending);
+    if sidebar::source_panel::load_source_converter_offset_hz(&state.config).to_bits()
+        != active_hz.to_bits()
+    {
+        sidebar::source_panel::save_source_converter_offset_hz(&state.config, active_hz);
+    }
+    if pending == 0 && requested_hz.to_bits() != active_hz.to_bits() {
+        state.converter_offset_mhz.set(active_hz / HZ_PER_MHZ);
+        row.set_value(state.converter_offset_mhz.get());
     }
 }
 
@@ -644,6 +684,12 @@ fn on_rtl_tcp_connection_state(ctx: &DspEventCtx, conn_state: &sdr_types::RtlTcp
         ..
     } = ctx;
     tracing::debug!(?conn_state, "rtl_tcp connection state");
+    if super::wefax::on_connection_change(&ctx.tune_ctx, conn_state) {
+        on_error(
+            ctx,
+            "WEFAX scan interrupted. Reconnect with tuner control and try again.",
+        );
+    }
     // Upgrade all three weak refs atomically; any missing
     // widget means the window's gone, so we drop the event
     // rather than render a ghost status row.
@@ -801,17 +847,18 @@ fn on_wefax_line_decoded(ctx: &DspEventCtx, _line_index: u32) {
 
 /// The decoder can drain the handle before GTK processes the final line.
 /// Catch up from the owned pixels only if this is still the latest chart.
-fn on_wefax_image_complete(
+pub(super) fn on_wefax_image_complete(
     state: &AppState,
     image: sdr_radio::wefax_image::CompletedWefaxImage,
-    report: impl FnOnce(Result<std::path::PathBuf, crate::viewer::ViewerError>) + 'static,
+    report: impl FnOnce(wefax_save::Outcome, wefax_save::Chart) + 'static,
 ) {
     let latest = image.is_latest();
-    let chart = sdr_radio::wefax_image::WefaxSnapshot {
+    let current = image.is_current_reception();
+    let chart = std::sync::Arc::new(sdr_radio::wefax_image::WefaxSnapshot {
         width: image.width,
         height: image.height,
         pixels: image.pixels,
-    };
+    });
     if latest
         && !state.satellite_owns_receiver()
         && let Some(view) = state.wefax_viewer.borrow().as_ref()
@@ -819,7 +866,12 @@ fn on_wefax_image_complete(
         view.finish_chart(&chart);
     }
     // Dispatch before the queued chart's delivery guard drops.
-    state.wefax_saves.save(chart, report);
+    state
+        .wefax_saves
+        .save(chart.clone(), move |result| report(result, chart));
+    if current {
+        state.wefax_catcher.borrow_mut().chart_received();
+    }
 }
 
 /// `DspToUi::WefaxState` arm of [`handle_dsp_message`], split out

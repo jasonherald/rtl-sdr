@@ -15,6 +15,8 @@ use sdr_types::{Complex, SourceError};
 use super::{ConnectionState, IF_GAIN_STAGE_SHIFT_BITS, IF_GAIN_STAGES, RtlTcpSource};
 use sdr_server_rtltcp::extension::Role;
 
+const TUNE_BIT: u32 = 1 << (CommandOp::SetCenterFreq as u8 - 1);
+
 fn write_live_command(
     sink: &mut Option<std::net::TcpStream>,
     cmd: Command,
@@ -30,14 +32,15 @@ fn write_live_command(
     Ok(())
 }
 
-fn wire_frequency(frequency_hz: f64) -> Result<u32, SourceError> {
+fn wire_frequency(display_hz: f64, offset_hz: f64) -> Result<u32, SourceError> {
+    let frequency_hz = display_hz + offset_hz;
     // Guard the f64 → u32 cast: NaN and ±Inf silently coerce to 0
     // or saturating u32 bounds, both invalid RF parameters. Out-of-
     // range finite values saturate too. Mirror the CLI parser's
     // is_finite + range-check pattern.
-    if !frequency_hz.is_finite() || frequency_hz < 0.0 || frequency_hz > f64::from(u32::MAX) {
+    if display_hz < 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&frequency_hz) {
         return Err(SourceError::InvalidParameter(format!(
-            "center frequency out of range: {frequency_hz}"
+            "center frequency out of range: {display_hz} Hz with offset {offset_hz} Hz"
         )));
     }
     // Round to whole Hz for the rtl_tcp wire format.
@@ -63,6 +66,13 @@ impl RtlTcpSource {
     /// Callers should prefer the typed setters (`set_center_freq_hz`,
     /// etc.) — this is the low-level escape hatch used by the setters.
     pub fn send_command(&self, cmd: Command) -> Result<(), SourceError> {
+        // The raw command API takes hardware Hz.
+        let rf = (cmd.op == CommandOp::SetCenterFreq)
+            .then(|| f64::from(cmd.param) - self.converter_offset_hz);
+        self.send_with_rf(cmd, rf)
+    }
+
+    fn send_with_rf(&self, cmd: Command, display_hz: Option<f64>) -> Result<(), SourceError> {
         // Take the sink lock FIRST, then record: replay state and the
         // wire write share one serialization point, so two concurrent
         // gain setters can't update `replay_mask` in one order and hit
@@ -75,6 +85,9 @@ impl RtlTcpSource {
             .lock()
             .map_err(|_| SourceError::NotRunning)?;
         self.record_command(cmd);
+        if let Some(rf) = display_hz {
+            self.cache_display_frequency(rf);
+        }
         // Ordinary commands survive downtime via the replay cache.
         let _ = write_live_command(&mut sink, cmd);
         Ok(())
@@ -162,15 +175,29 @@ impl RtlTcpSource {
         }
     }
 
-    /// Convenience typed setters — each one round-trips through
-    /// [`Self::send_command`].
-    pub fn set_center_freq_hz(&self, hz: u32) -> Result<(), SourceError> {
-        // Update the cached getter value BEFORE sending so a reader
-        // that races with a concurrent getter never sees stale state
-        // while the new value is on the wire.
+    fn cache_display_frequency(&self, display_hz: f64) {
         self.shared
             .cached_frequency_bits
-            .store(f64::from(hz).to_bits(), Ordering::Relaxed);
+            .store(display_hz.to_bits(), Ordering::Relaxed);
+    }
+
+    fn queue_tune(&self, display_hz: f64, offset_hz: f64) -> Result<(), SourceError> {
+        // A listener follows the server's tuner. Keep the display RF for
+        // the UI, but never require a local converter to fit the wire.
+        if self.config.requested_role == Role::Listen {
+            wire_frequency(display_hz, 0.0)?;
+            self.cache_display_frequency(display_hz);
+            return Ok(());
+        }
+        let cmd = Command {
+            op: CommandOp::SetCenterFreq,
+            param: wire_frequency(display_hz, offset_hz)?,
+        };
+        self.send_with_rf(cmd, Some(display_hz))
+    }
+
+    /// Raw tuner frequency in Hz. Use [`Source::tune`] for display RF.
+    pub fn set_center_freq_hz(&self, hz: u32) -> Result<(), SourceError> {
         self.send_command(Command {
             op: CommandOp::SetCenterFreq,
             param: hz,
@@ -272,11 +299,26 @@ impl Source for RtlTcpSource {
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
-        self.set_center_freq_hz(wire_frequency(frequency_hz)?)
+        self.queue_tune(frequency_hz, self.converter_offset_hz)
+    }
+
+    fn set_converter_offset(&mut self, offset_hz: f64) -> Result<(), SourceError> {
+        if !offset_hz.is_finite() {
+            return Err(SourceError::InvalidParameter(
+                "non-finite converter offset".into(),
+            ));
+        }
+        // On a fresh client the first tune selects the RF. Do not queue
+        // a command for a placeholder frequency before that happens.
+        if self.shared.replay_mask.load(Ordering::Relaxed) & TUNE_BIT != 0 {
+            let rf = f64::from_bits(self.shared.cached_frequency_bits.load(Ordering::Relaxed));
+            self.queue_tune(rf, offset_hz)?;
+        }
+        self.converter_offset_hz = offset_hz;
+        Ok(())
     }
 
     fn tune_now(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
-        let hz = wire_frequency(frequency_hz)?;
         let mut sink = self
             .shared
             .command_sink
@@ -285,22 +327,20 @@ impl Source for RtlTcpSource {
         let ConnectionState::Connected { granted_role, .. } = self.connection_state() else {
             return Err(SourceError::NotRunning);
         };
-        if granted_role == Some(Role::Listen) {
+        if self.config.requested_role == Role::Listen || granted_role == Some(Role::Listen) {
             return Err(SourceError::TuneFailed(
                 "rtl_tcp session is listen-only".into(),
             ));
         }
         let cmd = Command {
             op: CommandOp::SetCenterFreq,
-            param: hz,
+            param: wire_frequency(frequency_hz, self.converter_offset_hz)?,
         };
         // rtl_tcp has no tune acknowledgement. Require a successful live
         // write before changing either the current frequency or replay state.
         write_live_command(&mut sink, cmd)?;
         self.record_command(cmd);
-        self.shared
-            .cached_frequency_bits
-            .store(f64::from(hz).to_bits(), Ordering::Relaxed);
+        self.cache_display_frequency(frequency_hz);
         Ok(())
     }
 
@@ -464,6 +504,8 @@ impl Source for RtlTcpSource {
         &mut self,
         snapshot: &sdr_pipeline::source_manager::RtlTcpStickySnapshot,
     ) {
+        let rf = f64::from(snapshot.last_center_freq_hz) - self.converter_offset_hz;
+        self.cache_display_frequency(rf);
         // Order mirrors `SharedState::new`'s initialization so a
         // future field addition here is forced through the same
         // review as the atomics themselves. Data-driven pairs (per
@@ -510,8 +552,11 @@ impl Source for RtlTcpSource {
         // (e.g. a panic mid-write — shouldn't happen with simple
         // atomics but belt-and-braces) doesn't leave the
         // reconnect path replaying fresh zeros.
-        self.shared
-            .replay_mask
-            .store(snapshot.replay_mask, Ordering::Relaxed);
+        // Switching from Control to Listen must drop the old wire tune.
+        let mask = match self.config.requested_role {
+            Role::Listen => snapshot.replay_mask & !TUNE_BIT,
+            Role::Control => snapshot.replay_mask,
+        };
+        self.shared.replay_mask.store(mask, Ordering::Relaxed);
     }
 }

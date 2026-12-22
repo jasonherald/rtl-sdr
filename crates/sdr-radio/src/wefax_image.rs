@@ -43,6 +43,9 @@ struct Inner {
     /// Completed charts owned by events awaiting dispatch. A decoder
     /// reset clears only the live buffer, never earlier deliveries.
     deliveries: usize,
+    /// Explicit decoder resets separate tunes. Finishing one chart and
+    /// starting another on the same channel does not change this value.
+    reception: u64,
     /// A reset or a rewrite invalidates readers' previously copied rows.
     revision: u64,
     /// Pixel width of the current image (set on first `write_line`).
@@ -60,6 +63,7 @@ impl Inner {
     fn new() -> Self {
         Self {
             deliveries: 0,
+            reception: 0,
             revision: 0,
             width: 0,
             height: 0,
@@ -153,6 +157,7 @@ pub struct CompletedWefaxImage {
 struct Delivery {
     image: Weak<Mutex<Inner>>,
     revision: u64,
+    reception: u64,
 }
 
 impl Drop for Delivery {
@@ -164,6 +169,16 @@ impl Drop for Delivery {
 }
 
 impl CompletedWefaxImage {
+    /// A queued chart from before the last retune still needs saving,
+    /// but cannot satisfy a later scan on this image handle.
+    #[must_use]
+    pub fn is_current_reception(&self) -> bool {
+        self.delivery
+            .image
+            .upgrade()
+            .is_some_and(|image| lock_or_recover(&image).reception == self.delivery.reception)
+    }
+
     /// A delayed UI event can still supply the last rows unless a clear
     /// or a new chart has superseded this one.
     #[must_use]
@@ -315,6 +330,7 @@ impl WefaxImageHandle {
             delivery: Arc::new(Delivery {
                 image: Arc::downgrade(&self.inner),
                 revision: g.revision,
+                reception: g.reception,
             }),
         })
     }
@@ -361,6 +377,7 @@ impl WefaxImageHandle {
     /// charts when the previous image doesn't need to be saved.
     pub fn clear(&self) {
         let mut g = lock_or_recover(&self.inner);
+        g.reception = g.reception.wrapping_add(1);
         g.clear();
     }
 }

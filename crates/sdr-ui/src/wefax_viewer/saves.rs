@@ -5,6 +5,7 @@ use super::{Cell, Path, PathBuf, Rc, ViewerError, WefaxSnapshot, gio, glib};
 use crate::sidebar::satellites_recorder::wefax_output_path;
 use std::fs::File;
 use std::io::ErrorKind;
+use std::sync::Arc;
 use tempfile::NamedTempFile;
 
 /// All open viewers and auto-save share the application's counter.
@@ -12,6 +13,7 @@ use tempfile::NamedTempFile;
 pub(crate) struct ChartSaves {
     pending: Rc<Cell<usize>>,
     output: Rc<dyn Fn() -> PathBuf>,
+    retry: Rc<glib::WeakRef<libadwaita::Toast>>,
 }
 
 impl Default for ChartSaves {
@@ -33,11 +35,26 @@ impl ChartSaves {
         Self {
             pending: Rc::default(),
             output: Rc::new(output),
+            retry: Rc::default(),
         }
     }
 
     pub(crate) fn in_progress(&self) -> bool {
         self.pending.get() != 0
+    }
+
+    /// A full disk during unattended auto-catch must not queue an
+    /// unbounded number of full-resolution charts behind the first toast.
+    pub(crate) fn replace_retry(&self, toast: &libadwaita::Toast) {
+        if let Some(previous) = self.retry.upgrade() {
+            previous.dismiss();
+        }
+        self.retry.set(Some(toast));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retry_toast(&self) -> Option<libadwaita::Toast> {
+        self.retry.upgrade()
     }
 
     pub(crate) fn begin(&self) -> PendingSave {
@@ -47,17 +64,17 @@ impl ChartSaves {
 
     pub(crate) fn save(
         &self,
-        chart: WefaxSnapshot,
+        chart: impl Into<Arc<WefaxSnapshot>>,
         on_complete: impl FnOnce(Result<PathBuf, ViewerError>) + 'static,
     ) {
         let path = (self.output)();
-        self.save_at(path, chart, on_complete);
+        self.save_at(path, chart.into(), on_complete);
     }
 
     fn save_at(
         &self,
         path: PathBuf,
-        chart: WefaxSnapshot,
+        chart: Arc<WefaxSnapshot>,
         on_complete: impl FnOnce(Result<PathBuf, ViewerError>) + 'static,
     ) {
         // Count before dispatch so a tray Quit in the same main-loop

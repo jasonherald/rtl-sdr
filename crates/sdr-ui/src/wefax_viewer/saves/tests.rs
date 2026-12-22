@@ -180,7 +180,7 @@ fn simultaneous_worker_results_release_the_quit_guard_even_on_error() {
             for path in [base.clone(), base.join("invalid.png")] {
                 let results = Rc::clone(&results);
                 let active = saves.clone();
-                saves.save_at(path, chart(123), move |result| {
+                saves.save_at(path, chart(123).into(), move |result| {
                     results.borrow_mut().push((active.in_progress(), result));
                 });
             }

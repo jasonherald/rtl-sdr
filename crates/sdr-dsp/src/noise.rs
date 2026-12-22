@@ -148,7 +148,7 @@ impl SquelchAudioEnvelope {
     /// Construct an envelope for audio running at
     /// `sample_rate_hz`. Coefficients are seeded from the
     /// `SQUELCH_ATTACK_SECONDS` / `SQUELCH_RELEASE_SECONDS` time
-    /// constants; call [`set_sample_rate`] if the audio rate
+    /// constants. Call [`Self::set_sample_rate`] if the audio rate
     /// changes at runtime.
     ///
     /// # Errors
@@ -211,7 +211,7 @@ impl SquelchAudioEnvelope {
         self.target = 1.0;
     }
 
-    /// Once the release ramp has decayed below [`SQUELCH_SETTLED_GAIN`]
+    /// Once the release ramp has decayed below `SQUELCH_SETTLED_GAIN`
     /// while the gate is closed, snap the gain to exactly zero and
     /// report `true`; the caller can then hard-zero the block instead
     /// of multiplying by a vanishing gain forever. The exponential
@@ -364,7 +364,7 @@ impl PowerSquelch {
     /// Process complex samples. Passes or zeros the entire block.
     ///
     /// Returns the number of output samples (always `input.len()`).
-    /// Use [`is_open`] after processing to check squelch state.
+    /// Use [`Self::is_open`] after processing to check squelch state.
     ///
     /// # Errors
     ///

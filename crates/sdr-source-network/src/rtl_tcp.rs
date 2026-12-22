@@ -417,6 +417,8 @@ impl Default for RtlTcpConfig {
 /// helpers — updates the same source of truth. Keeps callers that
 /// bypass the trait from seeing a stale cache.
 pub struct RtlTcpSource {
+    /// Added once to display RF for outgoing tunes. Replay stores wire Hz.
+    converter_offset_hz: f64,
     host: String,
     port: u16,
     config: RtlTcpConfig,
@@ -457,9 +459,8 @@ struct SharedState {
     /// [`DEFAULT_CLIENT_SAMPLE_RATE_HZ`].
     cached_sample_rate_bits: AtomicU64,
 
-    /// Cached "current center frequency" reported via `Source::tune`'s
-    /// `frequency` accessor pattern. Same rationale as
-    /// `cached_sample_rate_bits`.
+    /// Display RF used when changing the converter offset. Keep the
+    /// unrounded value separate from the integer hardware replay cache.
     cached_frequency_bits: AtomicU64,
 
     /// Write side of the socket, protected by a Mutex so command senders
@@ -553,6 +554,7 @@ impl RtlTcpSource {
     /// on flaky networks.
     pub fn with_config(host: &str, port: u16, config: RtlTcpConfig) -> Self {
         Self {
+            converter_offset_hz: 0.0,
             host: host.to_string(),
             port,
             config,

@@ -128,24 +128,6 @@ pub(super) fn rebuild_rtl_tcp_source(
     } else {
         "Retry failed"
     };
-    // Snapshot the replay cache + drop the old source. The
-    // Source-trait hook returns `None` for non-RtlTcp sources —
-    // can't happen here given the caller's `source_type` gate,
-    // but `unwrap_or_default()` keeps this defensive.
-    let sticky_snapshot = state
-        .source
-        .as_ref()
-        .and_then(|s| s.rtl_tcp_sticky_snapshot())
-        .unwrap_or_default();
-    if let Some(mut source) = state.source.take()
-        && let Err(e) = source.stop()
-    {
-        tracing::warn!(
-            error = %e,
-            request_takeover,
-            "rtl_tcp stop before rebuild failed"
-        );
-    }
     // Build the fresh config from the latest DspState.
     // `Default` covers timeouts + compression; role and auth
     // come from state, and `request_takeover` is the caller's
@@ -161,18 +143,16 @@ pub(super) fn rebuild_rtl_tcp_source(
         state.network_port,
         rtl_tcp_config,
     ));
-    // Restore sticky cache BEFORE `start()` so the manager
-    // thread's `replay_sticky_commands` call on the freshly-
-    // opened stream already sees the pre-rebuild values.
-    source.rtl_tcp_restore_sticky_snapshot(&sticky_snapshot);
-    // Reapply sample rate + tune on the new instance — these
-    // are derived from `DspState`, not the snapshot, because
-    // they can change between the snapshot and the restart
-    // (e.g., a user sample-rate switch while the old source
-    // was in `AuthRequired`). Both calls also update the
-    // sticky cache on the new source, which is fine — any
-    // subsequent reconnect replays the fresher value.
-    reapply_rtl_tcp_rate_and_tune(state, source.as_mut(), request_takeover);
+    // Validate the new target before discarding a recoverable connection.
+    if let Err(e) = reapply_rtl_tcp_rate_and_tune(state, source.as_mut(), request_takeover) {
+        let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {e}")));
+        return;
+    }
+    if let Some(mut old) = state.source.take()
+        && let Err(e) = old.stop()
+    {
+        tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
+    }
     if let Err(e) = source.start() {
         tracing::warn!(
             error = %e,
@@ -185,14 +165,24 @@ pub(super) fn rebuild_rtl_tcp_source(
     state.source = Some(source);
 }
 
-/// Warn-and-continue reapplication of the `DspState`-derived sample
-/// rate and center frequency on a freshly rebuilt `rtl_tcp` source.
+/// Refresh the sample rate and hardware replay frequency before connecting.
+/// A rejected tune must not replay a stale satellite or unshifted frequency.
 /// Split out of [`rebuild_rtl_tcp_source`] per CR on PR #841.
 fn reapply_rtl_tcp_rate_and_tune(
     state: &DspState,
     source: &mut dyn Source,
     request_takeover: bool,
-) {
+) -> Result<(), sdr_types::SourceError> {
+    // The snapshot stores hardware Hz. Install the offset on the empty
+    // client first, then replace the cached tune with the latest RF.
+    source.set_converter_offset(state.converter_offset_hz)?;
+    if let Some(snapshot) = state
+        .source
+        .as_ref()
+        .and_then(|s| s.rtl_tcp_sticky_snapshot())
+    {
+        source.rtl_tcp_restore_sticky_snapshot(&snapshot);
+    }
     if let Err(e) = source.set_sample_rate(state.configured_sample_rate) {
         tracing::warn!(
             error = %e,
@@ -206,13 +196,7 @@ fn reapply_rtl_tcp_rate_and_tune(
         Some(WefaxHandoff::Reconnecting(freq)) => freq,
         _ => state.center_freq,
     };
-    if let Err(e) = source.tune(target) {
-        tracing::warn!(
-            error = %e,
-            request_takeover,
-            "rtl_tcp rebuild tune failed"
-        );
-    }
+    source.tune(target)
 }
 
 /// Dispatch the persisted RTL-SDR settings that the driver programs
@@ -534,13 +518,8 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
     }
 }
 
-/// Open the active IQ source and configure it for streaming.
-pub(super) fn open_source(
-    state: &mut DspState,
-    dsp_tx: &mpsc::Sender<DspToUi>,
-) -> Result<(), String> {
-    let mut source: Box<dyn Source> = create_source_instance(state);
-
+/// Set the initial sample rate and display frequency before opening a device.
+fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
     if let Err(e) = source.set_sample_rate(state.configured_sample_rate) {
         if state.source_type == SourceType::File {
             tracing::warn!("file source sample rate mismatch: {e}");
@@ -549,24 +528,35 @@ pub(super) fn open_source(
         }
     }
 
-    // Tune is a meaningful operation for both the local RTL-SDR and
-    // any remote (RtlTcp) — both need the initial center frequency.
-    // Network raw-IQ and File sources ignore it.
+    // The remote client queues hardware Hz for the first handshake.
+    if state.source_type == SourceType::RtlTcp {
+        source
+            .set_converter_offset(state.converter_offset_hz)
+            .map_err(|e| e.to_string())?;
+    }
+    // Raw IQ streams and recordings have no tunable hardware.
     if matches!(
         state.source_type,
         SourceType::RtlSdr | SourceType::RtlTcp | SourceType::Airspy
     ) {
         source.tune(state.center_freq).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
 
+fn start_configured_source(
+    state: &DspState,
+    source: &mut dyn Source,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) -> Result<(), String> {
     // Settings the driver programs during `start()` must reach the
     // source BEFORE it, not in the post-start replay below — see
     // `rtl_sdr_pre_start_settings` for why each one is there.
     if state.source_type == SourceType::RtlSdr {
-        rtl_sdr_pre_start_settings(state, source.as_mut());
+        rtl_sdr_pre_start_settings(state, source);
     }
     if state.source_type == SourceType::Airspy {
-        airspy_pre_start_settings(state, source.as_mut());
+        airspy_pre_start_settings(state, source);
     }
 
     source.start().map_err(|e| e.to_string())?;
@@ -597,11 +587,23 @@ pub(super) fn open_source(
     // Per #551 (and CR round 2 on PR #550 for the bias-T
     // template).
     if state.source_type == SourceType::RtlSdr {
-        rtl_sdr_replay_persisted_settings(state, source.as_mut(), dsp_tx);
+        rtl_sdr_replay_persisted_settings(state, source, dsp_tx);
     }
     if state.source_type == SourceType::Airspy {
-        airspy_replay_persisted_settings(state, source.as_mut(), dsp_tx);
+        airspy_replay_persisted_settings(state, source, dsp_tx);
     }
+    Ok(())
+}
+
+/// Open the active IQ source and configure it for streaming.
+pub(super) fn open_source(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) -> Result<(), String> {
+    let mut source: Box<dyn Source> = create_source_instance(state);
+
+    configure_initial_tune(state, source.as_mut())?;
+    start_configured_source(state, source.as_mut(), dsp_tx)?;
 
     // Sync sample rate from the source (file sources have fixed rates).
     state.sample_rate = source.sample_rate();
@@ -1092,6 +1094,39 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
             applied_hz = state.center_freq,
             "DSP_APPLIED"
         );
+    }
+}
+
+/// A single pass must not count a queued tune, an untunable input, or
+/// a listen-only session as a channel visit. Leave other owners alone.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "WEFAX station frequencies are below 2^53 Hz"
+)]
+pub(super) fn handle_wefax_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
+    freq_hz: u64,
+) {
+    let mut lost_tune = false;
+    let result = if state.scanner.is_enabled() || state.wefax_handoff.is_some() {
+        Err("Receiver in use".into())
+    } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
+        Err("Choose a tunable source".into())
+    } else {
+        try_live_tune(state, dsp_tx, freq_hz as f64).map_err(|error| {
+            lost_tune = error.stops_playback();
+            match error {
+                SatelliteTuneError::Source(e) => e.to_string(),
+                SatelliteTuneError::Stopped => "Playback stopped".into(),
+                other => other.to_string(),
+            }
+        })
+    };
+    let _ = dsp_tx.send(DspToUi::WefaxTuneResult { id, result });
+    if lost_tune {
+        stop_source(state, dsp_tx);
     }
 }
 
@@ -1685,6 +1720,10 @@ pub(super) fn handle_set_converter_offset(
     } else {
         super::wefax::reset_if_retuned(state, previous_offset_hz, offset_hz);
     }
+    let _ = dsp_tx.send(DspToUi::ConverterOffsetApplied {
+        requested_hz: offset_hz,
+        active_hz: state.converter_offset_hz,
+    });
 }
 
 /// Handler for `UiToDsp::SetAirspyDeviceSerial` (#848 phase 5).

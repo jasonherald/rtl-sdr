@@ -52,6 +52,14 @@ fn try_gpu_engine(size: usize) -> Option<GpuFftEngine> {
 }
 
 fn assert_parity(size: usize) {
+    // Two parallel parity tests crashed during Vulkan extension enumeration
+    // (#956). Keep each device's whole lifetime inside this guard, including
+    // teardown. The lock protects no data, so a failed case needn't fail
+    // the remaining sizes through poisoning.
+    static GPU_TEST: Mutex<()> = Mutex::new(());
+    let _guard = GPU_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(mut gpu) = try_gpu_engine(size) else {
         return;
     };
