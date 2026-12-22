@@ -721,6 +721,26 @@ fn non_airspy_devices_keep_the_rtl_rate_table() {
 
 // ---- Upconverter offset persistence (#848 phase 4, PR #851) ----
 
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_converter_offset_is_visible_only_for_tunable_sources() {
+    adw::init().expect("GTK display");
+    let panel = build_source_panel();
+    for (device, visible) in [
+        (DEVICE_RTLSDR, true),
+        (DEVICE_FILE, false),
+        (DEVICE_RTLTCP, true),
+        (DEVICE_NETWORK, false),
+        (DEVICE_AIRSPY, true),
+    ] {
+        panel.device_row.set_selected(device);
+        assert_eq!(panel.converter_offset_row.get_visible(), visible);
+    }
+}
+
 #[test]
 fn converter_offset_round_trips_and_defaults_to_zero() {
     let config = make_config();

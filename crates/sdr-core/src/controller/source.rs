@@ -128,24 +128,6 @@ pub(super) fn rebuild_rtl_tcp_source(
     } else {
         "Retry failed"
     };
-    // Snapshot the replay cache + drop the old source. The
-    // Source-trait hook returns `None` for non-RtlTcp sources —
-    // can't happen here given the caller's `source_type` gate,
-    // but `unwrap_or_default()` keeps this defensive.
-    let sticky_snapshot = state
-        .source
-        .as_ref()
-        .and_then(|s| s.rtl_tcp_sticky_snapshot())
-        .unwrap_or_default();
-    if let Some(mut source) = state.source.take()
-        && let Err(e) = source.stop()
-    {
-        tracing::warn!(
-            error = %e,
-            request_takeover,
-            "rtl_tcp stop before rebuild failed"
-        );
-    }
     // Build the fresh config from the latest DspState.
     // `Default` covers timeouts + compression; role and auth
     // come from state, and `request_takeover` is the caller's
@@ -161,18 +143,16 @@ pub(super) fn rebuild_rtl_tcp_source(
         state.network_port,
         rtl_tcp_config,
     ));
-    // Restore sticky cache BEFORE `start()` so the manager
-    // thread's `replay_sticky_commands` call on the freshly-
-    // opened stream already sees the pre-rebuild values.
-    source.rtl_tcp_restore_sticky_snapshot(&sticky_snapshot);
-    // Reapply sample rate + tune on the new instance — these
-    // are derived from `DspState`, not the snapshot, because
-    // they can change between the snapshot and the restart
-    // (e.g., a user sample-rate switch while the old source
-    // was in `AuthRequired`). Both calls also update the
-    // sticky cache on the new source, which is fine — any
-    // subsequent reconnect replays the fresher value.
-    reapply_rtl_tcp_rate_and_tune(state, source.as_mut(), request_takeover);
+    // Validate the new target before discarding a recoverable connection.
+    if let Err(e) = reapply_rtl_tcp_rate_and_tune(state, source.as_mut(), request_takeover) {
+        let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {e}")));
+        return;
+    }
+    if let Some(mut old) = state.source.take()
+        && let Err(e) = old.stop()
+    {
+        tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
+    }
     if let Err(e) = source.start() {
         tracing::warn!(
             error = %e,
@@ -185,14 +165,24 @@ pub(super) fn rebuild_rtl_tcp_source(
     state.source = Some(source);
 }
 
-/// Warn-and-continue reapplication of the `DspState`-derived sample
-/// rate and center frequency on a freshly rebuilt `rtl_tcp` source.
+/// Refresh the sample rate and hardware replay frequency before connecting.
+/// A rejected tune must not replay a stale satellite or unshifted frequency.
 /// Split out of [`rebuild_rtl_tcp_source`] per CR on PR #841.
 fn reapply_rtl_tcp_rate_and_tune(
     state: &DspState,
     source: &mut dyn Source,
     request_takeover: bool,
-) {
+) -> Result<(), sdr_types::SourceError> {
+    // The snapshot stores hardware Hz. Install the offset on the empty
+    // client first, then replace the cached tune with the latest RF.
+    source.set_converter_offset(state.converter_offset_hz)?;
+    if let Some(snapshot) = state
+        .source
+        .as_ref()
+        .and_then(|s| s.rtl_tcp_sticky_snapshot())
+    {
+        source.rtl_tcp_restore_sticky_snapshot(&snapshot);
+    }
     if let Err(e) = source.set_sample_rate(state.configured_sample_rate) {
         tracing::warn!(
             error = %e,
@@ -206,13 +196,7 @@ fn reapply_rtl_tcp_rate_and_tune(
         Some(WefaxHandoff::Reconnecting(freq)) => freq,
         _ => state.center_freq,
     };
-    if let Err(e) = source.tune(target) {
-        tracing::warn!(
-            error = %e,
-            request_takeover,
-            "rtl_tcp rebuild tune failed"
-        );
-    }
+    source.tune(target)
 }
 
 /// Dispatch the persisted RTL-SDR settings that the driver programs
@@ -549,9 +533,13 @@ pub(super) fn open_source(
         }
     }
 
-    // Tune is a meaningful operation for both the local RTL-SDR and
-    // any remote (RtlTcp) — both need the initial center frequency.
-    // Network raw-IQ and File sources ignore it.
+    // The remote client queues hardware Hz for the first handshake.
+    if state.source_type == SourceType::RtlTcp {
+        source
+            .set_converter_offset(state.converter_offset_hz)
+            .map_err(|e| e.to_string())?;
+    }
+    // Raw IQ streams and recordings have no tunable hardware.
     if matches!(
         state.source_type,
         SourceType::RtlSdr | SourceType::RtlTcp | SourceType::Airspy

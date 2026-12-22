@@ -271,8 +271,8 @@ fn accept_tuner_setting<T: Copy + PartialEq>(
 /// Upconverter offset row (#848 phase 4). Same restore-then-wire +
 /// startup-dispatch idiom as bias-T: the `SetConverterOffset`
 /// handler stores the value in `DspState` up-front and the
-/// pre-start settings replay it onto every freshly opened USB
-/// source. The row edits in MHz; the wire value is Hz.
+/// pre-start settings replay it on USB and `rtl_tcp` tuners.
+/// The row edits MHz and the command carries Hz.
 fn wire_converter_offset_row(
     panels: &SidebarPanels,
     state: &Rc<AppState>,

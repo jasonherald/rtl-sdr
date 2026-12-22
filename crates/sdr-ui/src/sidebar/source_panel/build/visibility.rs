@@ -89,7 +89,7 @@ fn apply_source_row_visibility(selected: u32, rows: &SourceVisibilityRows<'_>) {
 
     // Bias-T powers a SpyVerter / mast-head LNA on both USB radios.
     bias_tee_row.set_visible(is_rtlsdr || is_airspy);
-    converter_offset_row.set_visible(is_rtlsdr || is_airspy);
+    converter_offset_row.set_visible(tune_controls_visible);
     airspy_device_row.set_visible(is_airspy);
     direct_sampling_row.set_visible(is_rtlsdr);
     offset_tuning_row.set_visible(is_rtlsdr);

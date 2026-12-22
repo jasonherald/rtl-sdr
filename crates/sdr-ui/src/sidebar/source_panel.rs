@@ -59,8 +59,7 @@ pub const KEY_LEGACY_AGC_ENABLED: &str = "rtl_sdr_agc_enabled";
 pub const KEY_SOURCE_RTL_BIAS_TEE: &str = "src_rtl_bias_tee";
 
 /// Config key for the persisted upconverter offset in Hz. Shared
-/// across USB sources — the offset models the antenna chain (one
-/// upconverter box), not the dongle behind it. 0.0 = no converter.
+/// across the USB tuners and `rtl_tcp`. Use 0.0 for no converter.
 /// Per issue #848 phase 4.
 pub const KEY_SOURCE_CONVERTER_OFFSET_HZ: &str = "src_converter_offset_hz";
 

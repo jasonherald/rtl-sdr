@@ -49,6 +49,56 @@ fn expect_tune(peer: &mut TcpStream, hz: u32) {
     assert_eq!(command.param, hz);
 }
 
+#[test]
+fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
+    const OFFSET: u32 = 120_000_000;
+    const RF: u32 = 4_235_000;
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    state.network_host = "127.0.0.1".into();
+    state.network_port = listener.local_addr().unwrap().port();
+    state.source_type = SourceType::RtlTcp;
+    state.center_freq = f64::from(RF);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetConverterOffset(f64::from(OFFSET)),
+    );
+    source::open_source(&mut state, &tx).unwrap();
+    state.running = true;
+    let mut peer = accept_receiver(&listener, &state);
+    expect_tune(&mut peer, RF + OFFSET);
+    assert_eq!(read_command(&mut peer).op, CommandOp::SetSampleRate);
+
+    // A spectrum click only moves the digital VFO. A subsequent 1 Hz
+    // nudge on the dial must be the very next command on the wire.
+    handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
+    assert_eq!(state.center_freq + state.vfo_offset, f64::from(RF + 500));
+    handle_command(&mut state, &tx, UiToDsp::Tune(f64::from(RF + 501)));
+    expect_tune(&mut peer, RF + 501 + OFFSET);
+    assert_eq!(state.center_freq, f64::from(RF + 501));
+    assert_eq!(state.vfo_offset, 0.0);
+
+    handle_command(&mut state, &tx, UiToDsp::RetryRtlTcpNow);
+    let mut peer = accept_receiver(&listener, &state);
+    expect_tune(&mut peer, RF + 501 + OFFSET);
+    assert_eq!(read_command(&mut peer).op, CommandOp::SetSampleRate);
+    handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(f64::from(PASS)));
+    expect_tune(&mut peer, PASS + OFFSET);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::RestoreSatelliteTune(f64::from(RF)),
+    );
+    expect_tune(&mut peer, RF + OFFSET);
+    handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(0.0));
+    expect_tune(&mut peer, RF);
+    assert_eq!(state.center_freq, f64::from(RF));
+    stop_source(&mut state, &tx);
+}
+
 fn queue_return_during_outage(tx: &mpsc::Sender<DspToUi>, state: &mut DspState) -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
