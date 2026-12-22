@@ -980,3 +980,47 @@ fn wefax_pass_stops_an_existing_scanner_only_after_acceptance() {
         assert_eq!(state.scanner.is_enabled(), reject_tune);
     }
 }
+
+#[test]
+fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
+    let (mut state, tx, rx) = wefax_chart_in_progress();
+    state.source = Some(Box::new(RecordingSource {
+        reject_tune: true,
+        ..Default::default()
+    }));
+    let key = sdr_scanner::ChannelKey {
+        name: "unavailable".into(),
+        frequency_hz: 137_900_000,
+    };
+    state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+        key: key.clone(),
+        demod_mode: sdr_types::DemodMode::Nfm,
+        bandwidth: 12_500.0,
+        ctcss: None,
+        voice_squelch: None,
+        priority: 0,
+        dwell_ms: 500,
+        hang_ms: 250,
+    }];
+    let hop = sdr_scanner::ScannerCommand::Retune {
+        freq_hz: key.frequency_hz,
+        demod_mode: sdr_types::DemodMode::Nfm,
+        bandwidth: 12_500.0,
+        ctcss: None,
+        voice_squelch: None,
+    };
+    apply_scanner_commands(
+        &mut state,
+        &tx,
+        vec![
+            hop,
+            sdr_scanner::ScannerCommand::ActiveChannelChanged(Some(key)),
+        ],
+    );
+    assert_eq!(state.radio.current_mode(), sdr_types::DemodMode::Wefax);
+    assert_wefax_chart(&state, true);
+    assert!(!rx.try_iter().any(|msg| matches!(
+        msg,
+        DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+    )));
+}

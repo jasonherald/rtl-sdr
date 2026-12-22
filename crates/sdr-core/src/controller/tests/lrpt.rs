@@ -250,3 +250,36 @@ fn reset_imaging_decoders_clears_lrpt_image_without_a_decoder() {
         "stale pixels survived the between-pass reset"
     );
 }
+
+#[test]
+fn lrpt_scanner_event_reports_the_locked_filter_only_for_the_current_mode() {
+    use sdr_types::DemodMode;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.radio.set_mode(DemodMode::Lrpt).unwrap();
+    for (mode, expected) in [(DemodMode::Lrpt, 144_000.0), (DemodMode::Nfm, 12_500.0)] {
+        let key = sdr_scanner::ChannelKey {
+            name: "test".into(),
+            frequency_hz: 137_900_000,
+        };
+        state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+            key: key.clone(),
+            demod_mode: mode,
+            bandwidth: 12_500.0,
+            ctcss: None,
+            voice_squelch: None,
+            priority: 0,
+            dwell_ms: 500,
+            hang_ms: 250,
+        }];
+        apply_scanner_commands(
+            &mut state,
+            &tx,
+            vec![sdr_scanner::ScannerCommand::ActiveChannelChanged(Some(key))],
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(DspToUi::ScannerActiveChannelChanged { bandwidth, demod_mode, .. })
+            if demod_mode==mode && (bandwidth - expected).abs()<f64::EPSILON)
+        );
+    }
+}

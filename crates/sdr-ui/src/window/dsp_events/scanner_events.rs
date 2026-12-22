@@ -156,10 +156,21 @@ fn sync_scanner_channel_widgets(
     // `set_value` for the scanner-supplied bandwidth
     // below needs suppression. Per `CodeRabbit`
     // round 1 on PR #548.
-    update_bandwidth_row_range_for_mode(radio_panel, spectrum_handle, state, demod_mode);
-    state.suppress_bandwidth_notify.set(true);
+    sync_scanner_bandwidth(radio_panel, spectrum_handle, state, demod_mode, bandwidth);
+}
+
+fn sync_scanner_bandwidth(
+    radio_panel: &sidebar::radio_panel::RadioPanel,
+    spectrum: &crate::spectrum::SpectrumHandle,
+    state: &crate::state::AppState,
+    mode: sdr_types::DemodMode,
+    bandwidth: f64,
+) {
+    update_bandwidth_row_range_for_mode(radio_panel, spectrum, state, mode);
+    let previous = state.suppress_bandwidth_notify.replace(true);
     radio_panel.bandwidth_row.set_value(bandwidth);
-    state.suppress_bandwidth_notify.set(false);
+    state.suppress_bandwidth_notify.set(previous);
+    spectrum.set_vfo_bandwidth(radio_panel.bandwidth_row.value());
 }
 
 /// CTCSS / voice-squelch half of [`on_scanner_active_channel_changed`]
@@ -298,4 +309,30 @@ pub(super) fn on_scanner_mutex_stopped(
     if let Some(overlay) = toast_overlay_weak.upgrade() {
         overlay.add_toast(plain_toast(message));
     }
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_scanner_transition_updates_the_row_and_spectrum_lock() {
+    use sdr_types::DemodMode;
+    libadwaita::init().expect("libadwaita init");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let state = crate::state::AppState::new_shared(tx.clone(), std::sync::Arc::new(config));
+    let radio = sidebar::build_radio_panel();
+    let (_widget, spectrum) = crate::spectrum::build_spectrum_view(tx);
+    sync_scanner_bandwidth(&radio, &spectrum, &state, DemodMode::Lrpt, 144_000.0);
+    assert!(spectrum.bandwidth_locked());
+    let row = &radio.bandwidth_row;
+    assert!((row.value() - 144_000.0).abs() < f64::EPSILON);
+    assert!((row.adjustment().lower() - 144_000.0).abs() < f64::EPSILON);
+    assert!((row.adjustment().upper() - 144_000.0).abs() < f64::EPSILON);
+    sync_scanner_bandwidth(&radio, &spectrum, &state, DemodMode::Nfm, 12_500.0);
+    assert!(!spectrum.bandwidth_locked());
+    assert!((row.value() - 12_500.0).abs() < f64::EPSILON);
+    assert!(!state.suppress_bandwidth_notify.get());
+    assert!(rx.try_recv().is_err());
 }

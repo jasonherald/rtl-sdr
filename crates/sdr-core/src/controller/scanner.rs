@@ -12,6 +12,7 @@ pub(super) fn apply_scanner_commands(
     dsp_tx: &mpsc::Sender<DspToUi>,
     commands: Vec<sdr_scanner::ScannerCommand>,
 ) {
+    let mut retune_applied = true;
     for cmd in commands {
         match cmd {
             sdr_scanner::ScannerCommand::Retune {
@@ -21,7 +22,7 @@ pub(super) fn apply_scanner_commands(
                 ctcss,
                 voice_squelch,
             } => {
-                handle_scanner_retune(
+                retune_applied = handle_scanner_retune(
                     state,
                     dsp_tx,
                     freq_hz,
@@ -35,7 +36,12 @@ pub(super) fn apply_scanner_commands(
                 state.scanner_muted = muted;
             }
             sdr_scanner::ScannerCommand::ActiveChannelChanged(key) => {
-                emit_scanner_active_channel(state, dsp_tx, key);
+                // Retune and the accompanying channel notification are
+                // issued in one batch. A failed hop must not advertise
+                // the requested mode's bandwidth lock to GTK.
+                if retune_applied || key.is_none() {
+                    emit_scanner_active_channel(state, dsp_tx, key);
+                }
             }
             sdr_scanner::ScannerCommand::StateChanged(scanner_state) => {
                 let _ = dsp_tx.send(DspToUi::ScannerStateChanged(scanner_state));
@@ -60,7 +66,7 @@ fn handle_scanner_retune(
     bandwidth: f64,
     ctcss: Option<sdr_radio::af_chain::CtcssMode>,
     voice_squelch: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
-) {
+) -> bool {
     // Mirror the manual `Tune` / `SetDemodMode` /
     // `SetBandwidth` handlers so scanner hops end up
     // with the same persisted state + VFO rebuild
@@ -102,16 +108,16 @@ fn handle_scanner_retune(
         && let Err(e) = source.tune(freq_f64)
     {
         tracing::warn!(?e, "scanner retune: source.tune failed");
-        if state.wefax_decoder.is_some() {
-            return;
-        }
-    } else {
-        // Scanner hops retain the VFO offset.
-        super::wefax::reset_if_retuned(state, state.center_freq, freq_f64);
+        return false;
     }
+    // Scanner hops retain the VFO offset.
+    super::wefax::reset_if_retuned(state, state.center_freq, freq_f64);
     state.center_freq = freq_f64;
 
     retune_demod_mode(state, dsp_tx, demod_mode, bandwidth);
+    if state.radio.current_mode() != demod_mode {
+        return false;
+    }
     let bandwidth = super::radio::effective_bandwidth(state, bandwidth);
 
     // 3. Bandwidth (mirrors `UiToDsp::SetBandwidth`).
@@ -147,6 +153,7 @@ fn handle_scanner_retune(
     {
         tracing::warn!(?e, "scanner retune: set_voice_squelch_mode failed");
     }
+    true
 }
 /// Demod-mode half of [`handle_scanner_retune`]: on a mode change,
 /// swap the demodulator, reset the generic audio tap, re-derive

@@ -463,4 +463,36 @@ mod tests {
         assert!((v.bandwidth_hz - 10_000.0).abs() < 1e-9);
         assert!((v.offset_hz).abs() < 1e-9);
     }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_lock_interrupts_a_drag_without_tuning_or_resizing() {
+        use super::super::build::new_spectrum_shared;
+        use std::cell::Cell;
+        let shared = new_spectrum_shared();
+        let area = gtk4::DrawingArea::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut vfo = shared.vfo_state.borrow_mut();
+            vfo.bw_dragging = Some(BwHandle::Right);
+            vfo.bandwidth_hz = 144_000.0;
+            vfo.set_bandwidth_lock(true);
+        }
+        super::on_drag_update(
+            &area,
+            &shared,
+            &tx,
+            &Cell::new(0.0),
+            &Cell::new(144_000.0),
+            -36.0,
+        );
+        let vfo = shared.vfo_state.borrow();
+        assert!(vfo.bw_dragging.is_none());
+        assert!((vfo.bandwidth_hz - 144_000.0).abs() < f64::EPSILON);
+        assert!(vfo.offset_hz.abs() < f64::EPSILON);
+        assert!(rx.try_recv().is_err());
+    }
 }
