@@ -167,6 +167,45 @@ fn wefax_history_rejects_a_reused_path_and_in_place_changes() {
 }
 
 #[test]
+fn wefax_history_rejects_a_fifo_without_waiting_for_a_writer() {
+    use std::sync::mpsc;
+    const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let saved = save_chart(&path, &chart(42)).unwrap();
+    fs::rename(&path, dir.path().join("moved.png")).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || tx.send(saved.verified_png()));
+    let result = rx.recv_timeout(OPEN_TIMEOUT);
+    // Release a regressed blocking open so a failure cannot hang the suite.
+    let _release = result
+        .is_err()
+        .then(|| File::options().read(true).write(true).open(&path).unwrap());
+    worker.join().unwrap().unwrap();
+    assert!(matches!(result, Ok(Err(OpenChartError::Changed))));
+}
+
+#[test]
+fn wefax_history_rejects_a_link_back_to_the_original_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    let saved = save_chart(&path, &chart(42)).unwrap();
+    let moved = dir.path().join("moved.png");
+    fs::rename(&path, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, path).unwrap();
+    assert!(
+        matches!(saved.verified_png(), Err(OpenChartError::Read(e)) if e.raw_os_error() == Some(libc::ELOOP))
+    );
+}
+
+#[test]
 fn wefax_digest_counts_only_bytes_accepted_by_the_writer() {
     use std::io::Write;
 

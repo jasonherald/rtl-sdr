@@ -3288,6 +3288,7 @@ dependencies = [
  "hound",
  "jiff",
  "libadwaita",
+ "libc",
  "librtlsdr-rs",
  "sdr-acars",
  "sdr-config",

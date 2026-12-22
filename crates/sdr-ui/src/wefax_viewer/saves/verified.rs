@@ -4,8 +4,8 @@
 use gtk4::glib;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenChartError {
@@ -69,21 +69,26 @@ impl PublishedChart {
     pub(crate) fn verified_png(self) -> Result<Vec<u8>, OpenChartError> {
         let original = self.original.ok_or(OpenChartError::Unverified)?;
         let expected = self.digest.ok_or(OpenChartError::Unverified)?;
-        check_identity(&self.path, &original)?;
-        let mut file = File::open(&self.path)?.take(original.len());
+        // A replaced path could be a FIFO with no writer. Open without
+        // waiting, then check the descriptor we will actually read.
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+            .open(&self.path)?;
+        check_identity(&file.metadata()?, &original)?;
+        let mut file = file.take(original.len());
         let mut bytes = Vec::new();
         let mut writer = PngWriter::new(&mut bytes);
         io::copy(&mut file, &mut writer)?;
         if writer.digest().ok_or(OpenChartError::Unverified)? != expected {
             return Err(OpenChartError::Changed);
         }
-        check_identity(&self.path, &original)?;
+        check_identity(&std::fs::symlink_metadata(&self.path)?, &original)?;
         Ok(bytes)
     }
 }
 
-fn check_identity(path: &Path, original: &Metadata) -> Result<(), OpenChartError> {
-    let current = std::fs::symlink_metadata(path)?;
+fn check_identity(current: &Metadata, original: &Metadata) -> Result<(), OpenChartError> {
     if !current.is_file()
         || current.dev() != original.dev()
         || current.ino() != original.ino()

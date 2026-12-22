@@ -89,6 +89,8 @@ bytemuck.workspace = true
 gtk4.workspace = true
 libadwaita.workspace = true
 cairo-rs.workspace = true
+# Nonblocking, no-follow opens for saved WEFAX captures.
+libc.workspace = true
 
 # Stage WEFAX PNGs beside their destination for no-clobber publication.
 tempfile.workspace = true
