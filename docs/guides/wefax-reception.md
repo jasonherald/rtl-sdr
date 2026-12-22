@@ -69,7 +69,8 @@ frequencies. Turn on **Auto-catch WEFAX**.
 - **Scanning** tries scheduled channels first, nearest stations first within
   each group. Other channels stay in the rotation.
 - **Signal found** holds the first likely fax and checks for a chart.
-  A steady tone can trigger a short hold before scanning resumes.
+  A steady tone alone won't trigger a hold. The detector also looks
+  for changes in the pitch of the fax signal.
 - **Imaging** keeps the receiver on the channel to draw the chart. A
   sustained signal loss can restart the scan.
 - **Paused — satellite recording** means the satellite recorder has taken

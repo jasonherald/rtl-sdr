@@ -1,20 +1,17 @@
 //! Fax-subcarrier presence detector: is a WEFAX signal on this channel?
 //!
-//! Two Goertzel measures over the 1500-2300 Hz subcarrier band, both gated by
-//! hysteresis: an in-band/out-of-band **energy ratio**, and a **tonality**
-//! (peakiness) test. Used to pick a channel (auto-catch) and to reject
-//! broadband *and* SSB-passband-shaped noise/static before starting an image.
-//! Pure; no I/O.
+//! Check the 1500–2300 Hz band's energy, tonality and FM deviation.
+//! Auto-catch and the decoder use the same verdict.
 //!
 //! The ratio alone is not enough on a live channel: the WEFAX SSB passband
 //! empties the out-of-band probes, so the ratio reads ~1.0 on *anything* in
 //! the band, including flat noise. The tonality test (see [`PRESENT_PEAKINESS`])
 //! is what actually separates a real FM fax subcarrier — a single tone whose
 //! energy concentrates at one probe — from flat band noise, which spreads
-//! energy evenly. The one case tonality does *not* reject is a steady in-band
-//! carrier/birdie (also tonal); that remains a v1 limitation tracked in #914,
-//! along with re-validating the constants against more diverse real fixtures.
+//! energy evenly. A steady carrier also passes both power tests, so require
+//! movement of the subcarrier within the acquisition window (#914).
 
+use super::discriminator::Discriminator;
 use super::{SUBCARRIER_BLACK_HZ, SUBCARRIER_CENTER_HZ, SUBCARRIER_WHITE_HZ};
 
 /// Samples per Goertzel block (matches `tones.rs`).
@@ -53,14 +50,13 @@ const PRESENT_PEAKINESS: f64 = 3.0;
 /// Consecutive on-blocks to latch present. `BLOCK_LEN`/rate sets the wall
 /// time: at the 48 kHz production AF rate a 1024-sample block is ≈ 21.3 ms,
 /// so 12 blocks ≈ 0.26 s. The detector follows the radio audio rate.
-/// Secondary: at the 12 kHz test rate a block is ≈ 85 ms, so 12 blocks
-/// ≈ 1.0 s there (`tests/wefax_presence.rs` runs at 12 kHz).
+/// At the original 12 kHz fixture rate the same streak takes ≈ 1.0 s.
 /// This is a primary noise-rejection mechanism (with the tonality gate): a
 /// real subcarrier holds a high ratio + tonality for many consecutive
 /// blocks, while noise's occasional on-blocks essentially never chain to 12
 /// in a row. It also keeps a brief blip (a birdie, a noise spike, a moment
 /// of another signal) from ever latching "present" on its own.
-const ON_BLOCKS: u32 = 12;
+const ON_BLOCKS: usize = 12;
 /// Consecutive off-blocks to drop present (≈ 0.47 s at the 48 kHz production
 /// rate; ≈ 1.9 s at the 12 kHz test rate) — tolerates brief in-band
 /// dropouts (sync gaps, weak-signal fades) without unlatching a genuine
@@ -68,6 +64,65 @@ const ON_BLOCKS: u32 = 12;
 const OFF_BLOCKS: u32 = 22;
 /// Out-of-band probes: below and above the fax band.
 const OUT_BAND_HZ: [f64; 2] = [700.0, 3_200.0];
+
+/// Four estimates per block resolve the 25 ms white phasing pulse at
+/// 48 kHz. Averaging the discriminator over 256 samples suppresses its
+/// residual ripple even when a steady carrier falls between probes.
+const ESTIMATES_PER_BLOCK: usize = 4;
+const ESTIMATE_SAMPLES: usize = BLOCK_LEN / ESTIMATES_PER_BLOCK;
+/// Exclude the first block of an acquisition streak. It can straddle
+/// the transition from static to a steady carrier.
+const ACQUIRE_ESTIMATES: usize = (ON_BLOCKS - 1) * ESTIMATES_PER_BLOCK;
+/// After acquisition look back 768 ms at 48 kHz. This spans a full
+/// phasing line plus a brief fade in the recorded Boston signal.
+const HOLD_ESTIMATES: usize = 3 * ON_BLOCKS * ESTIMATES_PER_BLOCK;
+/// A twentieth of the 800 Hz black-to-white swing. Allow slow sweeps
+/// through grey while rejecting small fluctuations around a fixed tone.
+const MIN_SWEEP_HZ: f64 = 40.0;
+
+struct Sweep {
+    discriminator: Discriminator,
+    sum: f64,
+    recent: [f64; HOLD_ESTIMATES],
+}
+
+impl Sweep {
+    fn new(rate: f64) -> Self {
+        Self {
+            discriminator: Discriminator::new(rate),
+            sum: 0.0,
+            recent: [0.0; HOLD_ESTIMATES],
+        }
+    }
+
+    fn push(&mut self, sample: f64, block_samples: usize) {
+        self.sum += self.discriminator.push(sample);
+        if block_samples.is_multiple_of(ESTIMATE_SAMPLES) {
+            self.recent.rotate_left(1);
+            #[allow(clippy::cast_precision_loss)]
+            let mean = self.sum / ESTIMATE_SAMPLES as f64;
+            self.recent[self.recent.len() - 1] = mean;
+            self.sum = 0.0;
+        }
+    }
+
+    /// Each extreme needs support from two consecutive estimates. One
+    /// noisy estimate or the transient at carrier onset cannot qualify.
+    fn confirmed(&self, present: bool) -> bool {
+        let start = if present {
+            0
+        } else {
+            HOLD_ESTIMATES - ACQUIRE_ESTIMATES
+        };
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for pair in self.recent[start..].windows(2) {
+            low = low.min(pair[0].max(pair[1]));
+            high = high.max(pair[0].min(pair[1]));
+        }
+        high - low >= MIN_SWEEP_HZ
+    }
+}
 
 /// In-band probe frequencies spanning the subcarrier.
 fn in_band_hz() -> [f64; 5] {
@@ -140,10 +195,12 @@ fn mean_and_max_power(bins: &mut [Goertzel]) -> (f64, f64) {
 
 /// Hysteresis-gated fax-subcarrier presence detector.
 pub struct WefaxPresenceDetector {
+    sample_rate_hz: f64,
+    sweep: Sweep,
     in_band: Vec<Goertzel>,
     out_band: Vec<Goertzel>,
     n: usize,
-    on_streak: u32,
+    on_streak: usize,
     off_streak: u32,
     present: bool,
 }
@@ -153,6 +210,8 @@ impl WefaxPresenceDetector {
     #[must_use]
     pub fn new(sample_rate_hz: f64) -> Self {
         Self {
+            sample_rate_hz,
+            sweep: Sweep::new(sample_rate_hz),
             in_band: in_band_hz()
                 .iter()
                 .map(|&f| Goertzel::new(sample_rate_hz, f))
@@ -171,7 +230,8 @@ impl WefaxPresenceDetector {
     /// Feed audio samples; returns the current hysteresis-gated presence.
     pub fn update(&mut self, samples: &[f32]) -> bool {
         for &s in samples {
-            let s = f64::from(s);
+            // A non-finite sample would poison the discriminator's IIR state.
+            let s = if s.is_finite() { f64::from(s) } else { 0.0 };
             for g in &mut self.in_band {
                 g.push(s);
             }
@@ -179,6 +239,7 @@ impl WefaxPresenceDetector {
                 g.push(s);
             }
             self.n += 1;
+            self.sweep.push(s, self.n);
             if self.n >= BLOCK_LEN {
                 self.evaluate_block();
                 self.n = 0;
@@ -195,6 +256,7 @@ impl WefaxPresenceDetector {
 
     /// Clear all state (call when retuning to a new channel).
     pub fn reset(&mut self) {
+        self.sweep = Sweep::new(self.sample_rate_hz);
         for g in self.in_band.iter_mut().chain(self.out_band.iter_mut()) {
             let _ = g.take_power();
         }
@@ -210,8 +272,8 @@ impl WefaxPresenceDetector {
         // (5) than out-of-band probes (2), even for a flat (noise) spectrum.
         let (in_mean, in_max) = mean_and_max_power(&mut self.in_band);
         let out_mean: f64 = mean_power(&mut self.out_band);
-        let total = in_mean + out_mean;
-        let ratio = if total > 1e-12 { in_mean / total } else { 0.0 };
+        let power = in_mean + out_mean;
+        let ratio = if power > 1e-12 { in_mean / power } else { 0.0 };
         // Tonality gate: a real fax subcarrier is a single moving tone (one
         // probe dominates), flat noise is not. Required on top of the ratio
         // because the SSB passband empties the out-of-band probes on a live
@@ -221,15 +283,22 @@ impl WefaxPresenceDetector {
         } else {
             0.0
         };
-        if ratio >= PRESENT_RATIO && peakiness >= PRESENT_PEAKINESS {
-            self.on_streak += 1;
-            self.off_streak = 0;
-            if self.on_streak >= ON_BLOCKS {
-                self.present = true;
-            }
+        let tonal = ratio >= PRESENT_RATIO && peakiness >= PRESENT_PEAKINESS;
+        self.on_streak = if tonal {
+            (self.on_streak + 1).min(ON_BLOCKS)
         } else {
-            self.off_streak += 1;
-            self.on_streak = 0;
+            0
+        };
+        // On acquisition the entire sweep window must be tonal. After
+        // acquisition, allow brief gaps between phasing pulses and fades.
+        if !self.present && self.on_streak < ON_BLOCKS {
+            return;
+        }
+        if tonal && self.sweep.confirmed(self.present) {
+            self.off_streak = 0;
+            self.present = true;
+        } else {
+            self.off_streak = self.off_streak.saturating_add(1);
             if self.off_streak >= OFF_BLOCKS {
                 self.present = false;
             }
