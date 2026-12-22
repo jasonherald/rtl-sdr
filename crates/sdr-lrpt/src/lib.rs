@@ -28,6 +28,27 @@ pub mod image;
 use crate::ccsds::{Demux, ImagePacket};
 use crate::fec::FecChain;
 use crate::image::{ImageAssembler, JpegDecoder, MCUS_PER_LINE, fill_dqt};
+use sdr_dsp::lrpt::LrptMode;
+
+/// Modulation and differential precoding for an LRPT downlink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LrptDownlink {
+    /// IQ demodulator mode.
+    pub mode: LrptMode,
+    /// Apply differential decoding before frame synchronization.
+    pub differential: bool,
+}
+
+impl LrptDownlink {
+    /// Manual reception and IQ replay follow the M2-3 and M2-4 catalog
+    /// entries. Explicit profiles remain available for other captures.
+    pub const METEOR_M2: Self = Self::new(LrptMode::Oqpsk, true);
+
+    #[must_use]
+    pub const fn new(mode: LrptMode, differential: bool) -> Self {
+        Self { mode, differential }
+    }
+}
 
 /// MCUs encoded per Meteor LRPT image packet. Per medet's
 /// `mcu_per_packet`. Drives the per-packet decode loop and the
@@ -256,9 +277,8 @@ impl LrptPipeline {
     }
 
     /// Build a pipeline, choosing whether the downlink is
-    /// differentially precoded. Legacy Meteor-M2 (NORAD 40069) and
-    /// any `.s` captured from it use `true`; the current
-    /// Meteor-M2-3 / M2-4 birds use `false`.
+    /// differentially precoded. Both Meteor-M2-3 and M2-4 use
+    /// differential decoding in the satellite catalog.
     #[must_use]
     pub fn new_with_differential(differential: bool) -> Self {
         Self {

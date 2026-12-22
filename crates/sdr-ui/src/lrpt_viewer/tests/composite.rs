@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn lrpt_catalog_composites_match_the_reception_guide() {
+    use sdr_sat::{METEOR_M2_3_EXPECTED_LRPT_APIDS, METEOR_M2_4_EXPECTED_LRPT_APIDS};
+    for (channels, recipe) in [
+        (METEOR_M2_3_EXPECTED_LRPT_APIDS, "Natural colour (123)"),
+        (METEOR_M2_4_EXPECTED_LRPT_APIDS, "False-colour IR (124)"),
+        (&[65, 66, 68][..], "Thermal IR (243)"),
+    ] {
+        let available: Vec<_> = COMPOSITE_CATALOG
+            .iter()
+            .filter(|r| {
+                [r.r_apid, r.g_apid, r.b_apid]
+                    .iter()
+                    .all(|id| channels.contains(id))
+            })
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(available, [recipe]);
+    }
+}
+
+#[test]
 fn composite_catalog_is_non_empty() {
     // Defensive — if a future maintainer ever empties the
     // catalog the dropdown silently loses every composite

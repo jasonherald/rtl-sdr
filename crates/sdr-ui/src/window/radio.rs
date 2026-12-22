@@ -74,27 +74,24 @@ pub(super) fn update_bandwidth_reset_sensitivity(
 /// the bandwidth as part of the mode change).
 pub(super) fn update_bandwidth_row_range_for_mode(
     radio: &sidebar::radio_panel::RadioPanel,
+    spectrum: &spectrum::SpectrumHandle,
     state: &AppState,
     mode: sdr_types::DemodMode,
 ) {
-    let Ok(min_bw) = sdr_radio::demod::min_bandwidth_for_mode(mode) else {
-        tracing::warn!(
-            ?mode,
-            "min_bandwidth_for_mode failed — leaving bandwidth row range unchanged"
-        );
+    let Ok(demod) = sdr_radio::demod::create_demodulator(mode) else {
+        tracing::warn!(?mode, "could not load bandwidth settings for demodulator");
         return;
     };
-    let Ok(max_bw) = sdr_radio::demod::max_bandwidth_for_mode(mode) else {
-        tracing::warn!(
-            ?mode,
-            "max_bandwidth_for_mode failed — leaving bandwidth row range unchanged"
-        );
-        return;
-    };
+    let config = demod.config();
+    let (min_bw, max_bw) = (config.min_bandwidth, config.max_bandwidth);
+    spectrum.set_bandwidth_lock(config.bandwidth_locked);
     let adj = radio.bandwidth_row.adjustment();
+    let current = radio.bandwidth_row.value();
+    // Changing the bounds can synchronously clamp the value and emit
+    // a notification before the explicit reset below.
+    let was_suppressed = state.suppress_bandwidth_notify.replace(true);
     adj.set_lower(min_bw);
     adj.set_upper(max_bw);
-    let current = radio.bandwidth_row.value();
     // When the existing value is outside the new mode's range,
     // snap to the new mode's *default* rather than its min or max.
     // The min/max represent absolute floors/ceilings; the default
@@ -109,40 +106,10 @@ pub(super) fn update_bandwidth_row_range_for_mode(
     // Falling back to WFM's 150 kHz default keeps broadcast
     // sounding right. Per silent-fail investigation following
     // the NOAA 15 pass.
-    let target = if current < min_bw || current > max_bw {
-        // Match on the result so a `default_bandwidth_for_mode`
-        // failure is logged and we still emit a corrective value
-        // — falling through with `None` would leave the row at
-        // its now-out-of-range pre-clamp value, defeating the
-        // whole snap. The min/max fallback is the same edge of
-        // the range we're crossing, so the user always sees a
-        // value inside the new mode's allowed band even when
-        // the lookup helper goes sideways. Per CR round 1 on
-        // PR #612.
-        let safe = match sdr_radio::demod::default_bandwidth_for_mode(mode) {
-            Ok(default_bw) => default_bw,
-            Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    ?mode,
-                    "default_bandwidth_for_mode failed — falling back to range edge"
-                );
-                if current < min_bw { min_bw } else { max_bw }
-            }
-        };
-        Some(safe)
-    } else {
-        None
-    };
-    if let Some(new_value) = target {
-        // Suppress only around the actual `set_value` — keep
-        // the suppress window as narrow as possible so a
-        // genuinely-user-driven `value-notify` racing the GTK
-        // main loop can't accidentally get swallowed.
-        state.suppress_bandwidth_notify.set(true);
-        radio.bandwidth_row.set_value(new_value);
-        state.suppress_bandwidth_notify.set(false);
+    if current < min_bw || current > max_bw {
+        radio.bandwidth_row.set_value(config.default_bandwidth);
     }
+    state.suppress_bandwidth_notify.set(was_suppressed);
 }
 
 /// Tolerance (Hz) for the "VFO offset is at 0" comparison in

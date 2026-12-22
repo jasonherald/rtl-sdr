@@ -614,9 +614,7 @@ pub enum UiToDsp {
     ClearLrptImageContents(sdr_radio::lrpt_image::LrptImage),
     /// Tell the DSP thread which Meteor LRPT downlink profile
     /// (modulation + differential precoding) to use for the next
-    /// decoder init. METEOR-M N2 is QPSK with differential
-    /// precoding; the active METEOR-M2 3 / METEOR-M2 4 satellites
-    /// transmit plain OQPSK. Sent by the wiring layer at AOS from
+    /// decoder init. Sent by the wiring layer at AOS from
     /// the `KnownSatellite::lrpt_modulation` / `lrpt_differential`
     /// catalog fields. Drops any existing LRPT decoder so the next
     /// IQ chunk re-inits with the new profile; safe to send

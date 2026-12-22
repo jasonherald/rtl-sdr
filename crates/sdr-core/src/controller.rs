@@ -579,10 +579,8 @@ struct DspState {
     /// Downlink profile the LRPT decoder should be built with on
     /// the next lazy-init. Set by `UiToDsp::SetLrptDownlink` from
     /// the wiring layer (which knows the current satellite from
-    /// the `KnownSatellite` catalog). Defaults to plain OQPSK
-    /// because every active Meteor satellite (M2-3, M2-4)
-    /// transmits that — manual LRPT-mode use without a
-    /// satellite-aware caller still works for current Meteors. A
+    /// the `KnownSatellite` catalog). Manual reception starts with
+    /// the same differential OQPSK profile as M2-3 and M2-4. A
     /// change here drops the existing decoder so the next IQ chunk
     /// re-inits with the new profile. Per #662 / #730.
     lrpt_downlink: LrptDownlink,
@@ -887,7 +885,7 @@ impl DspState {
             lrpt_decoder: None,
             lrpt_image: None,
             lrpt_init_failed: false,
-            lrpt_downlink: LrptDownlink::new(sdr_dsp::lrpt::LrptMode::Oqpsk, false),
+            lrpt_downlink: LrptDownlink::METEOR_M2,
             sstv_decoder: None,
             sstv_mono_buf: Vec::new(),
             sstv_init_failed_at_rate: None,

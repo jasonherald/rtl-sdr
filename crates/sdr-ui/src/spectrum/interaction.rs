@@ -282,7 +282,9 @@ fn on_drag_update(
             cb(offset);
         }
         area.queue_draw();
-    } else if let Some(handle) = vfo.bw_dragging {
+    } else if let Some(handle) = vfo.bw_dragging
+        && !vfo.bandwidth_locked
+    {
         let delta_hz = vfo.pixels_to_hz(offset_x, width);
         apply_bw_handle_drag(
             &mut vfo,

@@ -180,7 +180,7 @@ fn mirror_tune_ui(ctx: &TuneCtx, mode: sdr_types::DemodMode, bw_hz: f64, freq_f6
         status_bar,
         ..
     } = ctx;
-    update_bandwidth_row_range_for_mode(radio_panel, state, mode);
+    update_bandwidth_row_range_for_mode(radio_panel, &ctx.spectrum_handle, state, mode);
     // Suppress the bandwidth row's notify around `set_value` so
     // it doesn't redispatch a redundant `SetBandwidth` —
     // `tune_to_target` already sent the canonical command above.
@@ -747,7 +747,7 @@ pub fn build_window(
         // [100 Hz, 250 kHz] envelope until the user changes
         // mode for the first time, letting them dial out-of-range
         // values that the demod silently rejects (issue #505).
-        update_bandwidth_row_range_for_mode(&panels.radio, &state, mode);
+        update_bandwidth_row_range_for_mode(&panels.radio, &spectrum_handle, &state, mode);
         // Status-bar bandwidth read AFTER the clamp so a saved
         // out-of-range value (e.g. an older config restoring an
         // 80 kHz NFM bandwidth) shows the corrected value rather

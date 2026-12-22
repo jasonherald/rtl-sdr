@@ -602,7 +602,7 @@ fn on_demod_mode_changed(ctx: &DspEventCtx, new_mode: sdr_types::DemodMode) {
     // value the demod will silently reject. Helper
     // self-suppresses around its auto-clamp — see issue
     // #505 + CR round 1 on PR #548 for why.
-    update_bandwidth_row_range_for_mode(radio_panel, state, new_mode);
+    update_bandwidth_row_range_for_mode(radio_panel, spectrum_handle, state, new_mode);
 }
 
 /// `DspToUi::BandwidthChanged` arm of [`handle_dsp_message`], split out per

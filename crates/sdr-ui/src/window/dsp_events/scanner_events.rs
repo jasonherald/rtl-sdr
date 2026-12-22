@@ -156,7 +156,7 @@ fn sync_scanner_channel_widgets(
     // `set_value` for the scanner-supplied bandwidth
     // below needs suppression. Per `CodeRabbit`
     // round 1 on PR #548.
-    update_bandwidth_row_range_for_mode(radio_panel, state, demod_mode);
+    update_bandwidth_row_range_for_mode(radio_panel, spectrum_handle, state, demod_mode);
     state.suppress_bandwidth_notify.set(true);
     radio_panel.bandwidth_row.set_value(bandwidth);
     state.suppress_bandwidth_notify.set(false);

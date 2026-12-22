@@ -112,6 +112,7 @@ fn handle_scanner_retune(
     state.center_freq = freq_f64;
 
     retune_demod_mode(state, dsp_tx, demod_mode, bandwidth);
+    let bandwidth = super::radio::effective_bandwidth(state, bandwidth);
 
     // 3. Bandwidth (mirrors `UiToDsp::SetBandwidth`).
     // Applied to the VFO channel filter first; only
@@ -196,7 +197,7 @@ fn retune_demod_mode(
             // rate + bandwidth. Bandwidth is set
             // below; rebuild picks it up via
             // `state.bandwidth`.
-            state.bandwidth = bandwidth;
+            state.bandwidth = super::radio::effective_bandwidth(state, bandwidth);
             if let Err(e) = rebuild_vfo_echoing(state, dsp_tx) {
                 tracing::warn!(?e, "scanner retune: VFO rebuild failed");
             }
@@ -245,7 +246,11 @@ pub(super) fn emit_scanner_active_channel(
         Some(c) => DspToUi::ScannerActiveChannelChanged {
             freq_hz: c.key.frequency_hz,
             demod_mode: c.demod_mode,
-            bandwidth: c.bandwidth,
+            bandwidth: if c.demod_mode == state.radio.current_mode() {
+                super::radio::effective_bandwidth(state, c.bandwidth)
+            } else {
+                c.bandwidth
+            },
             name: c.key.name.clone(),
             // CTCSS + voice-squelch mirror the channel record
             // verbatim (including `None`). The UI decides how to
