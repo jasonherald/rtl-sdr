@@ -114,9 +114,10 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
                 on_error(ctx, &message);
             }
         }
-        DspToUi::SourceStopped(image) => on_source_stopped(ctx, image),
-        DspToUi::LrptPassFinalized(image) => {
-            crate::lrpt_viewer::recording::finalized(&ctx.state, image);
+        msg @ (DspToUi::SourceStopped(_) | DspToUi::LrptPassFinalized(_)) => {
+            crate::lrpt_viewer::recording::handle_pass_event(&ctx.state, msg, |image| {
+                on_source_stopped(ctx, image);
+            });
         }
         DspToUi::SatelliteTuneRestored => super::satellites::finish_restore(&ctx.state),
         DspToUi::SatelliteTuneResult(result) => {
@@ -268,7 +269,6 @@ fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::Lrp
     } = ctx;
     tracing::info!("source stopped");
     state.is_running.set(false);
-    state.lrpt_saves.remember_stop(image.as_ref());
     super::satellites::interrupt_on_stop(state, image);
     super::wefax::on_source_stopped(&ctx.tune_ctx);
     // Reset recording and transcription toggles when the source stops.

@@ -521,6 +521,8 @@ fn force_audio_chain_off(deps: &RecorderDeps) {
 
 #[cfg(test)]
 mod apt_tests;
+#[cfg(test)]
+mod lrpt_tests;
 
 /// LOS restore: put the radio + audio chain + scanner back the way
 /// the user had them before AOS.

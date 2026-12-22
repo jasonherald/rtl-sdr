@@ -5,7 +5,9 @@ use super::super::{COMPOSITE_CATALOG, CompositeRecipe, export};
 use crate::viewer::ViewerError;
 use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
+use std::fs::{self, File, Metadata};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +47,7 @@ impl Output {
         })
     }
 
-    fn write(self, image: &LrptImage, dir: &Path) -> Result<(), ViewerError> {
+    fn write(self, image: &LrptImage, dir: &Path) -> Result<Metadata, ViewerError> {
         let path = dir.join(self.filename());
         let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|source| ViewerError::Io {
             op: "stage LRPT PNG",
@@ -53,13 +55,33 @@ impl Output {
             source,
         })?;
         self.render(image)?.write_to_png(file.as_file_mut())?;
-        file.persist_noclobber(&path).map_err(|e| ViewerError::Io {
+        let published = file.persist_noclobber(&path).map_err(|e| ViewerError::Io {
             op: "publish LRPT PNG",
-            path,
+            path: path.clone(),
             source: e.error,
         })?;
-        Ok(())
+        published.metadata().map_err(|source| ViewerError::Io {
+            op: "check published LRPT PNG",
+            path,
+            source,
+        })
     }
+}
+
+fn same_object(a: &Metadata, b: &Metadata) -> bool {
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+fn unchanged(path: &Path, saved: &Metadata) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|now| {
+        now.is_file()
+            && same_object(&now, saved)
+            && now.len() == saved.len()
+            && now.ctime() == saved.ctime()
+            && now.ctime_nsec() == saved.ctime_nsec()
+            && now.mtime() == saved.mtime()
+            && now.mtime_nsec() == saved.mtime_nsec()
+    })
 }
 
 /// Reserve the whole directory atomically, including when two passes
@@ -88,7 +110,9 @@ fn reserve(base: &Path) -> io::Result<PathBuf> {
 pub(super) struct Job {
     pub(super) dir: PathBuf,
     image: LrptImage,
-    reserved: bool,
+    // Keeping the directory open prevents inode reuse after removal.
+    reserved: Option<std::sync::Arc<File>>,
+    saved: Vec<(Output, Metadata)>,
     missing: Vec<Output>,
 }
 
@@ -119,7 +143,8 @@ impl Job {
         Self {
             dir,
             image,
-            reserved: false,
+            reserved: None,
+            saved: Vec::new(),
             missing,
         }
     }
@@ -128,22 +153,69 @@ impl Job {
         self.missing.len()
     }
 
-    pub(super) fn write(&mut self) -> Result<(), String> {
-        if self.reserved {
-            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        } else {
-            self.dir = reserve(&self.dir).map_err(|e| e.to_string())?;
-            self.reserved = true;
+    fn intact(&self) -> bool {
+        let Some(dir) = &self.reserved else {
+            return false;
+        };
+        let (Ok(original), Ok(now)) = (dir.metadata(), fs::symlink_metadata(&self.dir)) else {
+            return false;
+        };
+        now.is_dir()
+            && same_object(&original, &now)
+            && self
+                .saved
+                .iter()
+                .all(|(file, meta)| unchanged(&self.dir.join(file.filename()), meta))
+    }
+
+    fn restart(&mut self) {
+        self.reserved = None;
+        self.missing
+            .extend(self.saved.drain(..).map(|(file, _)| file));
+    }
+
+    fn prepare(&mut self) -> io::Result<()> {
+        if self.intact() {
+            return Ok(());
         }
+        // No longer our folder or one of its files changed. Start a complete
+        // set in a fresh directory and leave the old contents untouched.
+        self.restart();
+        self.dir = reserve(&self.dir)?;
+        self.reserved = Some(std::sync::Arc::new(File::open(&self.dir)?));
+        Ok(())
+    }
+
+    pub(super) fn write(&mut self) -> Result<(), String> {
+        self.write_with(Output::write)
+    }
+
+    fn write_with(
+        &mut self,
+        mut publish: impl FnMut(Output, &LrptImage, &Path) -> Result<Metadata, ViewerError>,
+    ) -> Result<(), String> {
+        self.prepare().map_err(|e| e.to_string())?;
         let mut errors = Vec::new();
         self.missing.retain(|&file| {
-            if let Err(error) = file.write(&self.image, &self.dir) {
-                tracing::warn!(?file, ?error, "LRPT PNG save failed");
-                errors.push(format!("{} — {error}", file.filename()));
-                return true;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                publish(file, &self.image, &self.dir)
+            })) {
+                Ok(Ok(meta)) => {
+                    self.saved.push((file, meta));
+                    return false;
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(?file, ?error, "LRPT PNG save failed");
+                    errors.push(format!("{} — {error}", file.filename()));
+                }
+                Err(_) => errors.push(format!("{} — PNG worker panicked", file.filename())),
             }
-            false
+            true
         });
+        if !self.intact() {
+            self.restart();
+            errors.push("Pass folder or saved files changed during export".to_owned());
+        }
         if errors.is_empty() {
             Ok(())
         } else {

@@ -38,15 +38,14 @@ fn lrpt_stopped_pass_keeps_original_channels_and_composite_without_overwriting()
 fn lrpt_retry_keeps_only_failed_outputs_and_protects_restored_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut job = full_pass(dir.path().join("pass"));
-    std::fs::create_dir(&job.dir).unwrap();
-    job.reserved = true;
+    job.prepare().unwrap();
     let blocked = job.dir.join("apid65.png");
     let previous = job.dir.join("apid64.png");
     std::fs::create_dir(&blocked).unwrap();
     assert!(job.write().is_err());
     assert_eq!(job.missing, [Output::Channel(65)]);
     crate::test_util::assert_png_file(&previous);
-    std::fs::write(&previous, b"preserve this file").unwrap();
+    let saved = fs::metadata(&previous).unwrap();
     std::fs::remove_dir(&blocked).unwrap();
     std::fs::write(&blocked, b"restored file").unwrap();
     assert!(job.write().is_err());
@@ -55,6 +54,71 @@ fn lrpt_retry_keeps_only_failed_outputs_and_protects_restored_files() {
     job.write().unwrap();
     assert_eq!(job.count(), 0);
     crate::test_util::assert_png_file(&blocked);
-    assert_eq!(std::fs::read(previous).unwrap(), b"preserve this file");
+    assert!(unchanged(&previous, &saved));
     assert_eq!(std::fs::read_dir(&job.dir).unwrap().count(), 4);
+}
+
+fn interrupted(pass: &Path) -> Job {
+    let mut job = full_pass(pass.to_owned());
+    job.prepare().unwrap();
+    let blocked = pass.join("apid65.png");
+    fs::create_dir(&blocked).unwrap();
+    assert!(job.write().is_err());
+    fs::remove_dir(&blocked).unwrap();
+    assert_eq!(job.missing, [Output::Channel(65)]);
+    job
+}
+
+fn retry_complete(mut job: Job, expected: &Path) {
+    job.write().unwrap();
+    assert_eq!(job.dir, expected);
+    assert_eq!(job.count(), 0);
+    assert_eq!(job.saved.len(), 4);
+    for (file, _) in &job.saved {
+        crate::test_util::assert_png_file(&expected.join(file.filename()));
+    }
+}
+
+#[test]
+fn lrpt_retry_restores_all_outputs_after_directory_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let pass = dir.path().join("pass");
+    let job = interrupted(&pass);
+    fs::remove_dir_all(&pass).unwrap();
+    retry_complete(job, &pass);
+}
+
+#[test]
+fn lrpt_retry_leaves_replacement_folder_or_modified_channel_alone() {
+    for replace_dir in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = dir.path().join("pass");
+        let job = interrupted(&pass);
+        if replace_dir {
+            fs::rename(&pass, dir.path().join("moved")).unwrap();
+            fs::create_dir(&pass).unwrap();
+        }
+        let other = pass.join("apid64.png");
+        fs::write(&other, b"other capture").unwrap();
+        retry_complete(job, &dir.path().join("pass-2"));
+        assert_eq!(fs::read(other).unwrap(), b"other capture");
+        assert!(!pass.join("apid65.png").exists());
+    }
+}
+
+#[test]
+fn lrpt_retry_after_renderer_panic_keeps_publication_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let pass = dir.path().join("pass");
+    let mut job = full_pass(pass.clone());
+    let result = job.write_with(|file, image, folder| {
+        assert_ne!(file, Output::Channel(65), "simulate failed render");
+        file.write(image, folder)
+    });
+    assert!(result.unwrap_err().contains("panicked"));
+    assert_eq!(job.missing, [Output::Channel(65)]);
+    let previous = pass.join("apid64.png");
+    let saved = fs::metadata(&previous).unwrap();
+    retry_complete(job, &pass);
+    assert!(unchanged(&previous, &saved));
 }

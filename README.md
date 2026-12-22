@@ -129,11 +129,12 @@ Open **Satellites** (`Ctrl+7`) and set your ground station by coordinates or US 
 Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS pass prediction tells you when the station is in range. SSTV transmissions depend on the event schedule.
 
 If a Meteor pass fails to save, check disk space and permissions. Open the
-LRPT viewer (`Ctrl+Shift+L`) and select **Retry PNG**. Only failed files
-are retried. If the pass folder already exists, the recorder creates a
-numbered folder alongside it. If a file appears at a retry destination,
-move it aside first. The app holds up to two failed passes in memory
-and warns when it discards the oldest. Quitting discards pending retries.
+LRPT viewer (`Ctrl+Shift+L`) and select **Retry PNG**. The app retries the missing
+files. If the folder or a saved image has disappeared or changed, the
+app saves the whole pass again in a fresh folder. Existing folders get a
+numbered sibling. If a file appears at a retry destination, move it aside
+first. The app holds up to two failed passes in memory and warns when it
+discards the oldest. Quitting discards pending retries.
 
 ### HF weatherfax
 

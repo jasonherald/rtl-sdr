@@ -8,7 +8,7 @@ use crate::viewer::plain_toast;
 use files::Job;
 use gtk4::{gio, glib, prelude::*};
 use libadwaita as adw;
-use sdr_core::messages::UiToDsp;
+use sdr_core::messages::{DspToUi, UiToDsp};
 use sdr_radio::lrpt_image::LrptImage;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -46,7 +46,7 @@ impl LrptSaves {
 
     /// Stop and LOS may cross in the two message queues. If stop won,
     /// its event owns the image and the pending DSP reply will be empty.
-    pub(crate) fn remember_stop(&self, image: Option<&LrptImage>) {
+    fn remember_stop(&self, image: Option<&LrptImage>) {
         if let Some(image) = image
             && let Some(first) = self.waiting.borrow_mut().front_mut()
         {
@@ -116,7 +116,40 @@ pub(crate) fn finish(
     }
 }
 
-pub(crate) fn finalized(state: &Rc<AppState>, image: Option<LrptImage>) {
+/// The stop event can carry the pass before its finalization reply arrives.
+/// Forward it to the satellite scheduler even when a pending save needs it.
+pub(crate) fn handle_pass_event(
+    state: &Rc<AppState>,
+    event: DspToUi,
+    on_stop: impl FnOnce(Option<LrptImage>),
+) {
+    match event {
+        DspToUi::SourceStopped(image) => {
+            state.lrpt_saves.remember_stop(image.as_ref());
+            on_stop(image);
+        }
+        DspToUi::LrptPassFinalized(image) => finalized(state, image),
+        _ => unreachable!("expected a source stop or LRPT finalization reply"),
+    }
+}
+
+/// No further replies can arrive. A stopped pass has its own pixels.
+/// Only the current pass can own rows still in the live canvas.
+pub(crate) fn disconnected(state: &Rc<AppState>) {
+    let waiting = state.lrpt_saves.waiting.take();
+    for mut pending in waiting {
+        let image = pending.stopped.take().or_else(|| {
+            if Some(pending.pass) == *state.lrpt_recording_pass.borrow() {
+                state.lrpt_image.take_for_export()
+            } else {
+                None
+            }
+        });
+        start(state, pending, image);
+    }
+}
+
+fn finalized(state: &Rc<AppState>, image: Option<LrptImage>) {
     let Some(mut pending) = state.lrpt_saves.waiting.borrow_mut().pop_front() else {
         tracing::warn!("Unexpected LRPT finalization reply");
         return;

@@ -59,10 +59,11 @@ fn lrpt_scheduled_export_uses_the_detached_stop_event_once() {
             finish(&state, path.clone(), false, &Overlay::new(), None);
             assert!(matches!(rx.try_recv(), Ok(UiToDsp::FinalizeLrptPass)));
             assert!(state.is_recording());
-            state.lrpt_saves.remember_stop(queued.as_ref());
-            drop(queued);
+            handle_pass_event(&state, DspToUi::SourceStopped(queued), |image| {
+                assert!(image.is_some());
+            });
             state.lrpt_image.push_line(65, &[99; IMAGE_WIDTH]);
-            finalized(&state, None);
+            handle_pass_event(&state, DspToUi::LrptPassFinalized(None), |_| unreachable!());
             wait(&state);
             assert!(!state.is_recording());
             crate::test_util::assert_png_file(&path.join("apid64.png"));
@@ -178,4 +179,59 @@ fn lrpt_retry_queue_limits_retained_passes_and_warns_before_eviction() {
         saves.failed.borrow().front().unwrap().0.dir,
         PathBuf::from("pass-1")
     );
+}
+
+#[test]
+fn lrpt_finalized_before_stop_cannot_save_twice_or_steal_the_next_image() {
+    glib::MainContext::new()
+        .with_thread_default(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pass");
+            let (state, _rx) = state();
+            finish(&state, path.clone(), false, &Overlay::new(), None);
+            handle_pass_event(
+                &state,
+                DspToUi::LrptPassFinalized(Some(single())),
+                |_| unreachable!(),
+            );
+            let next = LrptImage::new();
+            next.push_line(65, &[91; IMAGE_WIDTH]);
+            handle_pass_event(&state, DspToUi::SourceStopped(Some(next)), |image| {
+                assert_eq!(image.unwrap().channel_apids(), vec![65]);
+            });
+            assert_eq!(state.lrpt_saves.running.get(), 1);
+            assert!(state.lrpt_saves.waiting.borrow().is_empty());
+            wait(&state);
+            crate::test_util::assert_png_file(&path.join("apid64.png"));
+            assert!(!path.join("apid65.png").exists());
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert!(!state.is_recording());
+        })
+        .unwrap();
+}
+
+#[test]
+fn lrpt_disconnect_resolves_queued_pass_using_stopped_or_live_rows() {
+    glib::MainContext::new()
+        .with_thread_default(|| {
+            for stopped in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("pass");
+                let (state, rx) = state();
+                finish(&state, path.clone(), false, &Overlay::new(), None);
+                assert!(matches!(rx.try_recv(), Ok(UiToDsp::FinalizeLrptPass)));
+                if stopped {
+                    handle_pass_event(&state, DspToUi::SourceStopped(Some(single())), drop);
+                }
+                state.lrpt_image.push_line(65, &[88; IMAGE_WIDTH]);
+                drop(rx);
+                disconnected(&state);
+                wait(&state);
+                assert!(!state.is_recording());
+                assert_eq!(path.join("apid64.png").exists(), stopped);
+                assert_eq!(path.join("apid65.png").exists(), !stopped);
+                assert_eq!(state.lrpt_image.snapshot_channel(65).is_some(), stopped);
+            }
+        })
+        .unwrap();
 }

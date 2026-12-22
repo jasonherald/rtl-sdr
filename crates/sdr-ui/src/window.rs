@@ -1415,6 +1415,7 @@ pub fn build_window(
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     tracing::warn!("DSP channel disconnected");
+                    crate::lrpt_viewer::recording::disconnected(&dsp_event_ctx.state);
                     return glib::ControlFlow::Break;
                 }
             }
