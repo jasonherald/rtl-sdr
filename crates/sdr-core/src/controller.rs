@@ -521,6 +521,8 @@ struct DspState {
     /// runs (squelch edges still fire → scanner state machine
     /// stays live).
     scanner_muted: bool,
+    /// Ignore carrier reports from the old tune until a hop succeeds.
+    scanner_retune_failed: bool,
 
     /// NOAA APT decoder, lazily constructed on first use. Fed
     /// from the post-`radio.process` audio path when the active
@@ -878,6 +880,7 @@ impl DspState {
             scanner: sdr_scanner::Scanner::new(),
             scanner_channels: Vec::new(),
             scanner_muted: false,
+            scanner_retune_failed: false,
             apt_decoder: None,
             apt_mono_buf: Vec::new(),
             apt_lines_buf: Vec::new(),
@@ -2047,18 +2050,7 @@ fn process_iq_block(
                             state.radio.if_chain().squelch_active(),
                             now_open,
                         );
-                        if scanner_open != state.squelch_was_open {
-                            let scanner_edge = if scanner_open {
-                                sdr_scanner::SquelchState::Open
-                            } else {
-                                sdr_scanner::SquelchState::Closed
-                            };
-                            let scan_cmds = state
-                                .scanner
-                                .handle_event(sdr_scanner::ScannerEvent::SquelchEdge(scanner_edge));
-                            state.squelch_was_open = scanner_open;
-                            apply_scanner_commands(state, dsp_tx, scan_cmds);
-                        }
+                        scanner::deliver_carrier(state, dsp_tx, scanner_open);
 
                         // Send audio copy to transcription worker BEFORE volume
                         // scaling so recognition isn't affected by the volume knob. Also

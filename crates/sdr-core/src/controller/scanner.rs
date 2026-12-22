@@ -12,7 +12,6 @@ pub(super) fn apply_scanner_commands(
     dsp_tx: &mpsc::Sender<DspToUi>,
     commands: Vec<sdr_scanner::ScannerCommand>,
 ) {
-    let mut retune_applied = true;
     for cmd in commands {
         match cmd {
             sdr_scanner::ScannerCommand::Retune {
@@ -22,7 +21,7 @@ pub(super) fn apply_scanner_commands(
                 ctcss,
                 voice_squelch,
             } => {
-                retune_applied = handle_scanner_retune(
+                state.scanner_retune_failed = !handle_scanner_retune(
                     state,
                     dsp_tx,
                     freq_hz,
@@ -40,10 +39,13 @@ pub(super) fn apply_scanner_commands(
                 // issued in one batch. A failed hop must not advertise
                 // the requested mode's bandwidth lock to GTK.
                 match key {
-                    Some(key) if !retune_applied => {
+                    Some(key) if state.scanner_retune_failed => {
                         let _ = dsp_tx.send(DspToUi::ScannerRetuneFailed(key));
                     }
-                    key => emit_scanner_active_channel(state, dsp_tx, key),
+                    key => {
+                        state.scanner_retune_failed = false;
+                        emit_scanner_active_channel(state, dsp_tx, key);
+                    }
                 }
             }
             sdr_scanner::ScannerCommand::StateChanged(scanner_state) => {
@@ -283,6 +285,24 @@ pub(super) fn emit_scanner_active_channel(
         },
     };
     let _ = dsp_tx.send(msg);
+}
+
+/// A rejected hop still receives samples at the previous tune. Keep
+/// the normal muted dwell and its timeout, ignoring those squelch edges.
+pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, open: bool) {
+    if state.scanner_retune_failed || open == state.squelch_was_open {
+        return;
+    }
+    let edge = if open {
+        sdr_scanner::SquelchState::Open
+    } else {
+        sdr_scanner::SquelchState::Closed
+    };
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::SquelchEdge(edge));
+    state.squelch_was_open = open;
+    apply_scanner_commands(state, dsp_tx, cmds);
 }
 
 /// Whether the scanner should treat the squelch as "carrier present".
