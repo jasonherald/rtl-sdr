@@ -63,7 +63,20 @@ fn slow_fm_survives_turnarounds_but_silence_drops_after_22_blocks() {
 }
 
 #[test]
-fn live_phasing_latches_during_scan_and_releases_on_a_steady_carrier() {
+fn invalid_samples_do_not_poison_fm_detection() {
+    let mut det = WefaxPresenceDetector::new(f64::from(LIVE_RATE));
+    assert!(!det.update(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]));
+    let carrier = synth(LIVE_RATE, LIVE_RATE, |_| 1900.0);
+    assert!(!det.update(&carrier));
+    assert!(det.has_carrier());
+    let sweep = synth(LIVE_RATE, LIVE_RATE, |i| {
+        1500.0 + 800.0 * f64::from(i) / f64::from(LIVE_RATE)
+    });
+    assert!(det.update(&sweep));
+}
+
+#[test]
+fn live_phasing_latches_and_preserves_uniform_regions_until_carrier_loss() {
     // At 120 lines/minute the 25 ms white pulse interrupts 475 ms of black.
     let line = LIVE_RATE / 2;
     let audio = synth(LIVE_RATE, 6 * line, |i| {
@@ -76,10 +89,18 @@ fn live_phasing_latches_during_scan_and_releases_on_a_steady_carrier() {
             assert!(present, "missed phasing after the 1.5 s dwell");
         }
     }
-    let carrier = synth(LIVE_RATE, 2 * LIVE_RATE, |_| 1500.0);
-    assert!(!det.update(&carrier), "a stuck carrier must release");
+    let carrier = synth(LIVE_RATE, 4 * LIVE_RATE, |_| 1500.0);
+    for _ in 0..3 {
+        assert!(carrier.chunks(1024).all(|s| det.update(s)));
+        assert!(audio.chunks(1024).all(|s| det.update(s)));
+    }
+    assert!(!det.update(&vec![0.0; LIVE_RATE as usize]));
+    assert!(!det.has_carrier());
+    assert!(!carrier.chunks(1024).any(|s| det.update(s)));
+    assert!(det.has_carrier());
     assert!(det.update(&audio), "phasing must re-acquire");
     det.reset();
+    assert!(!det.has_carrier());
     assert!(!carrier.chunks(1024).any(|s| det.update(s)));
 }
 

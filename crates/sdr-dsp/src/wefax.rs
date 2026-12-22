@@ -158,12 +158,13 @@ impl WefaxDecoder {
         self.sync.take_chart_complete()
     }
 
-    /// Feed the fax-presence verdict (e.g. from a
-    /// [`WefaxPresenceDetector`]) for the `samples` most recently processed.
-    /// Presence frames charts: a sustained absence ends the chart being
-    /// imaged, and sustained presence with no phasing lock starts imaging
-    /// unaligned so a missed preamble doesn't lose the chart. No-op for
-    /// free-running decoders.
+    /// Feed [`WefaxPresenceDetector::has_carrier`] for the `samples` most
+    /// recently processed. A uniform chart region still counts as reception
+    /// even when there is too little modulation for auto-catch to acquire.
+    ///
+    /// A sustained absence ends the chart being imaged. Sustained presence
+    /// with no phasing lock starts imaging unaligned so a missed preamble
+    /// doesn't lose the chart. No-op for free-running decoders.
     pub fn observe_presence(&mut self, present: bool, samples: usize) {
         if self.gated {
             self.sync.on_presence(present, samples);

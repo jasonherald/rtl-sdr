@@ -1,7 +1,8 @@
 //! Fax-subcarrier presence detector: is a WEFAX signal on this channel?
 //!
 //! Check the 1500–2300 Hz band's energy, tonality and FM deviation.
-//! Auto-catch and the decoder use the same verdict.
+//! Auto-catch needs FM variation to acquire a channel. The decoder tracks
+//! the underlying carrier so uniform chart regions count as reception.
 //!
 //! The ratio alone is not enough on a live channel: the WEFAX SSB passband
 //! empties the out-of-band probes, so the ratio reads ~1.0 on *anything* in
@@ -73,9 +74,6 @@ const ESTIMATE_SAMPLES: usize = BLOCK_LEN / ESTIMATES_PER_BLOCK;
 /// Exclude the first block of an acquisition streak. It can straddle
 /// the transition from static to a steady carrier.
 const ACQUIRE_ESTIMATES: usize = (ON_BLOCKS - 1) * ESTIMATES_PER_BLOCK;
-/// After acquisition look back 768 ms at 48 kHz. This spans a full
-/// phasing line plus a brief fade in the recorded Boston signal.
-const HOLD_ESTIMATES: usize = 3 * ON_BLOCKS * ESTIMATES_PER_BLOCK;
 /// A twentieth of the 800 Hz black-to-white swing. Allow slow sweeps
 /// through grey while rejecting small fluctuations around a fixed tone.
 const MIN_SWEEP_HZ: f64 = 40.0;
@@ -83,7 +81,7 @@ const MIN_SWEEP_HZ: f64 = 40.0;
 struct Sweep {
     discriminator: Discriminator,
     sum: f64,
-    recent: [f64; HOLD_ESTIMATES],
+    recent: [f64; ACQUIRE_ESTIMATES],
 }
 
 impl Sweep {
@@ -91,7 +89,7 @@ impl Sweep {
         Self {
             discriminator: Discriminator::new(rate),
             sum: 0.0,
-            recent: [0.0; HOLD_ESTIMATES],
+            recent: [0.0; ACQUIRE_ESTIMATES],
         }
     }
 
@@ -108,15 +106,10 @@ impl Sweep {
 
     /// Each extreme needs support from two consecutive estimates. One
     /// noisy estimate or the transient at carrier onset cannot qualify.
-    fn confirmed(&self, present: bool) -> bool {
-        let start = if present {
-            0
-        } else {
-            HOLD_ESTIMATES - ACQUIRE_ESTIMATES
-        };
+    fn confirmed(&self) -> bool {
         let mut low = f64::INFINITY;
         let mut high = f64::NEG_INFINITY;
-        for pair in self.recent[start..].windows(2) {
+        for pair in self.recent.windows(2) {
             low = low.min(pair[0].max(pair[1]));
             high = high.max(pair[0].min(pair[1]));
         }
@@ -202,6 +195,7 @@ pub struct WefaxPresenceDetector {
     n: usize,
     on_streak: usize,
     off_streak: u32,
+    carrier: bool,
     present: bool,
 }
 
@@ -223,11 +217,12 @@ impl WefaxPresenceDetector {
             n: 0,
             on_streak: 0,
             off_streak: 0,
+            carrier: false,
             present: false,
         }
     }
 
-    /// Feed audio samples; returns the current hysteresis-gated presence.
+    /// Feed audio and report whether auto-catch has acquired a fax signal.
     pub fn update(&mut self, samples: &[f32]) -> bool {
         for &s in samples {
             // A non-finite sample would poison the discriminator's IIR state.
@@ -239,7 +234,9 @@ impl WefaxPresenceDetector {
                 g.push(s);
             }
             self.n += 1;
-            self.sweep.push(s, self.n);
+            if !self.present {
+                self.sweep.push(s, self.n);
+            }
             if self.n >= BLOCK_LEN {
                 self.evaluate_block();
                 self.n = 0;
@@ -248,10 +245,17 @@ impl WefaxPresenceDetector {
         self.present
     }
 
-    /// Current gated presence without feeding samples.
+    /// Whether modulation has been confirmed since the last carrier loss.
     #[must_use]
     pub fn is_present(&self) -> bool {
         self.present
+    }
+
+    /// Sustained in-band tone, including a flat region of a chart. This
+    /// drives the decoder's presence timers independently of scan acquisition.
+    #[must_use]
+    pub fn has_carrier(&self) -> bool {
+        self.carrier
     }
 
     /// Clear all state (call when retuning to a new channel).
@@ -263,6 +267,7 @@ impl WefaxPresenceDetector {
         self.n = 0;
         self.on_streak = 0;
         self.off_streak = 0;
+        self.carrier = false;
         self.present = false;
     }
 
@@ -272,8 +277,8 @@ impl WefaxPresenceDetector {
         // (5) than out-of-band probes (2), even for a flat (noise) spectrum.
         let (in_mean, in_max) = mean_and_max_power(&mut self.in_band);
         let out_mean: f64 = mean_power(&mut self.out_band);
-        let power = in_mean + out_mean;
-        let ratio = if power > 1e-12 { in_mean / power } else { 0.0 };
+        let total = in_mean + out_mean;
+        let ratio = if total > 1e-12 { in_mean / total } else { 0.0 };
         // Tonality gate: a real fax subcarrier is a single moving tone (one
         // probe dominates), flat noise is not. Required on top of the ratio
         // because the SSB passband empties the out-of-band probes on a live
@@ -283,24 +288,22 @@ impl WefaxPresenceDetector {
         } else {
             0.0
         };
-        let tonal = ratio >= PRESENT_RATIO && peakiness >= PRESENT_PEAKINESS;
-        self.on_streak = if tonal {
-            (self.on_streak + 1).min(ON_BLOCKS)
-        } else {
-            0
-        };
-        // On acquisition the entire sweep window must be tonal. After
-        // acquisition, allow brief gaps between phasing pulses and fades.
-        if !self.present && self.on_streak < ON_BLOCKS {
-            return;
-        }
-        if tonal && self.sweep.confirmed(self.present) {
+        if ratio >= PRESENT_RATIO && peakiness >= PRESENT_PEAKINESS {
+            self.on_streak = (self.on_streak + 1).min(ON_BLOCKS);
             self.off_streak = 0;
-            self.present = true;
+            if self.on_streak == ON_BLOCKS {
+                self.carrier = true;
+                // A run of identical pixels sounds like a steady carrier.
+                // Only require FM variation when acquiring the channel.
+                self.present = self.present || self.sweep.confirmed();
+            }
         } else {
             self.off_streak = self.off_streak.saturating_add(1);
-            if self.off_streak >= OFF_BLOCKS {
+            self.on_streak = 0;
+            if self.off_streak == OFF_BLOCKS {
+                self.carrier = false;
                 self.present = false;
+                self.sweep = Sweep::new(self.sample_rate_hz);
             }
         }
     }

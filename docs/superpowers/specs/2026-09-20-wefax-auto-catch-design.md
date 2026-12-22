@@ -89,10 +89,16 @@ a time. It looks for a swing of at least 40 Hz in the last 11 blocks,
 excluding the first block because it can mix static with a new carrier.
 Two consecutive estimates must support each end of the swing.
 
-Once latched, the detector looks back 768 ms for modulation so it can
-bridge the steady black intervals between white phasing pulses. It drops
-presence after 22 consecutive failed blocks (about 470 ms at 48 kHz).
-The UI receives changes through `DspToUi::WefaxPresence(bool)`.
+Once acquired, the signal stays present through uniform chart regions.
+Only 22 consecutive blocks failing the energy or tonality check (about
+470 ms at 48 kHz) clear the carrier and require a new sweep to acquire.
+Retuning also clears both decisions.
+
+The decoder uses carrier presence independently for its 40-second
+unaligned start and 90-second gap timers. During imaging the UI also
+follows the carrier, so reception can resume after a fade even if the
+picture is still uniform. Before imaging, `DspToUi::WefaxPresence(bool)`
+reports the stricter auto-catch decision.
 
 Other modulated signals may still pass. The catcher moves on after about
 eight seconds without evidence of phasing. Seeing phasing extends the

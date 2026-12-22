@@ -72,7 +72,8 @@ frequencies. Turn on **Auto-catch WEFAX**.
   A steady tone alone won't trigger a hold. The detector also looks
   for changes in the pitch of the fax signal.
 - **Imaging** keeps the receiver on the channel to draw the chart. A
-  sustained signal loss can restart the scan.
+  uniform part of the chart can sound like a steady tone. The receiver
+  stays tuned through it. A sustained signal loss can restart the scan.
 - **Paused — satellite recording** means the satellite recorder has taken
   over the receiver. The unfinished chart is discarded. Scanning resumes
   after a successful return tune if playback and auto-catch are still on.
