@@ -90,17 +90,18 @@ excluding the first block because it can mix static with a new carrier.
 Two consecutive estimates must support each end of the swing.
 
 Once acquired, the signal stays present through uniform chart regions.
-Only 22 consecutive blocks failing the energy or tonality check (about
-470 ms at 48 kHz) clear the carrier and require a new sweep to acquire.
-Retuning also clears both decisions.
+After 22 consecutive blocks failing the energy or tonality check (about
+470 ms at 48 kHz) the detector reports carrier loss.
+
+The controller remembers a confirmed channel until the decoder resets.
+After FM acquisition or the start of imaging, `DspToUi::WefaxPresence(bool)`
+follows the carrier through phasing, imaging and the wait between charts.
+A uniform signal returning before the catcher's timeout can restore
+reception without a new sweep. Each scan candidate resets the decoder
+and must qualify independently.
 
 The decoder uses carrier presence independently for its 40-second
-unaligned start and 90-second gap timers. Until the first image starts,
-`DspToUi::WefaxPresence(bool)` reports the stricter auto-catch decision.
-Then it follows the carrier through fades and between charts on that
-channel. This lets a uniform signal returning before the lock timeout
-keep the receiver tuned for the next chart. Each scan candidate resets
-the decoder and must qualify again.
+unaligned start and 90-second gap timers.
 
 Other modulated signals may still pass. The catcher moves on after about
 eight seconds without evidence of phasing. Seeing phasing extends the

@@ -81,8 +81,8 @@ pub(super) fn wefax_decode_tap(
 }
 
 /// The decoder counts carrier time even when manual tuning missed the
-/// preamble. Auto-catch needs modulation to acquire. Once imaging has
-/// confirmed this tune, follow the carrier even between charts. Each
+/// preamble. Auto-catch needs modulation to acquire, then follows the
+/// carrier through phasing, imaging and the wait between charts. Each
 /// scan candidate resets the decoder and must qualify independently.
 fn update_presence(state: &mut DspState) -> Option<bool> {
     let detector = state.wefax_presence.as_mut()?;
@@ -90,12 +90,8 @@ fn update_presence(state: &mut DspState) -> Option<bool> {
     let carrier = detector.has_carrier();
     let decoder = state.wefax_decoder.as_mut()?;
     decoder.observe_presence(carrier, state.wefax_mono_buf.len());
-    state.wefax_has_imaged |= decoder.state() == WefaxState::Imaging;
-    Some(if state.wefax_has_imaged {
-        carrier
-    } else {
-        acquired
-    })
+    state.wefax_channel_confirmed |= acquired || decoder.state() == WefaxState::Imaging;
+    Some(state.wefax_channel_confirmed && carrier)
 }
 
 /// Lazy-init `state.wefax_decoder`. Caches a failing rate in
@@ -335,6 +331,60 @@ mod tests {
         update_presence(state).unwrap()
     }
 
+    /// A carrier that returns before the catcher's timeout must keep
+    /// the channel through the decoder's unaligned start.
+    fn assert_carrier_recovers(state: &mut DspState) {
+        state.wefax_mono_buf.fill(0.0);
+        for _ in 0..9 {
+            process_block(state);
+        }
+        assert!(
+            !process_block(state),
+            "carrier loss must still reach the UI"
+        );
+        assert!(!state.wefax_presence.as_ref().unwrap().has_carrier());
+        assert_ne!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Imaging
+        );
+        state.wefax_mono_buf = tone_block(1900.0);
+        for _ in 0..3 {
+            process_block(state);
+        }
+        for _ in 0..400 {
+            assert!(process_block(state), "lost the channel after a brief fade");
+        }
+        assert_eq!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Imaging
+        );
+    }
+
+    #[test]
+    fn wefax_returning_carrier_recovers_during_phasing() {
+        let (mut state, _, _) = state_with_image();
+        assert!(super::init_wefax_decoder(&mut state));
+        // Four phasing lines qualify the channel but fall short of the
+        // six votes needed to enter imaging. Place a 25 ms white pulse
+        // 100 ms into each half-second line.
+        let black = tone_block(1500.0);
+        let white = tone_block(2300.0);
+        for block in 0..20 {
+            state.wefax_mono_buf.clone_from(&black);
+            if block % 5 == 1 {
+                let n = white.len() / 4;
+                state.wefax_mono_buf[..n].copy_from_slice(&white[..n]);
+            }
+            process_block(&mut state);
+        }
+        assert_eq!(
+            state.wefax_decoder.as_ref().unwrap().state(),
+            WefaxState::Phasing
+        );
+        assert!(state.wefax_presence.as_ref().unwrap().is_present());
+        assert_carrier_recovers(&mut state);
+    }
+
     #[test]
     fn wefax_returning_carrier_holds_a_completed_channel_until_retune() {
         let (mut state, _, _) = state_with_image();
@@ -356,27 +406,7 @@ mod tests {
         process_block(&mut state);
         process_block(&mut state);
         assert!(state.wefax_decoder.as_mut().unwrap().take_chart_complete());
-        state.wefax_mono_buf.fill(0.0);
-        for _ in 0..10 {
-            process_block(&mut state);
-        }
-        assert!(!state.wefax_presence.as_ref().unwrap().has_carrier());
-        assert_eq!(
-            state.wefax_decoder.as_ref().unwrap().state(),
-            WefaxState::Idle
-        );
-
-        state.wefax_mono_buf = tone_block(1900.0);
-        for _ in 0..3 {
-            process_block(&mut state);
-        }
-        for _ in 0..400 {
-            assert!(process_block(&mut state), "lost the channel between charts");
-        }
-        assert_eq!(
-            state.wefax_decoder.as_ref().unwrap().state(),
-            WefaxState::Imaging
-        );
+        assert_carrier_recovers(&mut state);
 
         super::reset_if_retuned(&mut state, 6_340_500.0, 9_110_000.0);
         assert!(super::init_wefax_decoder(&mut state));
