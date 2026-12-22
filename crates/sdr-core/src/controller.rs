@@ -665,6 +665,9 @@ struct DspState {
     /// (same audio sample rate) so the two never disagree on rate.
     /// `None` means "not yet built". Per #913.
     wefax_presence: Option<WefaxPresenceDetector>,
+    /// Once this tune reaches imaging, follow the carrier through fades
+    /// and between consecutive charts until the catcher moves on.
+    wefax_has_imaged: bool,
     /// Last presence value reported to the UI. Used to edge-detect
     /// `DspToUi::WefaxPresence` sends, mirroring `wefax_last_state`.
     /// Per #913.
@@ -898,6 +901,7 @@ impl DspState {
             wefax_image: None,
             wefax_last_state: None,
             wefax_presence: None,
+            wefax_has_imaged: false,
             wefax_presence_last: None,
             acars_bank: None,
             acars_pre_lock: None,
@@ -1696,6 +1700,7 @@ fn reset_wefax_decoder(state: &mut DspState) {
     // stale presence reading never carries across passes/channels.
     // Per #913.
     state.wefax_presence = None;
+    state.wefax_has_imaged = false;
     state.wefax_presence_last = None;
 }
 

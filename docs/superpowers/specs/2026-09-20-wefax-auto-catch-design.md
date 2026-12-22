@@ -95,10 +95,12 @@ Only 22 consecutive blocks failing the energy or tonality check (about
 Retuning also clears both decisions.
 
 The decoder uses carrier presence independently for its 40-second
-unaligned start and 90-second gap timers. During imaging the UI also
-follows the carrier, so reception can resume after a fade even if the
-picture is still uniform. Before imaging, `DspToUi::WefaxPresence(bool)`
-reports the stricter auto-catch decision.
+unaligned start and 90-second gap timers. Until the first image starts,
+`DspToUi::WefaxPresence(bool)` reports the stricter auto-catch decision.
+Then it follows the carrier through fades and between charts on that
+channel. This lets a uniform signal returning before the lock timeout
+keep the receiver tuned for the next chart. Each scan candidate resets
+the decoder and must qualify again.
 
 Other modulated signals may still pass. The catcher moves on after about
 eight seconds without evidence of phasing. Seeing phasing extends the
