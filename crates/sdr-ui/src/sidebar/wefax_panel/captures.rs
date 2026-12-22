@@ -1,15 +1,15 @@
 //! A separate live reader keeps the sidebar independent of viewer pause,
 //! close and export. Only file metadata and small textures survive a retune.
 
-use super::{Rc, WefaxPanelHandles};
-use crate::wefax_viewer::{ChartSaves, OpenChartError, PublishedChart, Thumbnail};
-use gtk4::{gdk, gio, glib};
+use super::WefaxPanelHandles;
+use crate::wefax_viewer::{ChartSaves, PublishedChart, SavedCapture, Thumbnail};
+use gtk4::{gdk, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use sdr_radio::wefax_image::{WefaxCursor, WefaxImageHandle};
 use std::cell::RefCell;
 
-const MAX_RECENT: i32 = 5;
+mod saved_window;
 const LIVE_PICTURE_HEIGHT: i32 = 120;
 const LIVE_THUMBNAIL_MAX_WIDTH: usize = 256;
 const LIVE_THUMBNAIL_MAX_HEIGHT: i32 = 144;
@@ -36,18 +36,20 @@ fn capture_labels(name: &str, dimensions: (usize, usize)) -> (String, String) {
 }
 
 impl WefaxPanelHandles {
-    pub(crate) fn connect_history(
-        self: &Rc<Self>,
-        saves: &ChartSaves,
-        overlay: &adw::ToastOverlay,
-    ) {
-        let weak = Rc::downgrade(self);
+    pub(crate) fn connect_history(&self, saves: &ChartSaves, overlay: &adw::ToastOverlay) {
+        let history = saves.history();
         let overlay = overlay.downgrade();
-        saves.connect_saved(move |published, thumbnail| {
-            if let Some(handles) = weak.upgrade() {
-                handles.captures.record(published, thumbnail, &overlay);
-            }
+        self.captures.rows.bind_model(Some(history), move |item| {
+            let Some(capture) = SavedCapture::from_item(item) else {
+                return adw::ActionRow::new().upcast();
+            };
+            Captures::saved_row(&capture.published, &capture.thumb, &overlay).upcast()
         });
+        history
+            .bind_property("n-items", &self.captures.recent, "visible")
+            .transform_to(|_, count: u32| Some(count > 0))
+            .sync_create()
+            .build();
     }
 }
 
@@ -59,7 +61,6 @@ pub(crate) struct Captures {
     thumbnail: RefCell<Thumbnail>,
     recent: adw::PreferencesGroup,
     rows: gtk4::ListBox,
-    publications: RefCell<Vec<u64>>,
 }
 
 impl Captures {
@@ -104,7 +105,6 @@ impl Captures {
             thumbnail: RefCell::default(),
             recent,
             rows,
-            publications: RefCell::default(),
         }
     }
 
@@ -131,33 +131,11 @@ impl Captures {
         self.live.set_visible(texture.is_some());
     }
 
-    // A slow thumbnail may arrive after several newer PNGs. Keep the
-    // sequence of each visible row in descending publication order.
-    fn insert_row(&self, sequence: u64, row: &adw::ActionRow) {
-        let mut entries = self.publications.borrow_mut();
-        let index = entries.partition_point(|&other| other > sequence);
-        let Ok(position) = i32::try_from(index) else {
-            return;
-        };
-        if position >= MAX_RECENT {
-            return;
-        }
-        entries.insert(index, sequence);
-        entries.truncate(MAX_RECENT as usize);
-        drop(entries);
-        self.rows.insert(row, position);
-        if let Some(oldest) = self.rows.row_at_index(MAX_RECENT) {
-            self.rows.remove(&oldest);
-        }
-        self.recent.set_visible(true);
-    }
-
-    fn record(
-        &self,
+    fn saved_row(
         published: &PublishedChart,
         thumb: &Thumbnail,
         overlay: &glib::WeakRef<adw::ToastOverlay>,
-    ) {
+    ) -> adw::ActionRow {
         let path = &published.path;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let (title, subtitle) = capture_labels(&name, thumb.dimensions());
@@ -175,7 +153,6 @@ impl Captures {
             row.add_prefix(&icon);
         }
         row.add_suffix(&gtk4::Image::from_icon_name("document-open-symbolic"));
-        let sequence = published.sequence;
         let published = published.clone();
         let overlay = overlay.clone();
         row.connect_activated(move |row| {
@@ -183,7 +160,7 @@ impl Captures {
             let overlay = overlay.clone();
             let parent = row.root().and_downcast::<gtk4::Window>();
             glib::spawn_future_local(async move {
-                if let Err(error) = open_chart(published, parent.as_ref()).await
+                if let Err(error) = saved_window::open(published, parent.as_ref()).await
                     && let Some(overlay) = overlay.upgrade()
                 {
                     overlay.add_toast(crate::viewer::plain_toast(&format!(
@@ -192,22 +169,8 @@ impl Captures {
                 }
             });
         });
-        self.insert_row(sequence, &row);
+        row
     }
-}
-
-async fn open_chart(
-    published: PublishedChart,
-    parent: Option<&gtk4::Window>,
-) -> Result<(), OpenChartError> {
-    let path = gio::spawn_blocking(move || published.verified_path())
-        .await
-        .map_err(|_| OpenChartError::Worker)??;
-    let file = gio::File::for_path(path);
-    gtk4::FileLauncher::new(Some(&file))
-        .launch_future(parent)
-        .await
-        .map_err(OpenChartError::Launch)
 }
 
 #[cfg(test)]

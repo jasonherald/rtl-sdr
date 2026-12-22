@@ -44,7 +44,7 @@ mod saves;
 mod thumbnail;
 mod window;
 
-pub(crate) use saves::{ChartSaves, OpenChartError, PublishedChart};
+pub(crate) use saves::{ChartSaves, OpenChartError, PublishedChart, SavedCapture};
 pub(crate) use thumbnail::Thumbnail;
 pub use window::{connect_wefax_action, open_wefax_viewer_if_needed, open_wefax_viewer_window};
 

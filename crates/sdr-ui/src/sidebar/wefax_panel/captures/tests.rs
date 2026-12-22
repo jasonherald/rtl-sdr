@@ -1,7 +1,10 @@
 use super::*;
 use crate::sidebar::build_wefax_panel;
 use sdr_radio::wefax_image::{WefaxImage, WefaxSnapshot};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+const MAX_RECENT: i32 = 5;
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -124,9 +127,11 @@ fn gtk_wefax_capture_history_uses_final_paths_and_bounds_the_session() {
     let captures = &panel.handles.captures;
     save_and_wait(&saves, vec![], false);
     assert!(captures.rows.row_at_index(0).is_none());
+    assert!(!captures.recent.get_visible());
     for _ in 0..=MAX_RECENT {
         save_and_wait(&saves, vec![120, 240], true);
     }
+    assert!(captures.recent.get_visible());
     for i in 0..MAX_RECENT {
         let row = captures
             .rows
@@ -148,47 +153,136 @@ fn gtk_wefax_capture_history_uses_final_paths_and_bounds_the_session() {
     assert!(next.handles.captures.rows.row_at_index(0).is_none());
 }
 
+fn descendant<T: IsA<gtk4::Widget>>(
+    widget: &gtk4::Widget,
+    matches: &impl Fn(&T) -> bool,
+) -> Option<T> {
+    if let Some(found) = widget.downcast_ref::<T>()
+        && matches(found)
+    {
+        return Some(found.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = descendant(&widget, matches) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn contains_open_error(widget: &gtk4::Widget) -> bool {
+    descendant(widget, &|label: &gtk4::Label| {
+        label.text().starts_with("Could not open chart.")
+    })
+    .is_some()
+}
+
+fn zoom_toggle(window: &gtk4::Widget) -> gtk4::ToggleButton {
+    descendant(window, &|b: &gtk4::ToggleButton| {
+        b.label().as_deref() == Some("Actual size")
+    })
+    .expect("zoom toggle")
+}
+
+fn assert_saved_window(window: &gtk4::Widget) {
+    let picture = descendant(window, &|_: &gtk4::Picture| true).expect("saved chart picture");
+    let texture = picture
+        .paintable()
+        .and_downcast::<gdk::Texture>()
+        .expect("decoded PNG");
+    assert_eq!((texture.width(), texture.height()), (2, 1));
+    let mut pixels = [0; 8];
+    texture.download(&mut pixels, 8);
+    assert_eq!(pixels, [80, 80, 80, 255, 200, 200, 200, 255]);
+}
+
 #[gtk4::test]
 #[cfg_attr(
     not(feature = "gtk-tests"),
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
-fn gtk_wefax_history_orders_late_thumbnails_by_publication() {
+fn gtk_wefax_saved_window_fits_and_scrolls_a_full_chart() {
     adw::init().expect("GTK display");
-    let panel = build_wefax_panel();
-    let captures = &panel.handles.captures;
-    // #5 arrives between visible entries, #7 evicts #2, then #1 is too old.
-    for sequence in [2, 4, 6, 3, 5, 7, 1] {
-        let row = adw::ActionRow::builder()
-            .title(format!("{sequence}.png"))
-            .build();
-        captures.insert_row(sequence, &row);
-    }
-    for (index, expected) in (0..MAX_RECENT).zip([7, 6, 5, 4, 3]) {
-        let row = captures
-            .rows
-            .row_at_index(index)
-            .and_downcast::<adw::ActionRow>()
-            .expect("saved chart");
-        assert_eq!(row.title(), format!("{expected}.png"));
-    }
-    assert!(captures.rows.row_at_index(MAX_RECENT).is_none());
+    let chart = WefaxSnapshot {
+        width: 1809,
+        height: 888,
+        pixels: vec![80; 1809 * 888],
+    };
+    let mut image = Thumbnail::new(chart.width, 1809);
+    image.append(&chart);
+    let texture = image.texture(888).expect("full-size texture");
+    let parent = gtk4::Window::new();
+    let window = saved_window::build("Boston.png", &texture, &parent);
+    window.present();
+    let scrolled = descendant(window.upcast_ref(), &|_: &gtk4::ScrolledWindow| true)
+        .expect("chart scroll area");
+    let horizontal = scrolled.hadjustment();
+    let fits = || horizontal.page_size() > 0.0 && horizontal.upper() <= horizontal.page_size();
+    wait_for("initial fit", fits);
+    let actual = zoom_toggle(window.upcast_ref());
+    actual.set_active(true);
+    wait_for("full chart width", || {
+        horizontal.upper() >= f64::from(chart.width)
+    });
+    assert!(horizontal.upper() > horizontal.page_size());
+    actual.set_active(false);
+    wait_for("return to fit", fits);
+    window.close();
+    parent.close();
 }
 
-fn contains_open_error(widget: &gtk4::Widget) -> bool {
-    if let Some(label) = widget.downcast_ref::<gtk4::Label>()
-        && label.text().starts_with("Could not open chart.")
-    {
-        return true;
-    }
-    let mut child = widget.first_child();
-    while let Some(widget) = child {
-        if contains_open_error(&widget) {
-            return true;
-        }
-        child = widget.next_sibling();
-    }
-    false
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_history_opens_the_reserved_png_independently_of_its_path() {
+    adw::init().expect("GTK display");
+    let dir = tempfile::tempdir().expect("capture directory");
+    let path = dir.path().join("chart.png");
+    let saves = ChartSaves::new(move || path.clone());
+    save_and_wait(&saves, vec![5, 10], true);
+    let panel = build_wefax_panel();
+    let overlay = adw::ToastOverlay::new();
+    let parent = gtk4::Window::builder().child(&panel.widget).build();
+    parent.present();
+    panel.handles.connect_history(&saves, &overlay);
+    // The model replays the first capture even if the panel was connected later.
+    assert!(panel.handles.captures.recent.get_visible());
+    save_and_wait(&saves, vec![80, 200], true);
+    let row = panel
+        .handles
+        .captures
+        .rows
+        .row_at_index(0)
+        .and_downcast::<adw::ActionRow>()
+        .expect("latest capture");
+    adw::prelude::ActionRowExt::activate(&row);
+    let viewer = || {
+        gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk4::Window>().ok())
+            .find(|w| {
+                w.transient_for().as_ref() == Some(&parent)
+                    && w.title().as_deref() == Some("chart-1.png")
+            })
+    };
+    wait_for("saved PNG viewer", || {
+        viewer().is_some() || contains_open_error(overlay.upcast_ref())
+    });
+    let window = viewer().expect("independent saved chart window");
+    std::fs::rename(dir.path().join("chart.png"), dir.path().join("chart-1.png"))
+        .expect("replace original file");
+    assert_saved_window(window.upcast_ref());
+    window.close();
+    adw::prelude::ActionRowExt::activate(&row);
+    wait_for("replacement error", || {
+        contains_open_error(overlay.upcast_ref())
+    });
+    assert!(viewer().is_none());
+    parent.close();
 }
 
 #[gtk4::test]

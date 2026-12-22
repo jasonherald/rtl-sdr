@@ -148,7 +148,7 @@ Tune the published frequency directly. WEFAX mode applies the audio offset and a
 
 Select the **Live chart** thumbnail to open the full viewer. **Recent captures**
 lists the five most recent PNGs saved in this session. Select one to open it
-in your image viewer.
+in a separate SDR-RS window.
 
 Each finished chart saves automatically in `~/sdr-recordings`. **Export PNG**
 saves the current chart at any time. Saves in the same second get separate

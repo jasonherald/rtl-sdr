@@ -1,5 +1,5 @@
-//! Validate a history row on the worker thread before handing its path
-//! to the desktop viewer. No file handles or full-size images are retained.
+//! Validate a history row on the worker thread before displaying the PNG
+//! in a separate window. The history retains only metadata and a digest.
 
 use gtk4::glib;
 use std::fs::{File, Metadata};
@@ -17,12 +17,12 @@ pub(crate) enum OpenChartError {
     Changed,
     #[error("Could not run the saved PNG check.")]
     Worker,
-    #[error("Could not start the image viewer. {0}")]
-    Launch(#[from] glib::Error),
+    #[error("Could not decode the saved PNG. {0}")]
+    Decode(#[from] glib::Error),
 }
 
 /// Digest the bytes Cairo writes without buffering or rereading the PNG.
-/// The launch check uses the same writer with a sink on the worker thread.
+/// The viewer uses the same writer to collect the verified PNG.
 pub(super) struct PngWriter<W> {
     output: W,
     checksum: Option<glib::Checksum>,
@@ -64,20 +64,21 @@ pub(crate) struct PublishedChart {
 }
 
 impl PublishedChart {
-    /// Check before and after the read. The desktop viewer receives
-    /// a path and will reopen it independently after handoff.
-    pub(crate) fn verified_path(self) -> Result<PathBuf, OpenChartError> {
+    /// Return the exact bytes checked here. Nothing downstream reopens
+    /// the pathname, even if a different file replaces this chart.
+    pub(crate) fn verified_png(self) -> Result<Vec<u8>, OpenChartError> {
         let original = self.original.ok_or(OpenChartError::Unverified)?;
         let expected = self.digest.ok_or(OpenChartError::Unverified)?;
         check_identity(&self.path, &original)?;
         let mut file = File::open(&self.path)?.take(original.len());
-        let mut writer = PngWriter::new(io::sink());
+        let mut bytes = Vec::new();
+        let mut writer = PngWriter::new(&mut bytes);
         io::copy(&mut file, &mut writer)?;
         if writer.digest().ok_or(OpenChartError::Unverified)? != expected {
             return Err(OpenChartError::Changed);
         }
         check_identity(&self.path, &original)?;
-        Ok(self.path)
+        Ok(bytes)
     }
 }
 

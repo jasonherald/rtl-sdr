@@ -1,8 +1,9 @@
 //! Manual exports and completed charts share the same local timestamp
 //! and the same atomic filename reservation.
 
-use super::{Cell, Path, PathBuf, Rc, RefCell, Thumbnail, ViewerError, WefaxSnapshot, gio, glib};
+use super::{Cell, Path, PathBuf, Rc, Thumbnail, ViewerError, WefaxSnapshot, gio, glib};
 use crate::sidebar::satellites_recorder::wefax_output_path;
+use gio::prelude::*;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,8 +14,24 @@ use verified::PngWriter;
 pub(crate) use verified::{OpenChartError, PublishedChart};
 
 const SAVED_THUMBNAIL_MAX_WIDTH: usize = 56;
+const MAX_RECENT: u32 = 5;
 
-type SavedHandler = Rc<dyn Fn(&PublishedChart, &Thumbnail)>;
+pub(crate) struct SavedCapture {
+    pub(crate) published: PublishedChart,
+    pub(crate) thumb: Thumbnail,
+}
+
+impl SavedCapture {
+    pub(crate) fn from_item(item: &glib::Object) -> Option<std::cell::Ref<'_, Self>> {
+        item.downcast_ref::<glib::BoxedAnyObject>()?
+            .try_borrow()
+            .ok()
+    }
+
+    fn sequence(item: &glib::Object) -> Option<u64> {
+        Self::from_item(item).map(|capture| capture.published.sequence)
+    }
+}
 
 /// All open viewers and auto-save share the application's counter and history.
 #[derive(Clone)]
@@ -22,7 +39,7 @@ pub(crate) struct ChartSaves {
     pending: Rc<Cell<usize>>,
     output: Rc<dyn Fn() -> PathBuf>,
     retry: Rc<glib::WeakRef<libadwaita::Toast>>,
-    saved: Rc<RefCell<Option<SavedHandler>>>,
+    history: gio::ListStore,
 }
 
 impl Default for ChartSaves {
@@ -45,7 +62,7 @@ impl ChartSaves {
             pending: Rc::default(),
             output: Rc::new(output),
             retry: Rc::default(),
-            saved: Rc::default(),
+            history: gio::ListStore::new::<glib::BoxedAnyObject>(),
         }
     }
 
@@ -53,8 +70,20 @@ impl ChartSaves {
         self.pending.get() != 0
     }
 
-    pub(crate) fn connect_saved(&self, handler: impl Fn(&PublishedChart, &Thumbnail) + 'static) {
-        self.saved.replace(Some(Rc::new(handler)));
+    pub(crate) fn history(&self) -> &gio::ListModel {
+        self.history.upcast_ref()
+    }
+
+    /// Thumbnail work can complete out of order. The model owns the
+    /// newest publications regardless of when their workers finish.
+    fn record(&self, capture: SavedCapture) {
+        let item = glib::BoxedAnyObject::new(capture);
+        self.history.insert_sorted(&item, |left, right| {
+            SavedCapture::sequence(right).cmp(&SavedCapture::sequence(left))
+        });
+        if self.history.n_items() > MAX_RECENT {
+            self.history.remove(MAX_RECENT);
+        }
     }
 
     /// A full disk during unattended auto-catch must not queue an
@@ -94,16 +123,12 @@ impl ChartSaves {
         // Count before dispatch so a tray Quit in the same main-loop
         // iteration sees the save. Keep filesystem work off GTK.
         let pending = self.begin();
-        let saved = self.saved.borrow().clone();
-        let preview = saved.is_some();
+        let saves = self.clone();
         let worker = gio::spawn_blocking(move || {
             let published = save_chart(&path, &chart)?;
-            let thumb = preview.then(|| {
-                let mut thumb = Thumbnail::new(chart.width, SAVED_THUMBNAIL_MAX_WIDTH);
-                thumb.append(&chart);
-                thumb
-            });
-            Ok((published, thumb))
+            let mut thumb = Thumbnail::new(chart.width, SAVED_THUMBNAIL_MAX_WIDTH);
+            thumb.append(&chart);
+            Ok(SavedCapture { published, thumb })
         });
         glib::spawn_future_local(async move {
             let result = worker.await.unwrap_or_else(|error| {
@@ -113,11 +138,10 @@ impl ChartSaves {
                 ))
             });
             drop(pending);
-            on_complete(result.map(|(published, thumb)| {
-                if let (Some(saved), Some(thumb)) = (saved, thumb) {
-                    saved(&published, &thumb);
-                }
-                published.path
+            on_complete(result.map(|capture| {
+                let path = capture.published.path.clone();
+                saves.record(capture);
+                path
             }));
         });
     }

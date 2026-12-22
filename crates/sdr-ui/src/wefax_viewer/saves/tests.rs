@@ -38,7 +38,7 @@ fn replay_png(mut decoder: WefaxDecoder, audio: &[f32], block: usize, rows: u32)
     assert_eq!(chart.height, rows);
     let dir = tempfile::tempdir().unwrap();
     let published = save_chart(&dir.path().join("replay.png"), &chart).unwrap();
-    fs::read(published.verified_path().unwrap()).unwrap()
+    published.verified_png().unwrap()
 }
 
 #[test]
@@ -114,23 +114,54 @@ fn concurrent_charts_preserve_existing_files_and_each_others_pixels() {
 }
 
 #[test]
+fn wefax_history_orders_late_thumbnails_by_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let saves = ChartSaves::default();
+    let mut publications = (0..7)
+        .map(|value| {
+            let path = dir.path().join(format!("{value}.png"));
+            Some(save_chart(&path, &chart(value)).unwrap())
+        })
+        .collect::<Vec<_>>();
+    // #4 goes between visible entries, #6 evicts #1, then #0 is too old.
+    for index in [1, 3, 5, 2, 4, 6, 0] {
+        saves.record(SavedCapture {
+            published: publications[index].take().unwrap(),
+            thumb: Thumbnail::default(),
+        });
+    }
+    assert_eq!(saves.history().n_items(), MAX_RECENT);
+    for (index, expected) in (0..MAX_RECENT).zip([6, 5, 4, 3, 2]) {
+        let item = saves.history().item(index).unwrap();
+        let capture = SavedCapture::from_item(&item).unwrap();
+        assert_eq!(
+            capture.published.path,
+            dir.path().join(format!("{expected}.png"))
+        );
+    }
+}
+
+#[test]
 fn wefax_history_rejects_a_reused_path_and_in_place_changes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chart.png");
     let first = save_chart(&path, &chart(10)).unwrap();
-    assert_eq!(first.clone().verified_path().unwrap(), path);
+    assert_eq!(
+        first.clone().verified_png().unwrap(),
+        fs::read(&path).unwrap()
+    );
     // Keep the old file on disk so the two inodes are guaranteed distinct,
     // even on filesystems with coarse timestamps and immediate inode reuse.
     fs::rename(&path, dir.path().join("moved.png")).unwrap();
     let second = save_chart(&path, &chart(20)).unwrap();
-    assert!(matches!(
-        first.verified_path(),
-        Err(OpenChartError::Changed)
-    ));
-    assert_eq!(second.clone().verified_path().unwrap(), path);
+    assert!(matches!(first.verified_png(), Err(OpenChartError::Changed)));
+    assert_eq!(
+        second.clone().verified_png().unwrap(),
+        fs::read(&path).unwrap()
+    );
     fs::write(&path, b"edited").unwrap();
     assert!(matches!(
-        second.verified_path(),
+        second.verified_png(),
         Err(OpenChartError::Changed)
     ));
 }
@@ -165,10 +196,7 @@ fn wefax_history_checks_contents_even_if_length_and_mtime_are_preserved() {
         .set_modified(modified)
         .unwrap();
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
-    assert!(matches!(
-        saved.verified_path(),
-        Err(OpenChartError::Changed)
-    ));
+    assert!(matches!(saved.verified_png(), Err(OpenChartError::Changed)));
 }
 
 #[test]
@@ -179,18 +207,18 @@ fn wefax_history_distinguishes_missing_files_and_unavailable_verification() {
     let mut no_digest = saved.clone();
     no_digest.digest = None;
     assert!(matches!(
-        no_digest.verified_path(),
+        no_digest.verified_png(),
         Err(OpenChartError::Unverified)
     ));
     let missing = saved.clone();
     saved.original = None;
     assert!(matches!(
-        saved.verified_path(),
+        saved.verified_png(),
         Err(OpenChartError::Unverified)
     ));
     dir.close().unwrap();
     assert!(
-        matches!(missing.verified_path(), Err(OpenChartError::Read(e)) if e.kind() == ErrorKind::NotFound)
+        matches!(missing.verified_png(), Err(OpenChartError::Read(e)) if e.kind() == ErrorKind::NotFound)
     );
 }
 
