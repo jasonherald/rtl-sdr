@@ -375,7 +375,12 @@ fn aos_lrpt(
     }
 
     crate::lrpt_viewer::open_lrpt_viewer_if_needed(&deps.parent_provider, &deps.state);
-    if let Some(view) = deps.state.lrpt_viewer.borrow().as_ref() {
+    // A pending LOS still owns its pixels until the DSP processes
+    // FinalizeLrptPass. The ordered DSP clear above handles the live
+    // canvas, and the reply resets only the displayed rows.
+    if !deps.state.lrpt_saves.awaiting_finalization()
+        && let Some(view) = deps.state.lrpt_viewer.borrow().as_ref()
+    {
         view.clear();
     }
     // Force audio chain off BEFORE start/tune

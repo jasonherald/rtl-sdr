@@ -122,3 +122,23 @@ fn lrpt_retry_after_renderer_panic_keeps_publication_progress() {
     retry_complete(job, &pass);
     assert!(unchanged(&previous, &saved));
 }
+
+#[test]
+fn lrpt_retry_recovers_when_published_metadata_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let pass = dir.path().join("pass");
+    let mut job = full_pass(pass.clone());
+    let result = job.write_with(|file, image, folder| {
+        let published = file.write(image, folder)?;
+        if file == Output::Channel(65) {
+            return Ok(None);
+        }
+        Ok(published)
+    });
+    assert!(result.is_err());
+    assert_eq!(job.count(), 4);
+    let published = pass.join("apid65.png");
+    let saved = fs::metadata(&published).unwrap();
+    retry_complete(job, &dir.path().join("pass-2"));
+    assert!(unchanged(&published, &saved));
+}

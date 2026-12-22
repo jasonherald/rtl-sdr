@@ -47,7 +47,7 @@ impl Output {
         })
     }
 
-    fn write(self, image: &LrptImage, dir: &Path) -> Result<Metadata, ViewerError> {
+    fn write(self, image: &LrptImage, dir: &Path) -> Result<Option<Metadata>, ViewerError> {
         let path = dir.join(self.filename());
         let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|source| ViewerError::Io {
             op: "stage LRPT PNG",
@@ -60,11 +60,14 @@ impl Output {
             path: path.clone(),
             source: e.error,
         })?;
-        published.metadata().map_err(|source| ViewerError::Io {
-            op: "check published LRPT PNG",
-            path,
-            source,
-        })
+        // Publication succeeded. If we cannot verify the file, retry the
+        // entire set elsewhere, never treat its name as still available.
+        Ok(published
+            .metadata()
+            .map_err(|error| {
+                tracing::warn!(?path, ?error, "Cannot verify published LRPT PNG");
+            })
+            .ok())
     }
 }
 
@@ -192,15 +195,20 @@ impl Job {
 
     fn write_with(
         &mut self,
-        mut publish: impl FnMut(Output, &LrptImage, &Path) -> Result<Metadata, ViewerError>,
+        mut publish: impl FnMut(Output, &LrptImage, &Path) -> Result<Option<Metadata>, ViewerError>,
     ) -> Result<(), String> {
         self.prepare().map_err(|e| e.to_string())?;
         let mut errors = Vec::new();
+        let mut unverified = false;
         self.missing.retain(|&file| {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 publish(file, &self.image, &self.dir)
             })) {
-                Ok(Ok(meta)) => {
+                Ok(Ok(None)) => {
+                    unverified = true;
+                    return true;
+                }
+                Ok(Ok(Some(meta))) => {
                     self.saved.push((file, meta));
                     return false;
                 }
@@ -212,9 +220,9 @@ impl Job {
             }
             true
         });
-        if !self.intact() {
+        if unverified || !self.intact() {
             self.restart();
-            errors.push("Pass folder or saved files changed during export".to_owned());
+            errors.push("Could not verify the complete pass folder after export".to_owned());
         }
         if errors.is_empty() {
             Ok(())

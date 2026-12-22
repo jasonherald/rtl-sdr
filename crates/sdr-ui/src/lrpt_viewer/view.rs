@@ -113,6 +113,14 @@ impl LrptImageView {
         view
     }
 
+    /// A later pass was armed while a save waited on the DSP. The
+    /// ordered reset already ran (or is queued), so leave live rows alone.
+    pub(crate) fn reset_after_handoff(&self) {
+        self.renderer.borrow_mut().clear();
+        self.last_seen_lines.borrow_mut().clear();
+        self.drawing_area.queue_draw();
+    }
+
     /// Register an external `glib` source (e.g. the
     /// channel-dropdown refresh tick spawned by
     /// [`open_lrpt_viewer_window`]) so it gets cleaned up by

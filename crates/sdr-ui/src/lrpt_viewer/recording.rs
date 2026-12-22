@@ -27,6 +27,7 @@ pub(crate) struct LrptSaves {
 }
 
 struct Pending {
+    generation: u64,
     pass: (u32, jiff::Timestamp),
     dir: PathBuf,
     composites: bool,
@@ -38,6 +39,10 @@ struct Pending {
 impl LrptSaves {
     pub(crate) fn in_progress(&self) -> bool {
         self.running.get() != 0 || !self.waiting.borrow().is_empty() || self.has_failed()
+    }
+
+    pub(crate) fn awaiting_finalization(&self) -> bool {
+        !self.waiting.borrow().is_empty()
     }
 
     pub(crate) fn has_failed(&self) -> bool {
@@ -98,6 +103,7 @@ pub(crate) fn finish(
         return;
     };
     let pending = Pending {
+        generation: state.lrpt_image.with_pass(|generation, _| generation),
         pass,
         dir,
         composites,
@@ -112,7 +118,8 @@ pub(crate) fn finish(
     } else {
         // No DSP writer can run after its command receiver has gone away.
         tracing::warn!("LRPT finalization unavailable, saving received rows");
-        start(state, pending, state.lrpt_image.take_for_export());
+        state.lrpt_saves.waiting.borrow_mut().push_back(pending);
+        disconnected(state);
     }
 }
 
@@ -129,17 +136,18 @@ pub(crate) fn handle_pass_event(
             on_stop(image);
         }
         DspToUi::LrptPassFinalized(image) => finalized(state, image),
-        _ => unreachable!("expected a source stop or LRPT finalization reply"),
+        _ => tracing::warn!("unexpected DSP event while handling an LRPT pass"),
     }
 }
 
 /// No further replies can arrive. A stopped pass has its own pixels.
-/// Only the current pass can own rows still in the live canvas.
+/// The UI may already be on the next pass while the DSP has yet to
+/// process its reset. Only the first request for this canvas can take it.
 pub(crate) fn disconnected(state: &Rc<AppState>) {
     let waiting = state.lrpt_saves.waiting.take();
     for mut pending in waiting {
         let image = pending.stopped.take().or_else(|| {
-            if Some(pending.pass) == *state.lrpt_recording_pass.borrow() {
+            if pending.generation == state.lrpt_image.with_pass(|generation, _| generation) {
                 state.lrpt_image.take_for_export()
             } else {
                 None
@@ -159,6 +167,14 @@ fn finalized(state: &Rc<AppState>, image: Option<LrptImage>) {
 }
 
 fn start(state: &Rc<AppState>, pending: Pending, image: Option<LrptImage>) {
+    if state
+        .lrpt_recording_pass
+        .borrow()
+        .is_some_and(|current| current != pending.pass)
+        && let Some(view) = state.lrpt_viewer.borrow().as_ref()
+    {
+        view.reset_after_handoff();
+    }
     let Some(image) = image else {
         if let Some(overlay) = pending.overlay.upgrade() {
             overlay.add_toast(plain_toast("Pass complete, but no LRPT channels decoded"));

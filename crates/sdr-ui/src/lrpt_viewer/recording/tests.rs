@@ -235,3 +235,64 @@ fn lrpt_disconnect_resolves_queued_pass_using_stopped_or_live_rows() {
         })
         .unwrap();
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_disconnect_matches_pending_pass_to_the_actual_canvas() {
+    adw::init().unwrap();
+    for next_started in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first");
+        let (state, rx) = state();
+        let window = open(&state);
+        state.lrpt_image.push_line(64, &[73; IMAGE_WIDTH]);
+        let view = state.lrpt_viewer.borrow().clone().unwrap();
+        view.drain_new_lines();
+        finish(&state, path.clone(), false, &Overlay::new(), None);
+        assert!(state.lrpt_saves.awaiting_finalization());
+        let next = (59_051, jiff::Timestamp::now());
+        state.lrpt_recording_pass.replace(Some(next));
+        if next_started {
+            state.lrpt_image.clear();
+            state.lrpt_image.push_line(65, &[88; IMAGE_WIDTH]);
+        }
+        drop(rx);
+        disconnected(&state);
+        wait(&state);
+        assert_eq!(path.join("apid64.png").exists(), !next_started);
+        assert!(!path.join("apid65.png").exists());
+        assert_eq!(
+            state.lrpt_image.snapshot_channel(65).is_some(),
+            next_started
+        );
+        assert_eq!(*state.lrpt_recording_pass.borrow(), Some(next));
+        assert!(!state.lrpt_saves.in_progress());
+        view.drain_new_lines();
+        assert_eq!(view.active_apid(), next_started.then_some(65));
+        window.close();
+    }
+}
+
+#[test]
+fn lrpt_unrelated_event_leaves_finalization_pending() {
+    glib::MainContext::new()
+        .with_thread_default(|| {
+            let (state, _rx) = state();
+            let dir = tempfile::tempdir().unwrap();
+            finish(
+                &state,
+                dir.path().join("pass"),
+                false,
+                &Overlay::new(),
+                None,
+            );
+            handle_pass_event(&state, DspToUi::SatelliteTuneRestored, |_| unreachable!());
+            assert!(state.lrpt_saves.awaiting_finalization());
+            disconnected(&state);
+            assert!(!state.is_recording());
+        })
+        .unwrap();
+}

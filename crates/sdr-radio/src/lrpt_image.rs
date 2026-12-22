@@ -40,6 +40,9 @@ pub struct LrptImage {
 #[derive(Default)]
 struct Canvas {
     live: ImageAssembler,
+    // The detached image keeps its generation. The next stream may
+    // have exactly the same channels and number of rows.
+    generation: u64,
     // The stop event owns the detached image. A simultaneous LOS tick
     // can still snapshot it until GTK consumes the event.
     pending_stop: Weak<Mutex<Canvas>>,
@@ -123,8 +126,14 @@ impl LrptImage {
     /// at LOS. Caller is expected to keep the closure short —
     /// other threads block on the mutex while it runs.
     pub fn with_assembler<R>(&self, f: impl FnOnce(&ImageAssembler) -> R) -> R {
+        self.with_pass(|_, assembler| f(assembler))
+    }
+
+    /// Read the pass identity and its rows under one lock. The identity
+    /// changes whenever this canvas is cleared or handed off for export.
+    pub fn with_pass<R>(&self, f: impl FnOnce(u64, &ImageAssembler) -> R) -> R {
         let a = lock_or_recover(&self.inner);
-        f(&a.live)
+        f(a.generation, &a.live)
     }
 
     /// Snapshot all channels and composites under the same lock. If stop
@@ -148,9 +157,11 @@ impl LrptImage {
         let mut canvas = lock_or_recover(&self.inner);
         canvas.live.channels().next()?;
         let inner = Arc::new(Mutex::new(Canvas {
+            generation: canvas.generation,
             live: std::mem::take(&mut canvas.live),
             pending_stop: Weak::new(),
         }));
+        canvas.generation = canvas.generation.wrapping_add(1);
         canvas.pending_stop = Arc::downgrade(&inner);
         Some(Self { inner })
     }
@@ -158,6 +169,7 @@ impl LrptImage {
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
         let mut a = lock_or_recover(&self.inner);
+        a.generation = a.generation.wrapping_add(1);
         a.live.clear();
     }
 }
@@ -187,6 +199,26 @@ mod tests {
     /// Distinct from `TEST_PIXEL` so a swapped-channel bug would
     /// surface in any future per-channel content assertion.
     const TEST_PIXEL_2: u8 = 99;
+
+    #[test]
+    fn lrpt_detached_pass_keeps_generation_while_live_canvas_advances() {
+        let live = LrptImage::new();
+        live.push_line(APID_TEST, &[TEST_PIXEL; IMAGE_WIDTH]);
+        let initial = live.with_pass(|generation, _| generation);
+        let stopped = live.take_for_export().expect("finished pass");
+        live.push_line(APID_TEST, &[TEST_PIXEL_2; IMAGE_WIDTH]);
+        let next = live.with_pass(|generation, _| generation);
+        assert_ne!(initial, next);
+        live.clear();
+        assert_ne!(live.with_pass(|generation, _| generation), next);
+        stopped.with_pass(|generation, assembler| {
+            assert_eq!(generation, initial);
+            assert_eq!(
+                assembler.channel(APID_TEST).expect("original rows").pixels[0],
+                TEST_PIXEL
+            );
+        });
+    }
 
     #[test]
     fn push_then_snapshot_round_trip() {
