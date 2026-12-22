@@ -94,6 +94,8 @@ fn gtk_wefax_retry_saves_the_received_pixels_after_a_retune() {
     let path = tmp.path().join("retry.png");
     let state = state_saving_to(path.clone());
     let overlay = adw::ToastOverlay::new();
+    let panel = crate::sidebar::build_wefax_panel();
+    panel.handles.connect_history(&state.wefax_saves, &overlay);
     let chart = std::sync::Arc::new(sdr_radio::wefax_image::WefaxSnapshot {
         width: 2,
         height: 2,
@@ -114,11 +116,52 @@ fn gtk_wefax_retry_saves_the_received_pixels_after_a_retune() {
     assert!(dismissed.get());
     let toast = state.wefax_saves.retry_toast().expect("replacement retry");
     assert_eq!(toast.button_label().as_deref(), Some("Retry save"));
+    assert!(!has_capture(&panel, "retry.png"));
     state.wefax_image.handle().write_line(0, 2, &[99, 99]);
     toast.emit_by_name::<()>("button-clicked", &[]);
     assert!(state.wefax_saves.in_progress());
     wait_for(&context, || !state.wefax_saves.in_progress());
     check_chart(&path);
+    assert!(has_capture(&panel, "retry.png"));
+}
+
+fn has_capture(panel: &crate::sidebar::WefaxPanel, name: &str) -> bool {
+    find_widget(panel.widget.upcast_ref(), &|row: &adw::ActionRow| {
+        row.title() == name
+    })
+    .is_some()
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_wefax_preview_reopens_the_viewer_with_rows_already_received() {
+    adw::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state_saving_to(tmp.path().join("unused.png"));
+    let parent = gtk4::Window::new();
+    let provider: Rc<dyn Fn() -> Option<gtk4::Window>> = Rc::new(move || Some(parent.clone()));
+    let handle = state.wefax_image.handle();
+    for line in 0..2 {
+        handle.write_line(line, 2, &[12, 34]);
+        open_wefax_viewer_if_needed(&provider, &state);
+        let view = state.wefax_viewer.borrow().clone().unwrap();
+        assert_eq!(
+            view.drawing_area().content_height(),
+            i32::try_from(line + 1).unwrap()
+        );
+        let viewer = state
+            .wefax_viewer_window
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        viewer.close();
+        assert!(state.wefax_viewer.borrow().is_none());
+    }
 }
 
 #[test]
@@ -198,6 +241,10 @@ fn gtk_wefax_export_reports_reserved_filename_and_protects_tray_quit() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("chart.png");
     let state = state_saving_to(path.clone());
+    let panel = crate::sidebar::build_wefax_panel();
+    panel
+        .handles
+        .connect_history(&state.wefax_saves, &adw::ToastOverlay::new());
     let parent = gtk4::Window::new();
     let owner = parent.clone();
     let provider: Rc<dyn Fn() -> Option<gtk4::Window>> = Rc::new(move || Some(owner.clone()));
@@ -232,6 +279,7 @@ fn gtk_wefax_export_reports_reserved_filename_and_protects_tray_quit() {
     });
     assert!(!state.is_recording());
     check_chart(&manual);
+    assert!(has_capture(&panel, "chart.png") && has_capture(&panel, "chart-1.png"));
     action.activate(None);
     assert!(quit.get());
     viewer.close();

@@ -41,9 +41,11 @@ use crate::viewer::ViewerError;
 
 mod rows;
 mod saves;
+mod thumbnail;
 mod window;
 
 pub(crate) use saves::ChartSaves;
+pub(crate) use thumbnail::Thumbnail;
 pub use window::{connect_wefax_action, open_wefax_viewer_if_needed, open_wefax_viewer_window};
 
 // ─── Constants ─────────────────────────────────────────────────────────────

@@ -12,6 +12,9 @@ use std::rc::Rc;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+mod captures;
+use captures::Captures;
+
 /// A stable mapping between each picker row and the channel it tunes.
 pub(crate) struct ChannelRow {
     pub station: &'static str,
@@ -27,6 +30,7 @@ pub struct WefaxPanelHandles {
     pub station_row: adw::ComboRow,
     pub status_label: gtk4::Label,
     pub next_chart: adw::ActionRow,
+    pub(crate) captures: Captures,
     pub(crate) channels: RefCell<Vec<ChannelRow>>,
     /// The station names shown in `station_row`, in row order AFTER the
     /// row-0 "Auto" entry (so row `i` maps to `station_names[i - 1]`).
@@ -137,6 +141,7 @@ pub fn build_wefax_panel() -> WefaxPanel {
     let (status_group, status_label, next_chart) = build_status_group();
     page.add(&status_group);
 
+    let captures = Captures::build(&page);
     let fax_stations_group = build_fax_stations_group();
     page.add(&fax_stations_group);
 
@@ -148,6 +153,7 @@ pub fn build_wefax_panel() -> WefaxPanel {
             station_row,
             status_label,
             next_chart,
+            captures,
             channels: RefCell::new(Vec::new()),
             station_names: RefCell::new(Vec::new()),
             suppress_switch_notify: Cell::new(false),

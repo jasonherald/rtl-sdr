@@ -118,9 +118,18 @@ to **0 MHz**.
 
 ## Keep the chart
 
+As lines arrive, **Live chart** shows a preview and line count in the
+WEFAX panel. Select the thumbnail to open the full viewer. The preview
+keeps updating when the viewer is paused or closed.
+
 Completed charts save to `~/sdr-recordings/wefax-YYYY-MM-DD-HHMMSS.png`.
 Filenames use local time. Saves in the same second get a numeric suffix.
 Closing the viewer leaves reception and automatic saving active.
+
+**Recent captures** lists the last five successful saves in this session,
+newest first. This includes manual exports and successful retries. Select
+a row to open its PNG in your default image viewer. Older files stay in
+the recordings folder after they leave the list or you restart SDR-RS.
 
 - **Pause** freezes the display while new lines accumulate. Resume to catch up.
 - **Export PNG** saves the buffered chart, including a partial image. Use it

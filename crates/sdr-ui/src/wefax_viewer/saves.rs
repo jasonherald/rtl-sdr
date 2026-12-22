@@ -1,19 +1,22 @@
 //! Manual exports and completed charts share the same local timestamp
 //! and the same atomic filename reservation.
 
-use super::{Cell, Path, PathBuf, Rc, ViewerError, WefaxSnapshot, gio, glib};
+use super::{Cell, Path, PathBuf, Rc, RefCell, Thumbnail, ViewerError, WefaxSnapshot, gio, glib};
 use crate::sidebar::satellites_recorder::wefax_output_path;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::sync::Arc;
 use tempfile::NamedTempFile;
 
-/// All open viewers and auto-save share the application's counter.
+type SavedHandler = Rc<dyn Fn(&Path, &Thumbnail)>;
+
+/// All open viewers and auto-save share the application's counter and history.
 #[derive(Clone)]
 pub(crate) struct ChartSaves {
     pending: Rc<Cell<usize>>,
     output: Rc<dyn Fn() -> PathBuf>,
     retry: Rc<glib::WeakRef<libadwaita::Toast>>,
+    saved: Rc<RefCell<Option<SavedHandler>>>,
 }
 
 impl Default for ChartSaves {
@@ -36,11 +39,16 @@ impl ChartSaves {
             pending: Rc::default(),
             output: Rc::new(output),
             retry: Rc::default(),
+            saved: Rc::default(),
         }
     }
 
     pub(crate) fn in_progress(&self) -> bool {
         self.pending.get() != 0
+    }
+
+    pub(crate) fn connect_saved(&self, handler: impl Fn(&Path, &Thumbnail) + 'static) {
+        self.saved.replace(Some(Rc::new(handler)));
     }
 
     /// A full disk during unattended auto-catch must not queue an
@@ -80,7 +88,17 @@ impl ChartSaves {
         // Count before dispatch so a tray Quit in the same main-loop
         // iteration sees the save. Keep filesystem work off GTK.
         let pending = self.begin();
-        let worker = gio::spawn_blocking(move || save_chart(&path, &chart));
+        let saved = self.saved.borrow().clone();
+        let preview = saved.is_some();
+        let worker = gio::spawn_blocking(move || {
+            let path = save_chart(&path, &chart)?;
+            let thumb = preview.then(|| {
+                let mut thumb = Thumbnail::new(chart.width, 56);
+                thumb.append(&chart);
+                thumb
+            });
+            Ok((path, thumb))
+        });
         glib::spawn_future_local(async move {
             let result = worker.await.unwrap_or_else(|error| {
                 tracing::warn!("WEFAX save worker panicked: {error:?}");
@@ -89,7 +107,12 @@ impl ChartSaves {
                 ))
             });
             drop(pending);
-            on_complete(result);
+            on_complete(result.map(|(path, thumb)| {
+                if let (Some(saved), Some(thumb)) = (saved, thumb) {
+                    saved(&path, &thumb);
+                }
+                path
+            }));
         });
     }
 }

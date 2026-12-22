@@ -293,6 +293,13 @@ impl WefaxImage {
 }
 
 impl WefaxImageHandle {
+    /// Whether a live reader has anything to show. Queued saves own
+    /// their pixels separately after the decoder drains a chart.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        lock_or_recover(&self.inner).is_empty()
+    }
+
     /// Write one decoded scan line into the buffer.
     ///
     /// Initialises the image width on the first call for a new
