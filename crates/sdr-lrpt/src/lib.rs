@@ -88,7 +88,7 @@ const MAX_WRAPS_PER_PASS: i32 = 8;
 fn corroborates(pending: &PendingJump, last: i32, pkt: i32) -> bool {
     // A lone high count just before the modulus must not turn normal
     // low counts into a phantom wrap.
-    if pkt < pending.strip.pkt && last - pkt < WRAP_MIN_BACKWARD_DELTA {
+    if (pkt < pending.strip.pkt || pending.before_wrap.is_some()) && pkt >= last {
         return false;
     }
     let advance = (pkt - pending.strip.pkt).rem_euclid(SEQUENCE_COUNT_MODULUS);
@@ -164,10 +164,11 @@ struct ChannelDecoder {
     pending: Option<PendingJump>,
 }
 
-/// Keep at most one decoded 14-MCU strip per channel across a
-/// provisional sequence discontinuity. JPEG predictors restart for
-/// each packet, so replaying blocks cannot perturb the decoder.
+/// Hold one provisional strip, plus the preceding high strip only for
+/// an ambiguous counter wrap after a long fade. JPEG predictors restart
+/// for each packet, so replaying blocks cannot perturb the decoder.
 struct PendingJump {
+    before_wrap: Option<Box<Strip>>,
     strip: Box<Strip>,
     wrap: bool,
 }
@@ -403,6 +404,9 @@ impl LrptPipeline {
         }
         let avhrr = &packet.payload[MPDU_TIME_HEADER_LEN..];
         let mcu_id = u16::from(avhrr[0]);
+        if usize::from(mcu_id) >= MCUS_PER_LINE {
+            return;
+        }
         // bytes 1-2 = scan_hdr, bytes 3-5 = segment_hdr (byte 5 of
         // the AVHRR header = segment_hdr[2] = the quality factor).
         let quality = avhrr[5];
@@ -425,7 +429,7 @@ impl LrptPipeline {
     }
 
     /// Only a usable strip can confirm a discontinuity. Once confirmed,
-    /// place both packets in order, each with its own row and column.
+    /// place the buffered packets in order, each with its own row and column.
     fn consume_strip(&mut self, apid: u16, strip: Strip) {
         let Some(decoder) = self.decoders.get_mut(&apid) else {
             return;
@@ -435,17 +439,22 @@ impl LrptPipeline {
             let jump = strip.pkt - last > MAX_FORWARD_GAP_PACKETS;
             match decoder.pending.take() {
                 Some(pending) if corroborates(&pending, last, strip.pkt) => {
-                    if pending.wrap {
-                        decoder.wraps = (decoder.wraps + 1).min(MAX_WRAPS_PER_PASS);
+                    // A long fade can span the modulus without making
+                    // the new count half a cycle behind the last good one.
+                    // Wait for one more low count before committing.
+                    if strip.pkt < pending.strip.pkt && !wrap {
+                        decoder.pending = Some(PendingJump {
+                            before_wrap: Some(pending.strip),
+                            strip: Box::new(strip),
+                            wrap: true,
+                        });
+                        return;
                     }
-                    let crossed_wrap = strip.pkt < pending.strip.pkt;
-                    self.place_strip(apid, &pending.strip);
-                    if crossed_wrap && let Some(channel) = self.decoders.get_mut(&apid) {
-                        channel.wraps = (channel.wraps + 1).min(MAX_WRAPS_PER_PASS);
-                    }
+                    self.confirm_jump(apid, &pending, strip.pkt);
                 }
                 _ if wrap || jump => {
                     decoder.pending = Some(PendingJump {
+                        before_wrap: None,
                         strip: Box::new(strip),
                         wrap,
                     });
@@ -455,6 +464,25 @@ impl LrptPipeline {
             }
         }
         self.place_strip(apid, &strip);
+    }
+
+    fn confirm_jump(&mut self, apid: u16, pending: &PendingJump, pkt: i32) {
+        if let Some(high) = &pending.before_wrap {
+            self.place_strip(apid, high);
+        }
+        if pending.wrap {
+            self.advance_wrap(apid);
+        }
+        self.place_strip(apid, &pending.strip);
+        if pkt < pending.strip.pkt {
+            self.advance_wrap(apid);
+        }
+    }
+
+    fn advance_wrap(&mut self, apid: u16) {
+        if let Some(channel) = self.decoders.get_mut(&apid) {
+            channel.wraps = (channel.wraps + 1).min(MAX_WRAPS_PER_PASS);
+        }
     }
 
     fn place_strip(&mut self, apid: u16, strip: &Strip) {
