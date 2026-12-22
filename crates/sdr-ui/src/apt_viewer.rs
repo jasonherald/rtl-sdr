@@ -4,7 +4,10 @@
 //! during a satellite pass. Width is fixed at the APT scan width
 //! (2080 px); height grows downward as new lines arrive at 2 Hz.
 //!
-//! Three pieces:
+//! During automatic recording the recorder keeps the whole pass independently
+//! of the viewer. Reopening the viewer restores the recorded lines.
+//!
+//! Viewer components
 //!
 //! * [`AptImageRenderer`] — pure Cairo renderer. Owns the ARGB32
 //!   pixel buffer and knows how to paint it into a cairo context
@@ -40,6 +43,19 @@ use sdr_dsp::apt::{AptLine, LINE_PIXELS};
 use sdr_radio::apt_image::{AptImage, BrightnessMode, rotate_180_per_channel};
 
 use crate::viewer::{ViewerError, plain_toast, show_toast_in};
+
+mod recording;
+pub(crate) use recording::{AptRecording, MAX_FAILED_EXPORTS};
+
+/// Start capture before attempting to open a viewer. An already-open
+/// viewer belongs to the new pass from this point on.
+pub(crate) fn start_apt_pass(state: &crate::state::AppState, rotate_180: bool) {
+    state.apt_recording.start(rotate_180);
+    if let Some(view) = state.apt_viewer.borrow().as_ref() {
+        view.clear();
+        view.set_rotate_180(rotate_180);
+    }
+}
 
 /// Maximum lines we'll keep in the renderer. NOAA APT bounds a pass
 /// at ~1800 lines (15 min × 2 lines/sec); 2048 leaves headroom for
@@ -98,6 +114,8 @@ pub struct AptImageRenderer {
     /// so AOS sees the new value either way. Per CR rounds 1 and
     /// 4 on PR #571.
     rotate_180: bool,
+    // Keep the last preview visible until manual replay supplies a new row.
+    finished_pass: bool,
 }
 
 impl AptImageRenderer {
@@ -125,6 +143,7 @@ impl AptImageRenderer {
             n_lines: 0,
             apt_image: AptImage::with_capacity(std::time::Instant::now(), MAX_LINES),
             rotate_180: false,
+            finished_pass: false,
         })
     }
 
@@ -136,6 +155,11 @@ impl AptImageRenderer {
     /// the row directly into the pre-allocated surface. No-op once
     /// [`MAX_LINES`] is reached.
     pub fn push_line(&mut self, line: &AptLine) {
+        // Rows queued before the decoder reset can still arrive after LOS.
+        // Only an explicit open, Clear or new AOS starts another preview.
+        if self.finished_pass {
+            return;
+        }
         // Cap on the export-state mirror's length, NOT `n_lines`.
         // `n_lines` only advances on a successful Cairo preview
         // write — if the preview rail has been failing for a
@@ -149,8 +173,8 @@ impl AptImageRenderer {
         // Try the live-preview write first, but never let a Cairo
         // failure here strip the line out of the export-state mirror
         // (`AptImage`). The two are independent rails: the preview
-        // drives the on-screen viewer; the mirror drives PNG export
-        // and auto-record save. A transient surface-data lock
+        // drives the on-screen viewer and the mirror drives manual
+        // PNG export. A transient surface-data lock
         // failure should at worst cost us one rendered row in the
         // live view — it must not silently delete the line from
         // disk output. Per CR round 3 on PR #571.
@@ -216,15 +240,13 @@ impl AptImageRenderer {
     /// transparent everywhere) so subsequent passes start from a
     /// clean canvas; the surface itself is preserved. Also resets
     /// the parallel `AptImage` so PNG export sees only the new
-    /// pass's lines (per-pass calibration). Preserves the
-    /// `rotate_180` flag — the AOS flow always calls
-    /// [`AptImageView::set_rotate_180`] right after `clear`, so
-    /// the AOS path doesn't depend on this reset; meanwhile a
-    /// mid-pass user Clear must NOT lose the AOS-stamped pass
-    /// orientation, otherwise a manual export of a half-cleared
-    /// ascending pass comes out unrotated. Per CR round 4 on
-    /// PR #571.
+    /// pass's lines (per-pass calibration). Preserve orientation on a
+    /// mid-pass Clear. Once the pass ends, manual replay starts with
+    /// its own clean, unrotated preview.
     pub fn clear(&mut self) {
+        if std::mem::take(&mut self.finished_pass) {
+            self.rotate_180 = false;
+        }
         if let Ok(mut data) = self.surface.data() {
             data.fill(0);
         }
@@ -403,9 +425,7 @@ impl AptImageRenderer {
     }
 }
 
-/// Send-safe PNG export. Takes an owned `AptImage` so it can be
-/// moved into a `gio::spawn_blocking` worker and run completely off
-/// the GTK main thread. Performs:
+/// Manual PNG export. The caller may run this work on a background thread.
 ///
 /// 1. `finalize_grayscale(mode)` — image-wide brightness mapping
 ///    (sort for percentile, etc.).
@@ -416,7 +436,7 @@ impl AptImageRenderer {
 /// 4. PNG encode via Cairo's `write_to_png`.
 ///
 /// Cairo objects are `!Send`, but we only ever create + use them
-/// inside this single function call, so they never cross thread
+/// on the calling thread, so they never cross thread
 /// boundaries — running this on a worker thread is fine.
 ///
 /// # Errors
@@ -424,29 +444,52 @@ impl AptImageRenderer {
 /// Returns [`ViewerError::EmptyChannel`] (with `apid: None` — APT
 /// has no APIDs) when the image has no lines, or a downstream
 /// `Cairo` / `Io` / `PngEncode` variant on the failing step.
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 pub fn render_and_save_apt_png(
     image: &AptImage,
     path: &Path,
     mode: BrightnessMode,
     rotate_180: bool,
 ) -> Result<(), ViewerError> {
+    let export_surface = render_apt_surface(image, mode, rotate_180)?;
+    png_parent(path)?;
+    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
+        op: "file create",
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    export_surface.write_to_png(&mut file)?;
+    tracing::info!(
+        ?path,
+        lines = image.len(),
+        ?mode,
+        rotate_180,
+        "APT image exported to PNG (image-wide brightness)"
+    );
+    Ok(())
+}
+
+fn png_parent(path: &Path) -> Result<&Path, ViewerError> {
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(Path::new("."));
+    };
+    std::fs::create_dir_all(parent).map_err(|source| ViewerError::Io {
+        op: "create_dir_all",
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    Ok(parent)
+}
+
+/// Cairo objects remain on the thread that created them.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn render_apt_surface(
+    image: &AptImage,
+    mode: BrightnessMode,
+    rotate_180: bool,
+) -> Result<cairo::ImageSurface, ViewerError> {
     if image.is_empty() {
         return Err(ViewerError::EmptyChannel { apid: None });
     }
-    // For bare filenames like "foo.png", `path.parent()` returns
-    // `Some("")`, and `create_dir_all("")` errors with NotFound.
-    // Skip the call entirely when the parent is empty — the file
-    // will be created in the current working directory. Per CR
-    // round 2 on PR #571.
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| ViewerError::Io {
-            op: "create_dir_all",
-            path: parent.to_path_buf(),
-            source: e,
-        })?;
-    }
-
     let height = image.len();
     let mut pixels = image.finalize_grayscale(mode);
     debug_assert_eq!(pixels.len(), AptImage::WIDTH * height);
@@ -479,20 +522,7 @@ pub fn render_and_save_apt_png(
         }
     }
 
-    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
-        op: "file create",
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    export_surface.write_to_png(&mut file)?;
-    tracing::info!(
-        ?path,
-        lines = height,
-        ?mode,
-        rotate_180,
-        "APT image exported to PNG (image-wide brightness)"
-    );
-    Ok(())
+    Ok(export_surface)
 }
 
 // ─── GTK widget ─────────────────────────────────────────────────────────
@@ -514,6 +544,7 @@ pub struct AptImageView {
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<AptImageRenderer>>,
     paused: Rc<Cell<bool>>,
+    retry: adw::Banner,
 }
 
 impl AptImageView {
@@ -541,7 +572,17 @@ impl AptImageView {
             drawing_area,
             renderer,
             paused,
+            retry: adw::Banner::builder()
+                .title("Unsaved APT recording")
+                .button_label("Retry PNG")
+                .use_markup(false)
+                .build(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retry_banner(&self) -> &adw::Banner {
+        &self.retry
     }
 
     /// The underlying `GtkDrawingArea`. Pack this into a layout
@@ -562,6 +603,14 @@ impl AptImageView {
         if !self.paused.get() {
             self.drawing_area.queue_draw();
         }
+    }
+
+    pub(crate) fn finish_pass(&self) {
+        self.renderer.borrow_mut().finished_pass = true;
+    }
+
+    pub(crate) fn shows_finished_pass(&self) -> bool {
+        self.renderer.borrow().finished_pass
     }
 
     /// Wipe all buffered scan lines and queue a redraw.
@@ -644,26 +693,10 @@ impl AptImageView {
         on_complete: impl FnOnce(Result<(), ViewerError>) + 'static,
     ) {
         let snapshot = self.renderer.borrow().snapshot_apt_image();
-        glib::spawn_future_local(async move {
-            let join = gio::spawn_blocking(move || {
-                render_and_save_apt_png(&snapshot, &path, mode, rotate_180)
-            })
-            .await;
-            // `gio::spawn_blocking::JoinHandle` returns `Result<T, JoinError>`
-            // where the outer error is "the worker panicked". Treat a
-            // panic as an Internal-style failure so the on_complete
-            // callback's caller can still toast it.
-            let result = match join {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!("APT PNG export worker panicked: {e:?}");
-                    Err(ViewerError::InvalidBuffer(
-                        "PNG export worker panicked — see logs".to_string(),
-                    ))
-                }
-            };
-            on_complete(result);
-        });
+        run_png_worker(
+            move || render_and_save_apt_png(&snapshot, &path, mode, rotate_180),
+            on_complete,
+        );
     }
 
     /// Number of lines currently in the buffer.
@@ -755,7 +788,7 @@ pub fn open_apt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     // just wires it to a control. Per issue #515.
     let clear_btn = gtk4::Button::builder()
         .icon_name("edit-clear-all-symbolic")
-        .tooltip_text("Clear the image buffer and start fresh")
+        .tooltip_text("Clear the preview without affecting automatic recording")
         .build();
     clear_btn.update_property(&[gtk4::accessible::Property::Label("Clear APT image buffer")]);
     let clear_view = view.clone();
@@ -838,6 +871,7 @@ pub fn open_apt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&view.retry);
     toolbar.set_content(Some(view.drawing_area()));
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -847,6 +881,29 @@ pub fn open_apt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     window.present();
 
     Ok((view, window))
+}
+
+/// Manual export snapshots the viewer. Automatic export shares the
+/// frozen pass without copying the full image on the GTK thread.
+fn run_png_worker(
+    write: impl FnOnce() -> Result<(), ViewerError> + Send + 'static,
+    on_complete: impl FnOnce(Result<(), ViewerError>) + 'static,
+) {
+    glib::spawn_future_local(async move {
+        let join = gio::spawn_blocking(write).await;
+        on_complete(png_worker_result(join));
+    });
+}
+
+fn png_worker_result(
+    join: std::thread::Result<Result<(), ViewerError>>,
+) -> Result<(), ViewerError> {
+    join.unwrap_or_else(|error| {
+        tracing::warn!("APT PNG export worker panicked: {error:?}");
+        Err(ViewerError::InvalidBuffer(
+            "PNG export worker panicked — see logs".to_string(),
+        ))
+    })
 }
 
 /// Default path the Export PNG button writes to:
@@ -870,11 +927,8 @@ fn default_export_path() -> PathBuf {
 /// handler in `window.rs` looks up the active view there and pushes
 /// pixel rows into it.
 ///
-/// If the viewer is already open, activating the action again is a
-/// no-op (we don't try to refocus or re-create — the existing window
-/// is already on screen and accepting lines). Closing the window
-/// clears `state.apt_viewer` so the decoder's lines are dropped
-/// silently until the user reopens.
+/// Activating the action on a finished pass starts a clean manual
+/// preview. An active recording continues across viewer closes.
 pub fn connect_apt_action(
     app: &adw::Application,
     parent_provider: &Rc<dyn Fn() -> Option<gtk4::Window>>,
@@ -892,7 +946,7 @@ pub fn connect_apt_action(
 
 /// Open the APT viewer window if it isn't already open, registering
 /// the new view in `state.apt_viewer` and wiring `close-request` to
-/// clear that slot. No-op if a viewer is already open.
+/// clear that slot. Reuse an existing viewer, clearing only a finished pass.
 ///
 /// Pulled out of `connect_apt_action` so the auto-record-on-pass
 /// path (#482b) can fire the same open flow at AOS without going
@@ -901,9 +955,10 @@ pub fn open_apt_viewer_if_needed(
     parent_provider: &Rc<dyn Fn() -> Option<gtk4::Window>>,
     state: &Rc<crate::state::AppState>,
 ) {
-    if state.apt_viewer.borrow().is_some() {
-        // Already open — nothing to do. The user can find the
-        // existing window via the OS window switcher.
+    if let Some(view) = state.apt_viewer.borrow().as_ref() {
+        if view.shows_finished_pass() {
+            view.clear();
+        }
         return;
     }
     let Some(parent) = parent_provider() else {
@@ -917,6 +972,8 @@ pub fn open_apt_viewer_if_needed(
             return;
         }
     };
+    state.apt_recording.restore_view(&view);
+    recording::connect_retry(&view, &window, state);
     // Stash a clone in AppState so the DSP→UI handler can find
     // it. The clone is cheap (every field is `Rc`-shared).
     *state.apt_viewer.borrow_mut() = Some(view);

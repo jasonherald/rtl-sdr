@@ -5,6 +5,9 @@ use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
 mod acars_events;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod apt_tests;
 mod orbcomm_events;
 mod scanner_events;
 mod wefax_save;
@@ -141,7 +144,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::ScannerStateChanged(scanner_state) => on_scanner_state_changed(ctx, scanner_state),
         DspToUi::ScannerEmptyRotation => on_scanner_empty_rotation(ctx),
-        DspToUi::AptLine(line) => on_apt_line(ctx, &line),
+        DspToUi::AptLine(line) => on_apt_line(&ctx.state, &line),
         DspToUi::SstvVisDetected { mode_label, start } => {
             on_sstv_vis_detected(ctx, mode_label, start);
         }
@@ -752,14 +755,8 @@ fn rtl_tcp_role_badge(
 
 /// `DspToUi::AptLine` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
-fn on_apt_line(ctx: &DspEventCtx, line: &sdr_core::messages::AptLine) {
-    let DspEventCtx { state, .. } = ctx;
-    // Route the freshly-decoded APT line into the open
-    // viewer, if any. When no viewer is open we silently
-    // drop — the decoder always runs (it's cheap) so the
-    // user can open the viewer mid-pass and start seeing
-    // lines from that moment on, rather than having to
-    // pre-arm before AOS.
+fn on_apt_line(state: &AppState, line: &sdr_core::messages::AptLine) {
+    state.apt_recording.push_line(line);
     if let Some(view) = state.apt_viewer.borrow().as_ref() {
         view.push_line(line);
     }

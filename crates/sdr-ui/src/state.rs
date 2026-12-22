@@ -196,20 +196,8 @@ pub struct AppState {
     /// every RTL-TCP hydration. Per `CodeRabbit` round 1 on PR
     /// #558.
     pub rtl_tcp_hydration_in_progress: std::cell::Cell<bool>,
-    /// Currently-open NOAA APT viewer window, or `None` when no
-    /// viewer is open. Set by the viewer's open path (the
-    /// activity-bar / shortcut handler) and cleared by its
-    /// `close-request` signal. The `DspToUi::AptLine` handler in
-    /// `handle_dsp_message` routes incoming lines here — when
-    /// `None`, the lines are dropped (the decoder runs anyway, but
-    /// nothing is displayed). Per epic #468 / ticket #482.
-    ///
-    /// `RefCell<Option<AptImageView>>` rather than
-    /// `RefCell<Option<glib::WeakRef<…>>>` because `AptImageView`
-    /// is internally `Rc`-shared already, and we want the line
-    /// router to fail closed (drop the line) when the viewer's
-    /// `close-request` fires, not when the `GObject`'s last strong
-    /// ref happens to drop.
+    /// Optional APT preview. Closing this window releases its Cairo surface
+    /// without changing the recorder's active image.
     pub apt_viewer: RefCell<Option<crate::apt_viewer::AptImageView>>,
     /// Weak handle to the open APT viewer window. Populated by
     /// [`crate::apt_viewer::open_apt_viewer_if_needed`]; cleared
@@ -221,18 +209,8 @@ pub struct AppState {
     /// `lrpt_viewer_window` weak-ref pattern. Per a user
     /// request during PR #554 live testing.
     pub apt_viewer_window: RefCell<Option<gtk4::glib::WeakRef<libadwaita::Window>>>,
-    /// `(satellite_norad_id, aos_time)` for the currently-recording
-    /// APT pass, or `None` when no auto-record is in flight. Set by
-    /// the `RecorderAction::StartAutoRecord` wiring at AOS, cleared
-    /// after `RecorderAction::SavePng` consumes it. Used to compute
-    /// the rotate-180 flag for image export — the wiring layer needs
-    /// the satellite + AOS time to evaluate `sdr_sat::is_ascending`,
-    /// and the recorder's `Action::SavePng(PathBuf)` doesn't carry
-    /// that. Stored as the stable NORAD id (not the display name)
-    /// so a catalog rename doesn't silently break the rotation
-    /// lookup. Per B2 of the noaa-apt parity work + CR round 2 on
-    /// PR #571.
-    pub apt_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
+    /// Bounded APT pass and outstanding PNG exports, independent of GTK windows.
+    pub(crate) apt_recording: crate::apt_viewer::AptRecording,
     /// `true` when the user closes the window the app should hide
     /// instead of exiting. Default `true` — set by `build_window`
     /// from the persisted config (key `close_to_tray`). Per #512.
@@ -259,7 +237,7 @@ pub struct AppState {
     /// after `RecorderAction::SaveLrptPass` completes its async
     /// composite + per-APID PNG export — but only if the slot
     /// still holds the same pass we entered the LOS export with.
-    /// Mirrors the [`Self::apt_recording_pass`] compare-and-clear
+    /// Mirrors the APT recorder's compare-and-clear
     /// pattern from PR #571 round 4: with composite work added to
     /// LOS, the export window grew long enough that pass N+1 can
     /// AOS while pass N is still encoding. Without the snapshot +
@@ -330,8 +308,8 @@ pub struct AppState {
     /// PR #599 (refines round 5 #20's dir-less design).
     pub sstv_pending_export: RefCell<Vec<PendingSstvExport>>,
     /// `(satellite_norad_id, aos_time)` for the currently-recording
-    /// SSTV pass, or `None` between passes. Mirrors `apt_recording_pass`
-    /// and `lrpt_recording_pass` — used by `is_recording()` and the
+    /// SSTV pass, or `None` between passes. Mirrors
+    /// `lrpt_recording_pass` — used by `is_recording()` and the
     /// LOS compare-and-clear guard. Per epic #472.
     pub sstv_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
     /// Currently-open WEFAX chart viewer, or `None` when no viewer
@@ -673,7 +651,7 @@ impl AppState {
             rtl_tcp_hydration_in_progress: std::cell::Cell::new(false),
             apt_viewer: RefCell::new(None),
             apt_viewer_window: RefCell::new(None),
-            apt_recording_pass: RefCell::new(None),
+            apt_recording: crate::apt_viewer::AptRecording::default(),
             close_to_tray: Cell::new(true),
             tray_first_close_seen: Cell::new(false),
             tray_available: Cell::new(true),
@@ -778,7 +756,7 @@ impl AppState {
     /// imagery only in memory and the user could quit without warning.
     #[must_use]
     pub fn is_recording(&self) -> bool {
-        self.apt_recording_pass.borrow().is_some()
+        self.apt_recording.in_progress()
             || self.lrpt_recording_pass.borrow().is_some()
             || self.sstv_recording_pass.borrow().is_some()
             || !self.sstv_pending_export.borrow().is_empty()

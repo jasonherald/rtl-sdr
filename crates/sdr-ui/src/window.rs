@@ -826,6 +826,10 @@ pub fn build_window(
             return glib::Propagation::Stop;
         }
 
+        if quit::confirm_apt_close(&state_for_close, &app_for_close) {
+            return glib::Propagation::Stop;
+        }
+
         // Real close — tray failed to spawn (or the user disabled
         // close-to-tray). Drop the application hold guard so the
         // GApplication can release its reference and exit naturally

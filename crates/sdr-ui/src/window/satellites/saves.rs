@@ -172,197 +172,45 @@ pub(in crate::window) fn save_sstv_batch(
     (saved, errors)
 }
 
-/// LOS save for an APT pass: rotate per orbit leg, encode the PNG on
-/// a blocking thread, and toast the outcome.
-/// Split out of [`interpret_recorder_action`] per the 50-NLOC gate
-/// (#817).
-#[allow(clippy::too_many_arguments)]
-pub(in crate::window) fn on_save_apt_png(deps: &RecorderDeps, path: std::path::PathBuf) {
-    // Snapshot the recording-pass tuple FIRST so every
-    // pass-derived value (rotation flag, slot-clear
-    // check) reads from this stable view. If a new AOS
-    // overwrites the slot between this dispatch and the
-    // export — a back-to-back-pass race — we must use
-    // the snapshot, not the live slot, otherwise the
-    // older pass's image gets exported with the newer
-    // pass's orientation. Per CR round 6 on PR #571.
-    //
-    // The same snapshot also drives the "only clear if
-    // still-equal" guard on `apt_recording_pass` in both
-    // the early-return path below and the async-callback
-    // completion. Per CR rounds 4 and 5 on PR #571.
-    let exported_pass = *deps.state.apt_recording_pass.borrow();
-    // Compute the rotate-180 flag for ascending passes
-    // (B2 of the noaa-apt parity work) FROM THE SNAPSHOT,
-    // not from the live `deps.state.apt_recording_pass`. The
-    // helper resolves the satellite's TLE from the cache
-    // and calls `sdr_sat::is_ascending` at the snapshotted
-    // AOS sample point. Defaults to `false` (no rotation)
-    // if any step fails — descending-pass orientation is
-    // the safer default since it preserves north-at-top.
-    let rotate_180 = exported_pass.is_some_and(|(norad_id, aos)| {
-        compute_apt_rotate_180_for_pass(deps.cache.as_ref(), norad_id, aos)
-    });
-    let mode = sdr_radio::apt_image::BrightnessMode::default();
-    // Async export: snapshot the AptImage on the main
-    // thread NOW, hand the snapshot to a worker via
-    // `gio::spawn_blocking`. The encode for a 1500-line
-    // pass is multi-hundred-ms — synchronously running
-    // it here would freeze GTK during LOS, exactly when
-    // the user wants to see the toast and have the
-    // window auto-close cleanly. Per CR round 1 on PR
-    // #571.
-    let view_opt = deps.state.apt_viewer.borrow().as_ref().cloned();
-    let Some(view) = view_opt else {
-        tracing::warn!("auto-record SavePng but no APT viewer is open (user closed mid-pass)",);
-        post_toast(
-            &deps.toast_overlay,
-            "Pass complete, but the APT viewer was closed — no image saved",
-        );
-        // Same overlap-guard as the async-callback path:
-        // only clear the slot if it still holds the pass
-        // we entered this branch with. If a new AOS
-        // wrote a fresh tuple in the meantime, leave it
-        // alone.
-        {
-            let mut slot = deps.state.apt_recording_pass.borrow_mut();
-            if *slot == exported_pass {
-                *slot = None;
-            }
-        }
+/// Freeze the recording at LOS. Save even if the viewer never opened.
+pub(in crate::window) fn on_save_apt_png(
+    state: &Rc<AppState>,
+    overlay: &glib::WeakRef<adw::ToastOverlay>,
+    path: std::path::PathBuf,
+) {
+    let Some(export) = state.apt_recording.finish(path) else {
+        tracing::warn!("Ignoring APT save without a receiving pass");
         return;
     };
-    // Capture state needed by the async on_complete
-    // callback (the rest can be moved into the closure).
-    let path_for_msg = path.clone();
-    let path_for_export = path;
-    let toast_overlay_for_complete = deps.toast_overlay.clone();
-    let state_for_complete = Rc::clone(&deps.state);
-    // Snapshot the *current* viewer-window WeakRef BEFORE
-    // spawning the worker. If the user closes the viewer
-    // mid-export and reopens it, `state.apt_viewer_window`
-    // will point at the new window by the time the
-    // callback fires; reading from there could close the
-    // wrong window. Cloning the WeakRef pins the
-    // identity of the window we'll attempt to close, while
-    // staying weak so a closed/dropped window upgrades to
-    // None and we no-op. Per CR round 3 on PR #571.
-    let done = AptExportDone {
-        path: path_for_msg,
-        rotate_180,
-        mode,
-        window_weak: deps.state.apt_viewer_window.borrow().as_ref().cloned(),
-        pass: exported_pass,
-    };
-    view.export_png_full_async(path_for_export, mode, rotate_180, move |result| {
-        on_apt_export_complete(
-            result,
-            &done,
-            &toast_overlay_for_complete,
-            &state_for_complete,
-        );
+    if let Some(view) = state.apt_viewer.borrow().as_ref() {
+        view.finish_pass();
+    }
+    let window = state.apt_viewer_window.borrow().clone();
+    let overlay = overlay.clone();
+    let owner = Rc::clone(state);
+    export.write(state, move |outcome| {
+        // A different pass can reuse the same viewer. A user can also
+        // close the original window and reopen one during the write.
+        let finished_preview = owner
+            .apt_viewer
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::apt_viewer::AptImageView::shows_finished_pass);
+        if outcome.retire
+            && finished_preview
+            && let Some(window) = window.and_then(|weak| weak.upgrade())
+        {
+            let current = owner
+                .apt_viewer_window
+                .borrow()
+                .as_ref()
+                .and_then(glib::WeakRef::upgrade);
+            if current.as_ref() == Some(&window) {
+                window.close();
+            }
+        }
+        post_toast(&overlay, &outcome.message);
     });
-}
-
-/// Snapshot taken at APT-export start, consumed by the async
-/// completion callback.
-struct AptExportDone {
-    /// Destination path, kept for the toast / log messages.
-    path: std::path::PathBuf,
-    rotate_180: bool,
-    mode: sdr_radio::apt_image::BrightnessMode,
-    /// Viewer window snapshotted at export START — the user closing
-    /// and reopening the viewer mid-export must not close the wrong
-    /// window; cloning the `WeakRef` pins the identity while staying
-    /// weak so a dropped window upgrades to None and we no-op. Per
-    /// CR round 3 on PR #571.
-    window_weak: Option<glib::WeakRef<adw::Window>>,
-    /// Recording-pass tuple for the compare-and-clear on
-    /// completion. Per CR round 4 on PR #571.
-    pass: Option<(u32, jiff::Timestamp)>,
-}
-
-/// Completion side of the async APT PNG export: toast the outcome,
-/// close the viewer window we snapshotted at export start on success
-/// (a reopen mid-export must not close the wrong window — CR round 3
-/// on PR #571), and clear the recording-pass slot only when it still
-/// holds the exported pass (a new AOS may own it — CR round 4 on
-/// PR #571).
-fn on_apt_export_complete(
-    result: Result<(), crate::viewer::ViewerError>,
-    done: &AptExportDone,
-    toast_overlay: &glib::WeakRef<adw::ToastOverlay>,
-    state: &Rc<AppState>,
-) {
-    let AptExportDone {
-        path: path_for_msg,
-        rotate_180,
-        mode,
-        window_weak,
-        pass: exported_pass,
-    } = done;
-    let exported_pass = *exported_pass;
-    let exported_window_weak = window_weak.as_ref();
-    let (export_ok, msg) = match result {
-        Ok(()) => {
-            tracing::info!(
-                rotate_180,
-                ?mode,
-                "auto-record PNG saved to {}",
-                path_for_msg.display()
-            );
-            (
-                true,
-                format!("Pass complete — image saved to {}", path_for_msg.display()),
-            )
-        }
-        Err(e) => {
-            tracing::warn!(
-                "auto-record PNG export to {} failed: {e}",
-                path_for_msg.display()
-            );
-            (false, format!("Pass complete but PNG save failed: {e}"))
-        }
-    };
-    post_toast(toast_overlay, &msg);
-    // Close the APT viewer window now that the PNG
-    // is on disk — resets the viewer for the next
-    // pass instead of carrying stale lines forward.
-    // Per a user request during PR #554 live
-    // testing.
-    //
-    // Only close on a successful export — if the
-    // save failed (Cairo error, disk full, etc.)
-    // the user probably wants to inspect the
-    // in-memory image and manually retry the
-    // export. Per CR round 9 on PR #554.
-    if export_ok {
-        // Use the WeakRef we snapshotted at export
-        // start (not the current `state.apt_viewer_window`)
-        // so a viewer reopen during the async save
-        // can't trick us into closing the wrong
-        // window. Upgrade-or-skip — if the user
-        // already closed it, the upgrade returns None
-        // and we simply do nothing. Per CR round 3 on
-        // PR #571.
-        if let Some(window) = exported_window_weak.and_then(glib::WeakRef::upgrade) {
-            tracing::info!("auto-record LOS: closing APT viewer window after PNG save",);
-            window.close();
-        }
-    }
-    // Clear the recording-pass info now that the
-    // export is done — but ONLY if the slot still
-    // holds the same pass we just saved. If a new
-    // AOS overwrote it while we were encoding, that
-    // new pass owns the slot now and clearing it
-    // would silently break the next LOS-side
-    // rotate-180 lookup. Per CR round 4 on PR #571.
-    {
-        let mut slot = state.apt_recording_pass.borrow_mut();
-        if *slot == exported_pass {
-            *slot = None;
-        }
-    }
 }
 
 /// Fallback [`SstvSaveOutcome`] when the `spawn_blocking` PNG worker
@@ -625,19 +473,8 @@ pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::
     });
 }
 
-/// Compute the rotate-180 flag for the currently-recording APT pass:
-/// `true` when the satellite is on the ascending leg of its orbit,
-/// which means the assembled image is upside-down + mirrored
-/// east/west (per `sdr_radio::apt_image::rotate_180_per_channel`).
-/// Falls back to `false` (no rotation) on any failure — TLE cache
-/// miss, parse failure, propagation error, or recording-pass info
-/// missing. The default is safe: NOAA satellites are sun-synchronous,
-/// so the descending pass is the typical case for daytime captures
-/// and no-rotation preserves north-at-top. Takes the pass tuple
-/// directly (`norad_id`, `aos`) so callers compute rotation against
-/// an explicit snapshot — reading `AppState` here could race a
-/// back-to-back AOS and export the older pass's image with the newer
-/// pass's orientation (CR round 6 on PR #571).
+/// Pin rotation at AOS so preview, automatic export and retries agree
+/// even if the TLE cache changes mid-pass. Default to no rotation.
 pub(in crate::window) fn compute_apt_rotate_180_for_pass(
     cache: Option<&std::sync::Arc<sdr_sat::TleCache>>,
     norad_id: u32,
