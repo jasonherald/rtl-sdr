@@ -230,7 +230,7 @@ pub const CTCSS_TONES_HZ: &[f32] = &[
 ];
 
 /// Look up the index of `target_hz` in [`CTCSS_TONES_HZ`] using a
-/// small epsilon tolerance ([`CTCSS_TONE_MATCH_EPSILON_HZ`]).
+/// small epsilon tolerance (`CTCSS_TONE_MATCH_EPSILON_HZ`).
 /// Returns `None` if the frequency isn't a known CTCSS tone. Used
 /// by the UI / config layer to validate user input against the
 /// table and by the detector constructor to find the target's
@@ -394,7 +394,7 @@ impl CtcssDetector {
     /// Build a detector for one of the standard CTCSS tones.
     ///
     /// `target_hz` must match an entry in [`CTCSS_TONES_HZ`] within
-    /// [`CTCSS_TONE_MATCH_EPSILON_HZ`] — the lookup determines
+    /// `CTCSS_TONE_MATCH_EPSILON_HZ` — the lookup determines
     /// which immediate-neighbor tones get used for the dominance
     /// gate. Arbitrary non-CTCSS frequencies are rejected at
     /// construction time rather than silently falling back to
@@ -411,7 +411,7 @@ impl CtcssDetector {
     ///
     /// - `target_hz` or `sample_rate_hz` not finite
     /// - `sample_rate_hz` not equal to [`CTCSS_SAMPLE_RATE_HZ`]
-    ///   (within [`CTCSS_SAMPLE_RATE_MATCH_EPSILON_HZ`]) — the
+    ///   (within `CTCSS_SAMPLE_RATE_MATCH_EPSILON_HZ`) — the
     ///   detector's [`CTCSS_WINDOW_SAMPLES`] block size is
     ///   calibrated for 48 kHz; at any other rate the effective
     ///   window duration would change and the adjacent-tone sinc

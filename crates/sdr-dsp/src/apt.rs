@@ -210,11 +210,9 @@ pub struct AptLine {
     pub pixels: [u8; LINE_PIXELS],
     /// Raw envelope samples in transmission order, one per pixel,
     /// in the demodulator's native float scale (no normalization).
-    /// Used by [`crate::apt::PNG_EXPORT_BRIGHTNESS_MODES_CONST`] /
-    /// `apt_image::finalize_grayscale` to perform image-wide
-    /// brightness mapping (telemetry-calibrated, percentile,
-    /// histogram-equalized) at PNG export time, where the full
-    /// dynamic range of the entire pass is known.
+    /// At PNG export, `sdr_radio::apt_image::AptImage::finalize_grayscale`
+    /// uses the full pass to map brightness across the image using
+    /// telemetry calibration, percentiles or histogram equalization.
     pub raw_samples: [f32; LINE_PIXELS],
     /// Normalized cross-correlation peak against the matched sync template
     /// (range `[0.0, 1.0]`, higher = stronger lock).

@@ -10,7 +10,7 @@
 //!   selection by name, used by the bench harness to
 //!   disambiguate between multiple same-class GPUs on one host.
 //!
-//! Lives behind the same [`FftEngine`] trait as [`RustFftEngine`]
+//! Lives behind the same [`FftEngine`] trait as [`crate::fft::RustFftEngine`]
 //! so callers can hot-swap CPU↔GPU without touching the signal
 //! path. The host side owns every wgpu object (device, queue,
 //! pipelines, ping-pong buffers, uniform buffer, bind groups,
@@ -278,7 +278,7 @@ impl Decomposition {
 }
 
 /// wgpu-backed FFT engine. Implements [`FftEngine`] with identical
-/// semantics to [`RustFftEngine`]: in-place forward complex DFT.
+/// semantics to [`crate::fft::RustFftEngine`]: in-place forward complex DFT.
 ///
 /// Not `Clone` — each instance owns its own wgpu device and a
 /// sized set of buffers. Sharing across threads is possible via
@@ -344,7 +344,7 @@ impl GpuFftEngine {
     /// - [`DspError::GpuUnavailable`] if no compatible adapter /
     ///   device can be acquired. Callers that want the CPU
     ///   engine as a fallback should catch this and construct
-    ///   [`RustFftEngine`] instead.
+    ///   [`crate::fft::RustFftEngine`] instead.
     pub fn new(size: usize) -> Result<Self, DspError> {
         Self::with_options(size, &GpuFftOptions::default())
     }

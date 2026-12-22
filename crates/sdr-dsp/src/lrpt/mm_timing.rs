@@ -16,10 +16,10 @@
 //!
 //! Two timeslot variants drive the loop:
 //!
-//! - [`Self::advance_timeslot`] — one tick per symbol, used by
+//! - [`MmTiming::advance_timeslot`] — one tick per symbol, used by
 //!   QPSK. Returns `true` on the symbol boundary so the caller
 //!   knows to mix + retime + update.
-//! - [`Self::advance_timeslot_dual`] — two ticks per symbol,
+//! - [`MmTiming::advance_timeslot_dual`] — two ticks per symbol,
 //!   alternating `1 → 2 → 1 → 2`. State 1 is the I-tick (mix the
 //!   in-phase rail half a symbol before the symbol boundary);
 //!   state 2 is the Q-tick (mix the quadrature rail at the symbol
