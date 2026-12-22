@@ -374,6 +374,25 @@ fn handle_set_converter_offset_persists_and_forwards_live() {
 }
 
 #[test]
+fn airspy_converter_keeps_entry_click_and_one_hz_nudge_in_rf_units() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    // A closed Airspy runs the same translation and range check without USB I/O.
+    state.source = Some(Box::new(sdr_source_airspy::AirspySource::new()));
+    handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));
+    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
+    assert_eq!(state.center_freq, 4_235_000.0);
+    assert_eq!(state.center_freq + state.vfo_offset, 4_235_500.0);
+    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_501.0));
+    assert_eq!(state.center_freq, 4_235_501.0);
+    assert_eq!(state.vfo_offset, 0.0);
+    assert_eq!(state.converter_offset_hz, 120_000_000.0);
+    assert!(!rx.try_iter().any(|msg| matches!(msg, DspToUi::Error(_))));
+}
+
+#[test]
 fn handle_command_routes_set_converter_offset() {
     // Codacy round 1 on PR #851: exercise the actual dispatch arm,
     // not just the extracted handler, so a broken match arm can't

@@ -20,8 +20,9 @@ with WEFAX. You can browse the timetable while the scanner runs.
    display stays at 4.235 MHz and the Airspy tunes to 124.235 MHz.
    The offset is shared across Airspy, RTL-SDR and `rtl_tcp`. For a remote
    receiver, enter the offset for the converter at that receiver. Use
-   **0 MHz** if the server already applies the correction. File playback
-   and raw network streams have no tuner to adjust.
+   **0 MHz** if the server already applies the correction. In Listen
+   mode, the server controls tuning and the local offset is unused.
+   File playback and raw network streams have no tuner to adjust.
 3. **Bias-T** supplies power over the antenna cable. Enable it only for a
    connected device designed to receive that power, such as a SpyVerter
    powered through the Airspy. Leave it off for an externally powered

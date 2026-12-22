@@ -1,4 +1,6 @@
 use super::*;
+use sdr_server_rtltcp::codec::Codec;
+use sdr_server_rtltcp::extension::{CLIENT_HELLO_LEN, ClientHello, Role, ServerExtension, Status};
 use sdr_server_rtltcp::protocol::{COMMAND_LEN, Command, CommandOp, DongleInfo, TunerTypeCode};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -23,11 +25,28 @@ fn accept_receiver(listener: &TcpListener, state: &DspState) -> TcpStream {
     let (mut peer, _) = wait_until(|| listener.accept().ok());
     peer.set_nonblocking(false).unwrap();
     peer.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let extension = if state.rtl_tcp_requested_role == Role::Listen {
+        let mut buf = [0; CLIENT_HELLO_LEN];
+        peer.read_exact(&mut buf).unwrap();
+        let hello = ClientHello::from_bytes(&buf).expect("listener hello");
+        assert_eq!(hello.role, Role::Listen);
+        Some(ServerExtension {
+            version: hello.version,
+            granted_role: Some(Role::Listen),
+            codec: Codec::None,
+            status: Status::Ok,
+        })
+    } else {
+        None
+    };
     let info = DongleInfo {
         tuner: TunerTypeCode::R820t,
         gain_count: 29,
     };
     peer.write_all(&info.to_bytes()).unwrap();
+    if let Some(extension) = extension {
+        peer.write_all(&extension.to_bytes()).unwrap();
+    }
     wait_until(
         || match state.source.as_ref()?.rtl_tcp_connection_state()? {
             RtlTcpConnectionState::Connected { .. } => Some(()),
@@ -47,6 +66,30 @@ fn expect_tune(peer: &mut TcpStream, hz: u32) {
     let command = read_command(peer);
     assert_eq!(command.op, CommandOp::SetCenterFreq);
     assert_eq!(command.param, hz);
+}
+
+#[test]
+fn passive_open_and_retry_ignore_an_inapplicable_converter() {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    state.network_host = "127.0.0.1".into();
+    state.network_port = listener.local_addr().unwrap().port();
+    state.source_type = SourceType::RtlTcp;
+    state.rtl_tcp_requested_role = Role::Listen;
+    state.center_freq = 4_235_000.0;
+    state.converter_offset_hz = -20_000_000.0;
+    source::open_source(&mut state, &tx).unwrap();
+    state.running = true;
+    let mut peer = accept_receiver(&listener, &state);
+    assert_eq!(read_command(&mut peer).op, CommandOp::SetSampleRate);
+    handle_command(&mut state, &tx, UiToDsp::RetryRtlTcpNow);
+    let mut peer = accept_receiver(&listener, &state);
+    assert_eq!(read_command(&mut peer).op, CommandOp::SetSampleRate);
+    assert_eq!(state.center_freq, 4_235_000.0);
+    assert_eq!(state.converter_offset_hz, -20_000_000.0);
+    stop_source(&mut state, &tx);
 }
 
 #[test]

@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn listener_drops_the_previous_controllers_tune_on_restore() {
+    let mut controller = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
+    controller.tune(4_235_000.0).unwrap();
+    let snapshot = controller.rtl_tcp_sticky_snapshot().unwrap();
+    assert_ne!(snapshot.replay_mask, 0);
+    let config = RtlTcpConfig {
+        requested_role: Role::Listen,
+        ..RtlTcpConfig::default()
+    };
+    let mut listener = RtlTcpSource::with_config("127.0.0.1", UNUSED_TEST_PORT, config);
+    listener.rtl_tcp_restore_sticky_snapshot(&snapshot);
+    listener.set_converter_offset(-20_000_000.0).unwrap();
+    listener.tune(4_235_000.0).unwrap();
+    assert_eq!(listener.rtl_tcp_sticky_snapshot().unwrap().replay_mask, 0);
+    assert!(listener.tune(f64::NAN).is_err());
+    assert!(controller.set_converter_offset(-20_000_000.0).is_err());
+}
+
+#[test]
 fn converter_tracks_display_hz_without_accumulating_in_replay() {
     let mut source = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
     let wire = |s: &RtlTcpSource| s.rtl_tcp_sticky_snapshot().unwrap().last_center_freq_hz;
