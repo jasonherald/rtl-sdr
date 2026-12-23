@@ -116,6 +116,16 @@ pub fn write_greyscale_png(
     width: usize,
     height: usize,
 ) -> Result<(), ViewerError> {
+    let surface = render_greyscale(pixels, width, height)?;
+    ensure_parent_dir(path)?;
+    save_surface_png(&surface, path)
+}
+
+pub(super) fn render_greyscale(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<cairo::ImageSurface, ViewerError> {
     // Validate dimensions fit Cairo's `i32` API up front. The
     // earlier draft `as i32`-cast both, which silently wraps for
     // any usize > i32::MAX (2.1 G) into a negative or bogus
@@ -134,7 +144,6 @@ pub fn write_greyscale_png(
         "greyscale",
         "",
     )?;
-    ensure_parent_dir(path)?;
 
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width_i32, height_i32)
         .map_err(|e| ViewerError::Cairo {
@@ -157,7 +166,7 @@ pub fn write_greyscale_png(
             }
         }
     }
-    save_surface_png(&surface, path)
+    Ok(surface)
 }
 
 /// Write a tightly-sized PNG of interleaved RGB `pixels` (3 bytes
@@ -186,6 +195,16 @@ pub fn write_rgb_png(
     width: usize,
     height: usize,
 ) -> Result<(), ViewerError> {
+    let surface = render_rgb(pixels, width, height)?;
+    ensure_parent_dir(path)?;
+    save_surface_png(&surface, path)
+}
+
+pub(super) fn render_rgb(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<cairo::ImageSurface, ViewerError> {
     // Validate dimensions fit Cairo's `i32` API up front, same
     // shape as `write_greyscale_png`. Practically unreachable
     // for LRPT (IMAGE_WIDTH = 1568, MAX_LINES = 8192) but the
@@ -201,7 +220,6 @@ pub fn write_rgb_png(
         "RGB",
         "*3",
     )?;
-    ensure_parent_dir(path)?;
 
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width_i32, height_i32)
         .map_err(|e| ViewerError::Cairo {
@@ -228,7 +246,7 @@ pub fn write_rgb_png(
             }
         }
     }
-    save_surface_png(&surface, path)
+    Ok(surface)
 }
 
 /// Tagged snapshot returned by [`LrptImageView::snapshot_for_export`]

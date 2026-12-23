@@ -41,6 +41,7 @@
 
 mod composite;
 mod export;
+pub(crate) mod recording;
 mod renderer;
 mod view;
 mod window;

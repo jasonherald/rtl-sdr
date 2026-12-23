@@ -6,8 +6,11 @@ use libadwaita::prelude::*;
 
 /// Use the same confirmation for an actual main-window close as for Quit.
 /// The confirmed action destroys the window directly.
-pub(super) fn confirm_apt_close(state: &AppState, actions: &impl IsA<gio::ActionGroup>) -> bool {
-    if !state.apt_recording.in_progress() {
+pub(super) fn confirm_image_close(state: &AppState, actions: &impl IsA<gio::ActionGroup>) -> bool {
+    if !state.apt_recording.in_progress()
+        && !state.lrpt_saves.in_progress()
+        && state.lrpt_recording_pass.borrow().is_none()
+    {
         return false;
     }
     actions.activate_action("tray-quit", None);
@@ -28,7 +31,9 @@ pub(super) fn tray_quit_action(
             quit();
             return;
         }
-        let body = if state.apt_recording.has_failed() {
+        let body = if state.lrpt_saves.has_failed() {
+            "Quitting will discard unsaved images and may interrupt a recording. Use Retry PNG in the LRPT viewer and check the APT viewer for other unsaved passes.".to_owned()
+        } else if state.apt_recording.has_failed() {
             format!("Quitting will discard unsaved APT images and may interrupt a recording. The recorder keeps up to {} failed passes. Use Retry PNG in the APT viewer before quitting.", crate::apt_viewer::MAX_FAILED_EXPORTS)
         } else {
             "Quitting now may interrupt a recording or leave an image unsaved.".to_owned()

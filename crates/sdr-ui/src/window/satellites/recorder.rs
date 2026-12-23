@@ -141,8 +141,8 @@ pub(super) fn interpret_recorder_action(
         RecorderAction::ResetImagingDecoders => {
             // Between-pass decoder flush. The state machine
             // emits this at every `Recording → Finalizing`
-            // transition (LOS), AFTER the save action's
-            // snapshot read of the shared `LrptImage`. When
+            // transition (LOS), after the save action has queued
+            // LRPT finalization on this same DSP channel. When
             // `was_running == true` pre-AOS this is the only
             // hook between passes — `RestoreTune` keeps the
             // source open across LOS → AOS, so the
@@ -160,11 +160,7 @@ pub(super) fn interpret_recorder_action(
             on_save_apt_png(&deps.state, &deps.toast_overlay, path);
         }
         RecorderAction::SaveLrptPass { dir, stopped_image } => {
-            on_save_lrpt_pass(
-                deps,
-                dir,
-                stopped_image.as_ref().unwrap_or(&deps.state.lrpt_image),
-            );
+            on_save_lrpt_pass(deps, dir, stopped_image);
         }
         RecorderAction::SaveSstvPass(dir) => on_save_sstv_pass(deps, dir),
         RecorderAction::RestoreTune(saved) => {
@@ -372,7 +368,12 @@ fn aos_lrpt(
     }
 
     crate::lrpt_viewer::open_lrpt_viewer_if_needed(&deps.parent_provider, &deps.state);
-    if let Some(view) = deps.state.lrpt_viewer.borrow().as_ref() {
+    // A pending LOS still owns its pixels until the DSP processes
+    // FinalizeLrptPass. The ordered DSP clear above handles the live
+    // canvas, and the reply resets only the displayed rows.
+    if !deps.state.lrpt_saves.awaiting_finalization()
+        && let Some(view) = deps.state.lrpt_viewer.borrow().as_ref()
+    {
         view.clear();
     }
     // Force audio chain off BEFORE start/tune
@@ -518,6 +519,8 @@ fn force_audio_chain_off(deps: &RecorderDeps) {
 
 #[cfg(test)]
 mod apt_tests;
+#[cfg(test)]
+mod lrpt_tests;
 
 /// LOS restore: put the radio + audio chain + scanner back the way
 /// the user had them before AOS.

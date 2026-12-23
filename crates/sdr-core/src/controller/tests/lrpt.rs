@@ -162,6 +162,53 @@ fn lrpt_decode_tap_lazily_builds_the_decoder_with_the_profile() {
     assert!(no_image.is_none());
 }
 
+#[test]
+fn lrpt_scheduled_los_flushes_final_rows_once_before_reset() {
+    const MCU_SIDE: usize = 8;
+    const MCUS_PER_LINE: usize = 196;
+    const GROUPS: usize = 2;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let live = sdr_radio::lrpt_image::LrptImage::new();
+    let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+    for id in [64, 65, 68] {
+        for row in 0..GROUPS {
+            for col in 0..MCUS_PER_LINE {
+                decoder
+                    .assembler_mut()
+                    .place_mcu(id, row, col, &[[200; MCU_SIDE]; MCU_SIDE]);
+            }
+        }
+    }
+    decoder.process(&[]);
+    assert_eq!(
+        live.snapshot_channel(64).unwrap().lines,
+        (GROUPS - 1) * MCU_SIDE
+    );
+    state.lrpt_image = Some(live.clone());
+    state.lrpt_decoder = Some(decoder);
+    handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+    handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
+    let pass = rx
+        .try_iter()
+        .find_map(|event| match event {
+            DspToUi::LrptPassFinalized(image) => image,
+            _ => None,
+        })
+        .expect("expected a detached pass");
+    for id in [64, 65, 68] {
+        let channel = pass.snapshot_channel(id).unwrap();
+        assert_eq!(channel.lines, GROUPS * MCU_SIDE);
+        assert!(channel.pixels.iter().all(|&p| p == 200));
+    }
+    assert_eq!(live.channel_apids(), [] as [u16; 0]);
+    handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DspToUi::LrptPassFinalized(None))
+    ));
+}
+
 /// AOS ordering: `SetLrptDownlink` flushes the old decoder's
 /// held-back row group into the shared image, then
 /// `ClearLrptImageContents` wipes the canvas — in that order on

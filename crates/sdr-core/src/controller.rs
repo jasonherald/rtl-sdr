@@ -1298,6 +1298,11 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             }
         }
 
+        UiToDsp::FinalizeLrptPass => {
+            let image = finish_lrpt_image(state);
+            let _ = dsp_tx.send(DspToUi::LrptPassFinalized(image));
+        }
+
         UiToDsp::ClearLrptImage => {
             lrpt::handle_clear_lrpt_image(state);
         }
@@ -1445,20 +1450,22 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
     }
 }
 
-/// Finish the final row group and move the pass out of the live canvas
-/// before cleanup clears it. The stop event owns the pixels until GTK
-/// has decided whether there is a recording to save.
-fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+/// Detach exactly once, whether source stop or scheduled LOS arrives first.
+fn finish_lrpt_image(state: &mut DspState) -> Option<sdr_radio::lrpt_image::LrptImage> {
     if let Some(decoder) = state.lrpt_decoder.as_mut() {
         decoder.flush_pending_lines();
     }
-    let image = state
+    state
         .lrpt_image
         .as_ref()
         // A fatal read can follow the accepted tune before GTK starts
         // the pass. The old canvas must never be exported as this pass.
         .filter(|_| matches!(state.wefax_handoff, None | Some(WefaxHandoff::Lrpt)))
-        .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export);
+        .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export)
+}
+
+fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    let image = finish_lrpt_image(state);
     cleanup(state, dsp_tx);
     state.running = false;
     let _ = dsp_tx.send(DspToUi::SourceStopped(image));

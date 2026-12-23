@@ -87,6 +87,9 @@ pub enum DspToUi {
     /// The source has stopped (device disconnected, EOF, etc.).
     /// Includes any LRPT pixels detached before decoder cleanup.
     SourceStopped(Option<sdr_radio::lrpt_image::LrptImage>),
+    /// Final rows have been flushed on the DSP thread. One reply for
+    /// each scheduled `FinalizeLrptPass`, in command order.
+    LrptPassFinalized(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
     SatelliteTuneResult(Result<(), SatelliteTuneError>),
     /// The live source accepted the frequency saved before the pass.
@@ -617,6 +620,9 @@ pub enum UiToDsp {
     /// (CR on PR #806). The handle is passed explicitly so the
     /// clear works whether or not the DSP currently holds it.
     ClearLrptImageContents(sdr_radio::lrpt_image::LrptImage),
+    /// Release the held-back group and detach the pass before the
+    /// following decoder reset. The UI never waits on this operation.
+    FinalizeLrptPass,
     /// Tell the DSP thread which Meteor LRPT downlink profile
     /// (modulation + differential precoding) to use for the next
     /// decoder init. Sent by the wiring layer at AOS from

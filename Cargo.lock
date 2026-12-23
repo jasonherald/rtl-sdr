@@ -3290,6 +3290,7 @@ dependencies = [
  "libadwaita",
  "libc",
  "librtlsdr-rs",
+ "rustix",
  "sdr-acars",
  "sdr-config",
  "sdr-core",

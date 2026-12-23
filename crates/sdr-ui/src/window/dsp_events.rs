@@ -114,7 +114,11 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
                 on_error(ctx, &message);
             }
         }
-        DspToUi::SourceStopped(image) => on_source_stopped(ctx, image),
+        msg @ (DspToUi::SourceStopped(_) | DspToUi::LrptPassFinalized(_)) => {
+            crate::lrpt_viewer::recording::handle_pass_event(&ctx.state, msg, |image| {
+                on_source_stopped(ctx, image);
+            });
+        }
         DspToUi::SatelliteTuneRestored => super::satellites::finish_restore(&ctx.state),
         DspToUi::SatelliteTuneResult(result) => {
             if let Err(message) = super::satellites::finish_wefax_handoff(&ctx.state, result) {
