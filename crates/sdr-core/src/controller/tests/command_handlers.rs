@@ -1032,6 +1032,7 @@ fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
 }
 
 fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
+    const HANG_MS: u32 = 250;
     [
         (137_900_000, sdr_types::DemodMode::Lrpt),
         (146_520_000, sdr_types::DemodMode::Nfm),
@@ -1047,7 +1048,7 @@ fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
         voice_squelch: None,
         priority: 0,
         dwell_ms,
-        hang_ms: 250,
+        hang_ms: HANG_MS,
     })
 }
 
@@ -1055,6 +1056,8 @@ fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
 fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
     use sdr_scanner::{SETTLE_MS, ScannerEvent, ScannerState};
     const DWELL_MS: u32 = 500;
+    // One sample per millisecond makes each tick duration exact.
+    const TEST_RATE_HZ: u32 = 1_000;
     let (tx, _rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.running = true;
@@ -1071,8 +1074,8 @@ fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
     handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
     let tick = |state: &mut DspState, ms| {
         let cmds = state.scanner.handle_event(ScannerEvent::SampleTick {
-            samples_consumed: ms,
-            sample_rate_hz: std::num::NonZeroU32::new(1_000).unwrap(),
+            samples_consumed: ms * TEST_RATE_HZ / 1_000,
+            sample_rate_hz: std::num::NonZeroU32::new(TEST_RATE_HZ).unwrap(),
         });
         apply_scanner_commands(state, &tx, cmds);
     };
