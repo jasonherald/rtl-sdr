@@ -24,8 +24,7 @@ use super::export::ExportSnapshot;
 use super::renderer::{LrptImageRenderer, PushOutcome};
 use crate::viewer::ViewerError;
 
-#[cfg(test)]
-mod correction_tests;
+mod corrections;
 
 // ─── GTK widget ────────────────────────────────────────────────────────
 
@@ -323,6 +322,15 @@ impl LrptImageView {
     /// strict copy time.
     pub fn drain_new_lines(&self) {
         let revision = self.image.corrections();
+        // Keep the frozen composite until resume. The dropdown skips
+        // rebuilding it while paused. PNG snapshots still read the
+        // corrected source rows directly.
+        if self.paused.get()
+            && self.active_composite().is_some()
+            && self.last_correction.get() != revision
+        {
+            return;
+        }
         if self.last_correction.replace(revision) != revision {
             self.rewind_corrected_rows();
         }
@@ -340,19 +348,6 @@ impl LrptImageView {
         let visible_dirty = self.push_pending_channels(pending);
         if visible_dirty && !self.paused.get() {
             self.drawing_area.queue_draw();
-        }
-    }
-
-    // A correction only touches the last group that was published at
-    // the time. At most eight previously drawn rows per APID need repainting.
-    fn rewind_corrected_rows(&self) {
-        let mut renderer = self.renderer.borrow_mut();
-        for (&apid, seen) in self.last_seen_lines.borrow_mut().iter_mut() {
-            *seen = seen.saturating_sub(sdr_lrpt::image::MCU_SIDE);
-            renderer.rewind_tail(apid, *seen);
-        }
-        if let Some(recipe) = renderer.active_composite() {
-            renderer.mark_composite_pending(recipe);
         }
     }
 
@@ -511,55 +506,18 @@ impl LrptImageView {
         self.paused.get()
     }
 
-    /// Save the active channel's image to a PNG. Same error
-    /// semantics as [`LrptImageRenderer::export_png`].
-    ///
-    /// Drains any pending rows from the shared `LrptImage`
-    /// into the renderer first, so the export captures the tail
-    /// of the pass even if it arrived after the most recent
-    /// poll tick. Without this, an immediate-export flow would
-    /// systematically miss the last fraction-of-a-second of
-    /// decoded data. Per `CodeRabbit` round 1 on PR #543.
-    ///
-    /// **Main-thread only.** `drain_new_lines` invokes
-    /// `DrawingArea::queue_draw`, which GTK4 requires on the
-    /// main thread, so this method cannot be moved to
-    /// `gio::spawn_blocking` directly. It also performs
-    /// synchronous Cairo PNG encoding + filesystem I/O — large
-    /// images (~50 MB cap) will freeze the GTK main loop while
-    /// it runs.
-    ///
-    /// For off-main-thread use the production paths take two
-    /// different routes:
-    ///
-    /// - The manual Export PNG button in
-    ///   [`open_lrpt_viewer_window`] calls
-    ///   [`Self::snapshot_active_channel`] on the main thread
-    ///   (cheap mutex-clone, also drains rows + queues the
-    ///   redraw), then writes the PNG inside
-    ///   `gio::spawn_blocking` via [`write_greyscale_png`].
-    /// - The recorder's `RecorderAction::SaveLrptPass` handler
-    ///   in `window.rs` snapshots per-APID `ChannelBuffer`s
-    ///   directly from `AppState::lrpt_image` (it doesn't go
-    ///   through the viewer at all — the LOS save needs to
-    ///   work even when the user has closed the window
-    ///   mid-pass), then writes one PNG per channel inside
-    ///   `gio::spawn_blocking` via the same
-    ///   [`write_greyscale_png`].
-    ///
-    /// Kept as a convenience for any future caller that
-    /// genuinely wants the synchronous main-thread path (small
-    /// test exports, scripted batch flows). Per `CodeRabbit`
-    /// rounds 15 + 16 on PR #543.
+    /// Save the selected channel or composite synchronously on the GTK
+    /// thread. Use the same source snapshot as the asynchronous Export
+    /// button so a pending repaint cannot leave stale rows in the PNG.
     ///
     /// # Errors
     ///
-    /// Propagates any [`ViewerError`] from the underlying
-    /// renderer (per issue #545 — was `Result<(), String>`
-    /// before).
+    /// Returns [`ViewerError::EmptyChannel`] if no current snapshot is
+    /// available. Propagates errors from encoding or writing the file.
     pub fn export_png(&self, path: &Path) -> Result<(), ViewerError> {
-        self.drain_new_lines();
-        self.renderer.borrow().export_png(path)
+        self.snapshot_for_export()
+            .ok_or(ViewerError::EmptyChannel { apid: None })?
+            .write_png(path)
     }
 
     /// Snapshot the currently-active channel's pixel data into

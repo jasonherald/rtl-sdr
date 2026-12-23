@@ -13,13 +13,10 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 
 use super::composite::{COMPOSITE_CATALOG, CompositeRecipe};
-use super::export::{
-    ExportSnapshot, composite_export_path, default_export_path, write_greyscale_png, write_rgb_png,
-};
+use super::export::{ExportSnapshot, composite_export_path, default_export_path};
 use super::view::LrptImageView;
 use super::{DROPDOWN_REFRESH_INTERVAL_MS, VIEWER_WINDOW_HEIGHT, VIEWER_WINDOW_WIDTH};
 use crate::messages::UiToDsp;
@@ -465,8 +462,8 @@ fn build_export_button(view: &LrptImageView, window: &adw::Window) -> gtk4::Butt
 
 /// Off-main-thread half of the Export PNG button: write the
 /// snapshot to `path` inside `gio::spawn_blocking` (per-channel
-/// greyscale via [`write_greyscale_png`]; composite via
-/// `assemble_rgb_composite` + [`write_rgb_png`]) and toast the
+/// greyscale via `write_greyscale_png`; composite via
+/// `assemble_rgb_composite` + `write_rgb_png`) and toast the
 /// outcome back into the viewer window. Split out per the 50-NLOC
 /// gate (#819).
 fn spawn_export_worker(
@@ -476,21 +473,7 @@ fn spawn_export_worker(
 ) {
     glib::spawn_future_local(async move {
         let path_for_msg = path.clone();
-        let result = gio::spawn_blocking(move || match snapshot {
-            ExportSnapshot::Channel { buffer, .. } => {
-                write_greyscale_png(&path, &buffer.pixels, IMAGE_WIDTH, buffer.lines)
-            }
-            ExportSnapshot::Composite { snapshot, .. } => {
-                let rgb = sdr_lrpt::image::assemble_rgb_composite(
-                    &snapshot.r_pixels,
-                    &snapshot.g_pixels,
-                    &snapshot.b_pixels,
-                    snapshot.height,
-                );
-                write_rgb_png(&path, &rgb, IMAGE_WIDTH, snapshot.height)
-            }
-        })
-        .await;
+        let result = gio::spawn_blocking(move || snapshot.write_png(&path)).await;
         let toast = match result {
             Ok(Ok(())) => plain_toast(&format!("Saved {}", path_for_msg.display())),
             Ok(Err(e)) => plain_toast(&format!("PNG export failed: {e}")),
