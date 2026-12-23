@@ -123,10 +123,21 @@ impl LrptImage {
     /// Automatic pass exports use only their own live or detached data.
     #[must_use]
     pub fn for_display(&self) -> Self {
-        lock_or_recover(&self.inner)
-            .manual
-            .clone()
-            .unwrap_or_else(|| self.clone())
+        let canvas = lock_or_recover(&self.inner);
+        if !canvas.scheduled
+            && let Some(manual) = &canvas.manual
+        {
+            return manual.clone();
+        }
+        self.clone()
+    }
+
+    /// An accepted pass starts with a blank viewer. The previous manual
+    /// image remains private until the first new row or an empty stop.
+    #[must_use]
+    pub fn awaiting_scheduled_rows(&self) -> bool {
+        let canvas = lock_or_recover(&self.inner);
+        canvas.scheduled && canvas.live.channels().next().is_none()
     }
 
     /// Start a fresh pass with an empty assembler.
@@ -211,6 +222,9 @@ impl LrptImage {
     #[must_use]
     pub fn take_for_export(&self) -> Option<Self> {
         let mut canvas = lock_or_recover(&self.inner);
+        // Even an empty pass ends scheduled ownership. The retained
+        // manual image can then be shown again, never exported here.
+        let scheduled = std::mem::take(&mut canvas.scheduled);
         canvas.live.channels().next()?;
         let inner = Arc::new(Mutex::new(Canvas {
             generation: canvas.generation,
@@ -223,7 +237,7 @@ impl LrptImage {
         }));
         canvas.generation = canvas.generation.wrapping_add(1);
         canvas.pending_stop = Arc::downgrade(&inner);
-        canvas.pending_manual = !std::mem::take(&mut canvas.scheduled);
+        canvas.pending_manual = !scheduled;
         Some(Self { inner })
     }
 
@@ -254,8 +268,10 @@ impl LrptImage {
         let mut a = lock_or_recover(&self.inner);
         a.generation = a.generation.wrapping_add(1);
         a.live.clear();
-        if !matches!(reason, ClearReason::DecoderReset) {
+        if matches!(reason, ClearReason::PassClear | ClearReason::ViewerClear) {
             a.manual = None;
+        }
+        if !matches!(reason, ClearReason::DecoderReset) {
             a.pending_manual = false;
         }
         match reason {

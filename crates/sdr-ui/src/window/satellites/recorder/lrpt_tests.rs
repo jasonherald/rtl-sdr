@@ -127,3 +127,69 @@ fn gtk_lrpt_recorder_saves_live_lines_if_command_send_fails() {
     wait_saved(&deps.state, &dir);
     assert_eq!(deps.state.lrpt_image.channel_apids(), [] as [u16; 0]);
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_empty_recording_keeps_the_previous_manual_image_out_of_the_save() {
+    const APID: u16 = 64;
+    const GREY: u8 = 71;
+    adw::init().unwrap();
+    let (mut deps, rx) = recorder();
+    deps.tune = Rc::new(|_, _, _| {});
+    deps.set_playing = Rc::new(|_| {});
+    let live = &deps.state.lrpt_image;
+    live.push_line(APID, &[GREY; IMAGE_WIDTH]);
+    live.retain_manual(&live.take_for_export().unwrap());
+    let view = crate::lrpt_viewer::LrptImageView::new(live.clone());
+    view.drain_new_lines();
+    deps.state.lrpt_viewer.replace(Some(view.clone()));
+    start_scheduled_pass(&deps, &rx);
+    assert_eq!(view.known_apids(), [] as [u16; 0]);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("empty");
+    interpret_recorder_action(
+        &deps,
+        Action::SaveLrptPass {
+            dir: dir.clone(),
+            stopped_image: None,
+        },
+    );
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::FinalizeLrptPass)));
+    handle_pass_event(
+        &deps.state,
+        DspToUi::LrptPassFinalized(live.take_for_export()),
+        |_| unreachable!(),
+    );
+    assert!(!deps.state.is_recording());
+    assert!(!dir.exists());
+    view.drain_new_lines();
+    let (apid, channel) = view.snapshot_active_channel().unwrap();
+    assert_eq!((apid, channel.pixels[0]), (APID, GREY));
+    view.shutdown();
+}
+
+fn start_scheduled_pass(deps: &RecorderDeps, rx: &mpsc::Receiver<UiToDsp>) {
+    let sat = sdr_sat::KNOWN_SATELLITES
+        .iter()
+        .find(|s| s.norad_id == sdr_sat::METEOR_M2_3_NORAD_ID)
+        .unwrap();
+    aos_lrpt(
+        deps,
+        sat.norad_id,
+        sat.downlink_hz,
+        sat.demod_mode,
+        sat.bandwidth_hz,
+    );
+    // Drain setup through the viewer attachment and VFO reset before LOS.
+    let mut reset = false;
+    for command in rx.try_iter() {
+        if let UiToDsp::ClearLrptImageContents(image) = command {
+            image.begin_scheduled_pass();
+            reset = true;
+        }
+    }
+    assert!(reset);
+}

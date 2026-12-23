@@ -140,9 +140,10 @@ impl LrptImageView {
         view
     }
 
-    /// A later pass was armed while a save waited on the DSP. The
-    /// ordered reset already ran (or is queued), so leave live rows alone.
+    /// The ordered DSP reset already ran or is queued. Leave new live
+    /// rows and any retained manual image alone.
     pub(crate) fn reset_after_handoff(&self) {
+        self.generation.set(None);
         self.renderer.borrow_mut().clear();
         self.last_seen_lines.borrow_mut().clear();
         self.drawing_area.queue_draw();
@@ -425,6 +426,18 @@ impl LrptImageView {
         // `CodeRabbit` round 12 on PR #543. (Each phase is its
         // own helper per the 50-NLOC gate, #819.)
         let (generation, pending) = self.collect_pending_channels();
+        // GTK may have polled the old image after the recorder cleared
+        // the view but before the DSP processed the scheduled reset.
+        if pending.is_empty()
+            && self
+                .generation
+                .get()
+                .is_some_and(|previous| previous != generation)
+            && self.image.awaiting_scheduled_rows()
+        {
+            self.reset_after_handoff();
+            return;
+        }
         if !pending.is_empty()
             && let Some(previous) = self.generation.replace(Some(generation))
             && previous != generation

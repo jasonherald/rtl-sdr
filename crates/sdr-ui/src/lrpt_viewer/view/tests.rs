@@ -364,3 +364,44 @@ fn gtk_lrpt_manual_stop_during_composite_refresh_preserves_preview() {
     ));
     view.shutdown();
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_image_survives_only_empty_scheduled_passes() {
+    const MANUAL: u8 = 71;
+    const SCHEDULED: u8 = 142;
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    push(&image, HEIGHT, MANUAL);
+    image.retain_manual(&image.take_for_export().unwrap());
+    let view = LrptImageView::new(image.clone());
+    assert_rows(&view, &[MANUAL; HEIGHT]);
+
+    // GTK can poll again while the ordered DSP reset is still queued.
+    view.reset_after_handoff();
+    view.drain_new_lines();
+    image.begin_scheduled_pass();
+    view.drain_new_lines();
+    assert_eq!(view.known_apids(), [] as [u16; 0]);
+    assert!(view.snapshot_for_export().is_none());
+    assert!(image.take_for_export().is_none());
+    view.shutdown();
+
+    let reopened = LrptImageView::new(image.clone());
+    assert_rows(&reopened, &[MANUAL; HEIGHT]);
+    image.begin_scheduled_pass();
+    push(&image, HEIGHT, SCHEDULED);
+    // Even if GTK is late, the DSP's first rows must survive the reset.
+    reopened.reset_after_handoff();
+    assert_rows(&reopened, &[SCHEDULED; HEIGHT]);
+    let recorded = image.take_for_export().unwrap();
+    assert_eq!(
+        recorded.snapshot_channel(APID).unwrap().pixels[0],
+        SCHEDULED
+    );
+    assert_eq!(image.for_display().channel_apids(), [] as [u16; 0]);
+    reopened.shutdown();
+}

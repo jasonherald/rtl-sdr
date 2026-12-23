@@ -316,30 +316,8 @@ fn aos_lrpt(
     mode: sdr_types::DemodMode,
     bandwidth_hz: u32,
 ) {
-    // **Order is load-bearing.** Reset the
-    // shared image AND the viewer canvas
-    // BEFORE starting playback / retuning
-    // so the freshly-tuned LRPT decoder
-    // can't push pass-1 leftover rows (or
-    // race the clear and erase the first
-    // few rows of the new pass). Per
-    // CodeRabbit round 8 on PR #543.
-    //
-    // The viewer is opened first so the
-    // `view.clear()` call below can target
-    // it — the open path also sends
-    // `UiToDsp::SetLrptImage(handle)` to
-    // the DSP thread, which lazy-inits the
-    // decoder against the (now-cleared)
-    // shared image. Catalog's
-    // `demod_mode: Lrpt` lines up the
-    // controller's IF rate (144 ksps) with
-    // the QPSK demod's expected sample rate
-    // — without that, `radio_input` would
-    // be at the wrong rate and the demod's
-    // resampler would sit at the wrong
-    // setpoint. Per epic #469 task 7.
-
+    // Queue the DSP image reset before playback and tuning. GTK clears
+    // only its rendered surfaces, so an early first row cannot be lost.
     // Send the catalog profile before opening the viewer triggers
     // lazy decoder initialization. Both M2-3 and M2-4 use differential
     // OQPSK (#892).
@@ -374,7 +352,7 @@ fn aos_lrpt(
     if !deps.state.lrpt_saves.awaiting_finalization()
         && let Some(view) = deps.state.lrpt_viewer.borrow().as_ref()
     {
-        view.clear();
+        view.reset_after_handoff();
     }
     // Force audio chain off BEFORE start/tune
     // so the freshly-tuned demod isn't gated

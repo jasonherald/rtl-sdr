@@ -1296,7 +1296,9 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
                 state.lrpt_init_failed = false;
                 state.wefax_handoff = Some(WefaxHandoff::Lrpt);
             } else {
-                image.clear();
+                // The tune may have been lost before this queued reset.
+                // Discard live rows without revoking a stopped manual pass.
+                image.reset_decoder();
             }
         }
 

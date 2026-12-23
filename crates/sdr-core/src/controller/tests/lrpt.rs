@@ -316,6 +316,37 @@ fn lrpt_empty_restart_preserves_the_last_manual_pass_until_clear() {
 }
 
 #[test]
+fn lrpt_empty_satellite_handoff_keeps_manual_pixels_out_of_the_recorder() {
+    const APID: u16 = 64;
+    const GREY: u8 = 77;
+    const LINE_WIDTH: usize = 8;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let image = sdr_radio::lrpt_image::LrptImage::new();
+    state.lrpt_image = Some(image.clone());
+    image.push_line(APID, &[GREY; LINE_WIDTH]);
+    image.retain_manual(&image.take_for_export().unwrap());
+
+    for handoff in [None, Some(WefaxHandoff::Tuned)] {
+        state.wefax_handoff = handoff;
+        handle_command(
+            &mut state,
+            &tx,
+            UiToDsp::ClearLrptImageContents(image.clone()),
+        );
+        handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DspToUi::LrptPassFinalized(None))
+        ));
+        assert_eq!(
+            image.for_display().snapshot_channel(APID).unwrap().pixels[0],
+            GREY
+        );
+    }
+}
+
+#[test]
 fn lrpt_delayed_source_stop_cannot_promote_scheduled_rows_to_manual_reception() {
     const APID: u16 = 64;
     const GREY: u8 = 77;
