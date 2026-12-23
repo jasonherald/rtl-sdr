@@ -44,6 +44,7 @@ pub struct LrptImageView {
     renderer: Rc<RefCell<LrptImageRenderer>>,
     image: LrptImage,
     generation: Rc<Cell<Option<u64>>>,
+    paused_pass: Rc<Cell<Option<u64>>>,
     paused: Rc<Cell<bool>>,
     /// Per-APID watermark: how many lines have already been
     /// pulled from the shared image into the renderer. Mirrors
@@ -109,6 +110,7 @@ impl LrptImageView {
             renderer,
             image,
             generation: Rc::default(),
+            paused_pass: Rc::default(),
             paused,
             last_seen_lines,
             timeout_ids,
@@ -219,10 +221,17 @@ impl LrptImageView {
     /// 1 Hz refresh tick. Composite mode could hitch the UI on
     /// a full pass.
     pub fn set_composite(&self, recipe: CompositeRecipe) -> bool {
+        // A user can choose a recipe before the first poll. Bind any
+        // build to the same pass as the rows adopted by this drain.
+        self.drain_new_lines();
+        let pass = self.generation.get();
         // Phase 1 — under the assembler lock: snapshot the
         // three source channels into owned `Vec<u8>`s. Lock
         // released as soon as the closure returns.
-        let snap = self.displayed_image().with_assembler(|a| {
+        let snap = self.displayed_image().with_pass(|generation, a| {
+            if Some(generation) != pass {
+                return None;
+            }
             a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
         });
         let Some(snap) = snap else {
@@ -256,6 +265,7 @@ impl LrptImageView {
         // thread.
         let renderer = Rc::clone(&self.renderer);
         let drawing_area = self.drawing_area.clone();
+        let image = self.image.clone();
         glib::spawn_future_local(async move {
             // Worker: pure CPU. Reads three source channels'
             // owned `Vec<u8>`s from the captured `snap` (no
@@ -268,6 +278,13 @@ impl LrptImageView {
             // Cairo surface via `create_for_data`. Cheap (no
             // memcpy in the common stride case) — the heavy
             // per-pixel pack already ran on the worker.
+            if image
+                .for_display()
+                .with_pass(|generation, _| Some(generation))
+                != pass
+            {
+                return;
+            }
             finish_composite_build(
                 &renderer,
                 &drawing_area,
@@ -514,9 +531,27 @@ impl LrptImageView {
     /// on resume via a forced single redraw.
     pub fn set_paused(&self, paused: bool) {
         let was_paused = self.paused.replace(paused);
+        if !was_paused && paused {
+            self.paused_pass.set(self.generation.get());
+        }
         if was_paused && !paused {
             self.drawing_area.queue_draw();
         }
+    }
+
+    /// A click must not silently export a different pass or selection.
+    /// Two passes can have identical APIDs, recipes and image heights.
+    fn prepare_export(&self) -> bool {
+        let pass = self.generation.get();
+        let requested = (self.active_apid(), self.active_composite());
+        self.drain_new_lines();
+        let current = self.generation.get();
+        if pass.is_some() && pass != current
+            || self.paused.get() && self.paused_pass.get() != current
+        {
+            return false;
+        }
+        requested == (None, None) || requested == (self.active_apid(), self.active_composite())
     }
 
     /// `true` if the view is currently paused.
@@ -525,55 +560,18 @@ impl LrptImageView {
         self.paused.get()
     }
 
-    /// Save the active channel's image to a PNG. Same error
-    /// semantics as [`LrptImageRenderer::export_png`].
-    ///
-    /// Drains any pending rows from the shared `LrptImage`
-    /// into the renderer first, so the export captures the tail
-    /// of the pass even if it arrived after the most recent
-    /// poll tick. Without this, an immediate-export flow would
-    /// systematically miss the last fraction-of-a-second of
-    /// decoded data. Per `CodeRabbit` round 1 on PR #543.
-    ///
-    /// **Main-thread only.** `drain_new_lines` invokes
-    /// `DrawingArea::queue_draw`, which GTK4 requires on the
-    /// main thread, so this method cannot be moved to
-    /// `gio::spawn_blocking` directly. It also performs
-    /// synchronous Cairo PNG encoding + filesystem I/O — large
-    /// images (~50 MB cap) will freeze the GTK main loop while
-    /// it runs.
-    ///
-    /// For off-main-thread use the production paths take two
-    /// different routes:
-    ///
-    /// - The manual Export PNG button in
-    ///   [`open_lrpt_viewer_window`] calls
-    ///   [`Self::snapshot_active_channel`] on the main thread
-    ///   (cheap mutex-clone, also drains rows + queues the
-    ///   redraw), then writes the PNG inside
-    ///   `gio::spawn_blocking` via [`write_greyscale_png`].
-    /// - The recorder's `RecorderAction::SaveLrptPass` handler
-    ///   in `window.rs` snapshots per-APID `ChannelBuffer`s
-    ///   directly from `AppState::lrpt_image` (it doesn't go
-    ///   through the viewer at all — the LOS save needs to
-    ///   work even when the user has closed the window
-    ///   mid-pass), then writes one PNG per channel inside
-    ///   `gio::spawn_blocking` via the same
-    ///   [`write_greyscale_png`].
-    ///
-    /// Kept as a convenience for any future caller that
-    /// genuinely wants the synchronous main-thread path (small
-    /// test exports, scripted batch flows). Per `CodeRabbit`
-    /// rounds 15 + 16 on PR #543.
+    /// Save the selected channel or composite synchronously on the GTK
+    /// thread. Use the same source snapshot as the asynchronous Export
+    /// button so a pending repaint cannot leave stale rows in the PNG.
     ///
     /// # Errors
     ///
-    /// Propagates any [`ViewerError`] from the underlying
-    /// renderer (per issue #545 — was `Result<(), String>`
-    /// before).
+    /// Returns [`ViewerError::EmptyChannel`] if no current snapshot is
+    /// available. Propagates errors from encoding or writing the file.
     pub fn export_png(&self, path: &Path) -> Result<(), ViewerError> {
-        self.drain_new_lines();
-        self.renderer.borrow().export_png(path)
+        self.snapshot_for_export()
+            .ok_or(ViewerError::EmptyChannel { apid: None })?
+            .write_png(path)
     }
 
     /// Snapshot the currently-active channel's pixel data into
@@ -586,7 +584,9 @@ impl LrptImageView {
     /// Returns `None` if no APID is currently selected, or if
     /// the active APID has no decoded rows in the shared image.
     pub fn snapshot_active_channel(&self) -> Option<(u16, sdr_lrpt::image::ChannelBuffer)> {
-        self.drain_new_lines();
+        if !self.prepare_export() {
+            return None;
+        }
         let apid = self.active_apid()?;
         self.displayed_image().with_pass(|generation, assembler| {
             if Some(generation) != self.generation.get() {
@@ -612,14 +612,10 @@ impl LrptImageView {
     /// source APIDs aren't all populated yet. Per CR round 2
     /// on PR #575.
     pub fn snapshot_for_export(&self) -> Option<ExportSnapshot> {
-        let requested = (self.active_apid(), self.active_composite());
-        self.drain_new_lines();
-        let selected = (self.active_apid(), self.active_composite());
-        // A drain that changes the selection must never silently export
-        // a different channel under the old dropdown label.
-        if requested != (None, None) && requested != selected {
+        if !self.prepare_export() {
             return None;
         }
+        let selected = (self.active_apid(), self.active_composite());
         self.displayed_image().with_pass(|generation, assembler| {
             if Some(generation) != self.generation.get() {
                 return None;

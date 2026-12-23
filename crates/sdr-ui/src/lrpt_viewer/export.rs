@@ -265,6 +265,28 @@ pub enum ExportSnapshot {
     },
 }
 
+impl ExportSnapshot {
+    /// Encode exactly the source rows captured under the assembler lock.
+    pub(super) fn write_png(self, path: &Path) -> Result<(), ViewerError> {
+        use sdr_lrpt::image::{IMAGE_WIDTH, assemble_rgb_composite};
+
+        match self {
+            Self::Channel { buffer, .. } => {
+                write_greyscale_png(path, &buffer.pixels, IMAGE_WIDTH, buffer.lines)
+            }
+            Self::Composite { snapshot, .. } => {
+                let rgb = assemble_rgb_composite(
+                    &snapshot.r_pixels,
+                    &snapshot.g_pixels,
+                    &snapshot.b_pixels,
+                    snapshot.height,
+                );
+                write_rgb_png(path, &rgb, IMAGE_WIDTH, snapshot.height)
+            }
+        }
+    }
+}
+
 /// `YYYY-MM-DD-HHMMSS-uuuuuu` local timestamp, or `"unknown"` when
 /// glib can't resolve the local clock. Shared by both export-path
 /// builders below so the manual (per-APID) and composite filename

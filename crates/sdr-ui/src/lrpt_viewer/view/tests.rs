@@ -12,6 +12,7 @@ fn push(image: &LrptImage, count: usize, grey: u8) {
 
 /// Compare both the export button's snapshot and the actual Cairo surface.
 fn assert_rows(view: &LrptImageView, expected: &[u8]) {
+    view.drain_new_lines();
     assert!(matches!(
         view.snapshot_for_export(),
         Some(ExportSnapshot::Channel { apid: APID, .. })
@@ -33,7 +34,7 @@ fn assert_rows(view: &LrptImageView, expected: &[u8]) {
     assert_eq!(view.renderer.borrow().n_lines(APID), expected.len());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rendered.png");
-    view.export_png(&path).unwrap();
+    view.renderer.borrow().export_png(&path).unwrap();
     let mut file = std::fs::File::open(path).unwrap();
     let mut png = gtk4::cairo::ImageSurface::create_from_png(&mut file).unwrap();
     assert_eq!(usize::try_from(png.height()).unwrap(), expected.len());
@@ -186,5 +187,57 @@ fn gtk_lrpt_manual_first_rows_preserve_pending_composite() {
     push(&image, 1, 99);
     assert!(view.snapshot_for_export().is_none());
     assert_eq!(view.active_composite(), Some(recipe));
+    view.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_export_does_not_silently_advance_to_another_pass() {
+    libadwaita::init().unwrap();
+    for paused in [false, true] {
+        let image = LrptImage::new();
+        let view = LrptImageView::new(image.clone());
+        push(&image, HEIGHT, 77);
+        image.retain_manual(&image.take_for_export().unwrap());
+        view.drain_new_lines();
+        view.set_paused(paused);
+        push(&image, HEIGHT, 88);
+        assert!(view.snapshot_for_export().is_none());
+        if paused {
+            assert!(view.snapshot_for_export().is_none());
+            view.set_paused(false);
+        }
+        assert_rows(&view, &[88; HEIGHT]);
+        view.shutdown();
+    }
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_composite_before_first_tick_is_bound_to_stopped_pass() {
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+    let ids = [recipe.r_apid, recipe.g_apid, recipe.b_apid];
+    for id in ids {
+        image.push_line(id, &[77; IMAGE_WIDTH]);
+    }
+    image.retain_manual(&image.take_for_export().unwrap());
+    assert!(view.set_composite(recipe));
+    let token = view.renderer.borrow().composite_gen();
+    for id in ids {
+        image.push_line(id, &[88; IMAGE_WIDTH]);
+    }
+    view.drain_new_lines();
+    assert_ne!(view.renderer.borrow().composite_gen(), token);
+    assert_eq!(view.active_composite(), None);
+    assert_eq!(view.cached_composite_min_height(), None);
     view.shutdown();
 }

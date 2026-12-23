@@ -13,13 +13,10 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 
 use super::composite::{COMPOSITE_CATALOG, CompositeRecipe};
-use super::export::{
-    ExportSnapshot, composite_export_path, default_export_path, write_greyscale_png, write_rgb_png,
-};
+use super::export::{ExportSnapshot, composite_export_path, default_export_path};
 use super::view::LrptImageView;
 use super::{DROPDOWN_REFRESH_INTERVAL_MS, VIEWER_WINDOW_HEIGHT, VIEWER_WINDOW_WIDTH};
 use crate::messages::UiToDsp;
@@ -40,6 +37,30 @@ enum DropdownEntry {
     Composite(CompositeRecipe),
 }
 
+struct ChannelSelector {
+    widget: gtk4::DropDown,
+    entries: Rc<RefCell<Vec<DropdownEntry>>>,
+}
+
+impl ChannelSelector {
+    fn snapshot(&self, view: &LrptImageView) -> Option<ExportSnapshot> {
+        let entry = self
+            .entries
+            .borrow()
+            .get(self.widget.selected() as usize)
+            .copied()?;
+        match entry {
+            DropdownEntry::Apid(apid) if view.active_apid() == Some(apid) => {
+                view.snapshot_for_export()
+            }
+            DropdownEntry::Composite(recipe) if view.active_composite() == Some(recipe) => {
+                view.snapshot_for_export()
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Build the dynamic channel-picker dropdown for the viewer
 /// header. APIDs aren't known at open time, so the dropdown
 /// starts dimmed-but-visible and a 1 Hz `glib` timer rebuilds
@@ -56,7 +77,7 @@ enum DropdownEntry {
 /// dropdown's drain tick re-issues `set_composite` on every
 /// poll so the image populates the moment the missing channel
 /// arrives. Per #547.
-fn build_channel_dropdown(view: &LrptImageView) -> gtk4::DropDown {
+fn build_channel_dropdown(view: &LrptImageView) -> ChannelSelector {
     // Seed with the static composite catalog so users can pick
     // a composite from the moment the viewer opens — no waiting
     // for the first 1 Hz refresh tick. APIDs prepend to this
@@ -135,13 +156,17 @@ fn build_channel_dropdown(view: &LrptImageView) -> gtk4::DropDown {
     // #819).
     let view_for_tick = view.clone();
     let dropdown_clone = dropdown.clone();
+    let entries = Rc::clone(&dropdown_entries);
     let refresh_id = glib::timeout_add_local(
         std::time::Duration::from_millis(u64::from(DROPDOWN_REFRESH_INTERVAL_MS)),
         move || dropdown_refresh_tick(&view_for_tick, &dropdown_clone, &model, &dropdown_entries),
     );
     view.register_source(refresh_id);
 
-    dropdown
+    ChannelSelector {
+        widget: dropdown,
+        entries,
+    }
 }
 
 /// Display label for one dropdown entry. Shared between the seed
@@ -215,6 +240,9 @@ fn dropdown_refresh_tick(
         return glib::ControlFlow::Continue;
     }
 
+    // GTK can select row zero while repopulating the model. Deliver a
+    // single notification once its index and the entry map agree.
+    let _notifications = dropdown.freeze_notify();
     if !entries_unchanged {
         model.splice(0, model.n_items(), &[]);
         for entry in &desired {
@@ -378,12 +406,12 @@ pub fn open_lrpt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
     let header = adw::HeaderBar::new();
 
     let channel_dropdown = build_channel_dropdown(&view);
-    header.pack_start(&channel_dropdown);
+    header.pack_start(&channel_dropdown.widget);
 
     let pause_btn = build_pause_button(&view);
     header.pack_start(&pause_btn);
 
-    let export_btn = build_export_button(&view, &window);
+    let export_btn = build_export_button(&view, &window, channel_dropdown);
     header.pack_end(&export_btn);
 
     let toolbar = adw::ToolbarView::new();
@@ -419,7 +447,11 @@ pub fn open_lrpt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 /// while a composite was displayed wrote out the last greyscale
 /// APID's surface instead). Split out of
 /// [`open_lrpt_viewer_window`] per the 50-NLOC gate (#819).
-fn build_export_button(view: &LrptImageView, window: &adw::Window) -> gtk4::Button {
+fn build_export_button(
+    view: &LrptImageView,
+    window: &adw::Window,
+    selector: ChannelSelector,
+) -> gtk4::Button {
     let export_btn = gtk4::Button::builder()
         .icon_name("document-save-symbolic")
         // Wording covers both per-APID and composite exports — the
@@ -437,7 +469,7 @@ fn build_export_button(view: &LrptImageView, window: &adw::Window) -> gtk4::Butt
         let Some(window_now) = window_for_export.upgrade() else {
             return;
         };
-        let Some(snapshot) = export_view.snapshot_for_export() else {
+        let Some(snapshot) = selector.snapshot(&export_view) else {
             // Either nothing is selected, or the active channel /
             // composite has no decoded rows yet. Surface as a
             // clear toast rather than an opaque "no active
@@ -445,7 +477,7 @@ fn build_export_button(view: &LrptImageView, window: &adw::Window) -> gtk4::Butt
             show_toast_in(
                 &window_now,
                 adw::Toast::builder()
-                    .title("No LRPT image data to export yet")
+                    .title("No image ready for this selection. Check the channel and try again.")
                     .build(),
             );
             return;
@@ -465,8 +497,8 @@ fn build_export_button(view: &LrptImageView, window: &adw::Window) -> gtk4::Butt
 
 /// Off-main-thread half of the Export PNG button: write the
 /// snapshot to `path` inside `gio::spawn_blocking` (per-channel
-/// greyscale via [`write_greyscale_png`]; composite via
-/// `assemble_rgb_composite` + [`write_rgb_png`]) and toast the
+/// greyscale via `write_greyscale_png`; composite via
+/// `assemble_rgb_composite` + `write_rgb_png`) and toast the
 /// outcome back into the viewer window. Split out per the 50-NLOC
 /// gate (#819).
 fn spawn_export_worker(
@@ -476,21 +508,7 @@ fn spawn_export_worker(
 ) {
     glib::spawn_future_local(async move {
         let path_for_msg = path.clone();
-        let result = gio::spawn_blocking(move || match snapshot {
-            ExportSnapshot::Channel { buffer, .. } => {
-                write_greyscale_png(&path, &buffer.pixels, IMAGE_WIDTH, buffer.lines)
-            }
-            ExportSnapshot::Composite { snapshot, .. } => {
-                let rgb = sdr_lrpt::image::assemble_rgb_composite(
-                    &snapshot.r_pixels,
-                    &snapshot.g_pixels,
-                    &snapshot.b_pixels,
-                    snapshot.height,
-                );
-                write_rgb_png(&path, &rgb, IMAGE_WIDTH, snapshot.height)
-            }
-        })
-        .await;
+        let result = gio::spawn_blocking(move || snapshot.write_png(&path)).await;
         let toast = match result {
             Ok(Ok(())) => plain_toast(&format!("Saved {}", path_for_msg.display())),
             Ok(Err(e)) => plain_toast(&format!("PNG export failed: {e}")),
@@ -647,5 +665,45 @@ mod tests {
         let mut d = b.clone();
         d[0] = DropdownEntry::Composite(COMPOSITE_CATALOG[0]);
         assert!(!entries_match(&a, &d));
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_export_rejects_the_previous_dropdown_label_after_reset() {
+        use gtk4::prelude::*;
+        libadwaita::init().expect("GTK");
+        let image = super::LrptImage::new();
+        let view = super::LrptImageView::new(image.clone());
+        let selector = super::build_channel_dropdown(&view);
+        let recipe = COMPOSITE_CATALOG[1];
+        for id in [recipe.r_apid, recipe.g_apid, recipe.b_apid] {
+            image.push_line(id, &[77; sdr_lrpt::image::IMAGE_WIDTH]);
+        }
+        selector.widget.set_selected(1);
+        assert_eq!(selector.widget.selected(), 1);
+        assert_eq!(view.active_composite(), Some(recipe));
+        assert!(matches!(
+            selector.snapshot(&view),
+            Some(super::ExportSnapshot::Composite { .. })
+        ));
+        image.clear();
+        image.push_line(recipe.b_apid, &[88; sdr_lrpt::image::IMAGE_WIDTH]);
+        view.drain_new_lines();
+        assert_eq!(view.active_apid(), Some(recipe.b_apid));
+        assert!(selector.snapshot(&view).is_none());
+        let model = selector
+            .widget
+            .model()
+            .and_downcast::<gtk4::StringList>()
+            .expect("dropdown model");
+        let _ = super::dropdown_refresh_tick(&view, &selector.widget, &model, &selector.entries);
+        assert!(matches!(
+            selector.snapshot(&view),
+            Some(super::ExportSnapshot::Channel { .. })
+        ));
+        view.shutdown();
     }
 }
