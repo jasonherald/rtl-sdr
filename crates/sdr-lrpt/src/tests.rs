@@ -247,10 +247,8 @@ fn consume_packet_breaks_loop_on_jpeg_error() {
         },
     };
     p.consume_packet(&pkt);
-    // Channel state was created (we passed the early
-    // returns) but the assembler has no actual MCU pixels —
-    // place_mcu was never called.
-    assert!(p.decoders.contains_key(&64));
+    assert_eq!(p.anchor, None);
+    assert_eq!(p.decoders[&64].last_pkt, None);
     assert!(
         p.assembler.channel(64).is_none(),
         "no pixels on JPEG decode failure"
@@ -351,12 +349,8 @@ fn consume_packet_skips_place_mcu_on_out_of_range_column() {
     let mut pkt = synthetic_image_packet(64, 100);
     pkt.payload[MPDU_TIME_HEADER_LEN] = 200; // overwrite the mcu_id byte
     p.consume_packet(&pkt);
-    // Channel state was created (we passed the early
-    // returns), and the JPEG decode loop ran successfully
-    // for all 14 MCUs — but every placement was skipped
-    // because the columns were out of range. The assembler
-    // must NOT have inflated the channel buffer.
-    assert!(p.decoders.contains_key(&64));
+    assert_eq!(p.anchor, None);
+    assert!(!p.decoders.contains_key(&64));
     assert!(
         p.assembler.channel(64).is_none(),
         "out-of-range columns must skip place_mcu entirely",
@@ -583,4 +577,197 @@ fn wrap_count_saturates_past_the_row_bound() {
     assert_eq!(p.decoders[&64].wraps, MAX_WRAPS_PER_PASS);
     let lines = p.assembler.channel(64).expect("exists").lines;
     assert!(lines < MAX_MCU_ROWS_PER_PASS * MCU_SIDE, "bounded: {lines}");
+}
+
+// One full 14-bit counter cycle and a gap longer than the normal
+// forward limit. The pre-fade count is below the half-cycle threshold.
+#[allow(clippy::cast_possible_truncation, reason = "the counter is 14-bit")]
+const LAST_SEQUENCE: u16 = (SEQUENCE_COUNT_MODULUS - 1) as u16;
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "43 packets per row fit in u16"
+)]
+const ROW_PACKETS: u16 = PACKETS_PER_ROW_GROUP as u16;
+const GAP: u16 = 10 * ROW_PACKETS;
+const BEFORE_FADE: u16 = 5_000;
+
+#[test]
+fn clean_sequence_wrap_preserves_every_pixel_of_the_row() {
+    let modulus = u16::try_from(SEQUENCE_COUNT_MODULUS).expect("14-bit count");
+    let packets = u16::try_from(MCUS_PER_LINE).expect("columns fit") / MCUS_PER_PACKET;
+    for start in [100_u16, modulus - 4] {
+        let mut p = LrptPipeline::new();
+        for i in 0..packets {
+            let seq = (start + i) % modulus;
+            p.consume_packet(&packet_with_mcu_id(
+                64,
+                seq,
+                u8::try_from(MCUS_PER_PACKET * i).expect("MCU column"),
+            ));
+        }
+        let ch = p.assembler.channel(64).expect("complete channel");
+        assert_eq!(ch.lines, MCU_SIDE);
+        assert!(
+            ch.pixels.iter().all(|&v| v == 128),
+            "gap in row starting at {start}"
+        );
+    }
+}
+
+#[test]
+fn confirmed_jump_places_both_strips_in_their_own_rows() {
+    let mut p = LrptPipeline::new();
+    p.consume_packet(&synthetic_image_packet(64, 0));
+    p.consume_packet(&packet_with_mcu_id(64, GAP, 0));
+    assert_eq!(p.assembler.channel(64).expect("first row").lines, MCU_SIDE);
+    p.consume_packet(&packet_with_mcu_id(64, GAP + ROW_PACKETS, 0));
+    let channel = p.assembler.channel(64).expect("confirmed");
+    for row in [10, 11] {
+        assert_eq!(
+            channel.pixels[row * MCU_SIDE * crate::image::IMAGE_WIDTH],
+            128
+        );
+    }
+}
+
+#[test]
+fn jump_ending_at_the_counter_boundary_preserves_the_last_pre_wrap_strip() {
+    let mut p = LrptPipeline::new();
+    p.consume_packet(&synthetic_image_packet(64, LAST_SEQUENCE - GAP + 1));
+    p.consume_packet(&packet_with_mcu_id(64, LAST_SEQUENCE, 0));
+    p.consume_packet(&packet_with_mcu_id(64, 0, 14));
+    let channel = p.assembler.channel(64).expect("recovered");
+    assert_eq!(
+        channel.pixels[9 * MCU_SIDE * crate::image::IMAGE_WIDTH],
+        128
+    );
+    assert_eq!(
+        channel.pixels[10 * MCU_SIDE * crate::image::IMAGE_WIDTH + 14 * MCU_SIDE],
+        128
+    );
+    assert_eq!(p.decoders[&64].wraps, 1);
+}
+
+#[test]
+fn failed_first_mcu_does_not_anchor_or_suppress_other_channels() {
+    for bad in [&[][..], &[0xff][..]] {
+        let mut p = LrptPipeline::new();
+        let mut malformed = synthetic_image_packet(64, 1000);
+        malformed
+            .payload
+            .truncate(MPDU_TIME_HEADER_LEN + HEADER_LEN);
+        malformed.payload.extend_from_slice(bad);
+        p.consume_packet(&malformed);
+        assert_eq!(p.anchor, None);
+        assert_eq!(p.decoders[&64].last_pkt, None);
+        for (id, seq) in [(64, 100), (65, 114), (68, 128)] {
+            p.consume_packet(&synthetic_image_packet(id, seq));
+            assert_eq!(p.assembler.channel(id).expect("placed").lines, MCU_SIDE);
+        }
+    }
+}
+
+#[test]
+fn malformed_packet_cannot_confirm_or_replace_a_provisional_jump() {
+    let mut p = LrptPipeline::new();
+    p.consume_packet(&synthetic_image_packet(64, 0));
+    p.consume_packet(&synthetic_image_packet(64, GAP));
+    let mut bad = synthetic_image_packet(64, GAP + 1);
+    bad.payload.truncate(MPDU_TIME_HEADER_LEN + HEADER_LEN);
+    p.consume_packet(&bad);
+    assert_eq!(p.decoders[&64].last_pkt, Some(0));
+    p.consume_packet(&packet_with_mcu_id(64, GAP + 2, 28));
+    let ch = p.assembler.channel(64).expect("confirmed");
+    let start = 10 * MCU_SIDE * crate::image::IMAGE_WIDTH;
+    assert_eq!(ch.pixels[start], 128);
+    assert_eq!(ch.pixels[start + 14 * MCU_SIDE], 0);
+    assert_eq!(ch.pixels[start + 28 * MCU_SIDE], 128);
+}
+
+#[test]
+fn truncated_jpeg_keeps_the_leading_complete_blocks() {
+    let mut p = LrptPipeline::new();
+    let mut short = synthetic_image_packet(64, 100);
+    short
+        .payload
+        .truncate(MPDU_TIME_HEADER_LEN + HEADER_LEN + MCU_PATTERN_3B.len());
+    p.consume_packet(&short);
+    let ch = p.assembler.channel(64).expect("partial strip");
+    assert_eq!(ch.pixels[4 * MCU_SIDE - 1], 128);
+    assert_eq!(ch.pixels[4 * MCU_SIDE], 0);
+    assert_eq!(p.decoders[&64].last_pkt, Some(100));
+    assert!(p.decoders[&64].pending.is_none());
+    p.consume_packet(&packet_with_mcu_id(64, 101, 14));
+    assert_eq!(p.decoders[&64].last_pkt, Some(101));
+    assert_eq!(
+        p.assembler.channel(64).expect("next strip").pixels[14 * MCU_SIDE],
+        128
+    );
+}
+
+#[test]
+fn isolated_high_count_does_not_turn_ordinary_progress_into_a_wrap() {
+    let mut p = LrptPipeline::new();
+    p.consume_packet(&synthetic_image_packet(64, 5));
+    p.consume_packet(&packet_with_mcu_id(64, LAST_SEQUENCE, 28));
+    p.consume_packet(&packet_with_mcu_id(64, 6, 14));
+    assert_eq!(p.decoders[&64].wraps, 0);
+    let channel = p.assembler.channel(64).expect("channel");
+    assert_eq!(channel.lines, MCU_SIDE);
+    assert_eq!(channel.pixels[14 * MCU_SIDE], 128);
+    assert_eq!(channel.pixels[28 * MCU_SIDE], 0);
+}
+
+#[test]
+fn long_fade_across_wrap_recovers_after_two_low_counts() {
+    let mut p = LrptPipeline::new();
+    p.consume_packet(&synthetic_image_packet(64, BEFORE_FADE));
+    p.consume_packet(&synthetic_image_packet(64, LAST_SEQUENCE));
+    p.consume_packet(&packet_with_mcu_id(64, 0, 14));
+    assert_eq!(p.decoders[&64].wraps, 0);
+    assert_eq!(p.decoders[&64].last_pkt, Some(i32::from(BEFORE_FADE)));
+    p.consume_packet(&packet_with_mcu_id(64, 1, 28));
+    assert_eq!(p.decoders[&64].wraps, 1);
+    assert_eq!(p.decoders[&64].last_pkt, Some(1));
+    let image = p.assembler.channel(64).expect("confirmed wrap");
+    let row = usize::from((LAST_SEQUENCE - BEFORE_FADE) / ROW_PACKETS);
+    for col in [0, 14, 28] {
+        assert_eq!(
+            image.pixels[(row * crate::image::IMAGE_WIDTH + col) * MCU_SIDE],
+            128
+        );
+    }
+}
+
+#[test]
+fn out_of_bounds_strip_cannot_confirm_or_displace_a_jump() {
+    let mut p = LrptPipeline::new();
+    p.consume_packet(&synthetic_image_packet(64, 0));
+    p.consume_packet(&synthetic_image_packet(64, GAP));
+    let invalid = u8::try_from(MCUS_PER_LINE).expect("column fits");
+    p.consume_packet(&packet_with_mcu_id(64, GAP + 1, invalid));
+    assert_eq!(p.decoders[&64].last_pkt, Some(0));
+    assert_eq!(
+        p.decoders[&64]
+            .pending
+            .as_ref()
+            .expect("still pending")
+            .strip
+            .pkt,
+        i32::from(GAP)
+    );
+    p.consume_packet(&packet_with_mcu_id(64, GAP + 2, 28));
+    assert_eq!(p.decoders[&64].last_pkt, Some(i32::from(GAP + 2)));
+}
+
+#[test]
+fn ordinary_progress_cancels_an_ambiguous_wrap_after_a_stale_packet() {
+    let mut p = LrptPipeline::new();
+    for pkt in [5, LAST_SEQUENCE, 0, 6] {
+        p.consume_packet(&synthetic_image_packet(64, pkt));
+    }
+    assert_eq!(p.decoders[&64].last_pkt, Some(6));
+    assert_eq!(p.decoders[&64].wraps, 0);
+    assert!(p.decoders[&64].pending.is_none());
+    assert_eq!(p.assembler.channel(64).expect("one row").lines, MCU_SIDE);
 }

@@ -106,8 +106,14 @@ const CORROBORATION_WINDOW_PACKETS: i32 = 2 * PACKETS_PER_ROW_GROUP;
 const MAX_WRAPS_PER_PASS: i32 = 8;
 
 /// Does `pkt` corroborate `pending` — land within the window after it?
-fn corroborates(pending: PendingJump, pkt: i32) -> bool {
-    pkt >= pending.pkt && pkt - pending.pkt <= CORROBORATION_WINDOW_PACKETS
+fn corroborates(pending: &PendingJump, last: i32, pkt: i32) -> bool {
+    // A lone high count just before the modulus must not turn normal
+    // low counts into a phantom wrap.
+    if (pkt < pending.strip.pkt || pending.before_wrap.is_some()) && pkt >= last {
+        return false;
+    }
+    let advance = (pkt - pending.strip.pkt).rem_euclid(SEQUENCE_COUNT_MODULUS);
+    (1..=CORROBORATION_WINDOW_PACKETS).contains(&advance)
 }
 
 /// Row-group index for a non-negative anchor-relative packet position,
@@ -179,54 +185,61 @@ struct ChannelDecoder {
     pending: Option<PendingJump>,
 }
 
-impl ChannelDecoder {
-    /// Sequence-count discontinuity handling against the channel's
-    /// last placed packet. Returns `false` when `pkt` must be dropped:
-    /// a wrap or a large forward jump is provisional (`pending`) until
-    /// the next packet corroborates it. A small reversal is a
-    /// corrupted count byte (post-RS miscorrection or demux desync)
-    /// and is placed without touching the wrap count.
-    fn accept_sequence(&mut self, apid: u16, pkt: i32) -> bool {
-        let Some(last) = self.last_pkt else {
-            return true;
-        };
-        // 14-bit sequence count wraps at SEQUENCE_COUNT_MODULUS; only a
-        // backward step of at least half the modulus can be a wrap.
-        let candidate_wrap = pkt < last && last - pkt >= WRAP_MIN_BACKWARD_DELTA;
-        let forward_jump = pkt > last && pkt - last > MAX_FORWARD_GAP_PACKETS;
-        match self.pending.take() {
-            Some(pending) if corroborates(pending, pkt) => {
-                if pending.wrap {
-                    self.wraps = (self.wraps + 1).min(MAX_WRAPS_PER_PASS);
-                }
-            }
-            _ if candidate_wrap || forward_jump => {
-                self.pending = Some(PendingJump {
-                    pkt,
-                    wrap: candidate_wrap,
-                });
-                tracing::trace!(
-                    "provisional sequence-count discontinuity on APID {apid}: last={last} pkt={pkt}"
-                );
-                return false;
-            }
-            _ if pkt < last => {
-                tracing::trace!(
-                    "non-wrap sequence-count reversal on APID {apid}: last={last} pkt={pkt}"
-                );
-            }
-            _ => {}
-        }
-        true
-    }
+/// Hold one provisional strip, plus the preceding high strip only for
+/// an ambiguous counter wrap after a long fade. JPEG predictors restart
+/// for each packet, so replaying blocks cannot perturb the decoder.
+struct PendingJump {
+    before_wrap: Option<Box<Strip>>,
+    strip: Box<Strip>,
+    wrap: bool,
 }
 
-/// A discontinuity that is not believed until the next packet on the
-/// channel lands within [`CORROBORATION_WINDOW_PACKETS`] of it.
-#[derive(Clone, Copy)]
-struct PendingJump {
+struct Strip {
     pkt: i32,
-    wrap: bool,
+    first: u16,
+    blocks: [crate::image::Block8x8; MCUS_PER_PACKET as usize],
+    count: usize,
+}
+
+impl ChannelDecoder {
+    fn decode(
+        &mut self,
+        packet: &ImagePacket,
+        first: u16,
+        quality: u8,
+        bytes: &[u8],
+    ) -> Option<Strip> {
+        let mut strip = Strip {
+            pkt: i32::from(packet.sequence_count),
+            first,
+            blocks: [[[0; crate::image::MCU_SIDE]; crate::image::MCU_SIDE];
+                MCUS_PER_PACKET as usize],
+            count: 0,
+        };
+        self.jpeg.reset_dc();
+        let dqt = fill_dqt(quality);
+        let mut offset = 0;
+        // The final strip may be truncated. Preserve complete leading
+        // MCUs, and never use an empty strip to establish row zero.
+        for block in strip
+            .blocks
+            .iter_mut()
+            .take(MCUS_PER_LINE.saturating_sub(usize::from(first)))
+        {
+            let Ok(decoded) = self.jpeg.decode_mcu(bytes, &mut offset, &dqt) else {
+                tracing::trace!(
+                    apid = packet.apid,
+                    pkt = strip.pkt,
+                    count = strip.count,
+                    "incomplete JPEG strip"
+                );
+                break;
+            };
+            *block = decoded;
+            strip.count += 1;
+        }
+        (strip.count > 0).then_some(strip)
+    }
 }
 
 impl ChannelDecoder {
@@ -331,15 +344,9 @@ impl LrptPipeline {
     /// the packet precedes the shared anchor and must be dropped.
     /// Handles per-channel sequence-count wrap tracking and the
     /// segment-start anchoring rule (#726).
-    fn mcu_row_for(&mut self, packet: &ImagePacket, mcu_id: u16) -> Option<usize> {
-        // The caller allocated this channel's decoder just before.
-        let decoder = self.decoders.get_mut(&packet.apid)?;
-        let offset = channel_group_offset(packet.apid);
-        let pkt = i32::from(packet.sequence_count);
-
-        if !decoder.accept_sequence(packet.apid, pkt) {
-            return None;
-        }
+    fn mcu_row_for(&mut self, apid: u16, pkt: i32, mcu_id: u16) -> Option<usize> {
+        let decoder = self.decoders.get_mut(&apid)?;
+        let offset = channel_group_offset(apid);
         let first_on_channel = decoder.last_pkt.is_none();
         let unwrapped = pkt + decoder.wraps * SEQUENCE_COUNT_MODULUS;
 
@@ -352,7 +359,6 @@ impl LrptPipeline {
             if mcu_id != 0 {
                 tracing::trace!(
                     "dropping pre-anchor mid-segment packet on APID {apid} (mcu_id {mcu_id})",
-                    apid = packet.apid,
                 );
                 return None;
             }
@@ -372,18 +378,15 @@ impl LrptPipeline {
         // Pre-anchor packets are dropped, not clamped onto row 0, and
         // do not move the channel's position (#728).
         if row_pkt < 0 {
-            tracing::trace!(
-                "dropping pre-anchor packet on APID {apid}: anchor={anchor} pkt={pkt}",
-                apid = packet.apid,
-            );
+            tracing::trace!("dropping pre-anchor packet on APID {apid}: anchor={anchor} pkt={pkt}");
             return None;
         }
-        // `accept_sequence` has committed this packet's wrap / jump
+        // `consume_strip` has committed this packet's wrap / jump
         // state, so the position must follow even when the row bound
         // rejects it — a frozen `last_pkt` would turn every later
         // packet into a phantom wrap (CR on PR #803).
         decoder.last_pkt = Some(pkt);
-        bounded_mcu_row(packet.apid, row_pkt)
+        bounded_mcu_row(apid, row_pkt)
     }
 
     /// Decode one image packet: parse the per-MCU header bytes,
@@ -421,6 +424,9 @@ impl LrptPipeline {
         }
         let avhrr = &packet.payload[MPDU_TIME_HEADER_LEN..];
         let mcu_id = u16::from(avhrr[0]);
+        if usize::from(mcu_id) >= MCUS_PER_LINE {
+            return;
+        }
         // bytes 1-2 = scan_hdr, bytes 3-5 = segment_hdr (byte 5 of
         // the AVHRR header = segment_hdr[2] = the quality factor).
         let quality = avhrr[5];
@@ -432,79 +438,80 @@ impl LrptPipeline {
         }
         let jpeg_bytes = &avhrr[IMAGE_PACKET_HEADER_LEN..];
 
-        self.decoders
+        let decoder = self
+            .decoders
             .entry(packet.apid)
             .or_insert_with(ChannelDecoder::new);
-
-        let Some(mcu_row) = self.mcu_row_for(packet, mcu_id) else {
+        let Some(strip) = decoder.decode(packet, mcu_id, quality, jpeg_bytes) else {
             return;
         };
-        self.place_packet_mcus(packet, mcu_row, mcu_id, quality, jpeg_bytes);
+        self.consume_strip(packet.apid, strip);
     }
 
-    /// JPEG-decode the packet's 14 MCUs and place each in the channel
-    /// buffer at `mcu_row`, columns `mcu_id..mcu_id + 14`.
-    fn place_packet_mcus(
-        &mut self,
-        packet: &ImagePacket,
-        mcu_row: usize,
-        mcu_id: u16,
-        quality: u8,
-        jpeg_bytes: &[u8],
-    ) {
-        let Some(decoder) = self.decoders.get_mut(&packet.apid) else {
+    /// Only a usable strip can confirm a discontinuity. Once confirmed,
+    /// place the buffered packets in order, each with its own row and column.
+    fn consume_strip(&mut self, apid: u16, strip: Strip) {
+        let Some(decoder) = self.decoders.get_mut(&apid) else {
             return;
         };
-
-        // Reset DC predictor per packet — Meteor packets are
-        // independently coded. Compute DQT once for the packet
-        // (it depends only on the per-packet quality byte) and
-        // pass the same reference into every per-MCU decode so
-        // the inner loop doesn't recompute it 14 times. Per CR
-        // round 6.
-        decoder.jpeg.reset_dc();
-        let dqt = fill_dqt(quality);
-        let mut bit_offset = 0_usize;
-        for m in 0..MCUS_PER_PACKET {
-            let Ok(block) = decoder.jpeg.decode_mcu(jpeg_bytes, &mut bit_offset, &dqt) else {
-                tracing::trace!(
-                    "JPEG decode failed at MCU {m} of APID {apid} packet {pkt}",
-                    apid = packet.apid,
-                    pkt = packet.sequence_count,
-                );
-                break;
-            };
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "mcu_id + m fits in usize on every supported target"
-            )]
-            let mcu_col = (mcu_id + m) as usize;
-            // mcu_id is a single payload byte (0-255) and m is
-            // 0..14, so mcu_col can reach 268 — past the 196
-            // MCUS_PER_LINE bound. Skip the place_mcu call
-            // entirely on out-of-range columns: place_mcu's
-            // internal guard would drop the block, but only
-            // AFTER growing the channel buffer's row count
-            // (composite.rs: needed_lines extension runs before
-            // the column check), so a corrupt mcu_id would
-            // permanently inflate channel height with blank
-            // rows. Per CR round 3.
-            //
-            // Trace surfaces the corruption so it's visible in
-            // debug logs without breaking real-time flow.
-            // Causes upstream: post-RS miscorrection of the
-            // packet header byte, or demux desync.
-            if mcu_col >= MCUS_PER_LINE {
-                tracing::trace!(
-                    "out-of-range mcu_col {mcu_col} (max {max}) on APID {apid} packet {pkt}",
-                    max = MCUS_PER_LINE - 1,
-                    apid = packet.apid,
-                    pkt = packet.sequence_count,
-                );
-                continue;
+        if let Some(last) = decoder.last_pkt {
+            let wrap = last - strip.pkt >= WRAP_MIN_BACKWARD_DELTA;
+            let jump = strip.pkt - last > MAX_FORWARD_GAP_PACKETS;
+            match decoder.pending.take() {
+                Some(pending) if corroborates(&pending, last, strip.pkt) => {
+                    // A long fade can span the modulus without making
+                    // the new count half a cycle behind the last good one.
+                    // Wait for one more low count before committing.
+                    if strip.pkt < pending.strip.pkt && !wrap {
+                        decoder.pending = Some(PendingJump {
+                            before_wrap: Some(pending.strip),
+                            strip: Box::new(strip),
+                            wrap: true,
+                        });
+                        return;
+                    }
+                    self.confirm_jump(apid, &pending, strip.pkt);
+                }
+                _ if wrap || jump => {
+                    decoder.pending = Some(PendingJump {
+                        before_wrap: None,
+                        strip: Box::new(strip),
+                        wrap,
+                    });
+                    return;
+                }
+                _ => {}
             }
+        }
+        self.place_strip(apid, &strip);
+    }
+
+    fn confirm_jump(&mut self, apid: u16, pending: &PendingJump, pkt: i32) {
+        if let Some(high) = &pending.before_wrap {
+            self.place_strip(apid, high);
+        }
+        if pending.wrap {
+            self.advance_wrap(apid);
+        }
+        self.place_strip(apid, &pending.strip);
+        if pkt < pending.strip.pkt {
+            self.advance_wrap(apid);
+        }
+    }
+
+    fn advance_wrap(&mut self, apid: u16) {
+        if let Some(channel) = self.decoders.get_mut(&apid) {
+            channel.wraps = (channel.wraps + 1).min(MAX_WRAPS_PER_PASS);
+        }
+    }
+
+    fn place_strip(&mut self, apid: u16, strip: &Strip) {
+        let Some(row) = self.mcu_row_for(apid, strip.pkt, strip.first) else {
+            return;
+        };
+        for (i, block) in strip.blocks[..strip.count].iter().enumerate() {
             self.assembler
-                .place_mcu(packet.apid, mcu_row, mcu_col, &block);
+                .place_mcu(apid, row, usize::from(strip.first) + i, block);
         }
     }
 

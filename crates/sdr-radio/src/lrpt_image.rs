@@ -46,6 +46,7 @@ struct Canvas {
     // The stop event owns the detached image. A simultaneous LOS tick
     // can still snapshot it until GTK consumes the event.
     pending_stop: Weak<Mutex<Canvas>>,
+    corrections: u64,
 }
 
 impl Default for LrptImage {
@@ -104,6 +105,21 @@ impl LrptImage {
         a.live.push_line(apid, line);
     }
 
+    /// A stale group can still gain pixels if reception resumes. Preserve
+    /// its height and notify live viewers only when bytes actually changed.
+    pub fn correct_last_group(&self, apid: u16, pixels: &[u8]) {
+        let mut canvas = lock_or_recover(&self.inner);
+        if canvas.live.correct_last_group(apid, pixels) {
+            canvas.corrections = canvas.corrections.wrapping_add(1);
+        }
+    }
+
+    /// Revision of previously published rows, independent of new lines.
+    #[must_use]
+    pub fn corrections(&self) -> u64 {
+        lock_or_recover(&self.inner).corrections
+    }
+
     /// Snapshot of channel `apid` as it stands right now, or
     /// `None` if the channel hasn't received any data yet.
     /// Returns a clone — the caller doesn't hold the lock during
@@ -160,6 +176,7 @@ impl LrptImage {
             generation: canvas.generation,
             live: std::mem::take(&mut canvas.live),
             pending_stop: Weak::new(),
+            corrections: canvas.corrections,
         }));
         canvas.generation = canvas.generation.wrapping_add(1);
         canvas.pending_stop = Arc::downgrade(&inner);

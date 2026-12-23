@@ -13,13 +13,10 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 
 use super::composite::{COMPOSITE_CATALOG, CompositeRecipe};
-use super::export::{
-    ExportSnapshot, composite_export_path, default_export_path, write_greyscale_png, write_rgb_png,
-};
+use super::export::{ExportSnapshot, composite_export_path, default_export_path};
 use super::view::LrptImageView;
 use super::{DROPDOWN_REFRESH_INTERVAL_MS, VIEWER_WINDOW_HEIGHT, VIEWER_WINDOW_WIDTH};
 use crate::messages::UiToDsp;
@@ -215,6 +212,9 @@ fn dropdown_refresh_tick(
         return glib::ControlFlow::Continue;
     }
 
+    // GTK can select row zero while repopulating the model. Deliver a
+    // single notification once its index and the entry map agree.
+    let _notifications = dropdown.freeze_notify();
     if !entries_unchanged {
         model.splice(0, model.n_items(), &[]);
         for entry in &desired {
@@ -269,26 +269,15 @@ fn desired_dropdown_entries(current_apids: &[u16]) -> Vec<DropdownEntry> {
     desired
 }
 
-/// Composite-cache rebuild gate for the refresh tick. Rebuild
-/// when composite mode is active so newly-decoded lines accrue in
-/// near-real-time — but skip while the viewer is paused
-/// (`set_composite` always queues a redraw, and the pause
-/// contract says the canvas freezes until Resume; the next
-/// non-paused tick catches up — per #547 + CR round 1 on PR
-/// #575), and skip when the source channels' min height hasn't
-/// advanced since the last build (LOS reached, decoder stalled,
-/// only a non-limiting channel grew — the composite truncates to
-/// `min(r, g, b)`, so rebuilding then is pure waste; per CR
-/// round 3 on PR #575). Split out per the 50-NLOC gate (#819).
-fn maybe_rebuild_composite(view: &LrptImageView) {
+/// Only rebuild when all sources are available. A paused preview may
+/// need its first surface if a correction invalidated an in-flight build.
+pub(super) fn maybe_rebuild_composite(view: &LrptImageView) {
     if let Some(recipe) = view.active_composite()
-        && !view.is_paused()
+        && !view.keep_paused_composite(recipe)
+        && let Some(current) = view.current_composite_min_height(recipe)
+        && Some(current) != view.cached_composite_min_height()
     {
-        let current = view.current_composite_min_height(recipe);
-        let cached = view.cached_composite_min_height();
-        if current != cached {
-            let _ = view.set_composite(recipe);
-        }
+        let _ = view.set_composite(recipe);
     }
 }
 
@@ -466,8 +455,8 @@ fn build_export_button(view: &LrptImageView, window: &adw::Window) -> gtk4::Butt
 
 /// Off-main-thread half of the Export PNG button: write the
 /// snapshot to `path` inside `gio::spawn_blocking` (per-channel
-/// greyscale via [`write_greyscale_png`]; composite via
-/// `assemble_rgb_composite` + [`write_rgb_png`]) and toast the
+/// greyscale via `write_greyscale_png`; composite via
+/// `assemble_rgb_composite` + `write_rgb_png`) and toast the
 /// outcome back into the viewer window. Split out per the 50-NLOC
 /// gate (#819).
 fn spawn_export_worker(
@@ -477,21 +466,7 @@ fn spawn_export_worker(
 ) {
     glib::spawn_future_local(async move {
         let path_for_msg = path.clone();
-        let result = gio::spawn_blocking(move || match snapshot {
-            ExportSnapshot::Channel { buffer, .. } => {
-                write_greyscale_png(&path, &buffer.pixels, IMAGE_WIDTH, buffer.lines)
-            }
-            ExportSnapshot::Composite { snapshot, .. } => {
-                let rgb = sdr_lrpt::image::assemble_rgb_composite(
-                    &snapshot.r_pixels,
-                    &snapshot.g_pixels,
-                    &snapshot.b_pixels,
-                    snapshot.height,
-                );
-                write_rgb_png(&path, &rgb, IMAGE_WIDTH, snapshot.height)
-            }
-        })
-        .await;
+        let result = gio::spawn_blocking(move || snapshot.write_png(&path)).await;
         let toast = match result {
             Ok(Ok(())) => plain_toast(&format!("Saved {}", path_for_msg.display())),
             Ok(Err(e)) => plain_toast(&format!("PNG export failed: {e}")),

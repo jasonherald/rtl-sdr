@@ -24,6 +24,8 @@ use super::export::ExportSnapshot;
 use super::renderer::{LrptImageRenderer, PushOutcome};
 use crate::viewer::ViewerError;
 
+mod corrections;
+
 // ─── GTK widget ────────────────────────────────────────────────────────
 
 /// Live Meteor LRPT image viewer widget.
@@ -52,6 +54,7 @@ pub struct LrptImageView {
     /// so the viewer's poll tick is O(new lines), not O(total
     /// lines)).
     last_seen_lines: Rc<RefCell<HashMap<u16, usize>>>,
+    last_correction: Rc<Cell<u64>>,
     /// `glib` source IDs of timeouts spawned by the view (the
     /// drain tick) and by `open_lrpt_viewer_window` (the
     /// channel-dropdown refresh tick). [`Self::shutdown`]
@@ -96,6 +99,7 @@ impl LrptImageView {
             image,
             paused,
             last_seen_lines,
+            last_correction: Rc::default(),
             timeout_ids,
         };
 
@@ -180,9 +184,10 @@ impl LrptImageView {
     /// surface. Returns `true` if the snapshot succeeded (all
     /// three source APIDs have data — the worker will install
     /// the cache when it returns); `false` if the snapshot
-    /// failed (one or more source APIDs missing/empty). The
-    /// canvas always queues a redraw immediately so background-
-    /// vs-stale-pixels stays consistent.
+    /// failed (one or more source APIDs missing/empty). Reselecting
+    /// a paused recipe returns `true` without copying pixels if a
+    /// preview is visible or building. An invalidated first preview
+    /// can still be built while paused.
     ///
     /// Two-phase work split:
     ///
@@ -213,7 +218,11 @@ impl LrptImageView {
     /// a full pass.
     pub fn set_composite(&self, recipe: CompositeRecipe) -> bool {
         // Phase 1 — under the assembler lock: snapshot the
-        // three source channels into owned `Vec<u8>`s. Lock
+        // source channels only if the paused preview needs a first build.
+        if self.keep_paused_composite(recipe) {
+            return true;
+        }
+        // The worker gets three owned pixel buffers. The lock is
         // released as soon as the closure returns.
         let snap = self.image.with_assembler(|a| {
             a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
@@ -311,6 +320,15 @@ impl LrptImageView {
         })
     }
 
+    /// A paused preview stays frozen. If a correction canceled the first
+    /// worker before it painted, let the refresh tick replace it.
+    pub(super) fn keep_paused_composite(&self, recipe: CompositeRecipe) -> bool {
+        let renderer = self.renderer.borrow();
+        self.paused.get()
+            && renderer.active_composite() == Some(recipe)
+            && (renderer.has_composite_cache() || renderer.composite_min_height().is_some())
+    }
+
     /// The min height the renderer's cached composite surface
     /// was built against, or `None` if there's no current cache.
     /// Used by the dropdown-refresh tick to decide whether a
@@ -331,6 +349,10 @@ impl LrptImageView {
     /// the DSP thread on the lock for any longer than the
     /// strict copy time.
     pub fn drain_new_lines(&self) {
+        let revision = self.image.corrections();
+        if self.last_correction.replace(revision) != revision {
+            self.rewind_corrected_rows();
+        }
         // Two-phase to keep the shared `LrptImage` mutex hold
         // bounded. Phase 1 (under lock): walk the assembler and
         // copy out the new rows per APID into owned `Vec<u8>`s.
@@ -414,6 +436,12 @@ impl LrptImageView {
     /// the same `painted_any && active == Some(p.apid)` gate
     /// catches the auto-select case naturally.
     fn push_pending_channels(&self, pending: Vec<PendingChannel>) -> bool {
+        // The DSP can correct an old group and publish another between
+        // our revision check and row collection. Discard that batch so
+        // the next drain rewinds from the original watermark.
+        if self.image.corrections() != self.last_correction.get() {
+            return false;
+        }
         let mut visible_dirty = false;
         let mut last_seen = self.last_seen_lines.borrow_mut();
         let mut renderer = self.renderer.borrow_mut();
@@ -436,6 +464,9 @@ impl LrptImageView {
             // would queue a redraw every 250 ms tick forever —
             // wasted GPU work for an unchanged image. Per
             // `CodeRabbit` round 9 on PR #543.
+            // Only rewind when replacement rows are actually available.
+            // A source stop may have detached them before collection.
+            renderer.rewind_tail(p.apid, p.already);
             let mut painted_any = false;
             let mut pushed = p.already;
             // `chunks_exact` views the flat tail buffer as
@@ -497,55 +528,18 @@ impl LrptImageView {
         self.paused.get()
     }
 
-    /// Save the active channel's image to a PNG. Same error
-    /// semantics as [`LrptImageRenderer::export_png`].
-    ///
-    /// Drains any pending rows from the shared `LrptImage`
-    /// into the renderer first, so the export captures the tail
-    /// of the pass even if it arrived after the most recent
-    /// poll tick. Without this, an immediate-export flow would
-    /// systematically miss the last fraction-of-a-second of
-    /// decoded data. Per `CodeRabbit` round 1 on PR #543.
-    ///
-    /// **Main-thread only.** `drain_new_lines` invokes
-    /// `DrawingArea::queue_draw`, which GTK4 requires on the
-    /// main thread, so this method cannot be moved to
-    /// `gio::spawn_blocking` directly. It also performs
-    /// synchronous Cairo PNG encoding + filesystem I/O — large
-    /// images (~50 MB cap) will freeze the GTK main loop while
-    /// it runs.
-    ///
-    /// For off-main-thread use the production paths take two
-    /// different routes:
-    ///
-    /// - The manual Export PNG button in
-    ///   [`open_lrpt_viewer_window`] calls
-    ///   [`Self::snapshot_active_channel`] on the main thread
-    ///   (cheap mutex-clone, also drains rows + queues the
-    ///   redraw), then writes the PNG inside
-    ///   `gio::spawn_blocking` via [`write_greyscale_png`].
-    /// - The recorder's `RecorderAction::SaveLrptPass` handler
-    ///   in `window.rs` snapshots per-APID `ChannelBuffer`s
-    ///   directly from `AppState::lrpt_image` (it doesn't go
-    ///   through the viewer at all — the LOS save needs to
-    ///   work even when the user has closed the window
-    ///   mid-pass), then writes one PNG per channel inside
-    ///   `gio::spawn_blocking` via the same
-    ///   [`write_greyscale_png`].
-    ///
-    /// Kept as a convenience for any future caller that
-    /// genuinely wants the synchronous main-thread path (small
-    /// test exports, scripted batch flows). Per `CodeRabbit`
-    /// rounds 15 + 16 on PR #543.
+    /// Save the selected channel or composite synchronously on the GTK
+    /// thread. Use the same source snapshot as the asynchronous Export
+    /// button so a pending repaint cannot leave stale rows in the PNG.
     ///
     /// # Errors
     ///
-    /// Propagates any [`ViewerError`] from the underlying
-    /// renderer (per issue #545 — was `Result<(), String>`
-    /// before).
+    /// Returns [`ViewerError::EmptyChannel`] if no current snapshot is
+    /// available. Propagates errors from encoding or writing the file.
     pub fn export_png(&self, path: &Path) -> Result<(), ViewerError> {
-        self.drain_new_lines();
-        self.renderer.borrow().export_png(path)
+        self.snapshot_for_export()
+            .ok_or(ViewerError::EmptyChannel { apid: None })?
+            .write_png(path)
     }
 
     /// Snapshot the currently-active channel's pixel data into

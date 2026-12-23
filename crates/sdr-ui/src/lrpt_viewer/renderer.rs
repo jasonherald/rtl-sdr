@@ -113,7 +113,7 @@ pub struct LrptImageRenderer {
     /// build target so a long-running worker doesn't get
     /// duplicated by the next tick. Reset to `None` on
     /// `clear()`, `clear_composite()`, and
-    /// `mark_composite_pending()`.
+    /// `mark_composite_pending()` and in-place row corrections.
     composite_min_height: Option<usize>,
     /// Monotonic counter bumped by every selection-changing
     /// method (`set_active_apid`, `mark_composite_pending`,
@@ -349,6 +349,26 @@ impl LrptImageRenderer {
         self.composite_gen = self.composite_gen.wrapping_add(1);
     }
 
+    /// Repaint only the suffix that could have changed after a signal
+    /// gap. Retain the surfaces, selected APID or composite recipe.
+    pub(super) fn rewind_tail(&mut self, apid: u16, lines: usize) {
+        if let Some(surface) = self.channels.get_mut(&apid) {
+            surface.n_lines = surface.n_lines.min(lines);
+        }
+    }
+
+    /// Request a rebuild even at unchanged height. Leave the last
+    /// completed surface available for repaints during pause or after
+    /// stop. The refresh tick rebuilds when source pixels are available.
+    pub(super) fn invalidate_composite_build(&mut self) {
+        self.composite_min_height = None;
+        self.composite_gen = self.composite_gen.wrapping_add(1);
+    }
+
+    pub(super) fn has_composite_cache(&self) -> bool {
+        self.composite_cache.is_some()
+    }
+
     /// Mark composite mode as "selected but cache not yet
     /// built". Bumps the generation counter so any in-flight
     /// worker sees its captured generation no longer matches
@@ -360,8 +380,7 @@ impl LrptImageRenderer {
     pub fn mark_composite_pending(&mut self, recipe: CompositeRecipe) {
         self.selection = Some(ActiveSelection::Composite(recipe));
         self.composite_cache = None;
-        self.composite_min_height = None;
-        self.composite_gen = self.composite_gen.wrapping_add(1);
+        self.invalidate_composite_build();
     }
 
     /// Mark composite mode as "selected, build for `target_height`
