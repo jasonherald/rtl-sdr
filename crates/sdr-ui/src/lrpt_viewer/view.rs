@@ -144,9 +144,7 @@ impl LrptImageView {
     /// rows and any retained manual image alone.
     pub(crate) fn reset_after_handoff(&self) {
         self.generation.set(None);
-        self.renderer.borrow_mut().clear();
-        self.last_seen_lines.borrow_mut().clear();
-        self.drawing_area.queue_draw();
+        self.reset_display();
     }
 
     /// Register an external `glib` source (e.g. the
@@ -594,8 +592,7 @@ impl LrptImageView {
     /// canvas. Idempotent — calling twice is harmless.
     pub fn clear(&self) {
         self.image.clear_display();
-        self.generation.set(None);
-        self.reset_display();
+        self.reset_after_handoff();
     }
 
     fn reset_display(&self) {

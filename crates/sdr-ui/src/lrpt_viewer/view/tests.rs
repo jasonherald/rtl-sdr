@@ -405,3 +405,50 @@ fn gtk_lrpt_manual_image_survives_only_empty_scheduled_passes() {
     assert_eq!(image.for_display().channel_apids(), [] as [u16; 0]);
     reopened.shutdown();
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_paused_scheduled_handoff_keeps_painted_frame_until_resume() {
+    const GREY: u8 = 71;
+    const SIZE: i32 = 128;
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    push(&image, HEIGHT, GREY);
+    view.drain_new_lines();
+
+    // Snapshot the child synchronously so the test observes GTK's
+    // cached frame without depending on the window's refresh rate.
+    let area = &view.drawing_area;
+    let draws = Rc::new(Cell::new(0));
+    let count = Rc::clone(&draws);
+    let renderer = Rc::clone(&view.renderer);
+    area.set_draw_func(move |_, cr, width, height| {
+        count.set(count.get() + 1);
+        let _ = renderer.borrow().render(cr, width, height);
+    });
+    let parent = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    parent.append(area);
+    let window = gtk4::Window::builder().child(&parent).build();
+    window.present();
+    parent.allocate(SIZE, SIZE, -1, None);
+    let snapshot = || parent.snapshot_child(area, &gtk4::Snapshot::new());
+    snapshot();
+    let initial = draws.get();
+    assert!(initial > 0);
+    view.set_paused(true);
+    image.begin_scheduled_pass();
+    view.drain_new_lines();
+    assert_eq!(view.known_apids(), [] as [u16; 0]);
+    assert!(view.snapshot_for_export().is_none());
+    snapshot();
+    assert_eq!(draws.get(), initial);
+    view.set_paused(false);
+    snapshot();
+    assert_eq!(draws.get(), initial + 1);
+    view.shutdown();
+    window.close();
+}
