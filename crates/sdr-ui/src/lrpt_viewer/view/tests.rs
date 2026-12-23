@@ -59,11 +59,11 @@ fn gtk_lrpt_manual_stop_exports_tail_then_replaces_shorter_same_apid() {
     push(&image, 1, 78);
     let stopped = image.take_for_export().unwrap();
     image.clear();
-    view.retain_stopped(stopped);
+    image.retain_manual(&stopped);
+    drop(stopped);
     assert_rows(&view, &[77, 77, 77, 77, 77, 77, 77, 77, 78]);
     push(&image, 4, 88);
     assert_rows(&view, &[88; 4]);
-    assert!(view.stopped.borrow().is_none());
     push(&image, 8, 99);
     assert_rows(&view, &[88, 88, 88, 88, 99, 99, 99, 99, 99, 99, 99, 99]);
     view.shutdown();
@@ -83,7 +83,7 @@ fn gtk_lrpt_manual_late_stop_cannot_restore_old_pixels_at_same_height() {
     let old = image.take_for_export().unwrap();
     push(&image, HEIGHT, 88);
     assert_rows(&view, &[88; HEIGHT]);
-    view.retain_stopped(old);
+    image.retain_manual(&old);
     assert_rows(&view, &[88; HEIGHT]);
     image.clear();
     push(&image, HEIGHT, 99);
@@ -105,7 +105,7 @@ fn gtk_lrpt_manual_restart_invalidates_composite_and_resets_selection() {
         image.push_line(id, &[77; IMAGE_WIDTH]);
     }
     view.drain_new_lines();
-    view.retain_stopped(image.take_for_export().unwrap());
+    image.retain_manual(&image.take_for_export().unwrap());
     assert!(
         view.renderer
             .borrow_mut()
@@ -118,16 +118,20 @@ fn gtk_lrpt_manual_restart_invalidates_composite_and_resets_selection() {
     assert_eq!(view.cached_composite_min_height(), Some(1));
     assert_eq!(view.current_composite_min_height(recipe), Some(1));
     let generation = view.renderer.borrow().composite_gen();
+    view.set_paused(true);
     push(&image, 1, 99);
+    assert!(view.snapshot_for_export().is_none());
+    assert!(view.is_paused());
+    view.set_paused(false);
     assert_rows(&view, &[99]);
     assert_eq!(view.known_apids(), vec![APID]);
     assert!(view.active_composite().is_none());
     assert_eq!(view.cached_composite_min_height(), None);
     assert_ne!(generation, view.renderer.borrow().composite_gen());
-    view.retain_stopped(image.take_for_export().unwrap());
+    image.retain_manual(&image.take_for_export().unwrap());
     view.clear();
     assert!(view.snapshot_for_export().is_none());
-    assert!(view.stopped.borrow().is_none());
+    assert!(view.image.for_display().snapshot_channel(APID).is_none());
     view.shutdown();
 }
 
@@ -142,19 +146,45 @@ fn gtk_lrpt_manual_stop_leaves_scheduled_export_to_recorder() {
     let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
     let state = crate::state::AppState::new_shared(tx, std::sync::Arc::new(config));
     let view = LrptImageView::new(state.lrpt_image.clone());
-    state.lrpt_viewer.replace(Some(view.clone()));
     push(&state.lrpt_image, HEIGHT, 77);
     let stopped = state.lrpt_image.take_for_export();
     state.lrpt_recording_pass.replace(Some((
         sdr_sat::METEOR_M2_3_NORAD_ID,
         jiff::Timestamp::UNIX_EPOCH,
     )));
+    state
+        .satellite_handoff
+        .replace(crate::state::SatelliteHandoff::Active);
     LrptImageView::on_source_stop(&state, stopped.as_ref());
-    assert!(view.stopped.borrow().is_none());
-    state.lrpt_recording_pass.take();
+    assert!(view.image.for_display().snapshot_channel(APID).is_none());
+    // A previous PNG worker still owns its recording marker. The
+    // receiver has already returned to the manual operator.
+    state
+        .satellite_handoff
+        .replace(crate::state::SatelliteHandoff::Idle);
     LrptImageView::on_source_stop(&state, stopped.as_ref());
     drop(stopped);
     LrptImageView::on_source_stop(&state, None);
     assert_rows(&view, &[77; HEIGHT]);
+    view.shutdown();
+    let reopened = LrptImageView::new(state.lrpt_image.clone());
+    assert_rows(&reopened, &[77; HEIGHT]);
+    reopened.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_first_rows_preserve_pending_composite() {
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+    assert!(!view.set_composite(recipe));
+    push(&image, 1, 99);
+    assert!(view.snapshot_for_export().is_none());
+    assert_eq!(view.active_composite(), Some(recipe));
     view.shutdown();
 }

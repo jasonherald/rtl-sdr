@@ -43,8 +43,6 @@ pub struct LrptImageView {
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<LrptImageRenderer>>,
     image: LrptImage,
-    /// Keep the detached manual pass only while this viewer displays it.
-    stopped: Rc<RefCell<Option<LrptImage>>>,
     generation: Rc<Cell<Option<u64>>>,
     paused: Rc<Cell<bool>>,
     /// Per-APID watermark: how many lines have already been
@@ -68,25 +66,20 @@ impl LrptImageView {
     /// The stop event owns the last rows flushed by the decoder. Keep
     /// its handle so manual exports and composite builds see the same pass.
     pub(crate) fn on_source_stop(state: &crate::state::AppState, image: Option<&LrptImage>) {
-        if state.lrpt_recording_pass.borrow().is_none()
+        // An earlier scheduled writer can still be saving PNGs after
+        // releasing the receiver. Only actual ownership excludes manual use.
+        if !state.satellite_owns_receiver()
             && let Some(pass) = image
-            && let Some(view) = state.lrpt_viewer.borrow().as_ref()
         {
-            view.retain_stopped(pass.clone());
+            state.lrpt_image.retain_manual(pass);
+            if let Some(view) = state.lrpt_viewer.borrow().as_ref() {
+                view.drain_new_lines();
+            }
         }
     }
 
-    fn retain_stopped(&self, image: LrptImage) {
-        self.stopped.replace(Some(image));
-        self.drain_new_lines();
-    }
-
     fn displayed_image(&self) -> LrptImage {
-        self.stopped
-            .borrow()
-            .as_ref()
-            .unwrap_or(&self.image)
-            .clone()
+        self.image.for_display()
     }
 
     /// Build a view bound to the given shared image. Spawns a
@@ -115,7 +108,6 @@ impl LrptImageView {
             drawing_area,
             renderer,
             image,
-            stopped: Rc::default(),
             generation: Rc::default(),
             paused,
             last_seen_lines,
@@ -356,13 +348,11 @@ impl LrptImageView {
         // would stall the DSP-thread writer behind it. Per
         // `CodeRabbit` round 12 on PR #543. (Each phase is its
         // own helper per the 50-NLOC gate, #819.)
-        if self.stopped.borrow().is_some()
-            && self.image.with_assembler(|a| a.channels().next().is_some())
-        {
-            self.stopped.take();
-        }
         let (generation, pending) = self.collect_pending_channels();
-        if !pending.is_empty() && self.generation.replace(Some(generation)) != Some(generation) {
+        if !pending.is_empty()
+            && let Some(previous) = self.generation.replace(Some(generation))
+            && previous != generation
+        {
             // Drop surfaces outside the DSP lock. Renderer::clear also
             // invalidates outstanding composite workers.
             self.reset_display();
@@ -506,7 +496,6 @@ impl LrptImageView {
     /// canvas. Idempotent — calling twice is harmless.
     pub fn clear(&self) {
         self.image.clear();
-        self.stopped.take();
         self.generation.set(None);
         self.reset_display();
     }
@@ -514,7 +503,9 @@ impl LrptImageView {
     fn reset_display(&self) {
         self.renderer.borrow_mut().clear();
         self.last_seen_lines.borrow_mut().clear();
-        self.drawing_area.queue_draw();
+        if !self.paused.get() {
+            self.drawing_area.queue_draw();
+        }
     }
 
     /// Toggle pause / resume. Pausing freezes the visible
@@ -596,12 +587,14 @@ impl LrptImageView {
     /// the active APID has no decoded rows in the shared image.
     pub fn snapshot_active_channel(&self) -> Option<(u16, sdr_lrpt::image::ChannelBuffer)> {
         self.drain_new_lines();
-        let apid = self.renderer.borrow().active_apid()?;
-        let snap = self.displayed_image().snapshot_channel(apid)?;
-        if snap.lines == 0 {
-            return None;
-        }
-        Some((apid, snap))
+        let apid = self.active_apid()?;
+        self.displayed_image().with_pass(|generation, assembler| {
+            if Some(generation) != self.generation.get() {
+                return None;
+            }
+            let buffer = assembler.channel(apid)?;
+            (buffer.lines > 0).then(|| (apid, buffer.clone()))
+        })
     }
 
     /// Snapshot the viewer's current display state for off-main-
@@ -619,27 +612,33 @@ impl LrptImageView {
     /// source APIDs aren't all populated yet. Per CR round 2
     /// on PR #575.
     pub fn snapshot_for_export(&self) -> Option<ExportSnapshot> {
+        let requested = (self.active_apid(), self.active_composite());
         self.drain_new_lines();
-        if let Some(recipe) = self.renderer.borrow().active_composite() {
-            // Composite selection is authoritative. If
-            // `clone_channels_for_composite` returns `None` (one
-            // or more source APIDs missing/empty), return `None`
-            // — never fall back to the per-APID path. The
-            // dropdown still says "Composite — ..." and exporting
-            // the last greyscale APID under that label would
-            // silently mislead the user (the on-screen canvas
-            // doesn't fall back either; both stay consistent
-            // until the composite is buildable). The export-
-            // button toast handler surfaces the resulting `None`
-            // as "No LRPT image data to export yet". Per CR
-            // round 4 on PR #575.
-            let snap = self.displayed_image().with_assembler(|a| {
-                a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
-            });
-            return snap.map(|snapshot| ExportSnapshot::Composite { recipe, snapshot });
+        let selected = (self.active_apid(), self.active_composite());
+        // A drain that changes the selection must never silently export
+        // a different channel under the old dropdown label.
+        if requested != (None, None) && requested != selected {
+            return None;
         }
-        let (apid, buffer) = self.snapshot_active_channel()?;
-        Some(ExportSnapshot::Channel { apid, buffer })
+        self.displayed_image().with_pass(|generation, assembler| {
+            if Some(generation) != self.generation.get() {
+                return None;
+            }
+            if let Some(recipe) = selected.1 {
+                let snapshot = assembler.clone_channels_for_composite(
+                    recipe.r_apid,
+                    recipe.g_apid,
+                    recipe.b_apid,
+                )?;
+                return Some(ExportSnapshot::Composite { recipe, snapshot });
+            }
+            let apid = selected.0?;
+            let buffer = assembler.channel(apid)?;
+            (buffer.lines > 0).then(|| ExportSnapshot::Channel {
+                apid,
+                buffer: buffer.clone(),
+            })
+        })
     }
 }
 

@@ -39,6 +39,9 @@ pub struct LrptImage {
 
 #[derive(Default)]
 struct Canvas {
+    // A manually stopped pass stays available across viewer reopen.
+    // Only the matching detached stop event may populate this slot.
+    manual: Option<LrptImage>,
     live: ImageAssembler,
     // The detached image keeps its generation. The next stream may
     // have exactly the same channels and number of rows.
@@ -89,6 +92,29 @@ fn lock_or_recover(inner: &Mutex<Canvas>) -> MutexGuard<'_, Canvas> {
 }
 
 impl LrptImage {
+    /// Consume a manual stop event. Separate its lifetime from the
+    /// short-lived recorder fallback and ignore superseded stop events.
+    pub fn retain_manual(&self, stopped: &Self) {
+        let mut canvas = lock_or_recover(&self.inner);
+        if !canvas.pending_stop.ptr_eq(&Arc::downgrade(&stopped.inner)) {
+            return;
+        }
+        canvas.pending_stop = Weak::new();
+        if canvas.live.channels().next().is_none() {
+            canvas.manual = Some(stopped.clone());
+        }
+    }
+
+    /// Select the live image or the last stopped manual image for display.
+    /// Automatic pass exports use only their own live or detached data.
+    #[must_use]
+    pub fn for_display(&self) -> Self {
+        lock_or_recover(&self.inner)
+            .manual
+            .clone()
+            .unwrap_or_else(|| self.clone())
+    }
+
     /// Start a fresh pass with an empty assembler.
     #[must_use]
     pub fn new() -> Self {
@@ -101,6 +127,7 @@ impl LrptImage {
     /// that already have a row buffered.
     pub fn push_line(&self, apid: u16, line: &[u8]) {
         let mut a = lock_or_recover(&self.inner);
+        a.manual = None;
         a.live.push_line(apid, line);
     }
 
@@ -159,6 +186,7 @@ impl LrptImage {
         let inner = Arc::new(Mutex::new(Canvas {
             generation: canvas.generation,
             live: std::mem::take(&mut canvas.live),
+            manual: None,
             pending_stop: Weak::new(),
         }));
         canvas.generation = canvas.generation.wrapping_add(1);
@@ -171,6 +199,7 @@ impl LrptImage {
         let mut a = lock_or_recover(&self.inner);
         a.generation = a.generation.wrapping_add(1);
         a.live.clear();
+        a.manual = None;
     }
 }
 
@@ -331,5 +360,36 @@ mod tests {
             img.channel_apids().is_empty(),
             "clear must work post-poison"
         );
+    }
+
+    #[test]
+    fn lrpt_manual_retention_never_leaks_into_an_empty_scheduled_export() {
+        let image = LrptImage::new();
+        image.push_line(APID_TEST, &[TEST_PIXEL; IMAGE_WIDTH]);
+        let old = image.take_for_export().expect("old stop");
+        image.push_line(APID_TEST, &[TEST_PIXEL_2; IMAGE_WIDTH]);
+        let new = image.take_for_export().expect("new stop");
+        image.retain_manual(&old);
+        assert!(image.for_display().snapshot_channel(APID_TEST).is_none());
+        image.with_export_assembler(|a| {
+            assert_eq!(
+                a.channel(APID_TEST).expect("queued stop").pixels[0],
+                TEST_PIXEL_2
+            );
+        });
+        image.retain_manual(&new);
+        drop(new);
+        image.with_export_assembler(|a| assert!(a.channel(APID_TEST).is_none()));
+        assert_eq!(
+            image
+                .for_display()
+                .snapshot_channel(APID_TEST)
+                .expect("manual")
+                .pixels[0],
+            TEST_PIXEL_2
+        );
+        assert!(image.take_for_export().is_none());
+        image.clear();
+        assert!(image.for_display().snapshot_channel(APID_TEST).is_none());
     }
 }
