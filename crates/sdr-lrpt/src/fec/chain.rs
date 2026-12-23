@@ -151,7 +151,7 @@ enum RehuntCause {
 /// receive a decoded VCDU when one becomes available.
 pub struct FecChain {
     /// Differential pre-decoder, present only for differentially
-    /// precoded downlinks (legacy Meteor-M2). Applied to the raw
+    /// precoded downlinks. Applied to the raw
     /// soft pair before sync/Viterbi, per dbdexter `decode.c`.
     diff: Option<DiffDecoder>,
     detector: SoftSyncDetector,
@@ -190,17 +190,14 @@ impl Default for FecChain {
 }
 
 impl FecChain {
-    /// New chain for a non-differential downlink (current
-    /// Meteor-M2-3 / M2-4 — concatenated coding, no differential
-    /// precoding).
+    /// New chain for a non-differential downlink.
     #[must_use]
     pub fn new() -> Self {
         Self::new_with_differential(false)
     }
 
     /// New chain, choosing whether the downlink is differentially
-    /// precoded. Legacy Meteor-M2 (NORAD 40069) uses `true`; the
-    /// current birds use `false`.
+    /// precoded. The Meteor-M2-3 and M2-4 catalog entries use `true`.
     #[must_use]
     pub fn new_with_differential(differential: bool) -> Self {
         Self {

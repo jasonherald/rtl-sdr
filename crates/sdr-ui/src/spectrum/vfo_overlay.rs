@@ -64,6 +64,8 @@ pub struct VfoState {
     pub offset_hz: f64,
     /// Passband bandwidth in Hz.
     pub bandwidth_hz: f64,
+    /// The active demodulator requires a fixed receive filter.
+    pub bandwidth_locked: bool,
     /// Display frequency range start (relative to tuner center), in Hz.
     pub display_start_hz: f64,
     /// Display frequency range end (relative to tuner center), in Hz.
@@ -88,12 +90,21 @@ impl Default for VfoState {
             color: VFO_COLOR,
             dragging: false,
             bw_dragging: None,
+            bandwidth_locked: false,
             max_span_hz: DEFAULT_DISPLAY_SPAN_HZ,
         }
     }
 }
 
 impl VfoState {
+    /// A switch into a locked mode cancels any resize already in flight.
+    pub fn set_bandwidth_lock(&mut self, locked: bool) {
+        self.bandwidth_locked = locked;
+        if locked {
+            self.bw_dragging = None;
+        }
+    }
+
     /// Convert a frequency (in Hz, relative to display center) to a fractional
     /// X position (0.0 = left edge, 1.0 = right edge).
     fn hz_to_frac_x(&self, hz: f64) -> f64 {
@@ -176,9 +187,9 @@ impl VfoState {
         let left_px = self.left_pixel_x(width);
         let right_px = self.right_pixel_x(width);
 
-        if (pixel_x - left_px).abs() <= BW_HANDLE_THRESHOLD_PX {
+        if !self.bandwidth_locked && (pixel_x - left_px).abs() <= BW_HANDLE_THRESHOLD_PX {
             HitZone::LeftHandle
-        } else if (pixel_x - right_px).abs() <= BW_HANDLE_THRESHOLD_PX {
+        } else if !self.bandwidth_locked && (pixel_x - right_px).abs() <= BW_HANDLE_THRESHOLD_PX {
             HitZone::RightHandle
         } else if pixel_x >= left_px && pixel_x <= right_px {
             HitZone::Passband
@@ -369,6 +380,7 @@ mod tests {
             color: VFO_COLOR,
             dragging: false,
             bw_dragging: None,
+            bandwidth_locked: false,
             max_span_hz: 1_000_000.0,
         }
     }
@@ -458,6 +470,21 @@ mod tests {
         // Left edge at 450, right edge at 550 — center at 500 is 50px from edges.
         vfo.bandwidth_hz = 100_000.0;
         assert_eq!(vfo.hit_test(500.0, 1000.0), HitZone::Passband);
+    }
+
+    #[test]
+    fn lrpt_lock_cancels_resize_and_keeps_center_tuning_available() {
+        let mut vfo = test_vfo();
+        vfo.bandwidth_hz = 144_000.0;
+        vfo.bw_dragging = Some(BwHandle::Left);
+        vfo.set_bandwidth_lock(true);
+        assert!(vfo.bw_dragging.is_none());
+        for x in [428.0, 500.0, 572.0] {
+            assert_eq!(vfo.hit_test(x, 1000.0), HitZone::Passband);
+        }
+        vfo.set_bandwidth_lock(false);
+        assert_eq!(vfo.hit_test(428.0, 1000.0), HitZone::LeftHandle);
+        assert_eq!(vfo.hit_test(572.0, 1000.0), HitZone::RightHandle);
     }
 
     #[test]

@@ -42,6 +42,7 @@ mod corrections;
 /// bump.
 #[derive(Clone)]
 pub struct LrptImageView {
+    pub(super) retry: libadwaita::Banner,
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<LrptImageRenderer>>,
     image: LrptImage,
@@ -88,6 +89,11 @@ impl LrptImageView {
         });
 
         let view = Self {
+            retry: libadwaita::Banner::builder()
+                .title("Unsaved LRPT images")
+                .button_label("Retry PNG")
+                .use_markup(false)
+                .build(),
             drawing_area,
             renderer,
             image,
@@ -109,6 +115,14 @@ impl LrptImageView {
         view.timeout_ids.borrow_mut().push(drain_id);
 
         view
+    }
+
+    /// A later pass was armed while a save waited on the DSP. The
+    /// ordered reset already ran (or is queued), so leave live rows alone.
+    pub(crate) fn reset_after_handoff(&self) {
+        self.renderer.borrow_mut().clear();
+        self.last_seen_lines.borrow_mut().clear();
+        self.drawing_area.queue_draw();
     }
 
     /// Register an external `glib` source (e.g. the

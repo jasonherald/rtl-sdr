@@ -32,40 +32,21 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sdr_dsp::lrpt::{LrptDemod, LrptMode};
+use sdr_dsp::lrpt::LrptDemod;
+pub use sdr_lrpt::LrptDownlink;
 use sdr_lrpt::LrptPipeline;
 use sdr_lrpt::image::{IMAGE_WIDTH, MCU_SIDE};
 use sdr_types::{Complex, DspError};
 
 use crate::lrpt_image::LrptImage;
 
-/// Driver that ties IQ in to per-channel scan lines out.
 /// Seconds of IQ without a channel growing before its held-back row
 /// group is released anyway. A group normally completes within ~1 s
 /// (14 packets); after the signal fades nothing will finish it, and the
 /// LOS snapshot is taken before any reset (#725).
 const STALE_GROUP_FLUSH_SECONDS: u64 = 2;
 
-/// Per-satellite LRPT downlink profile: the modulation the demod
-/// runs and whether the FEC chain applies differential pre-decoding
-/// (#730). Built by the wiring layer from `KnownSatellite`'s
-/// `lrpt_modulation` / `lrpt_differential` catalog fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LrptDownlink {
-    /// QPSK (legacy METEOR-M N2) or OQPSK (METEOR-M2 3 / M2-4).
-    pub mode: LrptMode,
-    /// Differential precoding (legacy METEOR-M N2 only).
-    pub differential: bool,
-}
-
-impl LrptDownlink {
-    /// Profile from its two dimensions.
-    #[must_use]
-    pub const fn new(mode: LrptMode, differential: bool) -> Self {
-        Self { mode, differential }
-    }
-}
-
+/// Driver that ties IQ input to per-channel scan lines.
 pub struct LrptDecoder {
     demod: LrptDemod,
     pipeline: LrptPipeline,
@@ -92,9 +73,7 @@ pub struct LrptDecoder {
 
 impl LrptDecoder {
     /// Build a fresh decoder around the given shared image and
-    /// downlink profile. METEOR-M N2 is QPSK with differential
-    /// precoding; METEOR-M2 3 / METEOR-M2 4 are OQPSK without — the
-    /// mode picks the inner demod chain (per
+    /// downlink profile. The mode picks the inner demod chain (per
     /// [`LrptDemod::new_with_mode`]) and the precoding flag picks
     /// the FEC chain (per [`LrptPipeline::new_with_differential`]).
     ///
@@ -276,6 +255,7 @@ impl LrptDecoder {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use sdr_dsp::lrpt::LrptMode;
     use sdr_lrpt::image::IMAGE_WIDTH;
 
     /// APID used in the harvest test. AVHRR convention: 64 is

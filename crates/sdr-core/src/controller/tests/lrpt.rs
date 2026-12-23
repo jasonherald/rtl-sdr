@@ -1,5 +1,103 @@
 use super::*;
 
+#[test]
+fn lrpt_locked_filter_preserves_a_tone_near_the_passband_edge() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    rebuild_vfo(&mut state).unwrap();
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Lrpt),
+    );
+    for bw in [108_000.0, 72_000.0] {
+        handle_command(&mut state, &tx, UiToDsp::SetBandwidth(bw));
+        assert!((state.bandwidth - 144_000.0).abs() < f64::EPSILON);
+    }
+    let echoes: Vec<_> = rx
+        .try_iter()
+        .filter_map(|msg| match msg {
+            DspToUi::BandwidthChanged(bw) => Some(bw),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(echoes, [144_000.0; 3]);
+
+    // A 72 kHz filter would attenuate this tone by over 100 dB.
+    let rate = state.frontend.effective_sample_rate();
+    let tone: Vec<_> = (0..16_384)
+        .map(|i| {
+            let phase = f64::from(i) * std::f64::consts::TAU * 50_000.0 / rate;
+            #[allow(clippy::cast_possible_truncation)]
+            Complex::new(phase.cos() as f32, phase.sin() as f32)
+        })
+        .collect();
+    let mut output = vec![Complex::default(); tone.len()];
+    let n = state
+        .vfo
+        .as_mut()
+        .unwrap()
+        .process(&tone, &mut output)
+        .unwrap();
+    assert!(n > 0);
+    assert!(
+        output[n / 2..n]
+            .iter()
+            .all(|sample| sample.amplitude() > 0.9)
+    );
+}
+
+#[test]
+fn lrpt_scanner_obeys_fixed_bandwidth_and_nfm_stays_adjustable() {
+    let (tx, _) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    for bandwidth in [72_000.0, 108_000.0] {
+        let hop = sdr_scanner::ScannerCommand::Retune {
+            freq_hz: 137_900_000,
+            demod_mode: sdr_types::DemodMode::Lrpt,
+            bandwidth,
+            ctcss: None,
+            voice_squelch: None,
+        };
+        apply_scanner_commands(&mut state, &tx, vec![hop]);
+        assert!((state.bandwidth - 144_000.0).abs() < f64::EPSILON);
+    }
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Nfm),
+    );
+    handle_command(&mut state, &tx, UiToDsp::SetBandwidth(12_000.0));
+    assert!((state.bandwidth - 12_000.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn lrpt_manual_start_uses_differential_oqpsk_without_a_scheduled_pass() {
+    let (tx, _) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Lrpt),
+    );
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetLrptImage(sdr_radio::lrpt_image::LrptImage::new()),
+    );
+    lrpt_decode_tap(
+        &mut state.lrpt_decoder,
+        state.lrpt_image.as_ref(),
+        &[Complex::default(); 256],
+        &mut state.lrpt_init_failed,
+        state.lrpt_downlink,
+    );
+    assert_eq!(
+        state.lrpt_decoder.as_ref().map(LrptDecoder::downlink),
+        Some(LrptDownlink::new(sdr_dsp::lrpt::LrptMode::Oqpsk, true))
+    );
+}
+
 /// #700 — the shared LRPT canvas must be cleared between passes even
 /// when no decoder is alive to do it as a side effect (e.g. after a
 /// modulation change dropped it), or pass 2 composites onto pass 1.
@@ -62,6 +160,53 @@ fn lrpt_decode_tap_lazily_builds_the_decoder_with_the_profile() {
     let mut no_image: Option<LrptDecoder> = None;
     lrpt_decode_tap(&mut no_image, None, &zeros, &mut init_failed, profile);
     assert!(no_image.is_none());
+}
+
+#[test]
+fn lrpt_scheduled_los_flushes_final_rows_once_before_reset() {
+    const MCU_SIDE: usize = 8;
+    const MCUS_PER_LINE: usize = 196;
+    const GROUPS: usize = 2;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let live = sdr_radio::lrpt_image::LrptImage::new();
+    let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+    for id in [64, 65, 68] {
+        for row in 0..GROUPS {
+            for col in 0..MCUS_PER_LINE {
+                decoder
+                    .assembler_mut()
+                    .place_mcu(id, row, col, &[[200; MCU_SIDE]; MCU_SIDE]);
+            }
+        }
+    }
+    decoder.process(&[]);
+    assert_eq!(
+        live.snapshot_channel(64).unwrap().lines,
+        (GROUPS - 1) * MCU_SIDE
+    );
+    state.lrpt_image = Some(live.clone());
+    state.lrpt_decoder = Some(decoder);
+    handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+    handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
+    let pass = rx
+        .try_iter()
+        .find_map(|event| match event {
+            DspToUi::LrptPassFinalized(image) => image,
+            _ => None,
+        })
+        .expect("expected a detached pass");
+    for id in [64, 65, 68] {
+        let channel = pass.snapshot_channel(id).unwrap();
+        assert_eq!(channel.lines, GROUPS * MCU_SIDE);
+        assert!(channel.pixels.iter().all(|&p| p == 200));
+    }
+    assert_eq!(live.channel_apids(), [] as [u16; 0]);
+    handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DspToUi::LrptPassFinalized(None))
+    ));
 }
 
 /// AOS ordering: `SetLrptDownlink` flushes the old decoder's
@@ -151,4 +296,37 @@ fn reset_imaging_decoders_clears_lrpt_image_without_a_decoder() {
         image.channel_apids().is_empty(),
         "stale pixels survived the between-pass reset"
     );
+}
+
+#[test]
+fn lrpt_scanner_event_reports_the_locked_filter_only_for_the_current_mode() {
+    use sdr_types::DemodMode;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.radio.set_mode(DemodMode::Lrpt).unwrap();
+    for (mode, expected) in [(DemodMode::Lrpt, 144_000.0), (DemodMode::Nfm, 12_500.0)] {
+        let key = sdr_scanner::ChannelKey {
+            name: "test".into(),
+            frequency_hz: 137_900_000,
+        };
+        state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+            key: key.clone(),
+            demod_mode: mode,
+            bandwidth: 12_500.0,
+            ctcss: None,
+            voice_squelch: None,
+            priority: 0,
+            dwell_ms: 500,
+            hang_ms: 250,
+        }];
+        apply_scanner_commands(
+            &mut state,
+            &tx,
+            vec![sdr_scanner::ScannerCommand::ActiveChannelChanged(Some(key))],
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(DspToUi::ScannerActiveChannelChanged { bandwidth, demod_mode, .. })
+            if demod_mode==mode && (bandwidth - expected).abs()<f64::EPSILON)
+        );
+    }
 }
