@@ -610,8 +610,8 @@ pub enum UiToDsp {
     /// next source-stop, mirroring the APT decoder's
     /// "decoder kept across mode toggles" behavior.
     ClearLrptImage,
-    /// Clear the contents of the given shared LRPT image on the
-    /// DSP thread. Sent at AOS right after `SetLrptDownlink` so
+    /// Start scheduled LRPT reception on the DSP thread.
+    /// Sent at AOS right after `SetLrptDownlink` so
     /// the two are processed in queue order: a profile change
     /// flushes the old decoder's held-back row group into the
     /// image first, then the canvas is wiped for the new pass.
@@ -619,7 +619,12 @@ pub enum UiToDsp {
     /// could leave the previous pass's tail on the fresh canvas
     /// (CR on PR #806). The handle is passed explicitly so the
     /// clear works whether or not the DSP currently holds it.
-    ClearLrptImageContents(sdr_radio::lrpt_image::LrptImage),
+    BeginLrptPass {
+        image: sdr_radio::lrpt_image::LrptImage,
+        /// A WEFAX transfer requires a still-valid tune. A direct
+        /// recording can start while the receiver is idle.
+        from_wefax: bool,
+    },
     /// Release the held-back group and detach the pass before the
     /// following decoder reset. The UI never waits on this operation.
     FinalizeLrptPass,

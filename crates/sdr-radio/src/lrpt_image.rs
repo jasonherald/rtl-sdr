@@ -39,6 +39,13 @@ pub struct LrptImage {
 
 #[derive(Default)]
 struct Canvas {
+    // A manually stopped pass stays available across viewer reopen.
+    // Only the matching detached stop event may populate this slot.
+    manual: Option<LrptImage>,
+    // The DSP decides ownership before GTK can release the radio.
+    scheduled: bool,
+    // A viewer clear cancels adoption without affecting the recorder.
+    pending_manual: bool,
     live: ImageAssembler,
     // The detached image keeps its generation. The next stream may
     // have exactly the same channels and number of rows.
@@ -47,6 +54,14 @@ struct Canvas {
     // can still snapshot it until GTK consumes the event.
     pending_stop: Weak<Mutex<Canvas>>,
     corrections: u64,
+}
+
+#[derive(Clone, Copy)]
+enum ClearReason {
+    DecoderReset,
+    PassClear,
+    ViewerClear,
+    ScheduledStart,
 }
 
 impl Default for LrptImage {
@@ -90,6 +105,41 @@ fn lock_or_recover(inner: &Mutex<Canvas>) -> MutexGuard<'_, Canvas> {
 }
 
 impl LrptImage {
+    /// Consume a manual stop event. Separate its lifetime from the
+    /// short-lived recorder fallback and ignore superseded stop events.
+    pub fn retain_manual(&self, stopped: &Self) {
+        let mut canvas = lock_or_recover(&self.inner);
+        if !canvas.pending_manual || !canvas.pending_stop.ptr_eq(&Arc::downgrade(&stopped.inner)) {
+            return;
+        }
+        canvas.pending_stop = Weak::new();
+        canvas.pending_manual = false;
+        if canvas.live.channels().next().is_none() {
+            canvas.manual = Some(stopped.clone());
+        }
+    }
+
+    /// Select the live image or the last stopped manual image for display.
+    /// Automatic pass exports use only their own live or detached data.
+    #[must_use]
+    pub fn for_display(&self) -> Self {
+        let canvas = lock_or_recover(&self.inner);
+        if !canvas.scheduled
+            && let Some(manual) = &canvas.manual
+        {
+            return manual.clone();
+        }
+        self.clone()
+    }
+
+    /// An accepted pass starts with a blank viewer. The previous manual
+    /// image remains private until the first new row or an empty stop.
+    #[must_use]
+    pub fn awaiting_scheduled_rows(&self) -> bool {
+        let canvas = lock_or_recover(&self.inner);
+        canvas.scheduled && canvas.live.channels().next().is_none()
+    }
+
     /// Start a fresh pass with an empty assembler.
     #[must_use]
     pub fn new() -> Self {
@@ -102,6 +152,7 @@ impl LrptImage {
     /// that already have a row buffered.
     pub fn push_line(&self, apid: u16, line: &[u8]) {
         let mut a = lock_or_recover(&self.inner);
+        a.manual = None;
         a.live.push_line(apid, line);
     }
 
@@ -171,23 +222,64 @@ impl LrptImage {
     #[must_use]
     pub fn take_for_export(&self) -> Option<Self> {
         let mut canvas = lock_or_recover(&self.inner);
+        // Even an empty pass ends scheduled ownership. The retained
+        // manual image can then be shown again, never exported here.
+        let scheduled = std::mem::take(&mut canvas.scheduled);
         canvas.live.channels().next()?;
         let inner = Arc::new(Mutex::new(Canvas {
             generation: canvas.generation,
             live: std::mem::take(&mut canvas.live),
+            manual: None,
+            scheduled: false,
+            pending_manual: false,
             pending_stop: Weak::new(),
             corrections: canvas.corrections,
         }));
         canvas.generation = canvas.generation.wrapping_add(1);
         canvas.pending_stop = Arc::downgrade(&inner);
+        canvas.pending_manual = !scheduled;
         Some(Self { inner })
     }
 
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
+        self.clear_for(ClearReason::PassClear);
+    }
+
+    /// Drop decoder state on source shutdown. A previously stopped manual
+    /// pass stays exportable until the next push or an explicit clear.
+    pub fn reset_decoder(&self) {
+        self.clear_for(ClearReason::DecoderReset);
+    }
+
+    /// The DSP calls this at the accepted satellite handoff. A queued
+    /// source stop retains that ownership even if GTK handles it after LOS.
+    pub fn begin_scheduled_pass(&self) {
+        self.clear_for(ClearReason::ScheduledStart);
+    }
+
+    /// Cancel even a queued manual stop. Preserve automatic ownership
+    /// if the DSP has already accepted the next scheduled pass.
+    pub fn clear_display(&self) {
+        self.clear_for(ClearReason::ViewerClear);
+    }
+
+    fn clear_for(&self, reason: ClearReason) {
         let mut a = lock_or_recover(&self.inner);
         a.generation = a.generation.wrapping_add(1);
         a.live.clear();
+        if matches!(reason, ClearReason::PassClear | ClearReason::ViewerClear) {
+            a.manual = None;
+        }
+        if !matches!(reason, ClearReason::DecoderReset) {
+            a.pending_manual = false;
+        }
+        match reason {
+            // Source cleanup follows detachment and precedes event delivery.
+            ClearReason::DecoderReset | ClearReason::PassClear => a.scheduled = false,
+            ClearReason::ViewerClear => {}
+            ClearReason::ScheduledStart => a.scheduled = true,
+        }
     }
 }
 
@@ -348,5 +440,36 @@ mod tests {
             img.channel_apids().is_empty(),
             "clear must work post-poison"
         );
+    }
+
+    #[test]
+    fn lrpt_manual_retention_never_leaks_into_an_empty_scheduled_export() {
+        let image = LrptImage::new();
+        image.push_line(APID_TEST, &[TEST_PIXEL; IMAGE_WIDTH]);
+        let old = image.take_for_export().expect("old stop");
+        image.push_line(APID_TEST, &[TEST_PIXEL_2; IMAGE_WIDTH]);
+        let new = image.take_for_export().expect("new stop");
+        image.retain_manual(&old);
+        assert!(image.for_display().snapshot_channel(APID_TEST).is_none());
+        image.with_export_assembler(|a| {
+            assert_eq!(
+                a.channel(APID_TEST).expect("queued stop").pixels[0],
+                TEST_PIXEL_2
+            );
+        });
+        image.retain_manual(&new);
+        drop(new);
+        image.with_export_assembler(|a| assert!(a.channel(APID_TEST).is_none()));
+        assert_eq!(
+            image
+                .for_display()
+                .snapshot_channel(APID_TEST)
+                .expect("manual")
+                .pixels[0],
+            TEST_PIXEL_2
+        );
+        assert!(image.take_for_export().is_none());
+        image.clear();
+        assert!(image.for_display().snapshot_channel(APID_TEST).is_none());
     }
 }

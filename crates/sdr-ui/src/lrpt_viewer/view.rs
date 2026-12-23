@@ -46,6 +46,8 @@ pub struct LrptImageView {
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<LrptImageRenderer>>,
     image: LrptImage,
+    generation: Rc<Cell<Option<u64>>>,
+    paused_pass: Rc<Cell<Option<u64>>>,
     paused: Rc<Cell<bool>>,
     /// Per-APID watermark: how many lines have already been
     /// pulled from the shared image into the renderer. Mirrors
@@ -66,6 +68,25 @@ pub struct LrptImageView {
 }
 
 impl LrptImageView {
+    /// The stop event owns the last rows flushed by the decoder. Keep
+    /// its handle so manual exports and composite builds see the same pass.
+    pub(crate) fn on_source_stop(state: &crate::state::AppState, image: Option<&LrptImage>) {
+        // An earlier scheduled writer can still be saving PNGs after
+        // releasing the receiver. Only actual ownership excludes manual use.
+        if !state.satellite_owns_receiver()
+            && let Some(pass) = image
+        {
+            state.lrpt_image.retain_manual(pass);
+            if let Some(view) = state.lrpt_viewer.borrow().as_ref() {
+                view.drain_new_lines();
+            }
+        }
+    }
+
+    fn displayed_image(&self) -> LrptImage {
+        self.image.for_display()
+    }
+
     /// Build a view bound to the given shared image. Spawns a
     /// poll tick on the GTK main context that drains new lines
     /// every [`POLL_INTERVAL_MS`].
@@ -97,6 +118,8 @@ impl LrptImageView {
             drawing_area,
             renderer,
             image,
+            generation: Rc::default(),
+            paused_pass: Rc::default(),
             paused,
             last_seen_lines,
             last_correction: Rc::default(),
@@ -117,12 +140,11 @@ impl LrptImageView {
         view
     }
 
-    /// A later pass was armed while a save waited on the DSP. The
-    /// ordered reset already ran (or is queued), so leave live rows alone.
+    /// The ordered DSP reset already ran or is queued. Leave new live
+    /// rows and any retained manual image alone.
     pub(crate) fn reset_after_handoff(&self) {
-        self.renderer.borrow_mut().clear();
-        self.last_seen_lines.borrow_mut().clear();
-        self.drawing_area.queue_draw();
+        self.generation.set(None);
+        self.reset_display();
     }
 
     /// Register an external `glib` source (e.g. the
@@ -187,7 +209,8 @@ impl LrptImageView {
     /// failed (one or more source APIDs missing/empty). Reselecting
     /// a paused recipe returns `true` without copying pixels if a
     /// preview is visible or building. An invalidated first preview
-    /// can still be built while paused.
+    /// can still be built while paused. If the source stops during
+    /// a refresh, keep the last preview until the final rows arrive.
     ///
     /// Two-phase work split:
     ///
@@ -217,6 +240,15 @@ impl LrptImageView {
     /// 1 Hz refresh tick. Composite mode could hitch the UI on
     /// a full pass.
     pub fn set_composite(&self, recipe: CompositeRecipe) -> bool {
+        // A user can choose a recipe before the first poll. Bind any
+        // build to the same pass as the rows adopted by this drain.
+        let refreshing = self.active_composite() == Some(recipe);
+        self.drain_new_lines();
+        if refreshing && self.active_composite().is_none() {
+            // A refresh of the old recipe must not undo a pass reset.
+            return false;
+        }
+        let pass = self.generation.get();
         // Phase 1 — under the assembler lock: snapshot the
         // source channels only if the paused preview needs a first build.
         if self.keep_paused_composite(recipe) {
@@ -224,18 +256,36 @@ impl LrptImageView {
         }
         // The worker gets three owned pixel buffers. The lock is
         // released as soon as the closure returns.
-        let snap = self.image.with_assembler(|a| {
+        let snap = self.displayed_image().with_pass(|generation, a| {
+            if Some(generation) != pass {
+                return None;
+            }
             a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
         });
         let Some(snap) = snap else {
             tracing::debug!(
                 ?recipe,
-                "clone_channels_for_composite returned None — one or more source APIDs missing or empty",
+                "Composite source channels unavailable for the displayed pass",
             );
-            self.renderer.borrow_mut().mark_composite_pending(recipe);
-            self.drawing_area.queue_draw();
+            // A stop can detach the source between the refresh tick's
+            // height check and this snapshot. Only a new selection
+            // needs to discard the previous recipe's preview.
+            if !refreshing {
+                self.renderer.borrow_mut().mark_composite_pending(recipe);
+                self.drawing_area.queue_draw();
+            }
             return false;
         };
+        self.start_composite_build(recipe, pass, snap);
+        true
+    }
+
+    fn start_composite_build(
+        &self,
+        recipe: CompositeRecipe,
+        pass: Option<u64>,
+        snap: sdr_lrpt::image::CompositeSnapshot,
+    ) {
         // Pin the in-flight build height in the renderer so
         // the 1 Hz refresh-tick gate (`cached_min_height ==
         // current_min_height`) doesn't kick off a duplicate
@@ -258,6 +308,7 @@ impl LrptImageView {
         // thread.
         let renderer = Rc::clone(&self.renderer);
         let drawing_area = self.drawing_area.clone();
+        let image = self.image.clone();
         glib::spawn_future_local(async move {
             // Worker: pure CPU. Reads three source channels'
             // owned `Vec<u8>`s from the captured `snap` (no
@@ -270,6 +321,16 @@ impl LrptImageView {
             // Cairo surface via `create_for_data`. Cheap (no
             // memcpy in the common stride case) — the heavy
             // per-pixel pack already ran on the worker.
+            if image
+                .for_display()
+                .with_pass(|generation, _| Some(generation))
+                != pass
+            {
+                // Stop may have detached this pass while its GTK event is
+                // queued. Release the in-flight height so adoption can retry.
+                retry_composite_build(&renderer, recipe, captured_gen);
+                return;
+            }
             finish_composite_build(
                 &renderer,
                 &drawing_area,
@@ -279,7 +340,6 @@ impl LrptImageView {
                 bytes_result,
             );
         });
-        true
     }
 
     /// Drop composite mode; subsequent renders fall back to the
@@ -311,7 +371,7 @@ impl LrptImageView {
     /// a no-op rebuild. Per CR round 3 on PR #575.
     #[must_use]
     pub fn current_composite_min_height(&self, recipe: CompositeRecipe) -> Option<usize> {
-        self.image.with_assembler(|a| {
+        self.displayed_image().with_assembler(|a| {
             let r = a.channel(recipe.r_apid)?.lines;
             let g = a.channel(recipe.g_apid)?.lines;
             let b = a.channel(recipe.b_apid)?.lines;
@@ -363,7 +423,27 @@ impl LrptImageView {
         // would stall the DSP-thread writer behind it. Per
         // `CodeRabbit` round 12 on PR #543. (Each phase is its
         // own helper per the 50-NLOC gate, #819.)
-        let pending = self.collect_pending_channels();
+        let (generation, pending) = self.collect_pending_channels();
+        // GTK may have polled the old image after the recorder cleared
+        // the view but before the DSP processed the scheduled reset.
+        if pending.is_empty()
+            && self
+                .generation
+                .get()
+                .is_some_and(|previous| previous != generation)
+            && self.image.awaiting_scheduled_rows()
+        {
+            self.reset_after_handoff();
+            return;
+        }
+        if !pending.is_empty()
+            && let Some(previous) = self.generation.replace(Some(generation))
+            && previous != generation
+        {
+            // Drop surfaces outside the DSP lock. Renderer::clear also
+            // invalidates outstanding composite workers.
+            self.reset_display();
+        }
         let visible_dirty = self.push_pending_channels(pending);
         if visible_dirty && !self.paused.get() {
             self.drawing_area.queue_draw();
@@ -374,12 +454,17 @@ impl LrptImageView {
     /// image lock: walk the assembler and copy each channel's
     /// unseen rows into an owned [`PendingChannel`]. Split out
     /// per the 50-NLOC gate (#819).
-    fn collect_pending_channels(&self) -> Vec<PendingChannel> {
+    fn collect_pending_channels(&self) -> (u64, Vec<PendingChannel>) {
         let last_seen = self.last_seen_lines.borrow();
         let mut acc: Vec<PendingChannel> = Vec::new();
-        self.image.with_assembler(|a| {
+        let generation = self.displayed_image().with_pass(|generation, a| {
+            let same_pass = self.generation.get() == Some(generation);
             for (&apid, channel) in a.channels() {
-                let already = last_seen.get(&apid).copied().unwrap_or(0);
+                let already = if same_pass {
+                    last_seen.get(&apid).copied().unwrap_or(0)
+                } else {
+                    0
+                };
                 if channel.lines <= already {
                     continue;
                 }
@@ -408,8 +493,9 @@ impl LrptImageView {
                     pixels: channel.pixels[start..end].to_vec(),
                 });
             }
+            generation
         });
-        acc
+        (generation, acc)
     }
 
     /// Phase 2 of [`Self::drain_new_lines`] — outside the shared-
@@ -505,10 +591,16 @@ impl LrptImageView {
     /// Between-pass cleanup; the next pass starts on a clean
     /// canvas. Idempotent — calling twice is harmless.
     pub fn clear(&self) {
-        self.image.clear();
+        self.image.clear_display();
+        self.reset_after_handoff();
+    }
+
+    fn reset_display(&self) {
         self.renderer.borrow_mut().clear();
         self.last_seen_lines.borrow_mut().clear();
-        self.drawing_area.queue_draw();
+        if !self.paused.get() {
+            self.drawing_area.queue_draw();
+        }
     }
 
     /// Toggle pause / resume. Pausing freezes the visible
@@ -517,9 +609,27 @@ impl LrptImageView {
     /// on resume via a forced single redraw.
     pub fn set_paused(&self, paused: bool) {
         let was_paused = self.paused.replace(paused);
+        if !was_paused && paused {
+            self.paused_pass.set(self.generation.get());
+        }
         if was_paused && !paused {
             self.drawing_area.queue_draw();
         }
+    }
+
+    /// A click must not silently export a different pass or selection.
+    /// Two passes can have identical APIDs, recipes and image heights.
+    fn prepare_export(&self) -> bool {
+        let pass = self.generation.get();
+        let requested = (self.active_apid(), self.active_composite());
+        self.drain_new_lines();
+        let current = self.generation.get();
+        if pass.is_some() && pass != current
+            || self.paused.get() && self.paused_pass.get() != current
+        {
+            return false;
+        }
+        requested == (None, None) || requested == (self.active_apid(), self.active_composite())
     }
 
     /// `true` if the view is currently paused.
@@ -552,13 +662,17 @@ impl LrptImageView {
     /// Returns `None` if no APID is currently selected, or if
     /// the active APID has no decoded rows in the shared image.
     pub fn snapshot_active_channel(&self) -> Option<(u16, sdr_lrpt::image::ChannelBuffer)> {
-        self.drain_new_lines();
-        let apid = self.renderer.borrow().active_apid()?;
-        let snap = self.image.snapshot_channel(apid)?;
-        if snap.lines == 0 {
+        if !self.prepare_export() {
             return None;
         }
-        Some((apid, snap))
+        let apid = self.active_apid()?;
+        self.displayed_image().with_pass(|generation, assembler| {
+            if Some(generation) != self.generation.get() {
+                return None;
+            }
+            let buffer = assembler.channel(apid)?;
+            (buffer.lines > 0).then(|| (apid, buffer.clone()))
+        })
     }
 
     /// Snapshot the viewer's current display state for off-main-
@@ -576,27 +690,29 @@ impl LrptImageView {
     /// source APIDs aren't all populated yet. Per CR round 2
     /// on PR #575.
     pub fn snapshot_for_export(&self) -> Option<ExportSnapshot> {
-        self.drain_new_lines();
-        if let Some(recipe) = self.renderer.borrow().active_composite() {
-            // Composite selection is authoritative. If
-            // `clone_channels_for_composite` returns `None` (one
-            // or more source APIDs missing/empty), return `None`
-            // — never fall back to the per-APID path. The
-            // dropdown still says "Composite — ..." and exporting
-            // the last greyscale APID under that label would
-            // silently mislead the user (the on-screen canvas
-            // doesn't fall back either; both stay consistent
-            // until the composite is buildable). The export-
-            // button toast handler surfaces the resulting `None`
-            // as "No LRPT image data to export yet". Per CR
-            // round 4 on PR #575.
-            let snap = self.image.with_assembler(|a| {
-                a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
-            });
-            return snap.map(|snapshot| ExportSnapshot::Composite { recipe, snapshot });
+        if !self.prepare_export() {
+            return None;
         }
-        let (apid, buffer) = self.snapshot_active_channel()?;
-        Some(ExportSnapshot::Channel { apid, buffer })
+        let selected = (self.active_apid(), self.active_composite());
+        self.displayed_image().with_pass(|generation, assembler| {
+            if Some(generation) != self.generation.get() {
+                return None;
+            }
+            if let Some(recipe) = selected.1 {
+                let snapshot = assembler.clone_channels_for_composite(
+                    recipe.r_apid,
+                    recipe.g_apid,
+                    recipe.b_apid,
+                )?;
+                return Some(ExportSnapshot::Composite { recipe, snapshot });
+            }
+            let apid = selected.0?;
+            let buffer = assembler.channel(apid)?;
+            (buffer.lines > 0).then(|| ExportSnapshot::Channel {
+                apid,
+                buffer: buffer.clone(),
+            })
+        })
     }
 }
 
@@ -620,6 +736,17 @@ struct PendingChannel {
     /// at 4 Hz under the shared-image mutex. Per
     /// `CodeRabbit` round 17 on PR #543.
     pixels: Vec<u8>,
+}
+
+fn retry_composite_build(
+    renderer: &RefCell<LrptImageRenderer>,
+    recipe: CompositeRecipe,
+    captured_gen: u64,
+) {
+    let mut current = renderer.borrow_mut();
+    if current.composite_gen() == captured_gen {
+        current.mark_composite_pending(recipe);
+    }
 }
 
 /// Post-await half of [`LrptImageView::set_composite`]: wrap the
@@ -646,10 +773,7 @@ fn finish_composite_build(
         Ok(bgra) => build_argb32_surface_from_bgra(bgra, IMAGE_WIDTH, target_height),
         Err(panic) => {
             tracing::warn!(?recipe, "composite worker panicked: {panic:?}");
-            let mut r = renderer.borrow_mut();
-            if r.composite_gen() == captured_gen {
-                r.mark_composite_pending(recipe);
-            }
+            retry_composite_build(renderer, recipe, captured_gen);
             return;
         }
     };
@@ -677,10 +801,10 @@ fn finish_composite_build(
             // retries — only if the user hasn't moved on. Gate on
             // generation match to avoid clobbering a newer build
             // that started while ours was running.
-            let mut r = renderer.borrow_mut();
-            if r.composite_gen() == captured_gen {
-                r.mark_composite_pending(recipe);
-            }
+            retry_composite_build(renderer, recipe, captured_gen);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

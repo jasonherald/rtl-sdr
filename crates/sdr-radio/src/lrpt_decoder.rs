@@ -242,7 +242,7 @@ impl LrptDecoder {
     pub fn reset(&mut self) -> Result<(), DspError> {
         self.demod = LrptDemod::new_with_mode(self.downlink.mode)?;
         self.pipeline.reset();
-        self.image.clear();
+        self.image.reset_decoder();
         self.last_pushed_lines.clear();
         self.stale_groups.clear();
         self.seen_lines.clear();
