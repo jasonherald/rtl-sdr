@@ -130,6 +130,47 @@ fn lrpt_precoding_change_drops_the_decoder() {
 }
 
 #[test]
+fn lrpt_empty_restart_preserves_the_last_manual_pass_until_clear() {
+    const APID: u16 = 64;
+    const GREY: u8 = 77;
+    const LINE_WIDTH: usize = 8;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let image = sdr_radio::lrpt_image::LrptImage::new();
+    state.lrpt_image = Some(image.clone());
+    image.push_line(APID, &[GREY; LINE_WIDTH]);
+    stop_source(&mut state, &tx);
+    let first = rx
+        .try_iter()
+        .find_map(|msg| match msg {
+            DspToUi::SourceStopped(image) => image,
+            _ => None,
+        })
+        .expect("manual stop");
+    image.retain_manual(&first);
+    drop(first);
+    for with_decoder in [false, true] {
+        state.running = true;
+        state.lrpt_image = Some(image.clone());
+        state.lrpt_decoder = with_decoder.then(|| {
+            sdr_radio::lrpt_decoder::LrptDecoder::new(image.clone(), state.lrpt_downlink).unwrap()
+        });
+        stop_source(&mut state, &tx);
+        assert!(
+            rx.try_iter()
+                .any(|message| matches!(message, DspToUi::SourceStopped(None)))
+        );
+        assert_eq!(
+            image.for_display().snapshot_channel(APID).unwrap().pixels[0],
+            GREY
+        );
+        assert!(image.take_for_export().is_none());
+    }
+    image.clear();
+    assert!(image.for_display().snapshot_channel(APID).is_none());
+}
+
+#[test]
 fn lrpt_delayed_source_stop_cannot_promote_scheduled_rows_to_manual_reception() {
     const APID: u16 = 64;
     const GREY: u8 = 77;

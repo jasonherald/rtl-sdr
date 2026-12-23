@@ -59,7 +59,7 @@ fn gtk_lrpt_manual_stop_exports_tail_then_replaces_shorter_same_apid() {
     assert_rows(&view, &[77; HEIGHT]);
     push(&image, 1, 78);
     let stopped = image.take_for_export().unwrap();
-    image.clear();
+    image.reset_decoder();
     image.retain_manual(&stopped);
     drop(stopped);
     assert_rows(&view, &[77, 77, 77, 77, 77, 77, 77, 77, 78]);
@@ -165,6 +165,8 @@ fn gtk_lrpt_manual_stop_leaves_scheduled_export_to_recorder() {
         .replace(crate::state::SatelliteHandoff::Idle);
     LrptImageView::on_source_stop(&state, stopped.as_ref());
     drop(stopped);
+    assert!(state.lrpt_image.take_for_export().is_none());
+    state.lrpt_image.reset_decoder();
     LrptImageView::on_source_stop(&state, None);
     assert_rows(&view, &[77; HEIGHT]);
     view.shutdown();

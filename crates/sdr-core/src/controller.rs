@@ -1642,7 +1642,7 @@ fn reset_imaging_decoders(state: &mut DspState) {
     // the LOS PNG held both passes (#700). The handle itself survives
     // (the viewer holds a clone); only its pixels are wiped.
     if let Some(image) = state.lrpt_image.as_ref() {
-        image.clear();
+        image.reset_decoder();
     }
     state.lrpt_init_failed = false;
 

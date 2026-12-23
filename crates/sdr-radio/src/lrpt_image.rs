@@ -58,6 +58,7 @@ struct Canvas {
 #[derive(Clone, Copy)]
 enum ClearReason {
     DecoderReset,
+    PassClear,
     ViewerClear,
     ScheduledStart,
 }
@@ -211,6 +212,12 @@ impl LrptImage {
 
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
+        self.clear_for(ClearReason::PassClear);
+    }
+
+    /// Drop decoder state on source shutdown. A previously stopped manual
+    /// pass stays exportable until the next push or an explicit clear.
+    pub fn reset_decoder(&self) {
         self.clear_for(ClearReason::DecoderReset);
     }
 
@@ -230,15 +237,15 @@ impl LrptImage {
         let mut a = lock_or_recover(&self.inner);
         a.generation = a.generation.wrapping_add(1);
         a.live.clear();
-        a.manual = None;
+        if !matches!(reason, ClearReason::DecoderReset) {
+            a.manual = None;
+            a.pending_manual = false;
+        }
         match reason {
             // Source cleanup follows detachment and precedes event delivery.
-            ClearReason::DecoderReset => a.scheduled = false,
-            ClearReason::ViewerClear => a.pending_manual = false,
-            ClearReason::ScheduledStart => {
-                a.pending_manual = false;
-                a.scheduled = true;
-            }
+            ClearReason::DecoderReset | ClearReason::PassClear => a.scheduled = false,
+            ClearReason::ViewerClear => {}
+            ClearReason::ScheduledStart => a.scheduled = true,
         }
     }
 }
