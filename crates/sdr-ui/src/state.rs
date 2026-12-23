@@ -68,6 +68,29 @@ pub struct PendingSstvExport {
     pub images: Vec<sdr_radio::sstv_image::CompletedSstvImage>,
 }
 
+/// Lockout follows the scanner's target even if tuning failed. Only a
+/// successful tune may restore a spectrum highlight on a bookmark edit.
+#[derive(Clone)]
+pub(crate) enum ScannerTarget {
+    Tuned(sdr_scanner::ChannelKey),
+    Rejected(sdr_scanner::ChannelKey),
+}
+
+impl ScannerTarget {
+    pub(crate) fn key(&self) -> &sdr_scanner::ChannelKey {
+        match self {
+            Self::Tuned(key) | Self::Rejected(key) => key,
+        }
+    }
+
+    pub(crate) fn tuned_key(&self) -> Option<&sdr_scanner::ChannelKey> {
+        match self {
+            Self::Tuned(key) => Some(key),
+            Self::Rejected(_) => None,
+        }
+    }
+}
+
 /// Shared application state, designed for single-threaded GTK main loop access.
 ///
 /// Wrap in `Rc<AppState>` and clone into GTK closures.
@@ -130,16 +153,8 @@ pub struct AppState {
     /// accidentally tear down the scanner-driven retune the UI is
     /// only trying to reflect.
     pub suppress_demod_notify: Cell<bool>,
-    /// Scanner's currently-active channel key (or `None` when
-    /// scanner is Idle / Retuning). Written by the
-    /// `ScannerActiveChannelChanged` fan-out in `handle_dsp_message`
-    /// and read by the lockout button's click handler so a lockout
-    /// click targets whichever channel the scanner latched onto
-    /// most recently. `RefCell` rather than `Cell` because
-    /// `ChannelKey` owns a `String` — `Cell::set` would require
-    /// moving the stored value out, which interferes with the
-    /// borrow-and-clone pattern the button handler uses.
-    pub scanner_active_key: RefCell<Option<sdr_scanner::ChannelKey>>,
+    /// The scanner target for lockout and spectrum refresh, if any.
+    pub(crate) scanner_target: RefCell<Option<ScannerTarget>>,
     /// Channel hop buffered for lazy emission of a transcript
     /// channel-marker (#517). Written by the
     /// `DspToUi::ScannerActiveChannelChanged` handler when the
@@ -245,6 +260,7 @@ pub struct AppState {
     /// pass's slot to `None` and `is_recording()` would lie about
     /// the in-flight pass. Per CR round 2 on PR #575.
     pub lrpt_recording_pass: RefCell<Option<(u32, jiff::Timestamp)>>,
+    pub(crate) lrpt_saves: crate::lrpt_viewer::recording::LrptSaves,
     /// Owned handle to the tray service. Held in `AppState` so the
     /// `tray-quit` action can `shutdown()` to join the worker thread
     /// before `app.release()`. Per #512.
@@ -638,7 +654,7 @@ impl AppState {
             ui_tx,
             suppress_bandwidth_notify: Cell::new(false),
             suppress_demod_notify: Cell::new(false),
-            scanner_active_key: RefCell::new(None),
+            scanner_target: RefCell::new(None),
             pending_channel_marker: RefCell::new(None),
             // Initialize to `RTL_TCP_STATE_DISC_DISCONNECTED` — same
             // as the connection manager's initial state so the first
@@ -658,6 +674,7 @@ impl AppState {
             audio_recording_active: Cell::new(false),
             iq_recording_active: Cell::new(false),
             lrpt_recording_pass: RefCell::new(None),
+            lrpt_saves: crate::lrpt_viewer::recording::LrptSaves::default(),
             tray_handle: RefCell::new(None),
             app_hold_guard: RefCell::new(None),
             lrpt_viewer: RefCell::new(None),
@@ -758,6 +775,7 @@ impl AppState {
     pub fn is_recording(&self) -> bool {
         self.apt_recording.in_progress()
             || self.lrpt_recording_pass.borrow().is_some()
+            || self.lrpt_saves.in_progress()
             || self.sstv_recording_pass.borrow().is_some()
             || !self.sstv_pending_export.borrow().is_empty()
             || self.audio_recording_active.get()

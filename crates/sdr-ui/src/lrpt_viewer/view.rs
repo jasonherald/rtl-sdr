@@ -24,6 +24,8 @@ use super::export::ExportSnapshot;
 use super::renderer::{LrptImageRenderer, PushOutcome};
 use crate::viewer::ViewerError;
 
+mod corrections;
+
 // ─── GTK widget ────────────────────────────────────────────────────────
 
 /// Live Meteor LRPT image viewer widget.
@@ -40,6 +42,7 @@ use crate::viewer::ViewerError;
 /// bump.
 #[derive(Clone)]
 pub struct LrptImageView {
+    pub(super) retry: libadwaita::Banner,
     drawing_area: gtk4::DrawingArea,
     renderer: Rc<RefCell<LrptImageRenderer>>,
     image: LrptImage,
@@ -53,6 +56,7 @@ pub struct LrptImageView {
     /// so the viewer's poll tick is O(new lines), not O(total
     /// lines)).
     last_seen_lines: Rc<RefCell<HashMap<u16, usize>>>,
+    last_correction: Rc<Cell<u64>>,
     /// `glib` source IDs of timeouts spawned by the view (the
     /// drain tick) and by `open_lrpt_viewer_window` (the
     /// channel-dropdown refresh tick). [`Self::shutdown`]
@@ -106,6 +110,11 @@ impl LrptImageView {
         });
 
         let view = Self {
+            retry: libadwaita::Banner::builder()
+                .title("Unsaved LRPT images")
+                .button_label("Retry PNG")
+                .use_markup(false)
+                .build(),
             drawing_area,
             renderer,
             image,
@@ -113,6 +122,7 @@ impl LrptImageView {
             paused_pass: Rc::default(),
             paused,
             last_seen_lines,
+            last_correction: Rc::default(),
             timeout_ids,
         };
 
@@ -128,6 +138,14 @@ impl LrptImageView {
         view.timeout_ids.borrow_mut().push(drain_id);
 
         view
+    }
+
+    /// A later pass was armed while a save waited on the DSP. The
+    /// ordered reset already ran (or is queued), so leave live rows alone.
+    pub(crate) fn reset_after_handoff(&self) {
+        self.renderer.borrow_mut().clear();
+        self.last_seen_lines.borrow_mut().clear();
+        self.drawing_area.queue_draw();
     }
 
     /// Register an external `glib` source (e.g. the
@@ -189,9 +207,10 @@ impl LrptImageView {
     /// surface. Returns `true` if the snapshot succeeded (all
     /// three source APIDs have data — the worker will install
     /// the cache when it returns); `false` if the snapshot
-    /// failed (one or more source APIDs missing/empty). The
-    /// canvas always queues a redraw immediately so background-
-    /// vs-stale-pixels stays consistent.
+    /// failed (one or more source APIDs missing/empty). Reselecting
+    /// a paused recipe returns `true` without copying pixels if a
+    /// preview is visible or building. An invalidated first preview
+    /// can still be built while paused.
     ///
     /// Two-phase work split:
     ///
@@ -231,7 +250,11 @@ impl LrptImageView {
         }
         let pass = self.generation.get();
         // Phase 1 — under the assembler lock: snapshot the
-        // three source channels into owned `Vec<u8>`s. Lock
+        // source channels only if the paused preview needs a first build.
+        if self.keep_paused_composite(recipe) {
+            return true;
+        }
+        // The worker gets three owned pixel buffers. The lock is
         // released as soon as the closure returns.
         let snap = self.displayed_image().with_pass(|generation, a| {
             if Some(generation) != pass {
@@ -343,6 +366,15 @@ impl LrptImageView {
         })
     }
 
+    /// A paused preview stays frozen. If a correction canceled the first
+    /// worker before it painted, let the refresh tick replace it.
+    pub(super) fn keep_paused_composite(&self, recipe: CompositeRecipe) -> bool {
+        let renderer = self.renderer.borrow();
+        self.paused.get()
+            && renderer.active_composite() == Some(recipe)
+            && (renderer.has_composite_cache() || renderer.composite_min_height().is_some())
+    }
+
     /// The min height the renderer's cached composite surface
     /// was built against, or `None` if there's no current cache.
     /// Used by the dropdown-refresh tick to decide whether a
@@ -363,6 +395,10 @@ impl LrptImageView {
     /// the DSP thread on the lock for any longer than the
     /// strict copy time.
     pub fn drain_new_lines(&self) {
+        let revision = self.image.corrections();
+        if self.last_correction.replace(revision) != revision {
+            self.rewind_corrected_rows();
+        }
         // Two-phase to keep the shared `LrptImage` mutex hold
         // bounded. Phase 1 (under lock): walk the assembler and
         // copy out the new rows per APID into owned `Vec<u8>`s.
@@ -460,6 +496,12 @@ impl LrptImageView {
     /// the same `painted_any && active == Some(p.apid)` gate
     /// catches the auto-select case naturally.
     fn push_pending_channels(&self, pending: Vec<PendingChannel>) -> bool {
+        // The DSP can correct an old group and publish another between
+        // our revision check and row collection. Discard that batch so
+        // the next drain rewinds from the original watermark.
+        if self.image.corrections() != self.last_correction.get() {
+            return false;
+        }
         let mut visible_dirty = false;
         let mut last_seen = self.last_seen_lines.borrow_mut();
         let mut renderer = self.renderer.borrow_mut();
@@ -482,6 +524,9 @@ impl LrptImageView {
             // would queue a redraw every 250 ms tick forever —
             // wasted GPU work for an unchanged image. Per
             // `CodeRabbit` round 9 on PR #543.
+            // Only rewind when replacement rows are actually available.
+            // A source stop may have detached them before collection.
+            renderer.rewind_tail(p.apid, p.already);
             let mut painted_any = false;
             let mut pushed = p.already;
             // `chunks_exact` views the flat tail buffer as

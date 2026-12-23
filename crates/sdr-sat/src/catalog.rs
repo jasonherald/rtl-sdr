@@ -161,10 +161,8 @@ pub const METEOR_M2_3_EXPECTED_LRPT_APIDS: &[u16] = &[64, 65, 66];
 /// AVHRR APIDs we expect METEOR-M2 4 to transmit during a clean
 /// pass. M2-4 broadcasts the **standard** three-channel set —
 /// c1/c2/c4 (APIDs 64/65/68) — visible + visible + thermal IR.
-/// All three composite recipes
-/// (`sdr_ui::lrpt_viewer::COMPOSITE_CATALOG`) have full coverage on
-/// these passes. Per #645 — M2-4 is currently the easier first-decode
-/// target than M2-3 for exactly this reason.
+/// This set supports False-colour IR (124). Natural colour (123)
+/// and Thermal IR (243) also require APID 66.
 pub const METEOR_M2_4_EXPECTED_LRPT_APIDS: &[u16] = &[64, 65, 68];
 
 /// Built-in catalog. Order is the order the scheduler UI displays.
@@ -262,10 +260,7 @@ pub const KNOWN_SATELLITES: &[KnownSatellite] = &[
         demod_mode: sdr_types::DemodMode::Lrpt,
         bandwidth_hz: METEOR_M2_LRPT_BANDWIDTH_HZ,
         imaging_protocol: Some(ImagingProtocol::Lrpt),
-        // Standard mode: c1/c2/c4 (visible/visible/thermal IR). All
-        // three composite recipes have full coverage on these
-        // passes — currently the easier first-decode target than
-        // M2-3 for exactly that reason. Per #645.
+        // The expected 64/65/68 set supports False-colour IR (124).
         expected_lrpt_apids: Some(METEOR_M2_4_EXPECTED_LRPT_APIDS),
         // Same differentially-precoded OQPSK downlink as M2-3. The
         // differential requirement was confirmed empirically here:

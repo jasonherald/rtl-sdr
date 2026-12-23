@@ -466,6 +466,15 @@ impl SpectrumHandle {
         self.waterfall_area.queue_draw();
     }
 
+    pub(crate) fn set_bandwidth_lock(&self, locked: bool) {
+        self.vfo_state.borrow_mut().set_bandwidth_lock(locked);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bandwidth_locked(&self) -> bool {
+        self.vfo_state.borrow().bandwidth_locked
+    }
+
     /// Current VFO offset (Hz from tuner center). Used by the
     /// reset-affordance visibility logic so the floating button
     /// can decide whether the VFO is in a non-default state

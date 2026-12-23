@@ -114,7 +114,11 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
                 on_error(ctx, &message);
             }
         }
-        DspToUi::SourceStopped(image) => on_source_stopped(ctx, image),
+        msg @ (DspToUi::SourceStopped(_) | DspToUi::LrptPassFinalized(_)) => {
+            crate::lrpt_viewer::recording::handle_pass_event(&ctx.state, msg, |image| {
+                on_source_stopped(ctx, image);
+            });
+        }
         DspToUi::SatelliteTuneRestored => super::satellites::finish_restore(&ctx.state),
         DspToUi::SatelliteTuneResult(result) => {
             if let Err(message) = super::satellites::finish_wefax_handoff(&ctx.state, result) {
@@ -139,6 +143,17 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
         DspToUi::NetworkSinkStatus(status) => on_network_sink_status(ctx, &status),
         // --- Scanner (#317) ---
+        DspToUi::ScannerTuneLost(message) => {
+            // Release the scanner axis lock through the normal switch handler.
+            ctx.scanner_panel.master_switch.set_active(false);
+            on_error(ctx, &message);
+        }
+        DspToUi::ScannerRetuneFailed(key) => scanner_events::on_scanner_retune_failed(
+            &ctx.state,
+            &ctx.scanner_panel,
+            &ctx.spectrum_handle,
+            key,
+        ),
         msg @ DspToUi::ScannerActiveChannelChanged { .. } => {
             on_scanner_active_channel_changed(ctx, msg);
         }
@@ -603,7 +618,7 @@ fn on_demod_mode_changed(ctx: &DspEventCtx, new_mode: sdr_types::DemodMode) {
     // value the demod will silently reject. Helper
     // self-suppresses around its auto-clamp — see issue
     // #505 + CR round 1 on PR #548 for why.
-    update_bandwidth_row_range_for_mode(radio_panel, state, new_mode);
+    update_bandwidth_row_range_for_mode(radio_panel, spectrum_handle, state, new_mode);
 }
 
 /// `DspToUi::BandwidthChanged` arm of [`handle_dsp_message`], split out per

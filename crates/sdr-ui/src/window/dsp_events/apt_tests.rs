@@ -239,7 +239,7 @@ fn gtk_apt_failed_closed_export_remains_available_for_manual_retry() {
     let manual = dir.path().join("manual.png");
     view.export_png(&manual).unwrap();
     assert_chart(&manual, &[70]);
-    assert!(!crate::window::quit::confirm_apt_close(
+    assert!(!crate::window::quit::confirm_image_close(
         &state,
         &gtk4::gio::SimpleActionGroup::new()
     ));
@@ -287,13 +287,13 @@ fn gtk_apt_retry_keeps_the_earlier_pass_after_clear_and_a_new_aos() {
 }
 
 fn cancel_apt_close(state: &Rc<AppState>) {
-    use crate::window::quit::{confirm_apt_close, tray_quit_action};
+    use crate::window::quit::{confirm_image_close, tray_quit_action};
     let parent = gtk4::Window::new();
     let actions = gtk4::gio::SimpleActionGroup::new();
     let quit_called = Rc::new(std::cell::Cell::new(false));
     let flag = Rc::clone(&quit_called);
     actions.add_action(&tray_quit_action(state, &parent, move || flag.set(true)));
-    assert!(confirm_apt_close(state, &actions));
+    assert!(confirm_image_close(state, &actions));
     let dialog = gtk4::Window::list_toplevels()
         .into_iter()
         .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())

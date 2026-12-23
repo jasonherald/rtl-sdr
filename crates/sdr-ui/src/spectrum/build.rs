@@ -54,7 +54,7 @@ pub(super) struct SpectrumShared {
 /// Fresh [`SpectrumShared`] with every field at its as-built
 /// default. Split out of [`build_spectrum_view`] per the 50-NLOC
 /// gate (#819).
-fn new_spectrum_shared() -> Rc<SpectrumShared> {
+pub(super) fn new_spectrum_shared() -> Rc<SpectrumShared> {
     Rc::new(SpectrumShared {
         vfo_state: Rc::new(RefCell::new(VfoState::default())),
         fft_state: Rc::new(RefCell::new(None)),

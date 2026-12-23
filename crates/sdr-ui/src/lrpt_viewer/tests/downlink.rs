@@ -9,10 +9,7 @@ fn lrpt_downlink_for_maps_the_catalog_profile() {
     use sdr_radio::lrpt_decoder::LrptDownlink;
     const UNCATALOGUED_NORAD_ID: u32 = 1;
     for norad_id in [sdr_sat::METEOR_M2_3_NORAD_ID, sdr_sat::METEOR_M2_4_NORAD_ID] {
-        assert_eq!(
-            lrpt_downlink_for(norad_id),
-            LrptDownlink::new(LrptMode::Oqpsk, true)
-        );
+        assert_eq!(lrpt_downlink_for(norad_id), LrptDownlink::METEOR_M2);
     }
     assert_eq!(
         lrpt_downlink_for(UNCATALOGUED_NORAD_ID),

@@ -118,6 +118,25 @@ impl ImageAssembler {
         self.channels.entry(apid).or_default().push_line(line);
     }
 
+    /// Correct the last published MCU group after a stale flush. Never
+    /// append rows, allocate a channel or touch an earlier group.
+    pub fn correct_last_group(&mut self, apid: u16, pixels: &[u8]) -> bool {
+        let Some(channel) = self.channels.get_mut(&apid) else {
+            return false;
+        };
+        let size = MCU_SIDE * IMAGE_WIDTH;
+        if pixels.len() != size || channel.pixels.len() < size {
+            return false;
+        }
+        let start = channel.pixels.len() - size;
+        let target = &mut channel.pixels[start..];
+        if target == pixels {
+            return false;
+        }
+        target.copy_from_slice(pixels);
+        true
+    }
+
     /// Iterate channels by APID in unspecified order.
     pub fn channels(&self) -> impl Iterator<Item = (&u16, &ChannelBuffer)> {
         self.channels.iter()

@@ -223,6 +223,7 @@ sherpa-onnx = { git = "https://github.com/jasonherald/sherpa-onnx.git", rev = "2
 # System directories / libc
 dirs-next = "2"
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 # Safe socket-option access (keepalive tuning) — replaces raw `libc::setsockopt`.
 socket2 = { version = "0.6", features = ["all"] }
 

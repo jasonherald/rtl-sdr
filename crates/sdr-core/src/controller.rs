@@ -521,6 +521,8 @@ struct DspState {
     /// runs (squelch edges still fire → scanner state machine
     /// stays live).
     scanner_muted: bool,
+    /// Ignore carrier reports from the old tune until a hop succeeds.
+    scanner_retune_failed: bool,
 
     /// NOAA APT decoder, lazily constructed on first use. Fed
     /// from the post-`radio.process` audio path when the active
@@ -579,10 +581,8 @@ struct DspState {
     /// Downlink profile the LRPT decoder should be built with on
     /// the next lazy-init. Set by `UiToDsp::SetLrptDownlink` from
     /// the wiring layer (which knows the current satellite from
-    /// the `KnownSatellite` catalog). Defaults to plain OQPSK
-    /// because every active Meteor satellite (M2-3, M2-4)
-    /// transmits that — manual LRPT-mode use without a
-    /// satellite-aware caller still works for current Meteors. A
+    /// the `KnownSatellite` catalog). Manual reception starts with
+    /// the same differential OQPSK profile as M2-3 and M2-4. A
     /// change here drops the existing decoder so the next IQ chunk
     /// re-inits with the new profile. Per #662 / #730.
     lrpt_downlink: LrptDownlink,
@@ -880,6 +880,7 @@ impl DspState {
             scanner: sdr_scanner::Scanner::new(),
             scanner_channels: Vec::new(),
             scanner_muted: false,
+            scanner_retune_failed: false,
             apt_decoder: None,
             apt_mono_buf: Vec::new(),
             apt_lines_buf: Vec::new(),
@@ -887,7 +888,7 @@ impl DspState {
             lrpt_decoder: None,
             lrpt_image: None,
             lrpt_init_failed: false,
-            lrpt_downlink: LrptDownlink::new(sdr_dsp::lrpt::LrptMode::Oqpsk, false),
+            lrpt_downlink: LrptDownlink::METEOR_M2,
             sstv_decoder: None,
             sstv_mono_buf: Vec::new(),
             sstv_init_failed_at_rate: None,
@@ -1299,6 +1300,11 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             }
         }
 
+        UiToDsp::FinalizeLrptPass => {
+            let image = finish_lrpt_image(state);
+            let _ = dsp_tx.send(DspToUi::LrptPassFinalized(image));
+        }
+
         UiToDsp::ClearLrptImage => {
             lrpt::handle_clear_lrpt_image(state);
         }
@@ -1446,20 +1452,22 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
     }
 }
 
-/// Finish the final row group and move the pass out of the live canvas
-/// before cleanup clears it. The stop event owns the pixels until GTK
-/// has decided whether there is a recording to save.
-fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+/// Detach exactly once, whether source stop or scheduled LOS arrives first.
+fn finish_lrpt_image(state: &mut DspState) -> Option<sdr_radio::lrpt_image::LrptImage> {
     if let Some(decoder) = state.lrpt_decoder.as_mut() {
         decoder.flush_pending_lines();
     }
-    let image = state
+    state
         .lrpt_image
         .as_ref()
         // A fatal read can follow the accepted tune before GTK starts
         // the pass. The old canvas must never be exported as this pass.
         .filter(|_| matches!(state.wefax_handoff, None | Some(WefaxHandoff::Lrpt)))
-        .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export);
+        .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export)
+}
+
+fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    let image = finish_lrpt_image(state);
     cleanup(state, dsp_tx);
     state.running = false;
     let _ = dsp_tx.send(DspToUi::SourceStopped(image));
@@ -2051,18 +2059,7 @@ fn process_iq_block(
                             state.radio.if_chain().squelch_active(),
                             now_open,
                         );
-                        if scanner_open != state.squelch_was_open {
-                            let scanner_edge = if scanner_open {
-                                sdr_scanner::SquelchState::Open
-                            } else {
-                                sdr_scanner::SquelchState::Closed
-                            };
-                            let scan_cmds = state
-                                .scanner
-                                .handle_event(sdr_scanner::ScannerEvent::SquelchEdge(scanner_edge));
-                            state.squelch_was_open = scanner_open;
-                            apply_scanner_commands(state, dsp_tx, scan_cmds);
-                        }
+                        scanner::deliver_carrier(state, dsp_tx, scanner_open);
 
                         // Send audio copy to transcription worker BEFORE volume
                         // scaling so recognition isn't affected by the volume knob. Also

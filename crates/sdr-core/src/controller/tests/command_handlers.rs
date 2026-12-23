@@ -244,6 +244,12 @@ impl Source for RecordingSource {
         {
             return Err(sdr_types::SourceError::NotRunning);
         }
+        if self.fail_restore {
+            return Err(sdr_types::SourceError::TuneRestoreFailed {
+                tune: "PLL unlocked".into(),
+                restore: "device lost".into(),
+            });
+        }
         self.tune(freq)
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
@@ -253,12 +259,6 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
-        if self.fail_restore {
-            return Err(sdr_types::SourceError::TuneRestoreFailed {
-                tune: "PLL unlocked".into(),
-                restore: "device lost".into(),
-            });
-        }
         if self.reject_tune {
             return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
         }
@@ -979,4 +979,149 @@ fn wefax_pass_stops_an_existing_scanner_only_after_acceptance() {
         handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
         assert_eq!(state.scanner.is_enabled(), reject_tune);
     }
+}
+
+#[test]
+fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
+    let (mut state, tx, rx) = wefax_chart_in_progress();
+    state.source = Some(Box::new(RecordingSource {
+        reject_tune: true,
+        ..Default::default()
+    }));
+    let key = sdr_scanner::ChannelKey {
+        name: "unavailable".into(),
+        frequency_hz: 137_900_000,
+    };
+    state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+        key: key.clone(),
+        demod_mode: sdr_types::DemodMode::Nfm,
+        bandwidth: 12_500.0,
+        ctcss: None,
+        voice_squelch: None,
+        priority: 0,
+        dwell_ms: 500,
+        hang_ms: 250,
+    }];
+    let hop = sdr_scanner::ScannerCommand::Retune {
+        freq_hz: key.frequency_hz,
+        demod_mode: sdr_types::DemodMode::Nfm,
+        bandwidth: 12_500.0,
+        ctcss: None,
+        voice_squelch: None,
+    };
+    apply_scanner_commands(
+        &mut state,
+        &tx,
+        vec![
+            hop,
+            sdr_scanner::ScannerCommand::ActiveChannelChanged(Some(key.clone())),
+        ],
+    );
+    assert_eq!(state.radio.current_mode(), sdr_types::DemodMode::Wefax);
+    assert_wefax_chart(&state, true);
+    let events: Vec<_> = rx.try_iter().collect();
+    assert!(
+        events
+            .iter()
+            .any(|msg| matches!(msg,DspToUi::ScannerRetuneFailed(target) if *target == key))
+    );
+    assert!(!events.iter().any(|msg| matches!(
+        msg,
+        DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+    )));
+}
+
+fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
+    const HANG_MS: u32 = 250;
+    [
+        (137_900_000, sdr_types::DemodMode::Lrpt),
+        (146_520_000, sdr_types::DemodMode::Nfm),
+    ]
+    .map(|(frequency_hz, demod_mode)| sdr_scanner::ScannerChannel {
+        key: sdr_scanner::ChannelKey {
+            name: frequency_hz.to_string(),
+            frequency_hz,
+        },
+        demod_mode,
+        bandwidth: sdr_radio::demod::default_bandwidth_for_mode(demod_mode).unwrap(),
+        ctcss: None,
+        voice_squelch: None,
+        priority: 0,
+        dwell_ms,
+        hang_ms: HANG_MS,
+    })
+}
+
+#[test]
+fn lrpt_scanner_stops_on_lost_rtl_tune_without_publishing_the_failed_hop() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.running = true;
+    state.source_type = SourceType::RtlSdr;
+    state.source = Some(Box::new(RecordingSource {
+        fail_restore: true,
+        ..Default::default()
+    }));
+    let before = state.center_freq;
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::UpdateScannerChannels(lrpt_scanner_channels(500).to_vec()),
+    );
+    handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
+    let events = drain(&rx);
+    assert!(!state.running && state.source.is_none());
+    assert!(!state.scanner.is_enabled());
+    assert!((state.center_freq - before).abs() < f64::EPSILON);
+    assert!(events.iter().any(|msg| matches!(msg,
+        DspToUi::ScannerTuneLost(text) if text.contains("PLL unlocked") && text.contains("device lost")
+    )));
+    assert!(matches!(events.last(), Some(DspToUi::SourceStopped(_))));
+    assert!(!events.iter().any(|msg| matches!(
+        msg,
+        DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+    )));
+}
+
+#[test]
+fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
+    use sdr_scanner::{SETTLE_MS, ScannerEvent, ScannerState};
+    const DWELL_MS: u32 = 500;
+    // One sample per millisecond makes each tick duration exact.
+    const TEST_RATE_HZ: u32 = 1_000;
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource {
+        reject_tune: true,
+        ..Default::default()
+    }));
+    let channels = lrpt_scanner_channels(DWELL_MS);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::UpdateScannerChannels(channels.to_vec()),
+    );
+    handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
+    let tick = |state: &mut DspState, ms| {
+        let cmds = state.scanner.handle_event(ScannerEvent::SampleTick {
+            samples_consumed: ms * TEST_RATE_HZ / 1_000,
+            sample_rate_hz: std::num::NonZeroU32::new(TEST_RATE_HZ).unwrap(),
+        });
+        apply_scanner_commands(state, &tx, cmds);
+    };
+    assert!(state.scanner_retune_failed);
+    scanner::deliver_carrier(&mut state, &tx, true);
+    tick(&mut state, SETTLE_MS);
+    scanner::deliver_carrier(&mut state, &tx, true);
+    assert_eq!(state.scanner.state(), ScannerState::Dwelling);
+    assert!(state.scanner_muted);
+    state.source = Some(Box::new(RecordingSource::default()));
+    tick(&mut state, DWELL_MS);
+    assert!(!state.scanner_retune_failed);
+    assert_eq!(state.scanner.state(), ScannerState::Retuning);
+    scanner::deliver_carrier(&mut state, &tx, true);
+    tick(&mut state, SETTLE_MS);
+    assert_eq!(state.scanner.state(), ScannerState::Listening);
+    assert!(!state.scanner_muted);
 }

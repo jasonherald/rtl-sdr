@@ -41,6 +41,7 @@ fn synth_line(value: u8) -> Vec<u8> {
 // --- #730 ---
 
 mod composite;
+mod corrections;
 mod downlink;
 mod export;
 mod renderer;

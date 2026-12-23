@@ -95,6 +95,11 @@ impl MpduReassembler {
             return Ok(Vec::new());
         }
         let payload = &region[MPDU_HEADER_LEN..];
+        // A continuation-only field can finish exactly one buffered
+        // packet. Without a partial packet there is nothing to parse.
+        if fhp == FHP_NO_HEADER && self.buffer.is_empty() {
+            return Ok(Vec::new());
+        }
         if !self.align(fhp, payload) {
             return Ok(Vec::new());
         }
@@ -138,6 +143,12 @@ impl MpduReassembler {
                 break;
             }
             packets.push(avail[..total_len].to_vec());
+            if fhp == FHP_NO_HEADER {
+                // Trailing bytes cannot contain another packet header,
+                // even if they resemble a well-formed primary header.
+                self.buffer.clear();
+                return Ok(packets);
+            }
             consumed += total_len;
         }
         if consumed > 0 {
@@ -511,5 +522,48 @@ mod tests {
             .push(&build_region(0, std::slice::from_ref(&next)))
             .expect("push");
         assert_eq!(out.first(), Some(&next));
+    }
+
+    #[test]
+    fn no_header_field_cannot_start_a_packet_and_next_header_recovers() {
+        let mut r = MpduReassembler::new();
+        let packet = make_packet(64, &[123; MPDU_DATA_LEN - PKT_HEADER_LEN]);
+        let valid = build_region(0, std::slice::from_ref(&packet));
+        assert_eq!(
+            r.push(&valid).expect("valid frame length"),
+            std::slice::from_ref(&packet)
+        );
+        let mut continuation = valid.clone();
+        continuation[..MPDU_HEADER_LEN].copy_from_slice(&FHP_NO_HEADER.to_be_bytes());
+        assert_eq!(
+            r.push(&continuation).expect("valid frame length"),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(r.buffer, [] as [u8; 0]);
+        assert_eq!(r.push(&valid).expect("valid frame length"), [packet]);
+    }
+
+    #[test]
+    fn no_header_field_may_only_complete_the_packet_in_progress() {
+        let mut r = MpduReassembler::new();
+        let packet = make_packet(64, &[123; 2 * MPDU_DATA_LEN + 9]);
+        let mut regions = packet.chunks(MPDU_DATA_LEN);
+        let first = build_region(0, &[regions.next().expect("packet portion").to_vec()]);
+        assert_eq!(
+            r.push(&first).expect("valid frame length"),
+            Vec::<Vec<u8>>::new()
+        );
+        let mut middle = build_region(0, &[regions.next().expect("packet portion").to_vec()]);
+        middle[..MPDU_HEADER_LEN].copy_from_slice(&FHP_NO_HEADER.to_be_bytes());
+        assert_eq!(
+            r.push(&middle).expect("valid frame length"),
+            Vec::<Vec<u8>>::new()
+        );
+        let tail = regions.next().expect("packet portion");
+        let bogus = make_packet(65, &vec![44; MPDU_DATA_LEN - tail.len() - PKT_HEADER_LEN]);
+        let mut last = build_region(0, &[tail.to_vec(), bogus]);
+        last[..MPDU_HEADER_LEN].copy_from_slice(&FHP_NO_HEADER.to_be_bytes());
+        assert_eq!(r.push(&last).expect("valid frame length"), [packet]);
+        assert_eq!(r.buffer, [] as [u8; 0]);
     }
 }

@@ -59,9 +59,7 @@ pub struct CompositeRecipe {
 /// 2. **False-colour IR (124)** — visible / visible / IR. Vegetation
 ///    reads bright red, water dark blue, snow white — the
 ///    classic "weather wash" composite.
-/// 3. **Thermal IR (243)** — IR / IR / visible. Best for night
-///    passes where the visible channels are dark but thermal
-///    still discriminates land/sea/cloud.
+/// 3. **Thermal IR (243)** — channels 2, 4 and 3 in RGB order.
 ///
 /// APID values are the AVHRR slots: 64 = ch1, 65 = ch2, 66 = ch3,
 /// 68 = ch4 (thermal IR).
@@ -70,8 +68,8 @@ pub struct CompositeRecipe {
 /// each Meteor-M bird's broadcast set independently and rotates
 /// IR availability with the season. As of May 2026:
 ///
-/// - **METEOR-M2 4** transmits the standard set 64/65/68
-///   (visible/visible/IR) — all three composites have full coverage.
+/// - **METEOR-M2 4** has an expected set of 64/65/68.
+///   Only False-colour IR (124) can be built from that set.
 /// - **METEOR-M2 3** is in summer mode broadcasting 64/65/66 (three
 ///   visible channels, no IR) — only Natural colour (123) covers
 ///   this set; the IR-based composites are silently unavailable

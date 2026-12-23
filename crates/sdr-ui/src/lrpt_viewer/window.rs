@@ -296,26 +296,15 @@ fn desired_dropdown_entries(current_apids: &[u16]) -> Vec<DropdownEntry> {
     desired
 }
 
-/// Composite-cache rebuild gate for the refresh tick. Rebuild
-/// when composite mode is active so newly-decoded lines accrue in
-/// near-real-time — but skip while the viewer is paused
-/// (`set_composite` always queues a redraw, and the pause
-/// contract says the canvas freezes until Resume; the next
-/// non-paused tick catches up — per #547 + CR round 1 on PR
-/// #575), and skip when the source channels' min height hasn't
-/// advanced since the last build (LOS reached, decoder stalled,
-/// only a non-limiting channel grew — the composite truncates to
-/// `min(r, g, b)`, so rebuilding then is pure waste; per CR
-/// round 3 on PR #575). Split out per the 50-NLOC gate (#819).
-fn maybe_rebuild_composite(view: &LrptImageView) {
+/// Only rebuild when all sources are available. A paused preview may
+/// need its first surface if a correction invalidated an in-flight build.
+pub(super) fn maybe_rebuild_composite(view: &LrptImageView) {
     if let Some(recipe) = view.active_composite()
-        && !view.is_paused()
+        && !view.keep_paused_composite(recipe)
+        && let Some(current) = view.current_composite_min_height(recipe)
+        && Some(current) != view.cached_composite_min_height()
     {
-        let current = view.current_composite_min_height(recipe);
-        let cached = view.cached_composite_min_height();
-        if current != cached {
-            let _ = view.set_composite(recipe);
-        }
+        let _ = view.set_composite(recipe);
     }
 }
 
@@ -415,6 +404,7 @@ pub fn open_lrpt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&view.retry);
     toolbar.set_content(Some(view.drawing_area()));
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -602,6 +592,7 @@ pub fn open_lrpt_viewer_if_needed(
     };
     let image = state.lrpt_image.clone();
     let (view, window) = open_lrpt_viewer_window(&parent, "Meteor-M LRPT", image.clone());
+    super::recording::connect_retry(state, &view.retry);
     *state.lrpt_viewer.borrow_mut() = Some(view);
     *state.lrpt_viewer_window.borrow_mut() = Some(window.downgrade());
     state.send_dsp(UiToDsp::SetLrptImage(image));
