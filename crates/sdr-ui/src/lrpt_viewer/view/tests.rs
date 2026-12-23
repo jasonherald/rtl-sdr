@@ -235,7 +235,8 @@ fn gtk_lrpt_composite_before_first_tick_is_bound_to_stopped_pass() {
     for id in ids {
         image.push_line(id, &[88; IMAGE_WIDTH]);
     }
-    view.drain_new_lines();
+    // Simulate the dropdown requesting a refresh before the next row poll.
+    assert!(!view.set_composite(recipe));
     assert_ne!(view.renderer.borrow().composite_gen(), token);
     assert_eq!(view.active_composite(), None);
     assert_eq!(view.cached_composite_min_height(), None);

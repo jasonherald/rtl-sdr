@@ -130,6 +130,40 @@ fn lrpt_precoding_change_drops_the_decoder() {
 }
 
 #[test]
+fn lrpt_delayed_source_stop_cannot_promote_scheduled_rows_to_manual_reception() {
+    const APID: u16 = 64;
+    const GREY: u8 = 77;
+    const LINE_WIDTH: usize = 8;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let image = sdr_radio::lrpt_image::LrptImage::new();
+    state.lrpt_image = Some(image.clone());
+    state.wefax_handoff = Some(WefaxHandoff::Tuned);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::ClearLrptImageContents(image.clone()),
+    );
+    image.push_line(APID, &[GREY; LINE_WIDTH]);
+    stop_source(&mut state, &tx);
+    let stopped = rx
+        .try_iter()
+        .find_map(|msg| match msg {
+            DspToUi::SourceStopped(image) => image,
+            _ => None,
+        })
+        .expect("scheduled stop");
+    assert!(state.wefax_handoff.is_none());
+    image.retain_manual(&stopped);
+    assert_eq!(image.for_display().channel_apids(), [] as [u16; 0]);
+    assert_eq!(stopped.channel_apids(), [APID]);
+    image.push_line(APID, &[GREY; LINE_WIDTH]);
+    let manual = image.take_for_export().expect("manual stop");
+    image.retain_manual(&manual);
+    assert_eq!(image.for_display().channel_apids(), [APID]);
+}
+
+#[test]
 fn reset_imaging_decoders_clears_lrpt_image_without_a_decoder() {
     const APID: u16 = 64;
     const LINE_WIDTH: usize = 8;

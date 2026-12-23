@@ -42,6 +42,8 @@ struct Canvas {
     // A manually stopped pass stays available across viewer reopen.
     // Only the matching detached stop event may populate this slot.
     manual: Option<LrptImage>,
+    // Travels with the detached rows, even after GTK has released the radio.
+    scheduled: bool,
     live: ImageAssembler,
     // The detached image keeps its generation. The next stream may
     // have exactly the same channels and number of rows.
@@ -95,6 +97,9 @@ impl LrptImage {
     /// Consume a manual stop event. Separate its lifetime from the
     /// short-lived recorder fallback and ignore superseded stop events.
     pub fn retain_manual(&self, stopped: &Self) {
+        if lock_or_recover(&stopped.inner).scheduled {
+            return;
+        }
         let mut canvas = lock_or_recover(&self.inner);
         if !canvas.pending_stop.ptr_eq(&Arc::downgrade(&stopped.inner)) {
             return;
@@ -187,6 +192,7 @@ impl LrptImage {
             generation: canvas.generation,
             live: std::mem::take(&mut canvas.live),
             manual: None,
+            scheduled: std::mem::take(&mut canvas.scheduled),
             pending_stop: Weak::new(),
         }));
         canvas.generation = canvas.generation.wrapping_add(1);
@@ -196,10 +202,21 @@ impl LrptImage {
 
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
+        self.begin_pass(false);
+    }
+
+    /// The DSP calls this at the accepted satellite handoff. A queued
+    /// source stop retains that ownership even if GTK handles it after LOS.
+    pub fn begin_scheduled_pass(&self) {
+        self.begin_pass(true);
+    }
+
+    fn begin_pass(&self, scheduled: bool) {
         let mut a = lock_or_recover(&self.inner);
         a.generation = a.generation.wrapping_add(1);
         a.live.clear();
         a.manual = None;
+        a.scheduled = scheduled;
     }
 }
 

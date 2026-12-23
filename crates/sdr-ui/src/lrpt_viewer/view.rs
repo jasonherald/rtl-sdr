@@ -223,7 +223,12 @@ impl LrptImageView {
     pub fn set_composite(&self, recipe: CompositeRecipe) -> bool {
         // A user can choose a recipe before the first poll. Bind any
         // build to the same pass as the rows adopted by this drain.
+        let refreshing = self.active_composite() == Some(recipe);
         self.drain_new_lines();
+        if refreshing && self.active_composite().is_none() {
+            // A refresh of the old recipe must not undo a pass reset.
+            return false;
+        }
         let pass = self.generation.get();
         // Phase 1 — under the assembler lock: snapshot the
         // three source channels into owned `Vec<u8>`s. Lock
