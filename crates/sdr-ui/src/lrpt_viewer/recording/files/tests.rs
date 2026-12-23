@@ -142,3 +142,31 @@ fn lrpt_retry_recovers_when_published_metadata_is_unavailable() {
     retry_complete(job, &dir.path().join("pass-2"));
     assert!(unchanged(&published, &saved));
 }
+
+#[test]
+fn lrpt_retry_reserves_sibling_when_a_file_replaces_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let pass = dir.path().join("pass");
+    let job = interrupted(&pass);
+    fs::rename(&pass, dir.path().join("moved")).unwrap();
+    fs::write(&pass, b"unrelated file").unwrap();
+    retry_complete(job, &dir.path().join("pass-2"));
+    assert_eq!(fs::read(&pass).unwrap(), b"unrelated file");
+}
+
+#[test]
+fn lrpt_retry_cannot_publish_into_a_directory_replaced_during_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let pass = dir.path().join("pass");
+    let mut job = interrupted(&pass);
+    let moved = dir.path().join("moved");
+    let result = job.write_with(|file, image, folder| {
+        fs::rename(&pass, &moved).unwrap();
+        fs::create_dir(&pass).unwrap();
+        file.write(image, folder)
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(&pass).unwrap().count(), 0);
+    crate::test_util::assert_png_file(&moved.join("apid65.png"));
+    retry_complete(job, &dir.path().join("pass-2"));
+}

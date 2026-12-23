@@ -7,7 +7,8 @@ use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 use std::fs::{self, File, Metadata};
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +99,7 @@ fn reserve(base: &Path) -> io::Result<PathBuf> {
     for suffix in 2..=u32::MAX {
         match std::fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && candidate.is_dir() => {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let mut next = name.to_owned();
                 next.push(format!("-{suffix}"));
                 candidate = base.with_file_name(next);
@@ -185,7 +186,11 @@ impl Job {
         // set in a fresh directory and leave the old contents untouched.
         self.restart();
         self.dir = reserve(&self.dir)?;
-        self.reserved = Some(std::sync::Arc::new(File::open(&self.dir)?));
+        let dir = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&self.dir)?;
+        self.reserved = Some(std::sync::Arc::new(dir));
         Ok(())
     }
 
@@ -198,11 +203,15 @@ impl Job {
         mut publish: impl FnMut(Output, &LrptImage, &Path) -> Result<Option<Metadata>, ViewerError>,
     ) -> Result<(), String> {
         self.prepare().map_err(|e| e.to_string())?;
+        // The GTK client is Linux-only. Resolve both staging and publication
+        // against the pinned directory even if its pathname is replaced.
+        let dir = self.reserved.as_ref().ok_or("Pass directory unavailable")?;
+        let pinned = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
         let mut errors = Vec::new();
         let mut unverified = false;
         self.missing.retain(|&file| {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                publish(file, &self.image, &self.dir)
+                publish(file, &self.image, &pinned)
             })) {
                 Ok(Ok(None)) => {
                     unverified = true;

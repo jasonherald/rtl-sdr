@@ -81,8 +81,9 @@ fn lrpt_scheduled_export_uses_the_detached_stop_event_once() {
 fn gtk_lrpt_failed_directory_recovers_original_pass_after_next_aos() {
     adw::init().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("blocked");
-    std::fs::write(&path, b"blocker").unwrap();
+    let blocker = dir.path().join("blocked");
+    let path = blocker.join("pass");
+    std::fs::write(&blocker, b"blocker").unwrap();
     let (state, _rx) = state();
     let window = open(&state);
     finish(&state, path.clone(), false, &Overlay::new(), Some(single()));
@@ -97,7 +98,7 @@ fn gtk_lrpt_failed_directory_recovers_original_pass_after_next_aos() {
     state.lrpt_image.push_line(68, &[222; IMAGE_WIDTH]);
     let banner = state.lrpt_viewer.borrow().as_ref().unwrap().retry.clone();
     assert!(banner.is_revealed());
-    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&blocker).unwrap();
     banner.emit_by_name::<()>("button-clicked", &[]);
     wait(&state);
     assert!(!state.lrpt_saves.has_failed() && !banner.is_revealed());
@@ -293,6 +294,51 @@ fn lrpt_unrelated_event_leaves_finalization_pending() {
             assert!(state.lrpt_saves.awaiting_finalization());
             disconnected(&state);
             assert!(!state.is_recording());
+        })
+        .unwrap();
+}
+
+#[test]
+fn lrpt_failed_command_waits_for_buffered_dsp_payloads() {
+    glib::MainContext::new()
+        .with_thread_default(|| {
+            for stopped in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("pass");
+                let (state, rx) = state();
+                drop(rx);
+                finish(&state, path.clone(), false, &Overlay::new(), None);
+                assert!(state.lrpt_saves.awaiting_finalization());
+                let event = if stopped {
+                    DspToUi::SourceStopped(Some(single()))
+                } else {
+                    DspToUi::LrptPassFinalized(Some(single()))
+                };
+                handle_pass_event(&state, event, drop);
+                disconnected(&state);
+                wait(&state);
+                crate::test_util::assert_png_file(&path.join("apid64.png"));
+                assert!(!state.is_recording());
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn lrpt_save_requested_after_event_drain_uses_live_canvas_immediately() {
+    glib::MainContext::new()
+        .with_thread_default(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pass");
+            let (state, rx) = state();
+            drop(rx);
+            disconnected(&state);
+            state.lrpt_image.push_line(64, &[73; IMAGE_WIDTH]);
+            finish(&state, path.clone(), false, &Overlay::new(), None);
+            wait(&state);
+            assert!(!state.is_recording());
+            crate::test_util::assert_png_file(&path.join("apid64.png"));
         })
         .unwrap();
 }

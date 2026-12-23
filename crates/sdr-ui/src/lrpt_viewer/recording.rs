@@ -22,6 +22,7 @@ type Overlay = glib::WeakRef<adw::ToastOverlay>;
 #[derive(Default)]
 pub(crate) struct LrptSaves {
     waiting: RefCell<VecDeque<Pending>>,
+    events_drained: Cell<bool>,
     running: Cell<usize>,
     failed: RefCell<VecDeque<(Job, Overlay)>>,
 }
@@ -113,13 +114,15 @@ pub(crate) fn finish(
     };
     if stopped.is_some() {
         start(state, pending, stopped);
-    } else if state.ui_tx.send(UiToDsp::FinalizeLrptPass).is_ok() {
-        state.lrpt_saves.waiting.borrow_mut().push_back(pending);
     } else {
-        // No DSP writer can run after its command receiver has gone away.
-        tracing::warn!("LRPT finalization unavailable, saving received rows");
         state.lrpt_saves.waiting.borrow_mut().push_back(pending);
-        disconnected(state);
+        if state.lrpt_saves.events_drained.get() {
+            disconnected(state);
+        } else if state.ui_tx.send(UiToDsp::FinalizeLrptPass).is_err() {
+            // The opposite queue may still contain a detached stop or
+            // finalization payload. Only the event drain can rule that out.
+            tracing::warn!("LRPT command disconnected, awaiting buffered events");
+        }
     }
 }
 
@@ -144,6 +147,7 @@ pub(crate) fn handle_pass_event(
 /// The UI may already be on the next pass while the DSP has yet to
 /// process its reset. Only the first request for this canvas can take it.
 pub(crate) fn disconnected(state: &Rc<AppState>) {
+    state.lrpt_saves.events_drained.set(true);
     let waiting = state.lrpt_saves.waiting.take();
     for mut pending in waiting {
         let image = pending.stopped.take().or_else(|| {

@@ -122,6 +122,8 @@ fn gtk_lrpt_recorder_saves_live_lines_if_command_send_fails() {
             stopped_image: None,
         },
     );
+    assert!(deps.state.lrpt_saves.awaiting_finalization());
+    crate::lrpt_viewer::recording::disconnected(&deps.state);
     wait_saved(&deps.state, &dir);
     assert_eq!(deps.state.lrpt_image.channel_apids(), [] as [u16; 0]);
 }
