@@ -140,11 +140,18 @@ fn reset_mode_session_boundaries(
 
 /// Handler for `UiToDsp::SetBandwidth`, extracted from `handle_command`
 /// (#816 PR B).
-pub(super) fn handle_set_bandwidth(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, bw: f64) {
+pub(super) fn handle_set_bandwidth(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    requested: f64,
+) {
+    // A demodulator can ignore SetBandwidth, but the VFO filters IQ
+    // upstream. Never let a stale UI command narrow a locked passband.
+    let bw = effective_bandwidth(state, requested);
     // INFO-level so silent-fail demod regressions can be diagnosed
     // by grepping the log alone. Pairs with `tune_to_target`'s
     // TUNE_REQUEST line on the UI side.
-    tracing::info!(target: "set_bandwidth", requested_hz = bw, "DSP_APPLY_REQUEST");
+    tracing::info!(target: "set_bandwidth", requested_hz = requested, "DSP_APPLY_REQUEST");
     on_tune_change(state);
     // Update the VFO channel filter first; only persist on success.
     if let Some(vfo) = &mut state.vfo {
@@ -165,7 +172,7 @@ pub(super) fn handle_set_bandwidth(state: &mut DspState, dsp_tx: &mpsc::Sender<D
     // valid range — visible from a single line.
     tracing::info!(
         target: "set_bandwidth",
-        requested_hz = bw,
+        requested_hz = requested,
         applied_hz = state.bandwidth,
         "DSP_APPLIED"
     );
@@ -176,4 +183,13 @@ pub(super) fn handle_set_bandwidth(state: &mut DspState, dsp_tx: &mpsc::Sender<D
     // own `set_value` path guards against feedback loops
     // via a `suppress_notify` flag on the UI side.
     let _ = dsp_tx.send(DspToUi::BandwidthChanged(state.bandwidth));
+}
+
+pub(super) fn effective_bandwidth(state: &DspState, requested: f64) -> f64 {
+    let config = state.radio.demod_config();
+    if config.bandwidth_locked {
+        config.default_bandwidth
+    } else {
+        requested
+    }
 }

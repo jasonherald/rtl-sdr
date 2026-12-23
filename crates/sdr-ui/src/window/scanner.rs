@@ -54,7 +54,7 @@ impl ScannerForceDisable {
 
 /// Outcome of a [`refresh_scanner_axis_lock`] call. Lets the
 /// bookmark-mutation caller (which has access to the scanner
-/// sidebar widgets) keep `state.scanner_active_key`,
+/// sidebar widgets) keep `state.scanner_target`,
 /// `active_channel_row`, and `lockout_row` in sync when a
 /// refresh drops the previously-active channel from the
 /// rotation — otherwise the sidebar would still show the old
@@ -100,7 +100,7 @@ pub(super) fn refresh_scanner_axis_lock(
     config: &std::sync::Arc<sdr_config::ConfigManager>,
     spectrum_handle: &spectrum::SpectrumHandle,
     status_row: &adw::ActionRow,
-    active_key: Option<&sdr_scanner::ChannelKey>,
+    target: Option<&crate::state::ScannerTarget>,
 ) -> ScannerAxisRefreshOutcome {
     let default_dwell_ms = sidebar::scanner_panel::load_default_dwell_ms(config);
     let default_hang_ms = sidebar::scanner_panel::load_default_hang_ms(config);
@@ -130,11 +130,13 @@ pub(super) fn refresh_scanner_axis_lock(
         // treated as a drop. Return `ActiveChannelDropped` only
         // when the key is absent (user disabled or deleted the
         // active bookmark). Per CR round 1 on PR #844.
-        let outcome = if let Some(key) = active_key {
-            if let Some(ch) = channels.iter().find(|ch| ch.key == *key) {
-                #[allow(clippy::cast_precision_loss)]
-                spectrum_handle
-                    .set_scanner_active_channel(ch.key.frequency_hz as f64, ch.bandwidth);
+        let outcome = if let Some(target) = target {
+            if let Some(ch) = channels.iter().find(|ch| ch.key == *target.key()) {
+                if let Some(key) = target.tuned_key() {
+                    #[allow(clippy::cast_precision_loss)]
+                    spectrum_handle
+                        .set_scanner_active_channel(key.frequency_hz as f64, ch.bandwidth);
+                }
                 ScannerAxisRefreshOutcome::Unchanged
             } else {
                 // Leave `active_channel_*` cleared by
@@ -206,7 +208,7 @@ pub(super) fn clear_scanner_active_channel_ui(
     scanner_panel: &sidebar::scanner_panel::ScannerPanel,
     state: &AppState,
 ) {
-    *state.scanner_active_key.borrow_mut() = None;
+    *state.scanner_target.borrow_mut() = None;
     // Drop any buffered channel-marker hop so the next transcript
     // text doesn't inherit a divider from a channel that's no
     // longer active. Reaches every stop path that funnels through
@@ -378,16 +380,19 @@ fn wire_scanner_lockout_button(
     state: &Rc<AppState>,
     scanner: &sidebar::scanner_panel::ScannerPanel,
 ) {
-    // Lockout button → `LockoutScannerChannel(key)`. The active
-    // channel key is updated on every `ScannerActiveChannelChanged`
-    // in `handle_dsp_message` and stashed on `state.scanner_active_key`.
+    // Lockout follows the scanner target, including a rejected hop.
     // The button is hidden whenever that key is `None` (same
     // handler), so a click here is guaranteed to have a key —
     // but we check and early-return defensively in case a click
     // races a state change.
     let state_lockout = Rc::clone(state);
     scanner.lockout_button.connect_clicked(move |_| {
-        let Some(key) = state_lockout.scanner_active_key.borrow().clone() else {
+        let Some(key) = state_lockout
+            .scanner_target
+            .borrow()
+            .as_ref()
+            .map(|target| target.key().clone())
+        else {
             tracing::debug!("lockout clicked with no active key — no-op");
             return;
         };

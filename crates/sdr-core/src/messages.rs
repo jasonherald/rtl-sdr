@@ -182,6 +182,11 @@ pub enum DspToUi {
     /// issue #247.
     NetworkSinkStatus(NetworkSinkStatus),
     // --- Scanner (#317) ---
+    /// The scanner selected this target but the receiver rejected it.
+    /// Lockout still applies to the selected target. Keep the last real tune.
+    ScannerRetuneFailed(sdr_scanner::ChannelKey),
+    /// The receiver lost the previous tune and the controller is stopping.
+    ScannerTuneLost(String),
     /// Scanner's active channel changed. UI uses this to sync
     /// the frequency selector, spectrum center, status bar,
     /// demod dropdown, and bandwidth row. `key = None` means
@@ -614,9 +619,7 @@ pub enum UiToDsp {
     ClearLrptImageContents(sdr_radio::lrpt_image::LrptImage),
     /// Tell the DSP thread which Meteor LRPT downlink profile
     /// (modulation + differential precoding) to use for the next
-    /// decoder init. METEOR-M N2 is QPSK with differential
-    /// precoding; the active METEOR-M2 3 / METEOR-M2 4 satellites
-    /// transmit plain OQPSK. Sent by the wiring layer at AOS from
+    /// decoder init. Sent by the wiring layer at AOS from
     /// the `KnownSatellite::lrpt_modulation` / `lrpt_differential`
     /// catalog fields. Drops any existing LRPT decoder so the next
     /// IQ chunk re-inits with the new profile; safe to send
