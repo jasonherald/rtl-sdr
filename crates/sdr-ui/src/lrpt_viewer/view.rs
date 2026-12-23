@@ -24,6 +24,9 @@ use super::export::ExportSnapshot;
 use super::renderer::{LrptImageRenderer, PushOutcome};
 use crate::viewer::ViewerError;
 
+#[cfg(test)]
+mod correction_tests;
+
 // ─── GTK widget ────────────────────────────────────────────────────────
 
 /// Live Meteor LRPT image viewer widget.
@@ -419,6 +422,12 @@ impl LrptImageView {
     /// the same `painted_any && active == Some(p.apid)` gate
     /// catches the auto-select case naturally.
     fn push_pending_channels(&self, pending: Vec<PendingChannel>) -> bool {
+        // The DSP can correct an old group and publish another between
+        // our revision check and row collection. Discard that batch so
+        // the next drain rewinds from the original watermark.
+        if self.image.corrections() != self.last_correction.get() {
+            return false;
+        }
         let mut visible_dirty = false;
         let mut last_seen = self.last_seen_lines.borrow_mut();
         let mut renderer = self.renderer.borrow_mut();
