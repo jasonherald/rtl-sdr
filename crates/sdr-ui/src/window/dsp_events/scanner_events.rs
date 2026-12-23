@@ -11,6 +11,7 @@ use super::super::{
     update_bandwidth_row_range_for_mode,
 };
 use super::DspEventCtx;
+use crate::state::ScannerTarget;
 
 /// `DspToUi::ScannerActiveChannelChanged` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
@@ -37,7 +38,9 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
     // click handler in `connect_scanner_panel`. Written
     // before the widget sync below so a racing user click
     // during this frame sees the latest key.
-    state.scanner_active_key.borrow_mut().clone_from(&key);
+    state
+        .scanner_target
+        .replace(key.clone().map(ScannerTarget::Tuned));
     // Buffer the channel name + hop time for lazy marker
     // emission. The transcription text-event handler will
     // consume this when the next transcribed line arrives
@@ -89,6 +92,24 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         spectrum_handle.clear_scanner_active_channel();
         clear_scanner_active_channel_ui(scanner_panel, state);
     }
+}
+
+/// A failed hop changes the scanner's lockout target only. Keep the
+/// receiver's previous frequency, filter and mode until a tune succeeds.
+pub(super) fn on_scanner_retune_failed(
+    state: &crate::state::AppState,
+    panel: &sidebar::scanner_panel::ScannerPanel,
+    spectrum: &crate::spectrum::SpectrumHandle,
+    key: sdr_scanner::ChannelKey,
+) {
+    let message = format!("Tune failed — {}", key.name);
+    state
+        .scanner_target
+        .replace(Some(ScannerTarget::Rejected(key)));
+    state.pending_channel_marker.take();
+    spectrum.clear_scanner_active_channel();
+    panel.active_channel_row.set_subtitle(&message);
+    panel.lockout_row.set_visible(true);
 }
 
 /// Widget half of [`on_scanner_active_channel_changed`]: mirror the
@@ -156,10 +177,21 @@ fn sync_scanner_channel_widgets(
     // `set_value` for the scanner-supplied bandwidth
     // below needs suppression. Per `CodeRabbit`
     // round 1 on PR #548.
-    update_bandwidth_row_range_for_mode(radio_panel, state, demod_mode);
-    state.suppress_bandwidth_notify.set(true);
+    sync_scanner_bandwidth(radio_panel, spectrum_handle, state, demod_mode, bandwidth);
+}
+
+fn sync_scanner_bandwidth(
+    radio_panel: &sidebar::radio_panel::RadioPanel,
+    spectrum: &crate::spectrum::SpectrumHandle,
+    state: &crate::state::AppState,
+    mode: sdr_types::DemodMode,
+    bandwidth: f64,
+) {
+    update_bandwidth_row_range_for_mode(radio_panel, spectrum, state, mode);
+    let previous = state.suppress_bandwidth_notify.replace(true);
     radio_panel.bandwidth_row.set_value(bandwidth);
-    state.suppress_bandwidth_notify.set(false);
+    state.suppress_bandwidth_notify.set(previous);
+    spectrum.set_vfo_bandwidth(radio_panel.bandwidth_row.value());
 }
 
 /// CTCSS / voice-squelch half of [`on_scanner_active_channel_changed`]
@@ -297,5 +329,92 @@ pub(super) fn on_scanner_mutex_stopped(
     };
     if let Some(overlay) = toast_overlay_weak.upgrade() {
         overlay.add_toast(plain_toast(message));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_scanner_transition_updates_the_row_and_spectrum_lock() {
+        use sdr_types::DemodMode;
+        libadwaita::init().expect("libadwaita init");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+        let state = crate::state::AppState::new_shared(tx.clone(), std::sync::Arc::new(config));
+        let radio = sidebar::build_radio_panel();
+        let (_widget, spectrum) = crate::spectrum::build_spectrum_view(tx);
+        sync_scanner_bandwidth(&radio, &spectrum, &state, DemodMode::Lrpt, 144_000.0);
+        assert!(spectrum.bandwidth_locked());
+        let row = &radio.bandwidth_row;
+        assert!((row.value() - 144_000.0).abs() < f64::EPSILON);
+        assert!((row.adjustment().lower() - 144_000.0).abs() < f64::EPSILON);
+        assert!((row.adjustment().upper() - 144_000.0).abs() < f64::EPSILON);
+        sync_scanner_bandwidth(&radio, &spectrum, &state, DemodMode::Nfm, 12_500.0);
+        assert!(!spectrum.bandwidth_locked());
+        assert!((row.value() - 12_500.0).abs() < f64::EPSILON);
+        assert!(!state.suppress_bandwidth_notify.get());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_scanner_failed_hop_redirects_lockout_without_unlocking() {
+        libadwaita::init().expect("libadwaita init");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+        let state = crate::state::AppState::new_shared(tx.clone(), std::sync::Arc::new(config));
+        let radio = sidebar::build_radio_panel();
+        let panel = sidebar::scanner_panel::build_scanner_panel();
+        let (_widget, spectrum) = crate::spectrum::build_spectrum_view(tx);
+        sync_scanner_bandwidth(
+            &radio,
+            &spectrum,
+            &state,
+            sdr_types::DemodMode::Lrpt,
+            144_000.0,
+        );
+        state
+            .scanner_target
+            .replace(Some(ScannerTarget::Tuned(sdr_scanner::ChannelKey {
+                name: "Meteor".into(),
+                frequency_hz: 137_900_000,
+            })));
+        assert!(
+            state
+                .scanner_target
+                .borrow()
+                .as_ref()
+                .and_then(ScannerTarget::tuned_key)
+                .is_some()
+        );
+        state
+            .pending_channel_marker
+            .replace(Some((jiff::Timestamp::now(), "Meteor".into())));
+        let rejected = sdr_scanner::ChannelKey {
+            name: "unavailable".into(),
+            frequency_hz: 146_520_000,
+        };
+        on_scanner_retune_failed(&state, &panel, &spectrum, rejected.clone());
+        let target = state.scanner_target.borrow();
+        assert_eq!(target.as_ref().map(ScannerTarget::key), Some(&rejected));
+        assert!(target.as_ref().and_then(ScannerTarget::tuned_key).is_none());
+        assert!(state.pending_channel_marker.borrow().is_none());
+        assert_eq!(
+            panel.active_channel_row.subtitle().as_deref(),
+            Some("Tune failed — unavailable")
+        );
+        assert!(panel.lockout_row.is_visible());
+        assert!(spectrum.bandwidth_locked());
+        assert!((radio.bandwidth_row.value() - 144_000.0).abs() < f64::EPSILON);
+        assert!(rx.try_recv().is_err());
     }
 }

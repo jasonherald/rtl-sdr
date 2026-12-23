@@ -31,7 +31,7 @@ use std::process::ExitCode;
 
 use sdr_dsp::lrpt::{LrptDemod, LrptMode, SAMPLE_RATE_HZ, SYMBOL_RATE_HZ};
 use sdr_lrpt::{
-    LrptPipeline,
+    LrptDownlink, LrptPipeline,
     image::{save_channel, save_composite},
 };
 use sdr_types::Complex;
@@ -90,12 +90,10 @@ fn main() -> ExitCode {
         eprintln!("input.iq:    interleaved complex<f32> @ {SAMPLE_RATE_HZ} Hz");
         eprintln!("             (or interleaved i8 soft pairs for soft / soft-diff)");
         eprintln!("output_dir:  one ch<APID>.png written per detected channel");
-        eprintln!(
-            "mode:        oqpsk (current M2-3/M2-4, default) | qpsk (legacy M N2)  — demod IQ"
-        );
-        eprintln!("             qpsk-diff | oqpsk-diff  — demod IQ + differential decode");
+        eprintln!("mode:        oqpsk-diff (M2-3/M2-4, default) | qpsk-diff  — differential IQ");
+        eprintln!("             oqpsk | qpsk  — IQ without differential decoding");
         eprintln!("             soft  — feed a meteor_demod .s file straight to the FEC chain");
-        eprintln!("             soft-diff  — soft input + differential decode (legacy M2)");
+        eprintln!("             soft-diff  — soft input + differential decode");
         return ExitCode::from(USAGE_EXIT_CODE);
     }
     let mode_arg = args.get(3).map(String::as_str);
@@ -118,10 +116,14 @@ fn main() -> ExitCode {
 
 /// Map the optional mode argument to (demod mode, bypass-demod soft
 /// input?, differential precoding?). A bare invocation replays the
-/// current METEOR-M2 3 / M2-4 downlink: OQPSK, no precoding (#730).
+/// same Meteor profile used for fresh manual reception.
 fn parse_mode(arg: Option<&str>) -> Option<(LrptMode, bool, bool)> {
     match arg {
-        None | Some("oqpsk") => Some((LrptMode::Oqpsk, false, false)),
+        None => {
+            let profile = LrptDownlink::METEOR_M2;
+            Some((profile.mode, false, profile.differential))
+        }
+        Some("oqpsk") => Some((LrptMode::Oqpsk, false, false)),
         Some("oqpsk-diff") => Some((LrptMode::Oqpsk, false, true)),
         Some("qpsk") => Some((LrptMode::Qpsk, false, false)),
         Some("qpsk-diff") => Some((LrptMode::Qpsk, false, true)),
@@ -323,12 +325,9 @@ fn run(
 mod tests {
     use super::*;
 
-    /// The current Meteor-M2 birds are OQPSK without differential
-    /// precoding, so that is what a bare invocation replays (#730);
-    /// the legacy soft-file path keeps its explicit `-diff` form.
     #[test]
-    fn default_mode_is_oqpsk_without_precoding() {
-        assert_eq!(parse_mode(None), Some((LrptMode::Oqpsk, false, false)));
+    fn default_matches_meteor_and_explicit_modes_are_preserved() {
+        assert_eq!(parse_mode(None), parse_mode(Some("oqpsk-diff")));
         assert_eq!(
             parse_mode(Some("oqpsk")),
             Some((LrptMode::Oqpsk, false, false))

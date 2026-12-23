@@ -340,16 +340,9 @@ fn aos_lrpt(
     // resampler would sit at the wrong
     // setpoint. Per epic #469 task 7.
 
-    // Tell the DSP thread which Meteor
-    // downlink profile to use for this pass
-    // — METEOR-M N2 was QPSK with
-    // differential precoding; the active
-    // METEOR-M2 3 / M2-4 are plain OQPSK
-    // (#730). Sent
-    // BEFORE `open_lrpt_viewer_if_needed`
-    // (which triggers lazy decoder init)
-    // so the freshly-built decoder uses
-    // the right inner chain. Per #662.
+    // Send the catalog profile before opening the viewer triggers
+    // lazy decoder initialization. Both M2-3 and M2-4 use differential
+    // OQPSK (#892).
     //
     // Always send — even when the catalog
     // lookup misses or returns

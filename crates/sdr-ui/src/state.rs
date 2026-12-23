@@ -68,6 +68,29 @@ pub struct PendingSstvExport {
     pub images: Vec<sdr_radio::sstv_image::CompletedSstvImage>,
 }
 
+/// Lockout follows the scanner's target even if tuning failed. Only a
+/// successful tune may restore a spectrum highlight on a bookmark edit.
+#[derive(Clone)]
+pub(crate) enum ScannerTarget {
+    Tuned(sdr_scanner::ChannelKey),
+    Rejected(sdr_scanner::ChannelKey),
+}
+
+impl ScannerTarget {
+    pub(crate) fn key(&self) -> &sdr_scanner::ChannelKey {
+        match self {
+            Self::Tuned(key) | Self::Rejected(key) => key,
+        }
+    }
+
+    pub(crate) fn tuned_key(&self) -> Option<&sdr_scanner::ChannelKey> {
+        match self {
+            Self::Tuned(key) => Some(key),
+            Self::Rejected(_) => None,
+        }
+    }
+}
+
 /// Shared application state, designed for single-threaded GTK main loop access.
 ///
 /// Wrap in `Rc<AppState>` and clone into GTK closures.
@@ -130,16 +153,8 @@ pub struct AppState {
     /// accidentally tear down the scanner-driven retune the UI is
     /// only trying to reflect.
     pub suppress_demod_notify: Cell<bool>,
-    /// Scanner's currently-active channel key (or `None` when
-    /// scanner is Idle / Retuning). Written by the
-    /// `ScannerActiveChannelChanged` fan-out in `handle_dsp_message`
-    /// and read by the lockout button's click handler so a lockout
-    /// click targets whichever channel the scanner latched onto
-    /// most recently. `RefCell` rather than `Cell` because
-    /// `ChannelKey` owns a `String` — `Cell::set` would require
-    /// moving the stored value out, which interferes with the
-    /// borrow-and-clone pattern the button handler uses.
-    pub scanner_active_key: RefCell<Option<sdr_scanner::ChannelKey>>,
+    /// The scanner target for lockout and spectrum refresh, if any.
+    pub(crate) scanner_target: RefCell<Option<ScannerTarget>>,
     /// Channel hop buffered for lazy emission of a transcript
     /// channel-marker (#517). Written by the
     /// `DspToUi::ScannerActiveChannelChanged` handler when the
@@ -639,7 +654,7 @@ impl AppState {
             ui_tx,
             suppress_bandwidth_notify: Cell::new(false),
             suppress_demod_notify: Cell::new(false),
-            scanner_active_key: RefCell::new(None),
+            scanner_target: RefCell::new(None),
             pending_channel_marker: RefCell::new(None),
             // Initialize to `RTL_TCP_STATE_DISC_DISCONNECTED` — same
             // as the connection manager's initial state so the first
