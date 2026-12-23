@@ -37,6 +37,20 @@ enum DropdownEntry {
     Composite(CompositeRecipe),
 }
 
+impl DropdownEntry {
+    fn select(self, view: &LrptImageView) {
+        match self {
+            Self::Apid(apid) => {
+                view.clear_composite();
+                let _ = view.set_active_apid(apid);
+            }
+            Self::Composite(recipe) => {
+                let _ = view.set_composite(recipe);
+            }
+        }
+    }
+}
+
 struct ChannelSelector {
     widget: gtk4::DropDown,
     entries: Rc<RefCell<Vec<DropdownEntry>>>,
@@ -125,22 +139,10 @@ fn build_channel_dropdown(view: &LrptImageView) -> ChannelSelector {
         let dropdown_entries = Rc::clone(&dropdown_entries);
         dropdown.connect_selected_notify(move |dd| {
             let idx = dd.selected() as usize;
-            let entries = dropdown_entries.borrow();
-            let Some(&entry) = entries.get(idx) else {
-                return;
-            };
-            // Drop the borrow before any view mutation that
-            // might re-enter the dropdown handler (e.g. via
-            // a future `set_selected` call inside the view).
-            drop(entries);
-            match entry {
-                DropdownEntry::Apid(apid) => {
-                    view.clear_composite();
-                    let _ = view.set_active_apid(apid);
-                }
-                DropdownEntry::Composite(recipe) => {
-                    let _ = view.set_composite(recipe);
-                }
+            // Release the borrow before a view change can re-enter GTK.
+            let selected = dropdown_entries.borrow().get(idx).copied();
+            if let Some(entry) = selected {
+                entry.select(&view);
             }
         });
     }
