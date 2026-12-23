@@ -1284,21 +1284,23 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             lrpt::handle_set_lrpt_downlink(state, downlink);
         }
 
-        UiToDsp::ClearLrptImageContents(image) => {
+        UiToDsp::BeginLrptPass { image, from_wefax } => {
             // Ordered after `SetLrptDownlink` on this queue, so any
             // held-back rows of the previous profile's decoder have
             // already been flushed into `image` (CR on PR #806).
-            if matches!(state.wefax_handoff, Some(WefaxHandoff::Tuned)) {
+            if from_wefax && !matches!(state.wefax_handoff, Some(WefaxHandoff::Tuned)) {
+                // The tune may have been lost before this queued reset.
+                // Discard live rows without revoking a stopped manual pass.
+                image.reset_decoder();
+            } else {
                 image.begin_scheduled_pass();
                 // Even an unchanged downlink can have pending rows
                 // from an earlier pass. Start its assembler afresh.
                 state.lrpt_decoder = None;
                 state.lrpt_init_failed = false;
-                state.wefax_handoff = Some(WefaxHandoff::Lrpt);
-            } else {
-                // The tune may have been lost before this queued reset.
-                // Discard live rows without revoking a stopped manual pass.
-                image.reset_decoder();
+                if from_wefax {
+                    state.wefax_handoff = Some(WefaxHandoff::Lrpt);
+                }
             }
         }
 

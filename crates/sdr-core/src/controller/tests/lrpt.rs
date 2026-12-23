@@ -211,7 +211,7 @@ fn lrpt_scheduled_los_flushes_final_rows_once_before_reset() {
 
 /// AOS ordering: `SetLrptDownlink` flushes the old decoder's
 /// held-back row group into the shared image, then
-/// `ClearLrptImageContents` wipes the canvas — in that order on
+/// `BeginLrptPass` wipes the canvas — in that order on
 /// the DSP queue, so the previous pass's tail cannot survive onto
 /// the new pass (CR on PR #806).
 #[test]
@@ -243,7 +243,10 @@ fn lrpt_profile_change_then_clear_leaves_an_empty_canvas() {
     handle_command(
         &mut state,
         &dsp_tx,
-        UiToDsp::ClearLrptImageContents(image.clone()),
+        UiToDsp::BeginLrptPass {
+            image: image.clone(),
+            from_wefax: false,
+        },
     );
     assert!(
         image.snapshot_channel(APID).is_none(),
@@ -332,8 +335,12 @@ fn lrpt_empty_satellite_handoff_keeps_manual_pixels_out_of_the_recorder() {
         handle_command(
             &mut state,
             &tx,
-            UiToDsp::ClearLrptImageContents(image.clone()),
+            UiToDsp::BeginLrptPass {
+                image: image.clone(),
+                from_wefax: handoff.is_some(),
+            },
         );
+        assert_eq!(image.for_display().channel_apids(), [] as [u16; 0]);
         handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
         assert!(matches!(
             rx.try_recv(),
@@ -347,20 +354,69 @@ fn lrpt_empty_satellite_handoff_keeps_manual_pixels_out_of_the_recorder() {
 }
 
 #[test]
-fn lrpt_delayed_source_stop_cannot_promote_scheduled_rows_to_manual_reception() {
+fn lrpt_failed_scheduled_start_releases_manual_image() {
     const APID: u16 = 64;
     const GREY: u8 = 77;
     const LINE_WIDTH: usize = 8;
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let image = sdr_radio::lrpt_image::LrptImage::new();
-    state.lrpt_image = Some(image.clone());
-    state.wefax_handoff = Some(WefaxHandoff::Tuned);
-    handle_command(
-        &mut state,
-        &tx,
-        UiToDsp::ClearLrptImageContents(image.clone()),
-    );
+    image.push_line(APID, &[GREY; LINE_WIDTH]);
+    image.retain_manual(&image.take_for_export().unwrap());
+    for from_wefax in [true, false] {
+        // A queued transfer can arrive after its WEFAX tune was lost.
+        // Direct startup instead arms the image before opening the source.
+        for command in [
+            UiToDsp::SetLrptDownlink(LrptDownlink::METEOR_M2),
+            UiToDsp::BeginLrptPass {
+                image: image.clone(),
+                from_wefax,
+            },
+            UiToDsp::SetLrptImage(image.clone()),
+        ] {
+            handle_command(&mut state, &tx, command);
+        }
+        assert_eq!(image.awaiting_scheduled_rows(), !from_wefax);
+        if !from_wefax {
+            state.source_type = SourceType::File;
+            state.file_path.clear();
+            handle_command(&mut state, &tx, UiToDsp::Start);
+            assert!(
+                rx.try_iter()
+                    .any(|msg| matches!(msg, DspToUi::SourceStopped(None)))
+            );
+        }
+        assert_eq!(
+            image.for_display().snapshot_channel(APID).unwrap().pixels[0],
+            GREY
+        );
+    }
+}
+
+#[test]
+fn lrpt_delayed_source_stop_cannot_promote_scheduled_rows_to_manual_reception() {
+    check_scheduled_stop(None);
+    check_scheduled_stop(Some(WefaxHandoff::Tuned));
+}
+
+fn check_scheduled_stop(handoff: Option<WefaxHandoff>) {
+    const APID: u16 = 64;
+    const GREY: u8 = 77;
+    const LINE_WIDTH: usize = 8;
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let image = sdr_radio::lrpt_image::LrptImage::new();
+    state.wefax_handoff = handoff;
+    for command in [
+        UiToDsp::SetLrptDownlink(LrptDownlink::METEOR_M2),
+        UiToDsp::BeginLrptPass {
+            image: image.clone(),
+            from_wefax: handoff.is_some(),
+        },
+        UiToDsp::SetLrptImage(image.clone()),
+    ] {
+        handle_command(&mut state, &tx, command);
+    }
     image.push_line(APID, &[GREY; LINE_WIDTH]);
     stop_source(&mut state, &tx);
     let stopped = rx

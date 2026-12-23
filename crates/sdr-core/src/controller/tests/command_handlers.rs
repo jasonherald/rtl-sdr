@@ -903,7 +903,10 @@ fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
             handle_command(
                 &mut state,
                 &tx,
-                UiToDsp::ClearLrptImageContents(live.clone()),
+                UiToDsp::BeginLrptPass {
+                    image: live.clone(),
+                    from_wefax: true,
+                },
             );
             assert!(state.lrpt_decoder.is_none());
             live.push_line(APID, &[200; 8]);

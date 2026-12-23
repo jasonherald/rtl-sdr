@@ -186,7 +186,8 @@ fn start_scheduled_pass(deps: &RecorderDeps, rx: &mpsc::Receiver<UiToDsp>) {
     // Drain setup through the viewer attachment and VFO reset before LOS.
     let mut reset = false;
     for command in rx.try_iter() {
-        if let UiToDsp::ClearLrptImageContents(image) = command {
+        if let UiToDsp::BeginLrptPass { image, from_wefax } = command {
+            assert!(!from_wefax);
             image.begin_scheduled_pass();
             reset = true;
         }

@@ -341,7 +341,13 @@ fn aos_lrpt(
     // Profile first, then the canvas wipe on the
     // DSP thread — the order matters (see
     // `lrpt_pass_start_commands`).
-    for command in crate::lrpt_viewer::lrpt_pass_start_commands(norad_id, &deps.state.lrpt_image) {
+    let from_wefax = matches!(
+        *deps.state.satellite_handoff.borrow(),
+        crate::state::SatelliteHandoff::Confirmed
+    );
+    for command in
+        crate::lrpt_viewer::lrpt_pass_start_commands(norad_id, &deps.state.lrpt_image, from_wefax)
+    {
         deps.state.send_dsp(command);
     }
 

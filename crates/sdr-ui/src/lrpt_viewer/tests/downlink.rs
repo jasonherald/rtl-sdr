@@ -25,10 +25,16 @@ fn lrpt_pass_start_sends_profile_then_clear() {
     use sdr_dsp::lrpt::LrptMode;
     use sdr_radio::lrpt_decoder::LrptDownlink;
     let image = sdr_radio::lrpt_image::LrptImage::new();
-    let [first, second] = lrpt_pass_start_commands(sdr_sat::METEOR_M2_4_NORAD_ID, &image);
+    let [first, second] = lrpt_pass_start_commands(sdr_sat::METEOR_M2_4_NORAD_ID, &image, true);
     assert!(matches!(
         first,
         UiToDsp::SetLrptDownlink(profile) if profile == LrptDownlink::new(LrptMode::Oqpsk, true)
     ));
-    assert!(matches!(second, UiToDsp::ClearLrptImageContents(_)));
+    assert!(matches!(
+        second,
+        UiToDsp::BeginLrptPass {
+            from_wefax: true,
+            ..
+        }
+    ));
 }

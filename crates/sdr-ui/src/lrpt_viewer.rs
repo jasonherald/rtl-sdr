@@ -158,10 +158,14 @@ pub fn lrpt_downlink_for(norad_id: u32) -> sdr_radio::lrpt_decoder::LrptDownlink
 pub fn lrpt_pass_start_commands(
     norad_id: u32,
     image: &sdr_radio::lrpt_image::LrptImage,
+    from_wefax: bool,
 ) -> [sdr_core::messages::UiToDsp; 2] {
     [
         sdr_core::messages::UiToDsp::SetLrptDownlink(lrpt_downlink_for(norad_id)),
-        sdr_core::messages::UiToDsp::ClearLrptImageContents(image.clone()),
+        sdr_core::messages::UiToDsp::BeginLrptPass {
+            image: image.clone(),
+            from_wefax,
+        },
     ]
 }
 

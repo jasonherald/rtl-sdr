@@ -778,6 +778,13 @@ pub(super) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>)
         }
         Err(e) => {
             tracing::error!("failed to start source: {e}");
+            // A direct scheduled pass can be armed before opening the
+            // source. This failure skips normal source-stop cleanup.
+            if let Some(image) = &state.lrpt_image
+                && image.awaiting_scheduled_rows()
+            {
+                image.reset_decoder();
+            }
             let _ = dsp_tx.send(DspToUi::Error(format!("Start failed: {e}")));
             let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
