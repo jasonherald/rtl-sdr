@@ -3,11 +3,11 @@
 
 use super::super::{COMPOSITE_CATALOG, CompositeRecipe, export};
 use crate::viewer::ViewerError;
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 use std::fs::{self, File, Metadata};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -48,19 +48,32 @@ impl Output {
         })
     }
 
-    fn write(self, image: &LrptImage, dir: &Path) -> Result<Option<Metadata>, ViewerError> {
-        let path = dir.join(self.filename());
-        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|source| ViewerError::Io {
-            op: "stage LRPT PNG",
-            path: path.clone(),
-            source,
-        })?;
+    fn write(self, image: &LrptImage, dir: &Destination) -> Result<Option<Metadata>, ViewerError> {
+        let name = self.filename();
+        let path = dir.path.join(&name);
+        // Stage beside the pass folder on the same filesystem. A rename of
+        // that folder cannot redirect either staging or final publication.
+        let mut file =
+            tempfile::NamedTempFile::new_in(&dir.parent).map_err(|source| ViewerError::Io {
+                op: "stage LRPT PNG",
+                path: path.clone(),
+                source,
+            })?;
         self.render(image)?.write_to_png(file.as_file_mut())?;
-        let published = file.persist_noclobber(&path).map_err(|e| ViewerError::Io {
+        renameat_with(
+            CWD,
+            file.path(),
+            &dir.handle,
+            name.as_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|e| ViewerError::Io {
             op: "publish LRPT PNG",
             path: path.clone(),
-            source: e.error,
+            source: e.into(),
         })?;
+        file.disable_cleanup(true);
+        let published = file.as_file();
         // Publication succeeded. If we cannot verify the file, retry the
         // entire set elsewhere, never treat its name as still available.
         Ok(published
@@ -88,23 +101,51 @@ fn unchanged(path: &Path, saved: &Metadata) -> bool {
     })
 }
 
-/// Reserve the whole directory atomically, including when two passes
-/// have the same local start time. Never mix in an older pass's files.
-fn reserve(base: &Path) -> io::Result<PathBuf> {
-    if let Some(parent) = base.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
+struct Destination {
+    path: PathBuf,
+    parent: PathBuf,
+    handle: File,
+}
+
+/// Open a private staging directory *before* it acquires the predictable
+/// pass name. Publish that same directory atomically, skipping collisions.
+fn reserve(base: &Path) -> io::Result<Destination> {
+    let parent = base
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let name = base.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut candidate = base.to_owned();
+    fs::create_dir_all(parent)?;
+    let staged = tempfile::Builder::new()
+        .prefix(".lrpt-")
+        .tempdir_in(parent)?;
+    let handle = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(staged.path())?;
+    let mut path = base.to_owned();
     for suffix in 2..=u32::MAX {
-        match std::fs::create_dir(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        match renameat_with(CWD, staged.path(), CWD, &path, RenameFlags::NOREPLACE) {
+            Ok(()) => {
+                let _ = staged.keep();
+                let now = fs::symlink_metadata(&path)?;
+                if !now.is_dir() || !same_object(&now, &handle.metadata()?) {
+                    return Err(io::Error::other(
+                        "LRPT pass directory changed during reservation",
+                    ));
+                }
+                return Ok(Destination {
+                    path,
+                    parent: parent.to_owned(),
+                    handle,
+                });
+            }
+            Err(rustix::io::Errno::EXIST) => {
                 let mut next = name.to_owned();
                 next.push(format!("-{suffix}"));
-                candidate = base.with_file_name(next);
+                path = base.with_file_name(next);
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
@@ -115,7 +156,7 @@ pub(super) struct Job {
     pub(super) dir: PathBuf,
     image: LrptImage,
     // Keeping the directory open prevents inode reuse after removal.
-    reserved: Option<std::sync::Arc<File>>,
+    reserved: Option<std::sync::Arc<Destination>>,
     saved: Vec<(Output, Metadata)>,
     missing: Vec<Output>,
 }
@@ -161,7 +202,8 @@ impl Job {
         let Some(dir) = &self.reserved else {
             return false;
         };
-        let (Ok(original), Ok(now)) = (dir.metadata(), fs::symlink_metadata(&self.dir)) else {
+        let (Ok(original), Ok(now)) = (dir.handle.metadata(), fs::symlink_metadata(&self.dir))
+        else {
             return false;
         };
         now.is_dir()
@@ -185,11 +227,8 @@ impl Job {
         // No longer our folder or one of its files changed. Start a complete
         // set in a fresh directory and leave the old contents untouched.
         self.restart();
-        self.dir = reserve(&self.dir)?;
-        let dir = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(&self.dir)?;
+        let dir = reserve(&self.dir)?;
+        self.dir.clone_from(&dir.path);
         self.reserved = Some(std::sync::Arc::new(dir));
         Ok(())
     }
@@ -200,18 +239,19 @@ impl Job {
 
     fn write_with(
         &mut self,
-        mut publish: impl FnMut(Output, &LrptImage, &Path) -> Result<Option<Metadata>, ViewerError>,
+        mut publish: impl FnMut(
+            Output,
+            &LrptImage,
+            &Destination,
+        ) -> Result<Option<Metadata>, ViewerError>,
     ) -> Result<(), String> {
         self.prepare().map_err(|e| e.to_string())?;
-        // The GTK client is Linux-only. Resolve both staging and publication
-        // against the pinned directory even if its pathname is replaced.
         let dir = self.reserved.as_ref().ok_or("Pass directory unavailable")?;
-        let pinned = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
         let mut errors = Vec::new();
         let mut unverified = false;
         self.missing.retain(|&file| {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                publish(file, &self.image, &pinned)
+                publish(file, &self.image, dir)
             })) {
                 Ok(Ok(None)) => {
                     unverified = true;

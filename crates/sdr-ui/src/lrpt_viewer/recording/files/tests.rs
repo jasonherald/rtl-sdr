@@ -170,3 +170,23 @@ fn lrpt_retry_cannot_publish_into_a_directory_replaced_during_write() {
     crate::test_util::assert_png_file(&moved.join("apid65.png"));
     retry_complete(job, &dir.path().join("pass-2"));
 }
+
+#[test]
+fn lrpt_reservation_pins_the_directory_before_exposing_the_pass_name() {
+    let root = tempfile::tempdir().unwrap();
+    let pass = root.path().join("pass");
+    let mut job = full_pass(pass.clone());
+    job.prepare().unwrap();
+    let moved = root.path().join("moved");
+    fs::rename(&pass, &moved).unwrap();
+    fs::create_dir(&pass).unwrap();
+    let pinned = job.reserved.as_ref().unwrap();
+    assert!(same_object(
+        &pinned.handle.metadata().unwrap(),
+        &fs::metadata(&moved).unwrap()
+    ));
+    assert!(!job.intact());
+    retry_complete(job, &root.path().join("pass-2"));
+    assert_eq!(fs::read_dir(&pass).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+}
