@@ -7,9 +7,8 @@ impl LrptImageView {
     // the time. At most eight previously drawn rows per APID need repainting.
     pub(super) fn rewind_corrected_rows(&self) {
         let mut renderer = self.renderer.borrow_mut();
-        for (&apid, seen) in self.last_seen_lines.borrow_mut().iter_mut() {
+        for seen in self.last_seen_lines.borrow_mut().values_mut() {
             *seen = seen.saturating_sub(sdr_lrpt::image::MCU_SIDE);
-            renderer.rewind_tail(apid, *seen);
         }
         if renderer.is_composite_active() {
             renderer.invalidate_composite_build();
@@ -98,6 +97,76 @@ mod tests {
         view.set_paused(false);
         view.drain_new_lines();
         assert!(view.renderer.borrow().has_composite_cache());
+        view.shutdown();
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_correction_followed_by_detach_keeps_every_displayed_row() {
+        const APIDS: [u16; 2] = [64, 65];
+        libadwaita::init().expect("init");
+        let image = LrptImage::new();
+        let view = LrptImageView::new(image.clone());
+        for id in APIDS {
+            for _ in 0..MCU_SIDE {
+                image.push_line(id, &[ORIGINAL; IMAGE_WIDTH]);
+            }
+        }
+        view.drain_new_lines();
+        image.correct_last_group(APIDS[0], &vec![CORRECTED; MCU_SIDE * IMAGE_WIDTH]);
+        let _pass = image.take_for_export().expect("pass");
+        view.drain_new_lines();
+        for id in APIDS {
+            assert_eq!(view.renderer.borrow().n_lines(id), MCU_SIDE);
+        }
+        view.shutdown();
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_paused_first_preview_retries_once_after_correction() {
+        use crate::lrpt_viewer::window::maybe_rebuild_composite;
+        use std::time::{Duration, Instant};
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        const POLL: Duration = Duration::from_millis(1);
+
+        libadwaita::init().expect("init");
+        let image = LrptImage::new();
+        let view = LrptImageView::new(image.clone());
+        let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+        for id in [recipe.r_apid, recipe.g_apid, recipe.b_apid] {
+            for _ in 0..MCU_SIDE {
+                image.push_line(id, &[ORIGINAL; IMAGE_WIDTH]);
+            }
+        }
+        view.drain_new_lines();
+        assert!(view.set_composite(recipe));
+        view.set_paused(true);
+        // Hold the main context until the first result is stale.
+        image.correct_last_group(recipe.r_apid, &vec![CORRECTED; MCU_SIDE * IMAGE_WIDTH]);
+        view.drain_new_lines();
+        assert!(!view.keep_paused_composite(recipe));
+        maybe_rebuild_composite(&view);
+        assert!(view.keep_paused_composite(recipe));
+        let token = view.renderer.borrow().composite_gen();
+        assert!(view.set_composite(recipe));
+        assert_eq!(view.renderer.borrow().composite_gen(), token);
+        let context = gtk4::glib::MainContext::ref_thread_default();
+        let deadline = Instant::now() + TIMEOUT;
+        while !view.renderer.borrow().has_composite_cache() {
+            assert!(Instant::now() < deadline, "first preview timed out");
+            if !context.iteration(false) {
+                std::thread::sleep(POLL);
+            }
+        }
+        assert!(view.set_composite(recipe));
+        assert_eq!(view.renderer.borrow().composite_gen(), token);
         view.shutdown();
     }
 }

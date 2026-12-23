@@ -184,9 +184,10 @@ impl LrptImageView {
     /// surface. Returns `true` if the snapshot succeeded (all
     /// three source APIDs have data — the worker will install
     /// the cache when it returns); `false` if the snapshot
-    /// failed (one or more source APIDs missing/empty). The
-    /// canvas always queues a redraw immediately so background-
-    /// vs-stale-pixels stays consistent.
+    /// failed (one or more source APIDs missing/empty). Reselecting
+    /// a paused recipe returns `true` without copying pixels if a
+    /// preview is visible or building. An invalidated first preview
+    /// can still be built while paused.
     ///
     /// Two-phase work split:
     ///
@@ -217,16 +218,15 @@ impl LrptImageView {
     /// a full pass.
     pub fn set_composite(&self, recipe: CompositeRecipe) -> bool {
         // Phase 1 — under the assembler lock: snapshot the
-        // three source channels into owned `Vec<u8>`s. Lock
+        // source channels only if the paused preview needs a first build.
+        if self.keep_paused_composite(recipe) {
+            return true;
+        }
+        // The worker gets three owned pixel buffers. The lock is
         // released as soon as the closure returns.
         let snap = self.image.with_assembler(|a| {
             a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
         });
-        // Discovering an APID can reselect the same recipe while GTK
-        // rebuilds the dropdown. A paused picture must stay frozen.
-        if self.paused.get() && self.active_composite() == Some(recipe) {
-            return self.renderer.borrow().has_composite_cache();
-        }
         let Some(snap) = snap else {
             tracing::debug!(
                 ?recipe,
@@ -318,6 +318,15 @@ impl LrptImageView {
             let m = r.min(g).min(b);
             if m == 0 { None } else { Some(m) }
         })
+    }
+
+    /// A paused preview stays frozen. If a correction canceled the first
+    /// worker before it painted, let the refresh tick replace it.
+    pub(super) fn keep_paused_composite(&self, recipe: CompositeRecipe) -> bool {
+        let renderer = self.renderer.borrow();
+        self.paused.get()
+            && renderer.active_composite() == Some(recipe)
+            && (renderer.has_composite_cache() || renderer.composite_min_height().is_some())
     }
 
     /// The min height the renderer's cached composite surface
@@ -455,6 +464,9 @@ impl LrptImageView {
             // would queue a redraw every 250 ms tick forever —
             // wasted GPU work for an unchanged image. Per
             // `CodeRabbit` round 9 on PR #543.
+            // Only rewind when replacement rows are actually available.
+            // A source stop may have detached them before collection.
+            renderer.rewind_tail(p.apid, p.already);
             let mut painted_any = false;
             let mut pushed = p.already;
             // `chunks_exact` views the flat tail buffer as
