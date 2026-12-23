@@ -190,3 +190,25 @@ fn lrpt_reservation_pins_the_directory_before_exposing_the_pass_name() {
     assert_eq!(fs::read_dir(&pass).unwrap().count(), 0);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
 }
+
+#[test]
+fn lrpt_staging_stays_in_private_pass_directory_and_cleans_up_failed_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("recordings");
+    let pass = parent.join("pass");
+    let mut job = interrupted(&pass);
+    assert_eq!(fs::metadata(&pass).unwrap().permissions().mode() & 0o077, 0);
+    let unrelated = pass.join(".apid65.png.0.part");
+    fs::write(&unrelated, b"existing").unwrap();
+    let moved = root.path().join("moved");
+    let result = job.write_with(|file, image, folder| {
+        fs::rename(&parent, &moved).unwrap();
+        let saved = file.write(image, folder);
+        fs::rename(&moved, &parent).unwrap();
+        saved
+    });
+    result.unwrap();
+    crate::test_util::assert_png_file(&pass.join("apid65.png"));
+    assert_eq!(fs::read(unrelated).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(pass).unwrap().count(), 5);
+}

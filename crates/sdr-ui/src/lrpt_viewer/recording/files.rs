@@ -3,12 +3,12 @@
 
 use super::super::{COMPOSITE_CATALOG, CompositeRecipe, export};
 use crate::viewer::ViewerError;
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
 use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 use std::fs::{self, File, Metadata};
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,37 +51,80 @@ impl Output {
     fn write(self, image: &LrptImage, dir: &Destination) -> Result<Option<Metadata>, ViewerError> {
         let name = self.filename();
         let path = dir.path.join(&name);
-        // Stage beside the pass folder on the same filesystem. A rename of
-        // that folder cannot redirect either staging or final publication.
-        let mut file =
-            tempfile::NamedTempFile::new_in(&dir.parent).map_err(|source| ViewerError::Io {
+        // Both names are relative to the same private directory. A retry
+        // in an intact folder needs no write access to its parent.
+        let mut stage =
+            StagedPng::create(&dir.handle, &name).map_err(|source| ViewerError::Io {
                 op: "stage LRPT PNG",
                 path: path.clone(),
                 source,
             })?;
-        self.render(image)?.write_to_png(file.as_file_mut())?;
-        renameat_with(
-            CWD,
-            file.path(),
-            &dir.handle,
-            name.as_str(),
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(|e| ViewerError::Io {
+        self.render(image)?.write_to_png(&mut stage.file)?;
+        stage.publish(&name).map_err(|source| ViewerError::Io {
             op: "publish LRPT PNG",
             path: path.clone(),
-            source: e.into(),
+            source,
         })?;
-        file.disable_cleanup(true);
-        let published = file.as_file();
         // Publication succeeded. If we cannot verify the file, retry the
         // entire set elsewhere, never treat its name as still available.
-        Ok(published
+        Ok(stage
+            .file
             .metadata()
             .map_err(|error| {
                 tracing::warn!(?path, ?error, "Cannot verify published LRPT PNG");
             })
             .ok())
+    }
+}
+
+/// Keep cleanup relative to the held directory even on encoder failure
+/// or unwind. Only a staging file we created is eligible for removal.
+struct StagedPng<'a> {
+    dir: &'a File,
+    name: String,
+    file: File,
+    published: bool,
+}
+
+impl<'a> StagedPng<'a> {
+    fn create(dir: &'a File, output: &str) -> io::Result<Self> {
+        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+        for suffix in 0..u32::MAX {
+            let name = format!(".{output}.{suffix}.part");
+            match openat(dir, name.as_str(), flags, Mode::RUSR | Mode::WUSR) {
+                Ok(fd) => {
+                    return Ok(Self {
+                        dir,
+                        name,
+                        file: fd.into(),
+                        published: false,
+                    });
+                }
+                Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    fn publish(&mut self, name: &str) -> io::Result<()> {
+        renameat_with(
+            self.dir,
+            self.name.as_str(),
+            self.dir,
+            name,
+            RenameFlags::NOREPLACE,
+        )?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedPng<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = unlinkat(self.dir, self.name.as_str(), AtFlags::empty());
+        }
     }
 }
 
@@ -103,7 +146,6 @@ fn unchanged(path: &Path, saved: &Metadata) -> bool {
 
 struct Destination {
     path: PathBuf,
-    parent: PathBuf,
     handle: File,
 }
 
@@ -118,6 +160,7 @@ fn reserve(base: &Path) -> io::Result<Destination> {
     fs::create_dir_all(parent)?;
     let staged = tempfile::Builder::new()
         .prefix(".lrpt-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let handle = File::options()
         .read(true)
@@ -134,11 +177,7 @@ fn reserve(base: &Path) -> io::Result<Destination> {
                         "LRPT pass directory changed during reservation",
                     ));
                 }
-                return Ok(Destination {
-                    path,
-                    parent: parent.to_owned(),
-                    handle,
-                });
+                return Ok(Destination { path, handle });
             }
             Err(rustix::io::Errno::EXIST) => {
                 let mut next = name.to_owned();
