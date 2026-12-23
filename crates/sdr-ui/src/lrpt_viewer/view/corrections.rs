@@ -131,6 +131,19 @@ mod tests {
         ignore = "requires a GTK display and sdr-ui/gtk-tests"
     )]
     fn gtk_lrpt_paused_first_preview_retries_once_after_correction() {
+        check_paused_first_preview(false);
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_paused_first_preview_retries_after_correction_and_stop() {
+        check_paused_first_preview(true);
+    }
+
+    fn check_paused_first_preview(stop_before_retry: bool) {
         use crate::lrpt_viewer::window::maybe_rebuild_composite;
         use std::time::{Duration, Instant};
         const TIMEOUT: Duration = Duration::from_secs(5);
@@ -152,6 +165,13 @@ mod tests {
         image.correct_last_group(recipe.r_apid, &vec![CORRECTED; MCU_SIDE * IMAGE_WIDTH]);
         view.drain_new_lines();
         assert!(!view.keep_paused_composite(recipe));
+        if stop_before_retry {
+            let stopped = image.take_for_export().expect("pass");
+            image.reset_decoder();
+            maybe_rebuild_composite(&view);
+            assert!(!view.keep_paused_composite(recipe));
+            image.retain_manual(&stopped);
+        }
         maybe_rebuild_composite(&view);
         assert!(view.keep_paused_composite(recipe));
         let token = view.renderer.borrow().composite_gen();

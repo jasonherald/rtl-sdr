@@ -297,3 +297,70 @@ fn gtk_lrpt_stopped_composite_can_retry_without_invalidating_a_newer_build() {
     assert_eq!(view.cached_composite_min_height(), Some(1));
     view.shutdown();
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_correction_before_same_height_restart_replaces_every_row() {
+    const ORIGINAL: u8 = 23;
+    const CORRECTED: u8 = 91;
+    const NEXT: u8 = 142;
+    const GROUP: usize = sdr_lrpt::image::MCU_SIDE;
+    const ROWS: usize = GROUP * 2;
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    push(&image, ROWS, ORIGINAL);
+    view.drain_new_lines();
+    image.correct_last_group(APID, &vec![CORRECTED; GROUP * IMAGE_WIDTH]);
+    let stopped = image.take_for_export().unwrap();
+    push(&image, ROWS, NEXT);
+    // The export click itself is the first poll since the correction.
+    assert!(view.snapshot_for_export().is_none());
+    image.retain_manual(&stopped);
+    assert_rows(&view, &[NEXT; ROWS]);
+    view.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_stop_during_composite_refresh_preserves_preview() {
+    const ORIGINAL: u8 = 23;
+    const CORRECTED: u8 = 91;
+    const GROUP: usize = sdr_lrpt::image::MCU_SIDE;
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+    for id in [recipe.r_apid, recipe.g_apid, recipe.b_apid] {
+        for _ in 0..GROUP {
+            image.push_line(id, &[ORIGINAL; IMAGE_WIDTH]);
+        }
+    }
+    view.drain_new_lines();
+    assert!(view.renderer.borrow_mut().set_composite(recipe, &image));
+    view.set_paused(true);
+    image.correct_last_group(recipe.r_apid, &vec![CORRECTED; GROUP * IMAGE_WIDTH]);
+    view.drain_new_lines();
+    view.set_paused(false);
+    // The refresh timer checked the height just before the DSP detached the image.
+    assert_eq!(view.current_composite_min_height(recipe), Some(GROUP));
+    let stopped = image.take_for_export().unwrap();
+    image.reset_decoder();
+    assert!(!view.set_composite(recipe));
+    assert!(view.renderer.borrow().has_composite_cache());
+    assert!(view.snapshot_for_export().is_none());
+    image.retain_manual(&stopped);
+    assert!(matches!(
+        view.snapshot_for_export(),
+        Some(ExportSnapshot::Composite { snapshot, .. })
+            if snapshot.height == GROUP
+                && snapshot.r_pixels.iter().all(|&pixel| pixel == CORRECTED)
+    ));
+    view.shutdown();
+}

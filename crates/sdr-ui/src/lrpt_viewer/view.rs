@@ -210,7 +210,8 @@ impl LrptImageView {
     /// failed (one or more source APIDs missing/empty). Reselecting
     /// a paused recipe returns `true` without copying pixels if a
     /// preview is visible or building. An invalidated first preview
-    /// can still be built while paused.
+    /// can still be built while paused. If the source stops during
+    /// a refresh, keep the last preview until the final rows arrive.
     ///
     /// Two-phase work split:
     ///
@@ -265,12 +266,27 @@ impl LrptImageView {
         let Some(snap) = snap else {
             tracing::debug!(
                 ?recipe,
-                "clone_channels_for_composite returned None — one or more source APIDs missing or empty",
+                "Composite source channels unavailable for the displayed pass",
             );
-            self.renderer.borrow_mut().mark_composite_pending(recipe);
-            self.drawing_area.queue_draw();
+            // A stop can detach the source between the refresh tick's
+            // height check and this snapshot. Only a new selection
+            // needs to discard the previous recipe's preview.
+            if !refreshing {
+                self.renderer.borrow_mut().mark_composite_pending(recipe);
+                self.drawing_area.queue_draw();
+            }
             return false;
         };
+        self.start_composite_build(recipe, pass, snap);
+        true
+    }
+
+    fn start_composite_build(
+        &self,
+        recipe: CompositeRecipe,
+        pass: Option<u64>,
+        snap: sdr_lrpt::image::CompositeSnapshot,
+    ) {
         // Pin the in-flight build height in the renderer so
         // the 1 Hz refresh-tick gate (`cached_min_height ==
         // current_min_height`) doesn't kick off a duplicate
@@ -325,7 +341,6 @@ impl LrptImageView {
                 bytes_result,
             );
         });
-        true
     }
 
     /// Drop composite mode; subsequent renders fall back to the
