@@ -212,6 +212,9 @@ fn dropdown_refresh_tick(
         return glib::ControlFlow::Continue;
     }
 
+    // GTK can select row zero while repopulating the model. Deliver a
+    // single notification once its index and the entry map agree.
+    let _notifications = dropdown.freeze_notify();
     if !entries_unchanged {
         model.splice(0, model.n_items(), &[]);
         for entry in &desired {

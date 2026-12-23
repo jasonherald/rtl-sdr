@@ -208,6 +208,11 @@ impl LrptImageView {
         let snap = self.image.with_assembler(|a| {
             a.clone_channels_for_composite(recipe.r_apid, recipe.g_apid, recipe.b_apid)
         });
+        // Discovering an APID can reselect the same recipe while GTK
+        // rebuilds the dropdown. A paused picture must stay frozen.
+        if self.paused.get() && self.active_composite() == Some(recipe) {
+            return self.renderer.borrow().has_composite_cache();
+        }
         let Some(snap) = snap else {
             tracing::debug!(
                 ?recipe,
@@ -322,15 +327,6 @@ impl LrptImageView {
     /// strict copy time.
     pub fn drain_new_lines(&self) {
         let revision = self.image.corrections();
-        // Keep the frozen composite until resume. The dropdown skips
-        // rebuilding it while paused. PNG snapshots still read the
-        // corrected source rows directly.
-        if self.paused.get()
-            && self.active_composite().is_some()
-            && self.last_correction.get() != revision
-        {
-            return;
-        }
         if self.last_correction.replace(revision) != revision {
             self.rewind_corrected_rows();
         }
