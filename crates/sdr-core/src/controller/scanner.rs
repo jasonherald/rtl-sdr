@@ -6,8 +6,11 @@ use super::{
     rebuild_vfo_echoing, stop_any_recording,
 };
 
+#[derive(Debug, thiserror::Error)]
 enum HopFailure {
+    #[error("Scanner hop rejected")]
     Rejected,
+    #[error("Scanner could not restore the previous tune")]
     LostTune,
 }
 
@@ -97,8 +100,8 @@ fn tune_scanner_source(
         if let Err(error) = result {
             tracing::warn!(?error, "scanner retune failed");
             if matches!(error, sdr_types::SourceError::TuneRestoreFailed { .. }) {
-                let _ = dsp_tx.send(DspToUi::Error(format!(
-                    "Scanner stopped. Could not restore the previous frequency. {error}"
+                let _ = dsp_tx.send(DspToUi::ScannerTuneLost(format!(
+                    "Scanner stopped. {error}"
                 )));
                 return Err(HopFailure::LostTune);
             }

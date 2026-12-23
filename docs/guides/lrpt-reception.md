@@ -109,10 +109,11 @@ options differ from those of the desktop recorder.
 - **A save fails.** Check disk space and write permissions on
   `~/sdr-recordings/`. Inspect the pass folder for files that did save.
   For an automatic recording, reopen the viewer with **Ctrl+Shift+L**.
-  If the **Retry PNG** banner appears, fix the storage problem and
-  retry before quitting. The app keeps up to two failed passes in
-  memory. **Export PNG** reads the current image, which may belong to
-  a later pass. The recorder uses a fresh folder if the name is taken.
+  Check that any image still visible belongs to the failed pass before
+  using **Export PNG**. After a reset, that image may be unavailable.
+  Builds with [automatic save recovery](https://github.com/jasonherald/rtl-sdr/pull/974)
+  offer **Retry PNG** for up to two failed passes held in memory. Use
+  it after fixing the storage problem and before quitting.
 
 For other image modes see the [APT replay guide](apt-reception.md) and
 [ISS SSTV walkthrough](sstv-reception.md).

@@ -139,6 +139,11 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
         DspToUi::NetworkSinkStatus(status) => on_network_sink_status(ctx, &status),
         // --- Scanner (#317) ---
+        DspToUi::ScannerTuneLost(message) => {
+            // Release the scanner axis lock through the normal switch handler.
+            ctx.scanner_panel.master_switch.set_active(false);
+            on_error(ctx, &message);
+        }
         DspToUi::ScannerRetuneFailed(key) => scanner_events::on_scanner_retune_failed(
             &ctx.state,
             &ctx.scanner_panel,

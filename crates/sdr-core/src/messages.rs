@@ -185,6 +185,8 @@ pub enum DspToUi {
     /// The scanner selected this target but the receiver rejected it.
     /// Lockout still applies to the selected target. Keep the last real tune.
     ScannerRetuneFailed(sdr_scanner::ChannelKey),
+    /// The receiver lost the previous tune and the controller is stopping.
+    ScannerTuneLost(String),
     /// Scanner's active channel changed. UI uses this to sync
     /// the frequency selector, spectrum center, status bar,
     /// demod dropdown, and bandwidth row. `key = None` means
