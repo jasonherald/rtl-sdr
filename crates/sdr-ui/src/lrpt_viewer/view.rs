@@ -288,6 +288,9 @@ impl LrptImageView {
                 .with_pass(|generation, _| Some(generation))
                 != pass
             {
+                // Stop may have detached this pass while its GTK event is
+                // queued. Release the in-flight height so adoption can retry.
+                retry_composite_build(&renderer, recipe, captured_gen);
                 return;
             }
             finish_composite_build(
@@ -517,7 +520,7 @@ impl LrptImageView {
     /// Between-pass cleanup; the next pass starts on a clean
     /// canvas. Idempotent — calling twice is harmless.
     pub fn clear(&self) {
-        self.image.clear();
+        self.image.clear_display();
         self.generation.set(None);
         self.reset_display();
     }
@@ -665,6 +668,17 @@ struct PendingChannel {
     pixels: Vec<u8>,
 }
 
+fn retry_composite_build(
+    renderer: &RefCell<LrptImageRenderer>,
+    recipe: CompositeRecipe,
+    captured_gen: u64,
+) {
+    let mut current = renderer.borrow_mut();
+    if current.composite_gen() == captured_gen {
+        current.mark_composite_pending(recipe);
+    }
+}
+
 /// Post-await half of [`LrptImageView::set_composite`]: wrap the
 /// worker's BGRA bytes in a Cairo surface on the main thread and
 /// install it as the composite cache — or, on worker panic /
@@ -689,10 +703,7 @@ fn finish_composite_build(
         Ok(bgra) => build_argb32_surface_from_bgra(bgra, IMAGE_WIDTH, target_height),
         Err(panic) => {
             tracing::warn!(?recipe, "composite worker panicked: {panic:?}");
-            let mut r = renderer.borrow_mut();
-            if r.composite_gen() == captured_gen {
-                r.mark_composite_pending(recipe);
-            }
+            retry_composite_build(renderer, recipe, captured_gen);
             return;
         }
     };
@@ -720,10 +731,7 @@ fn finish_composite_build(
             // retries — only if the user hasn't moved on. Gate on
             // generation match to avoid clobbering a newer build
             // that started while ours was running.
-            let mut r = renderer.borrow_mut();
-            if r.composite_gen() == captured_gen {
-                r.mark_composite_pending(recipe);
-            }
+            retry_composite_build(renderer, recipe, captured_gen);
         }
     }
 }

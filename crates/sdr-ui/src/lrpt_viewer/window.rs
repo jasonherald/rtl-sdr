@@ -31,8 +31,9 @@ use crate::viewer::{plain_toast, show_toast_in};
 /// the index without index-arithmetic against a "where do
 /// composites start" boundary that drifted any time the APID
 /// list changed. Per #547.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DropdownEntry {
+    FirstChannel,
     Apid(u16),
     Composite(CompositeRecipe),
 }
@@ -40,6 +41,12 @@ enum DropdownEntry {
 impl DropdownEntry {
     fn select(self, view: &LrptImageView) {
         match self {
+            Self::FirstChannel => {
+                view.clear_composite();
+                if let Some(id) = view.known_apids().into_iter().min() {
+                    let _ = view.set_active_apid(id);
+                }
+            }
             Self::Apid(apid) => {
                 view.clear_composite();
                 let _ = view.set_active_apid(apid);
@@ -64,6 +71,9 @@ impl ChannelSelector {
             .get(self.widget.selected() as usize)
             .copied()?;
         match entry {
+            DropdownEntry::FirstChannel if view.active_composite().is_none() => {
+                view.snapshot_for_export()
+            }
             DropdownEntry::Apid(apid) if view.active_apid() == Some(apid) => {
                 view.snapshot_for_export()
             }
@@ -100,11 +110,7 @@ fn build_channel_dropdown(view: &LrptImageView) -> ChannelSelector {
     // PR #575: previously the dropdown started empty + dimmed
     // until the tick fired, which made the new composite rows
     // invisible for up to a second every viewer open.
-    let seed_entries: Vec<DropdownEntry> = COMPOSITE_CATALOG
-        .iter()
-        .copied()
-        .map(DropdownEntry::Composite)
-        .collect();
+    let seed_entries = desired_dropdown_entries(&[]);
     let seed_labels: Vec<String> = seed_entries.iter().map(|e| entry_label(*e)).collect();
     let seed_label_refs: Vec<&str> = seed_labels.iter().map(String::as_str).collect();
     let model = gtk4::StringList::new(&seed_label_refs);
@@ -116,17 +122,8 @@ fn build_channel_dropdown(view: &LrptImageView) -> ChannelSelector {
         .sensitive(true)
         .build();
     dropdown.update_property(&[gtk4::accessible::Property::Label("LRPT channel selector")]);
-    // GTK4 `DropDown` defaults `selected` to `0` for a
-    // non-empty model, which would silently activate composite
-    // #0 the moment the dropdown is built (the
-    // `selected_notify` handler can't distinguish "user picked"
-    // from "GTK auto-selected at construction"). Pin it to
-    // `INVALID_LIST_POSITION` so the renderer's auto-select
-    // path (`push_line` on first APID line received) drives
-    // the initial selection instead — matching the pre-CR-6
-    // behavior where opening the viewer didn't activate
-    // anything until data flowed. Per CR round 6 on PR #575.
-    dropdown.set_selected(gtk4::INVALID_LIST_POSITION);
+    // GTK can keep row zero selected on non-empty models. Its label
+    // must match the renderer's automatic choice before discovery.
     let dropdown_entries: Rc<RefCell<Vec<DropdownEntry>>> = Rc::new(RefCell::new(seed_entries));
 
     // Selection → renderer. Per-APID picks route to
@@ -176,6 +173,7 @@ fn build_channel_dropdown(view: &LrptImageView) -> ChannelSelector {
 /// drift. Split out per the 50-NLOC gate (#819).
 fn entry_label(entry: DropdownEntry) -> String {
     match entry {
+        DropdownEntry::FirstChannel => "First available channel".to_owned(),
         DropdownEntry::Apid(apid) => format!("APID {apid}"),
         DropdownEntry::Composite(recipe) => format!("Composite — {}", recipe.name),
     }
@@ -235,6 +233,7 @@ fn dropdown_refresh_tick(
     };
     let selected_aligned = match (selected_entry, active_composite, active_apid) {
         (Some(DropdownEntry::Composite(s)), Some(a), _) => s == a,
+        (Some(DropdownEntry::FirstChannel), None, None) => true,
         (Some(DropdownEntry::Apid(s)), None, Some(a)) => s == a,
         _ => false,
     };
@@ -272,12 +271,7 @@ fn dropdown_refresh_tick(
 /// and the tick's freshly-built desired list. Split out of
 /// [`dropdown_refresh_tick`] per the 50-NLOC gate (#819).
 fn entries_match(cur: &[DropdownEntry], desired: &[DropdownEntry]) -> bool {
-    cur.len() == desired.len()
-        && cur.iter().zip(desired.iter()).all(|(a, b)| match (a, b) {
-            (DropdownEntry::Apid(x), DropdownEntry::Apid(y)) => x == y,
-            (DropdownEntry::Composite(x), DropdownEntry::Composite(y)) => x == y,
-            _ => false,
-        })
+    cur == desired
 }
 
 /// The desired full entries list for the dropdown model: per-APID
@@ -290,6 +284,9 @@ fn desired_dropdown_entries(current_apids: &[u16]) -> Vec<DropdownEntry> {
         .copied()
         .map(DropdownEntry::Apid)
         .collect();
+    if current_apids.is_empty() {
+        desired.push(DropdownEntry::FirstChannel);
+    }
     desired.extend(
         COMPOSITE_CATALOG
             .iter()
@@ -341,7 +338,7 @@ fn sync_dropdown_selection(
     if let Some(recipe) = active_composite {
         if let Some(pos) = desired.iter().position(|e| match e {
             DropdownEntry::Composite(r) => *r == recipe,
-            DropdownEntry::Apid(_) => false,
+            DropdownEntry::FirstChannel | DropdownEntry::Apid(_) => false,
         }) {
             #[allow(clippy::cast_possible_truncation)]
             dropdown.set_selected(pos as u32);
@@ -349,7 +346,7 @@ fn sync_dropdown_selection(
     } else if let Some(active) = active_apid {
         if let Some(pos) = desired.iter().position(|e| match e {
             DropdownEntry::Apid(a) => *a == active,
-            DropdownEntry::Composite(_) => false,
+            DropdownEntry::FirstChannel | DropdownEntry::Composite(_) => false,
         }) {
             #[allow(clippy::cast_possible_truncation)]
             dropdown.set_selected(pos as u32);
@@ -680,7 +677,7 @@ mod tests {
         let image = super::LrptImage::new();
         let view = super::LrptImageView::new(image.clone());
         let selector = super::build_channel_dropdown(&view);
-        let recipe = COMPOSITE_CATALOG[1];
+        let recipe = COMPOSITE_CATALOG[0];
         for id in [recipe.r_apid, recipe.g_apid, recipe.b_apid] {
             image.push_line(id, &[77; sdr_lrpt::image::IMAGE_WIDTH]);
         }
@@ -705,6 +702,30 @@ mod tests {
         assert!(matches!(
             selector.snapshot(&view),
             Some(super::ExportSnapshot::Channel { .. })
+        ));
+        view.shutdown();
+    }
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_lrpt_export_accepts_first_channel_before_dropdown_refresh() {
+        const FIRST_APID: u16 = 64;
+        const GREY: u8 = 77;
+        libadwaita::init().expect("GTK");
+        let image = super::LrptImage::new();
+        let view = super::LrptImageView::new(image.clone());
+        let selector = super::build_channel_dropdown(&view);
+        image.push_line(FIRST_APID, &[GREY; sdr_lrpt::image::IMAGE_WIDTH]);
+        view.drain_new_lines();
+        assert!(matches!(
+            selector.snapshot(&view),
+            Some(super::ExportSnapshot::Channel {
+                apid: FIRST_APID,
+                ..
+            })
         ));
         view.shutdown();
     }

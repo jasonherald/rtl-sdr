@@ -242,3 +242,56 @@ fn gtk_lrpt_composite_before_first_tick_is_bound_to_stopped_pass() {
     assert_eq!(view.cached_composite_min_height(), None);
     view.shutdown();
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_viewer_clear_revokes_manual_stop_and_preserves_recorder_ownership() {
+    const GREY: u8 = 77;
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    push(&image, HEIGHT, GREY);
+    let queued = image.take_for_export().unwrap();
+    view.clear();
+    image.retain_manual(&queued);
+    assert!(view.snapshot_for_export().is_none());
+    image.with_export_assembler(|a| assert!(a.channel(APID).is_some()));
+
+    image.begin_scheduled_pass();
+    view.clear();
+    push(&image, HEIGHT, GREY);
+    let scheduled = image.take_for_export().unwrap();
+    image.retain_manual(&scheduled);
+    assert!(view.snapshot_for_export().is_none());
+    view.shutdown();
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_stopped_composite_can_retry_without_invalidating_a_newer_build() {
+    const GREY: u8 = 77;
+    libadwaita::init().unwrap();
+    let image = LrptImage::new();
+    let view = LrptImageView::new(image.clone());
+    let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+    for id in [recipe.r_apid, recipe.g_apid, recipe.b_apid] {
+        image.push_line(id, &[GREY; IMAGE_WIDTH]);
+    }
+    assert!(view.set_composite(recipe));
+    let token = view.renderer.borrow().composite_gen();
+    let queued = image.take_for_export().unwrap();
+    retry_composite_build(&view.renderer, recipe, token);
+    image.retain_manual(&queued);
+    assert_eq!(view.cached_composite_min_height(), None);
+    assert_eq!(view.current_composite_min_height(recipe), Some(1));
+    assert!(view.set_composite(recipe));
+    retry_composite_build(&view.renderer, recipe, token);
+    assert_eq!(view.cached_composite_min_height(), Some(1));
+    view.shutdown();
+}

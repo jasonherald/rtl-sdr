@@ -42,8 +42,10 @@ struct Canvas {
     // A manually stopped pass stays available across viewer reopen.
     // Only the matching detached stop event may populate this slot.
     manual: Option<LrptImage>,
-    // Travels with the detached rows, even after GTK has released the radio.
+    // The DSP decides ownership before GTK can release the radio.
     scheduled: bool,
+    // A viewer clear cancels adoption without affecting the recorder.
+    pending_manual: bool,
     live: ImageAssembler,
     // The detached image keeps its generation. The next stream may
     // have exactly the same channels and number of rows.
@@ -51,6 +53,13 @@ struct Canvas {
     // The stop event owns the detached image. A simultaneous LOS tick
     // can still snapshot it until GTK consumes the event.
     pending_stop: Weak<Mutex<Canvas>>,
+}
+
+#[derive(Clone, Copy)]
+enum ClearReason {
+    DecoderReset,
+    ViewerClear,
+    ScheduledStart,
 }
 
 impl Default for LrptImage {
@@ -97,14 +106,12 @@ impl LrptImage {
     /// Consume a manual stop event. Separate its lifetime from the
     /// short-lived recorder fallback and ignore superseded stop events.
     pub fn retain_manual(&self, stopped: &Self) {
-        if lock_or_recover(&stopped.inner).scheduled {
-            return;
-        }
         let mut canvas = lock_or_recover(&self.inner);
-        if !canvas.pending_stop.ptr_eq(&Arc::downgrade(&stopped.inner)) {
+        if !canvas.pending_manual || !canvas.pending_stop.ptr_eq(&Arc::downgrade(&stopped.inner)) {
             return;
         }
         canvas.pending_stop = Weak::new();
+        canvas.pending_manual = false;
         if canvas.live.channels().next().is_none() {
             canvas.manual = Some(stopped.clone());
         }
@@ -192,31 +199,47 @@ impl LrptImage {
             generation: canvas.generation,
             live: std::mem::take(&mut canvas.live),
             manual: None,
-            scheduled: std::mem::take(&mut canvas.scheduled),
+            scheduled: false,
+            pending_manual: false,
             pending_stop: Weak::new(),
         }));
         canvas.generation = canvas.generation.wrapping_add(1);
         canvas.pending_stop = Arc::downgrade(&inner);
+        canvas.pending_manual = !std::mem::take(&mut canvas.scheduled);
         Some(Self { inner })
     }
 
     /// Clear all accumulated channels — call between passes.
     pub fn clear(&self) {
-        self.begin_pass(false);
+        self.clear_for(ClearReason::DecoderReset);
     }
 
     /// The DSP calls this at the accepted satellite handoff. A queued
     /// source stop retains that ownership even if GTK handles it after LOS.
     pub fn begin_scheduled_pass(&self) {
-        self.begin_pass(true);
+        self.clear_for(ClearReason::ScheduledStart);
     }
 
-    fn begin_pass(&self, scheduled: bool) {
+    /// Cancel even a queued manual stop. Preserve automatic ownership
+    /// if the DSP has already accepted the next scheduled pass.
+    pub fn clear_display(&self) {
+        self.clear_for(ClearReason::ViewerClear);
+    }
+
+    fn clear_for(&self, reason: ClearReason) {
         let mut a = lock_or_recover(&self.inner);
         a.generation = a.generation.wrapping_add(1);
         a.live.clear();
         a.manual = None;
-        a.scheduled = scheduled;
+        match reason {
+            // Source cleanup follows detachment and precedes event delivery.
+            ClearReason::DecoderReset => a.scheduled = false,
+            ClearReason::ViewerClear => a.pending_manual = false,
+            ClearReason::ScheduledStart => {
+                a.pending_manual = false;
+                a.scheduled = true;
+            }
+        }
     }
 }
 
