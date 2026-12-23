@@ -3,7 +3,9 @@
 
 use super::super::{COMPOSITE_CATALOG, CompositeRecipe, export};
 use crate::viewer::ViewerError;
-use rustix::fs::{AtFlags, CWD, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
+use rustix::fs::{
+    AtFlags, CWD, Mode, OFlags, RenameFlags, linkat, openat, renameat_with, unlinkat,
+};
 use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
 use std::fs::{self, File, Metadata};
@@ -108,13 +110,35 @@ impl<'a> StagedPng<'a> {
     }
 
     fn publish(&mut self, name: &str) -> io::Result<()> {
-        renameat_with(
+        let result = renameat_with(
             self.dir,
             self.name.as_str(),
             self.dir,
             name,
             RenameFlags::NOREPLACE,
-        )?;
+        );
+        self.finish_publish(name, result)
+    }
+
+    fn finish_publish(&mut self, name: &str, result: rustix::io::Result<()>) -> io::Result<()> {
+        if result == Err(rustix::io::Errno::INVAL) {
+            // This filesystem rejects RENAME_NOREPLACE. Linking the finished
+            // PNG is atomic and fails if the destination already exists.
+            linkat(
+                self.dir,
+                self.name.as_str(),
+                self.dir,
+                name,
+                AtFlags::empty(),
+            )?;
+            // Remove the staging link before capturing ctime for retry checks.
+            // The final file is already published even if cleanup fails.
+            if let Err(error) = unlinkat(self.dir, self.name.as_str(), AtFlags::empty()) {
+                tracing::warn!(?error, name, "Could not remove LRPT staging link");
+            }
+        } else {
+            result?;
+        }
         self.published = true;
         Ok(())
     }
@@ -152,14 +176,27 @@ struct Destination {
 /// Open a private staging directory *before* it acquires the predictable
 /// pass name. Publish that same directory atomically, skipping collisions.
 fn reserve(base: &Path) -> io::Result<Destination> {
+    reserve_with(base, |from, to| {
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+    })
+}
+
+fn reserve_with(
+    base: &Path,
+    mut rename: impl FnMut(&Path, &Path) -> rustix::io::Result<()>,
+) -> io::Result<Destination> {
     let parent = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let name = base.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
+    // The unique name also serves as the final pass directory when the
+    // filesystem cannot perform a no-replace rename.
+    let mut prefix = name.to_owned();
+    prefix.push("-");
     let staged = tempfile::Builder::new()
-        .prefix(".lrpt-")
+        .prefix(&prefix)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let handle = File::options()
@@ -168,24 +205,26 @@ fn reserve(base: &Path) -> io::Result<Destination> {
         .open(staged.path())?;
     let mut path = base.to_owned();
     for suffix in 2..=u32::MAX {
-        match renameat_with(CWD, staged.path(), CWD, &path, RenameFlags::NOREPLACE) {
+        match rename(staged.path(), &path) {
             Ok(()) => {
                 let _ = staged.keep();
-                let now = fs::symlink_metadata(&path)?;
-                if !now.is_dir() || !same_object(&now, &handle.metadata()?) {
-                    return Err(io::Error::other(
-                        "LRPT pass directory changed during reservation",
-                    ));
-                }
-                return Ok(Destination { path, handle });
             }
+            Err(rustix::io::Errno::INVAL) => path = staged.keep(),
             Err(rustix::io::Errno::EXIST) => {
                 let mut next = name.to_owned();
                 next.push(format!("-{suffix}"));
                 path = base.with_file_name(next);
+                continue;
             }
             Err(e) => return Err(e.into()),
         }
+        let now = fs::symlink_metadata(&path)?;
+        if !now.is_dir() || !same_object(&now, &handle.metadata()?) {
+            return Err(io::Error::other(
+                "LRPT pass directory changed during reservation",
+            ));
+        }
+        return Ok(Destination { path, handle });
     }
     Err(io::ErrorKind::AlreadyExists.into())
 }

@@ -212,3 +212,57 @@ fn lrpt_staging_stays_in_private_pass_directory_and_cleans_up_failed_writes() {
     assert_eq!(fs::read(unrelated).unwrap(), b"existing");
     assert_eq!(fs::read_dir(pass).unwrap().count(), 5);
 }
+
+#[test]
+fn lrpt_unsupported_rename_keeps_unique_pass_and_publishes_png_without_clobbering() {
+    use rustix::io::Errno;
+
+    let root = tempfile::tempdir().unwrap();
+    let previous = root.path().join("pass");
+    let channel = Output::Channel(64);
+    let name = channel.filename();
+    fs::create_dir(&previous).unwrap();
+    fs::write(previous.join(&name), b"previous pass").unwrap();
+    let dir = reserve_with(&previous, |_, _| Err(Errno::INVAL)).unwrap();
+    assert_ne!(dir.path, previous);
+    assert_eq!(dir.path.parent(), Some(root.path()));
+    let mut stage = StagedPng::create(&dir.handle, &name).unwrap();
+    let image = full_pass(previous.clone()).image;
+    channel
+        .render(&image)
+        .unwrap()
+        .write_to_png(&mut stage.file)
+        .unwrap();
+    stage.finish_publish(&name, Err(Errno::INVAL)).unwrap();
+    let metadata = stage.file.metadata().unwrap();
+    drop(stage);
+    let output = dir.path.join(&name);
+    crate::test_util::assert_png_file(&output);
+    let mut second = StagedPng::create(&dir.handle, &name).unwrap();
+    let error = second.finish_publish(&name, Err(Errno::INVAL)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    drop(second);
+    assert!(unchanged(&output, &metadata));
+    assert_eq!(fs::read_dir(dir.path).unwrap().count(), 1);
+    assert_eq!(fs::read(previous.join(name)).unwrap(), b"previous pass");
+}
+
+#[test]
+fn lrpt_rename_permission_errors_do_not_use_the_fallback() {
+    use rustix::io::Errno;
+
+    let root = tempfile::tempdir().unwrap();
+    let pass = root.path().join("pass");
+    let error = reserve_with(&pass, |_, _| Err(Errno::ACCESS))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    let dir = reserve(&pass).unwrap();
+    let name = Output::Channel(64).filename();
+    let mut stage = StagedPng::create(&dir.handle, &name).unwrap();
+    let error = stage.finish_publish(&name, Err(Errno::ACCESS)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    drop(stage);
+    assert_eq!(fs::read_dir(&pass).unwrap().count(), 0);
+}
