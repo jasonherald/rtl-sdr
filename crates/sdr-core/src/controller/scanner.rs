@@ -6,6 +6,11 @@ use super::{
     rebuild_vfo_echoing, stop_any_recording,
 };
 
+enum HopFailure {
+    Rejected,
+    LostTune,
+}
+
 /// Apply scanner-emitted commands to the DSP state.
 pub(super) fn apply_scanner_commands(
     state: &mut DspState,
@@ -21,7 +26,7 @@ pub(super) fn apply_scanner_commands(
                 ctcss,
                 voice_squelch,
             } => {
-                state.scanner_retune_failed = !handle_scanner_retune(
+                match handle_scanner_retune(
                     state,
                     dsp_tx,
                     freq_hz,
@@ -29,24 +34,22 @@ pub(super) fn apply_scanner_commands(
                     bandwidth,
                     ctcss,
                     voice_squelch,
-                );
+                ) {
+                    Ok(()) => state.scanner_retune_failed = false,
+                    Err(HopFailure::Rejected) => state.scanner_retune_failed = true,
+                    Err(HopFailure::LostTune) => {
+                        // Discard the rest of this hop's state and UI events.
+                        handle_set_scanner_enabled(state, dsp_tx, false);
+                        super::stop_source(state, dsp_tx);
+                        return;
+                    }
+                }
             }
             sdr_scanner::ScannerCommand::MuteAudio(muted) => {
                 state.scanner_muted = muted;
             }
             sdr_scanner::ScannerCommand::ActiveChannelChanged(key) => {
-                // Retune and the accompanying channel notification are
-                // issued in one batch. A failed hop must not advertise
-                // the requested mode's bandwidth lock to GTK.
-                match key {
-                    Some(key) if state.scanner_retune_failed => {
-                        let _ = dsp_tx.send(DspToUi::ScannerRetuneFailed(key));
-                    }
-                    key => {
-                        state.scanner_retune_failed = false;
-                        emit_scanner_active_channel(state, dsp_tx, key);
-                    }
-                }
+                report_hop(state, dsp_tx, key);
             }
             sdr_scanner::ScannerCommand::StateChanged(scanner_state) => {
                 let _ = dsp_tx.send(DspToUi::ScannerStateChanged(scanner_state));
@@ -56,6 +59,53 @@ pub(super) fn apply_scanner_commands(
             }
         }
     }
+}
+
+fn report_hop(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    key: Option<sdr_scanner::ChannelKey>,
+) {
+    // Retune and the accompanying channel notification are
+    // issued in one batch. A failed hop must not advertise
+    // the requested mode's bandwidth lock to GTK.
+    match key {
+        Some(key) if state.scanner_retune_failed => {
+            let _ = dsp_tx.send(DspToUi::ScannerRetuneFailed(key));
+        }
+        key => {
+            state.scanner_retune_failed = false;
+            emit_scanner_active_channel(state, dsp_tx, key);
+        }
+    }
+}
+
+fn tune_scanner_source(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq_f64: f64,
+) -> Result<(), HopFailure> {
+    if let Some(source) = state.source.as_mut() {
+        // A failed local RTL-SDR write can invalidate the old tune.
+        // Use the same recovery as a live satellite handoff. Preserve
+        // deferred and pre-start tuning for the other source paths.
+        let result = if state.running && state.source_type == super::SourceType::RtlSdr {
+            source.tune_now(freq_f64)
+        } else {
+            source.tune(freq_f64)
+        };
+        if let Err(error) = result {
+            tracing::warn!(?error, "scanner retune failed");
+            if matches!(error, sdr_types::SourceError::TuneRestoreFailed { .. }) {
+                let _ = dsp_tx.send(DspToUi::Error(format!(
+                    "Scanner stopped. Could not restore the previous frequency. {error}"
+                )));
+                return Err(HopFailure::LostTune);
+            }
+            return Err(HopFailure::Rejected);
+        }
+    }
+    Ok(())
 }
 
 /// Apply one scanner `Retune` hop: center frequency, demod mode +
@@ -71,7 +121,7 @@ fn handle_scanner_retune(
     bandwidth: f64,
     ctcss: Option<sdr_radio::af_chain::CtcssMode>,
     voice_squelch: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
-) -> bool {
+) -> Result<(), HopFailure> {
     // Mirror the manual `Tune` / `SetDemodMode` /
     // `SetBandwidth` handlers so scanner hops end up
     // with the same persisted state + VFO rebuild
@@ -109,19 +159,14 @@ fn handle_scanner_retune(
     // 1. Center frequency (mirrors `UiToDsp::Tune`).
     #[allow(clippy::cast_precision_loss)]
     let freq_f64 = freq_hz as f64;
-    if let Some(source) = state.source.as_mut()
-        && let Err(e) = source.tune(freq_f64)
-    {
-        tracing::warn!(?e, "scanner retune: source.tune failed");
-        return false;
-    }
+    tune_scanner_source(state, dsp_tx, freq_f64)?;
     // Scanner hops retain the VFO offset.
     super::wefax::reset_if_retuned(state, state.center_freq, freq_f64);
     state.center_freq = freq_f64;
 
     retune_demod_mode(state, dsp_tx, demod_mode, bandwidth);
     if state.radio.current_mode() != demod_mode {
-        return false;
+        return Err(HopFailure::Rejected);
     }
     let bandwidth = super::radio::effective_bandwidth(state, bandwidth);
 
@@ -158,7 +203,7 @@ fn handle_scanner_retune(
     {
         tracing::warn!(?e, "scanner retune: set_voice_squelch_mode failed");
     }
-    true
+    Ok(())
 }
 /// Demod-mode half of [`handle_scanner_retune`]: on a mode change,
 /// swap the demodulator, reset the generic audio tap, re-derive

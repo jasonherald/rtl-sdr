@@ -72,9 +72,11 @@ press **Ctrl+Shift+L** to open or raise the viewer. The receive filter
 stays at 144 kHz. You can still move the centre frequency. The decoder
 uses OQPSK with differential decoding for both catalog entries.
 
-Use **Export PNG** to save the selected channel or composite while the
-pass is still active. Closing the viewer leaves the decoder running.
-Switch out of LRPT or stop the source to end reception.
+Use **Export PNG** to save the selected channel or composite. Closing
+the viewer leaves the decoder running. Stop the source to finish the
+pass. If the stopped image is available, you can reopen the viewer and
+export it before the next pass supplies fresh data. Check the channel
+selector again after a pass change.
 
 ## Replay a recording
 
@@ -106,8 +108,11 @@ options differ from those of the desktop recorder.
   gaps. Compare several channels and check the signal during the pass.
 - **A save fails.** Check disk space and write permissions on
   `~/sdr-recordings/`. Inspect the pass folder for files that did save.
-  A viewer left open after a failed automatic save may no longer have
-  exportable data once the decoder resets.
+  For an automatic recording, reopen the viewer with **Ctrl+Shift+L**.
+  If the **Retry PNG** banner appears, fix the storage problem and
+  retry before quitting. The app keeps up to two failed passes in
+  memory. **Export PNG** reads the current image, which may belong to
+  a later pass. The recorder uses a fresh folder if the name is taken.
 
 For other image modes see the [APT replay guide](apt-reception.md) and
 [ISS SSTV walkthrough](sstv-reception.md).

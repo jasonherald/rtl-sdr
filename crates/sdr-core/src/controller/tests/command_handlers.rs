@@ -244,6 +244,12 @@ impl Source for RecordingSource {
         {
             return Err(sdr_types::SourceError::NotRunning);
         }
+        if self.fail_restore {
+            return Err(sdr_types::SourceError::TuneRestoreFailed {
+                tune: "PLL unlocked".into(),
+                restore: "device lost".into(),
+            });
+        }
         self.tune(freq)
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
@@ -253,12 +259,6 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
-        if self.fail_restore {
-            return Err(sdr_types::SourceError::TuneRestoreFailed {
-                tune: "PLL unlocked".into(),
-                restore: "device lost".into(),
-            });
-        }
         if self.reject_tune {
             return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
         }
@@ -1050,6 +1050,37 @@ fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
         dwell_ms,
         hang_ms: HANG_MS,
     })
+}
+
+#[test]
+fn lrpt_scanner_stops_on_lost_rtl_tune_without_publishing_the_failed_hop() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.running = true;
+    state.source_type = SourceType::RtlSdr;
+    state.source = Some(Box::new(RecordingSource {
+        fail_restore: true,
+        ..Default::default()
+    }));
+    let before = state.center_freq;
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::UpdateScannerChannels(lrpt_scanner_channels(500).to_vec()),
+    );
+    handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
+    let events = drain(&rx);
+    assert!(!state.running && state.source.is_none());
+    assert!(!state.scanner.is_enabled());
+    assert!((state.center_freq - before).abs() < f64::EPSILON);
+    assert!(events.iter().any(|msg| matches!(msg,
+        DspToUi::Error(text) if text.contains("PLL unlocked") && text.contains("device lost")
+    )));
+    assert!(matches!(events.last(), Some(DspToUi::SourceStopped(_))));
+    assert!(!events.iter().any(|msg| matches!(
+        msg,
+        DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+    )));
 }
 
 #[test]
