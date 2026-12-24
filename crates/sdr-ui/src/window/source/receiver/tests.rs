@@ -34,7 +34,7 @@ fn setup() -> (Rc<AppState>, SidebarPanels, mpsc::Receiver<UiToDsp>) {
     let state = AppState::new_shared(tx, cfg);
     let panels = crate::sidebar::build_panels();
     panels.source.device_row.set_selected(panel::DEVICE_AIRSPY);
-    wire(&panels, &state);
+    wire(&panels, &state, &adw::ToastOverlay::new());
     assert!(matches!(
         rx.try_recv(),
         Ok(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(42)))
@@ -152,6 +152,11 @@ fn unidentified_rtl_requires_a_live_session_for_power() {
     status.live = false;
     status.rtl_serial = Some("A".into());
     assert!(switch_presentation(&status).0);
+    assert!(
+        switch_presentation(&status)
+            .1
+            .contains("Power may still be on")
+    );
 }
 
 #[gtk4::test]

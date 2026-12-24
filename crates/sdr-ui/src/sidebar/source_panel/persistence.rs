@@ -61,14 +61,15 @@ pub fn save_agc_type(config: &Arc<ConfigManager>, agc_type: AgcType) {
 
 /// Neutralize a previously shared ON even if the user rolls back to
 /// an older version that only reads this key.
-pub fn clear_legacy_bias(config: &Arc<ConfigManager>) {
+pub fn clear_legacy_bias(config: &Arc<ConfigManager>) -> Result<(), sdr_types::ConfigError> {
     const LEGACY: &str = "src_rtl_bias_tee";
     if config.read(|v| v[LEGACY].as_bool() == Some(true)) {
         config.write(|v| v[LEGACY] = serde_json::json!(false));
-        if let Err(error) = config.flush() {
-            tracing::warn!(%error, "could not flush legacy bias-T reset");
-        }
+        // Wait for any concurrent autosave. A flush alone could see its
+        // dirty flag already cleared before the disk write has finished.
+        config.save()?;
     }
+    Ok(())
 }
 
 /// Ignore the old shared boolean, even when it was enabled. It cannot

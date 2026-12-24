@@ -54,7 +54,10 @@ again for the intended receiver.
 - RTL-SDR remembers power separately for each identifiable dongle.
   Idle control and replay require a unique matching USB serial. If
   serials are missing or duplicated, use the live switch during playback.
-  If you swap dongles while stopped, press **Play** to verify the new one.
+  An RTL-SDR can retain power after **Stop**. The idle switch shows a
+  saved setting. With OFF saved, press **Play** to apply it to the connected
+  dongle. If an OFF request was interrupted, verify the selected dongle
+  and retry OFF.
 
 If the Airspy cannot confirm the requested Bias-T setting, playback
 does not start. This also applies when the requested setting is OFF.
@@ -62,7 +65,9 @@ Turning the switch off cancels automatic power for the displayed
 receiver even if you just pressed **Stop**.
 
 If SDR-RS cannot confirm shutdown, it shows a warning before closing.
-Do not assume that the antenna connector is unpowered.
+Do not assume that the antenna connector is unpowered. If saving the
+old shared setting failed, verify that it is OFF before using an older
+version of SDR-RS.
 
 > **Legal note:** Monitoring rules vary by country and (in the US)
 > by state. Broadcast and amateur radio are universally legal to

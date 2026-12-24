@@ -853,3 +853,23 @@ fn device_index_round_trips_airspy() {
     save_source_device_index(&config, DEVICE_AIRSPY + 1);
     assert_eq!(load_source_device_index(&config), DEVICE_RTLSDR);
 }
+
+#[test]
+fn legacy_bias_reset_is_durable_and_reports_a_failed_save() {
+    let (dir, path) = crate::test_util::test_output_path("legacy.json");
+    let defaults = serde_json::json!({"src_rtl_bias_tee": true});
+    let config = Arc::new(ConfigManager::load(&path, &defaults).expect("legacy config"));
+    clear_legacy_bias(&config).expect("reset");
+    let disk = ConfigManager::load(&path, &defaults).expect("reopen");
+    assert_eq!(disk.read(|v| v["src_rtl_bias_tee"].as_bool()), Some(false));
+
+    // A directory in place of the file makes the atomic rename fail.
+    config.write(|v| v["src_rtl_bias_tee"] = serde_json::json!(true));
+    std::fs::rename(&path, dir.path().join("preserved.json")).expect("move temp file");
+    std::fs::create_dir(&path).expect("block replacement");
+    assert!(clear_legacy_bias(&config).is_err());
+    assert_eq!(
+        config.read(|v| v["src_rtl_bias_tee"].as_bool()),
+        Some(false)
+    );
+}

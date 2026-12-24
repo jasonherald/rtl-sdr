@@ -78,7 +78,7 @@ pub(super) fn connect_source_panel(
 
     rows::wire_source_type_guard(panels, state, toast_overlay, server_running, config);
 
-    receiver::wire(panels, state);
+    receiver::wire(panels, state, toast_overlay);
     rows::wire_network_source_rows(panels, state, config);
 
     rows::wire_role_and_server_key_rows(panels, state, config, favorites, &last_good_auth_key);

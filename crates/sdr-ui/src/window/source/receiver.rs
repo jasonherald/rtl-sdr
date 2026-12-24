@@ -8,11 +8,23 @@ use sdr_source_airspy::{format_device_serial, parse_device_serial};
 use super::{AppState, Rc, SidebarPanels, adw, sidebar::source_panel as panel};
 use crate::messages::{AirspyUnit, BiasTeeStatus, SourceType, UiToDsp};
 
-pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
+fn reset_shared_bias(state: &AppState, overlay: &adw::ToastOverlay) {
+    if let Err(error) = panel::clear_legacy_bias(&state.config) {
+        tracing::error!(%error, "could not save legacy bias-T reset");
+        let toast = crate::viewer::plain_toast(
+            "Could not save the old Bias-T reset. Check the shared setting before using an older version.",
+        );
+        toast.set_timeout(crate::window::TOAST_TIMEOUT_PERSISTENT);
+        toast.set_priority(adw::ToastPriority::High);
+        overlay.add_toast(toast);
+    }
+}
+
+pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>, overlay: &adw::ToastOverlay) {
     let unit = &panels.source.airspy_device_row;
     let switch = &panels.source.bias_tee_row;
     switch.set_sensitive(false);
-    panel::clear_legacy_bias(&state.config);
+    reset_shared_bias(state, overlay);
     let target = panel::load_airspy_unit(&state.config);
     state.send_dsp(UiToDsp::SetAirspyUnit(target));
     state.send_dsp(UiToDsp::RestoreBiasPreferences(
@@ -184,9 +196,10 @@ fn switch_presentation(status: &BiasTeeStatus) -> (bool, &'static str) {
         (SourceType::Airspy, AirspyUnit::FirstAvailable, false, _) => {
             (false, "Start playback to enable for this session")
         }
-        (SourceType::RtlSdr, _, false, _) if status.rtl_serial.is_none() => {
-            (false, "Start playback to control an unidentified RTL-SDR")
-        }
+        (SourceType::RtlSdr, _, false, _) if status.rtl_serial.is_none() => (
+            false,
+            "Power unknown. Start playback to check this RTL-SDR.",
+        ),
         (_, _, _, None) => (true, "Power unconfirmed. Switch off to retry."),
         (SourceType::Airspy, _, false, _) => (true, "Apply on Play after verifying this Airspy"),
         (SourceType::Airspy, AirspyUnit::FirstAvailable, true, _) => {
@@ -195,9 +208,11 @@ fn switch_presentation(status: &BiasTeeStatus) -> (bool, &'static str) {
         (SourceType::Airspy, _, true, _) => {
             (true, "Remember for this Airspy and switch off on Stop")
         }
-        (SourceType::RtlSdr, _, false, _) => {
-            (true, "Saved setting. Play or toggle to verify hardware.")
-        }
+        (SourceType::RtlSdr, _, false, Some(false)) => (
+            true,
+            "Saved OFF. Power may still be on. Press Play to apply.",
+        ),
+        (SourceType::RtlSdr, _, false, Some(true)) => (true, "Saved ON. Play or toggle to apply."),
         (SourceType::RtlSdr, _, true, _) if status.rtl_serial.is_none() => (
             true,
             "No unique serial. Power applies only during playback.",

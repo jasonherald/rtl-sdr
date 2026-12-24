@@ -371,3 +371,47 @@ fn startup_cleanup_failure_identifies_the_receiver_and_preserves_the_start_error
         && report.release_failures.contains(&warning))
     );
 }
+
+#[test]
+fn stale_rtl_off_after_stop_warns_through_quit_without_opening_the_device() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::RtlSdr;
+    state.bias.preferences.rtl.insert("unit-A".into());
+    let writes = attach(
+        &mut state,
+        &tx,
+        RecordingSource {
+            rtl_serial: Some("unit-A"),
+            ..Default::default()
+        },
+    );
+    let receiver = status(&rx);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetBiasTee {
+            receiver,
+            enabled: false,
+        },
+    );
+    assert_eq!(*writes.lock().unwrap(), [true]);
+    let report = state.bias.take_shutdown_report();
+    assert!(report.preferences.rtl.is_empty());
+    assert!(
+        report
+            .release_failures
+            .iter()
+            .any(|message| message.contains("unit-A") && message.contains("may still be powered"))
+    );
+    let events = drain(&rx);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, DspToUi::ReceiverReleaseFailed(_)))
+    );
+    assert!(
+        matches!(events.last(), Some(DspToUi::BiasTeeStatus(status)) if status.enabled.is_none())
+    );
+}

@@ -41,7 +41,10 @@ impl Power {
         receiver: &str,
         error: &str,
     ) {
-        let message = format!("{receiver} shutdown failed. {error}");
+        self.warn(tx, format!("{receiver} shutdown failed. {error}"));
+    }
+
+    fn warn(&mut self, tx: &mpsc::Sender<DspToUi>, message: String) {
         tracing::error!(%message);
         self.release_failures.insert(message.clone());
         let _ = tx.send(DspToUi::ReceiverReleaseFailed(message));
@@ -167,6 +170,15 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
     {
         power.preferences.rtl.insert(sn.clone());
     }
+    if !enabled && let Err(error) = &result {
+        let sn = power.rtl_target.as_deref().unwrap_or("unknown serial");
+        power.warn(
+            tx,
+            format!("RTL-SDR {sn} may still be powered. Bias-T OFF failed. {error}"),
+        );
+        power.rtl_enabled = None;
+        return;
+    }
     power.rtl_enabled = acknowledge(result, enabled, tx);
 }
 
@@ -223,6 +235,21 @@ pub(super) fn toggle(
             SourceType::Airspy => toggle_airspy(state, tx, enabled),
             _ => return,
         }
+    } else if !enabled
+        && receiver.source == SourceType::RtlSdr
+        && let Some(sn) = &receiver.rtl_serial
+    {
+        // A named dongle may keep its GPIO latched across Stop. Never
+        // reopen a stale target just to retry the rejected hardware edit.
+        if state.source_type == SourceType::RtlSdr
+            && state.source.is_none()
+            && state.bias.rtl_target.as_ref() == Some(sn)
+        {
+            state.bias.rtl_enabled = None;
+        }
+        state.bias.warn(tx, format!(
+            "RTL-SDR {sn} may still be powered. The session changed before Bias-T OFF. Check the receiver and retry OFF."
+        ));
     } else {
         let _ = tx.send(DspToUi::Error(
             "Receiver changed. Check Bias-T on the selected unit.".into(),
