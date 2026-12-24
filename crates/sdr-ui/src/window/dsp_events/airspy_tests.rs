@@ -52,7 +52,7 @@ fn assert_display(ctx: &TuneCtx, center: f64, offset: f64, dial: u64) {
     not(feature = "gtk-tests"),
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
-fn airspy_rejection_only_restores_the_latest_request_on_the_selected_source() {
+fn airspy_rejection_follows_the_latest_tune_across_a_source_switch() {
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     save_source_device_index(&ctx.state.config, DEVICE_AIRSPY);
@@ -64,12 +64,16 @@ fn airspy_rejection_only_restores_the_latest_request_on_the_selected_source() {
     let reject = |id| on_airspy_tune_rejected(&ctx, id, 107_000_000.0, 100_000_000.0, 500.0);
     reject(first);
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
+    // A receiver switch inherits the controller center until a newer tune.
     save_source_device_index(&ctx.state.config, DEVICE_RTLSDR);
-    reject(retry);
-    assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
-    save_source_device_index(&ctx.state.config, DEVICE_AIRSPY);
+    ctx.state
+        .send_dsp(UiToDsp::SetSourceType(crate::messages::SourceType::RtlSdr));
     reject(retry);
     assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
+    let rtl = request(107_000_000);
+    reject(retry);
+    reject(rtl);
+    assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
 }
 
 fn request_scan(state: &AppState) -> u64 {
@@ -136,4 +140,78 @@ fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
     reject(second);
     assert!(satellites::finish_wefax_handoff(state, Err(SatelliteTuneError::Locked)).is_err());
     assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn confirmed_scan_restores_the_corrected_pre_scan_tune() {
+    use crate::window::wefax;
+    adw::init().expect("GTK display");
+    let (ctx, rx) = receiver();
+    let state = &ctx.state;
+    save_source_device_index(&state.config, DEVICE_AIRSPY);
+    state.is_running.set(true);
+    let request = manual_request(&ctx, &rx, 107_000_000);
+    *state.wefax_saved_tune.borrow_mut() = wefax::original_tune(state, 3_100.0, 0.0);
+    state.wefax_enabled.set(true);
+    let scan = request_scan(state);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::TryWefaxTune { .. })));
+    on_airspy_tune_rejected(&ctx, request, 107_000_000.0, 100_000_000.0, 500.0);
+    let original = wefax::original_tune(state, 0.0, 0.0);
+    assert_eq!(original.center_hz, 100_000_000.0);
+    assert_eq!(original.vfo_offset_hz, 500.0);
+    assert_eq!(original.bandwidth_hz, 3_100.0);
+    wefax::finish_tune(&ctx, scan, Ok(())).expect("accepted scan");
+    let _ = rx.try_iter().count();
+    wefax::on_source_stopped(&ctx);
+    assert!(rx.try_iter().any(|msg| matches!(
+        msg,
+        UiToDsp::Tune {
+            freq_hz: 100_000_000.0,
+            ..
+        }
+    )));
+    assert_eq!(state.last_dispatched_vfo_offset_hz.get(), 500.0);
+}
+
+#[test]
+fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
+    use crate::sidebar::satellites_recorder::{
+        AutoRecorder, SavedTune, State, default_tune, synthetic_meteor_m2_3, test_time,
+    };
+    let mut recorder = AutoRecorder::new();
+    let now = test_time();
+    let pass = synthetic_meteor_m2_3(now, 0, 600, 75.0);
+    let saved = SavedTune {
+        airspy_request: Some(3),
+        freq_hz: 107_000_000.0,
+        ..default_tune()
+    };
+    recorder.tick(now, &[pass], true, false, 25.0, saved);
+    recorder.reject_airspy_tune(1, 97_000_000.0, -100.0);
+    assert!(matches!(
+        recorder.state(),
+        State::BeforePass {
+            saved_tune: SavedTune {
+                freq_hz: 107_000_000.0,
+                ..
+            },
+            ..
+        }
+    ));
+    recorder.reject_airspy_tune(3, 100_000_000.0, 500.0);
+    assert!(matches!(
+        recorder.state(),
+        State::BeforePass {
+            saved_tune: SavedTune {
+                freq_hz: 100_000_000.0,
+                vfo_offset_hz: 500.0,
+                ..
+            },
+            ..
+        }
+    ));
 }

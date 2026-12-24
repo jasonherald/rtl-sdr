@@ -23,6 +23,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     };
     let err = source::start_configured_source(&mut state, &mut recorder, &tx).unwrap_err();
     assert!(err.contains("Upconverter Offset"));
+    assert!(err.contains("Bias-T unchanged"));
     assert!(recorder.start_error.take().is_some(), "start was called");
     assert!(recorder.bias.lock().unwrap().is_empty());
     assert_eq!(state.converter_offset_hz, -120_000_000.0);

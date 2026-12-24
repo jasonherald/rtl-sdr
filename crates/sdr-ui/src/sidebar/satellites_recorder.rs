@@ -207,6 +207,8 @@ pub enum State {
 )]
 #[derive(Debug, Clone, Copy)]
 pub struct SavedTune {
+    /// Identifies an optimistic manual tune inherited at acquisition.
+    pub airspy_request: Option<u64>,
     pub freq_hz: f64,
     pub vfo_offset_hz: f64,
     pub mode: DemodMode,
@@ -439,6 +441,21 @@ impl AutoRecorder {
     #[must_use]
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// A pass may already own the return tune when the DSP rejects it.
+    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+        let saved = match &mut self.state {
+            State::Idle | State::Interrupted { .. } => return,
+            State::BeforePass { saved_tune, .. }
+            | State::Recording { saved_tune, .. }
+            | State::Finalizing { saved_tune, .. } => saved_tune,
+        };
+        if saved.airspy_request == Some(id) {
+            saved.airspy_request = None;
+            saved.freq_hz = center_hz;
+            saved.vfo_offset_hz = offset_hz;
+        }
     }
 
     /// Finish a pass exactly once on source stop, or abandon an attempt

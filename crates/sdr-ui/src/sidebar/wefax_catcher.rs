@@ -62,6 +62,8 @@ pub enum StationChoice {
 /// A snapshot of the user's tune, restored when the catcher stops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedTune {
+    /// A manual Airspy tune can still be awaiting its DSP reply at enable.
+    pub airspy_request: Option<u64>,
     /// The RF center frequency the user was tuned to before auto-catch.
     pub center_hz: f64,
     /// The user's demod mode, stored as the domain enum directly so the
@@ -75,9 +77,20 @@ pub struct SavedTune {
     pub vfo_offset_hz: f64,
 }
 
+impl SavedTune {
+    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+        if self.airspy_request == Some(id) {
+            self.airspy_request = None;
+            self.center_hz = center_hz;
+            self.vfo_offset_hz = offset_hz;
+        }
+    }
+}
+
 impl Default for SavedTune {
     fn default() -> Self {
         Self {
+            airspy_request: None,
             center_hz: 0.0,
             demod_mode: DemodMode::Wfm,
             bandwidth_hz: 0.0,
@@ -279,6 +292,18 @@ impl WefaxCatcher {
             )
         {
             self.mode = ScanMode::ChartReceived;
+        }
+    }
+
+    /// Once scanning starts the catcher owns a copy of the return tune.
+    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+        match &mut self.state {
+            CatcherState::Idle => {}
+            CatcherState::Scanning { saved, .. }
+            | CatcherState::Locked { saved, .. }
+            | CatcherState::Imaging { saved, .. } => {
+                saved.reject_airspy_tune(id, center_hz, offset_hz);
+            }
         }
     }
 

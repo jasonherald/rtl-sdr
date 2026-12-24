@@ -45,8 +45,10 @@ new selection.
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
 offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the
-combination is invalid at startup, playback stays stopped. Correct the
-frequency or offset and press **Play** again.
+combination is invalid at startup, SDR-RS leaves the receiver unopened.
+Any existing antenna power can remain on, even with OFF selected.
+To apply OFF, correct the frequency or offset, confirm the selected
+receiver and press **Play** again.
 
 **Bias-T** supplies power over the antenna cable. The old shared setting
 starts off after upgrading. If your accessory needs power, enable it

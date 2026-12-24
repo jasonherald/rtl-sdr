@@ -278,7 +278,7 @@ pub(super) fn airspy_pre_start_settings(
     // combination on the unopened source before gain, antenna power or RX.
     // Keep the requested offset visible for correction on a rejected open.
     source.set_converter_offset(state.converter_offset_hz)
-        .map_err(|e| format!("Airspy converter offset not applied. {e}. Check the frequency and Upconverter Offset before playing again."))?;
+        .map_err(|e| format!("Airspy stayed closed. Bias-T unchanged. Check frequency and Upconverter Offset. {e}"))?;
     if let Err(e) = source.set_gain_mode(!state.tuner_agc_auto) {
         tracing::warn!(
             error = %e,

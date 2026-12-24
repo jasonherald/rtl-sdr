@@ -103,7 +103,10 @@ pub struct AppState {
     /// Current center frequency in Hz.
     pub center_frequency: Cell<f64>,
     /// Identify the most recent optimistic tune even across same-Hz retries.
-    pub(crate) tune_id: Cell<u64>,
+    tune_id: Cell<u64>,
+    /// The DSP carries the center across receiver switches. Remember the
+    /// source at dispatch so switching cannot hide an earlier refusal.
+    pub(crate) airspy_request: Cell<Option<u64>>,
     /// Latest VFO offset (Hz) the DSP is known to hold. Updated
     /// from the [`spectrum::SpectrumHandle::connect_vfo_offset_changed`]
     /// callback (which fires on both DSP echo via
@@ -653,6 +656,7 @@ impl AppState {
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),
             tune_id: Cell::new(0),
+            airspy_request: Cell::new(None),
             last_dispatched_vfo_offset_hz: Cell::new(0.0),
             demod_mode: Cell::new(DemodMode::Wfm),
             ui_tx,
@@ -735,19 +739,16 @@ impl AppState {
     }
 
     pub(crate) fn dispatch_tune(&self, freq_hz: f64) {
+        use crate::sidebar::source_panel::{DEVICE_AIRSPY, load_source_device_index};
         let id = self.tune_id.get().wrapping_add(1);
         self.tune_id.set(id);
+        let airspy = load_source_device_index(&self.config) == DEVICE_AIRSPY;
+        self.airspy_request.set(airspy.then_some(id));
         self.send_dsp(UiToDsp::Tune { id, freq_hz });
     }
 
     /// Send a command to the DSP thread, logging on failure.
     pub fn send_dsp(&self, msg: UiToDsp) {
-        // Only a receiver change or a newer optimistic tune supersedes
-        // a manual request. WEFAX and satellite handoffs update the UI
-        // on success in DSP reply order and can still fail independently.
-        if matches!(msg, UiToDsp::SetSourceType(_) | UiToDsp::SetAirspyUnit(_)) {
-            self.tune_id.set(self.tune_id.get().wrapping_add(1));
-        }
         let converter_edit = matches!(msg, UiToDsp::SetConverterOffset(_));
         if let Err(e) = self.ui_tx.send(msg) {
             tracing::warn!("failed to send DSP command: {e}");

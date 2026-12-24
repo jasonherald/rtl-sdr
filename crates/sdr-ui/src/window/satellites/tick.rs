@@ -71,6 +71,7 @@ fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTu
     )]
     let squelch_db_f32 = deps.squelch_level_row.value() as f32;
     SavedTune {
+        airspy_request: original.airspy_request,
         freq_hz: original.center_hz,
         vfo_offset_hz: original.vfo_offset_hz,
         mode: original.demod_mode,

@@ -643,13 +643,27 @@ fn on_airspy_tune_rejected(
     center_hz: f64,
     vfo_hz: f64,
 ) {
-    if ctx.state.tune_id.get() != id
-        || ctx.state.center_frequency.get().to_bits() != requested_hz.to_bits()
-        || sidebar::source_panel::load_source_device_index(&ctx.state.config)
-            != sidebar::source_panel::DEVICE_AIRSPY
+    // A handoff can snapshot this request before GTK reads the refusal.
+    // Correct each matching snapshot independently of the current dial.
+    let state = &ctx.state;
+    state
+        .wefax_saved_tune
+        .borrow_mut()
+        .reject_airspy_tune(id, center_hz, vfo_hz);
+    state
+        .wefax_catcher
+        .borrow_mut()
+        .reject_airspy_tune(id, center_hz, vfo_hz);
+    state
+        .auto_recorder
+        .borrow_mut()
+        .reject_airspy_tune(id, center_hz, vfo_hz);
+    if state.airspy_request.get() != Some(id)
+        || state.center_frequency.get().to_bits() != requested_hz.to_bits()
     {
         return;
     }
+    state.airspy_request.set(None);
     ctx.state.center_frequency.set(center_hz);
     ctx.spectrum_handle.set_center_frequency(center_hz);
     ctx.radio_panel

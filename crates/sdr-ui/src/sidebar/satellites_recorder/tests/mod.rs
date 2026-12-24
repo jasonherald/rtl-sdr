@@ -53,6 +53,7 @@ pub(crate) fn synthetic_meteor_m2_3(
 
 pub(crate) fn default_tune() -> SavedTune {
     SavedTune {
+        airspy_request: None,
         freq_hz: 100_000_000.0,
         vfo_offset_hz: 0.0,
         mode: DemodMode::Wfm,
