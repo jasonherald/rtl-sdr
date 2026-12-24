@@ -742,15 +742,10 @@ impl AppState {
 
     /// Send a command to the DSP thread, logging on failure.
     pub fn send_dsp(&self, msg: UiToDsp) {
-        // A different receiver or a dedicated handoff owns any subsequent tune.
-        if matches!(
-            msg,
-            UiToDsp::SetSourceType(_)
-                | UiToDsp::SetAirspyUnit(_)
-                | UiToDsp::TryWefaxTune { .. }
-                | UiToDsp::TrySatelliteTune(_)
-                | UiToDsp::RestoreSatelliteTune(_)
-        ) {
+        // Only a receiver change or a newer optimistic tune supersedes
+        // a manual request. WEFAX and satellite handoffs update the UI
+        // on success in DSP reply order and can still fail independently.
+        if matches!(msg, UiToDsp::SetSourceType(_) | UiToDsp::SetAirspyUnit(_)) {
             self.tune_id.set(self.tune_id.get().wrapping_add(1));
         }
         let converter_edit = matches!(msg, UiToDsp::SetConverterOffset(_));

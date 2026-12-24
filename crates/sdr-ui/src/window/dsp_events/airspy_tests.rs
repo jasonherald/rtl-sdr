@@ -26,6 +26,20 @@ fn receiver() -> (TuneCtx, mpsc::Receiver<UiToDsp>) {
     (ctx, rx)
 }
 
+fn manual_request(ctx: &TuneCtx, rx: &mpsc::Receiver<UiToDsp>, hz: u32) -> u64 {
+    let freq = f64::from(hz);
+    ctx.state.center_frequency.set(freq);
+    ctx.spectrum_handle.set_center_frequency(freq);
+    ctx.freq_selector.set_frequency(u64::from(hz));
+    ctx.state.dispatch_tune(freq);
+    rx.try_iter()
+        .find_map(|msg| match msg {
+            UiToDsp::Tune { id, freq_hz } if freq_hz.to_bits() == freq.to_bits() => Some(id),
+            _ => None,
+        })
+        .unwrap()
+}
+
 fn assert_display(ctx: &TuneCtx, center: f64, offset: f64, dial: u64) {
     assert_eq!(ctx.state.center_frequency.get(), center);
     assert_eq!(ctx.spectrum_handle.center_frequency(), center);
@@ -42,19 +56,7 @@ fn airspy_rejection_only_restores_the_latest_request_on_the_selected_source() {
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     save_source_device_index(&ctx.state.config, DEVICE_AIRSPY);
-    let request = |hz: u32| {
-        let freq = f64::from(hz);
-        ctx.state.center_frequency.set(freq);
-        ctx.spectrum_handle.set_center_frequency(freq);
-        ctx.freq_selector.set_frequency(u64::from(hz));
-        ctx.state.dispatch_tune(freq);
-        rx.try_iter()
-            .find_map(|msg| match msg {
-                UiToDsp::Tune { id, freq_hz } if freq_hz.to_bits() == freq.to_bits() => Some(id),
-                _ => None,
-            })
-            .unwrap()
-    };
+    let request = |hz| manual_request(&ctx, &rx, hz);
     let first = request(107_000_000);
     request(108_000_000);
     let retry = request(107_000_000);
@@ -67,5 +69,71 @@ fn airspy_rejection_only_restores_the_latest_request_on_the_selected_source() {
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
     save_source_device_index(&ctx.state.config, DEVICE_AIRSPY);
     reject(retry);
+    assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
+}
+
+fn request_scan(state: &AppState) -> u64 {
+    use crate::sidebar::wefax_catcher::{Action, StationChoice, TickCtx};
+    let mut catcher = state.wefax_catcher.borrow_mut();
+    catcher.scan_once();
+    let actions = catcher.tick(TickCtx {
+        enabled: true,
+        choice: StationChoice::Auto,
+        user_lat: 30.0,
+        user_lon: -90.0,
+        now_min: 0,
+        wefax_state: crate::messages::WefaxState::Idle,
+        fax_present: false,
+        saved_tune: state.wefax_saved_tune.borrow().clone(),
+    });
+    let [Action::ResetDecoder, Action::Tune(freq_hz)] = actions.as_slice() else {
+        unreachable!("initial scan dwell");
+    };
+    let id = catcher.begin_live_tune();
+    state.send_dsp(UiToDsp::TryWefaxTune {
+        id,
+        freq_hz: *freq_hz,
+    });
+    id
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
+    use crate::messages::SatelliteTuneError;
+    use crate::sidebar::satellites_recorder::Action;
+    use crate::window::{satellites, wefax};
+    adw::init().expect("GTK display");
+    let (ctx, rx) = receiver();
+    let state = &ctx.state;
+    save_source_device_index(&state.config, DEVICE_AIRSPY);
+    state.is_running.set(true);
+    let reject = |id| on_airspy_tune_rejected(&ctx, id, 107_000_000.0, 100_000_000.0, 500.0);
+
+    let first = manual_request(&ctx, &rx, 107_000_000);
+    state.wefax_enabled.set(true);
+    let scan = request_scan(state);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::TryWefaxTune { .. })));
+    reject(first);
+    assert!(wefax::finish_tune(&ctx, scan, Err("busy".into())).is_err());
+    assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
+
+    let second = manual_request(&ctx, &rx, 107_000_000);
+    state.demod_mode.set(sdr_types::DemodMode::Wefax);
+    let action = Action::StartAutoRecord {
+        satellite: "METEOR-M2 4".into(),
+        norad_id: sdr_sat::METEOR_M2_4_NORAD_ID,
+        freq_hz: 137_900_000,
+        mode: sdr_types::DemodMode::Lrpt,
+        bandwidth_hz: 144_000,
+        protocol: sdr_sat::ImagingProtocol::Lrpt,
+    };
+    satellites::dispatch_start(state, vec![action], &|_| unreachable!("no confirmation"));
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::TrySatelliteTune(_))));
+    reject(second);
+    assert!(satellites::finish_wefax_handoff(state, Err(SatelliteTuneError::Locked)).is_err());
     assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
 }
