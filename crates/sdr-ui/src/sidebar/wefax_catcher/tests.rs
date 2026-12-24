@@ -126,6 +126,7 @@ fn imaging_then_complete_saves_and_stays() {
 fn disable_restores_the_tune_captured_at_enable_not_the_disable_ticks_ctx() {
     let mut c = WefaxCatcher::new();
     let enable_saved = SavedTune {
+        airspy_request: None,
         center_hz: 14_346_000.0,
         demod_mode: sdr_types::DemodMode::Usb,
         bandwidth_hz: 3_000.0,
@@ -141,6 +142,7 @@ fn disable_restores_the_tune_captured_at_enable_not_the_disable_ticks_ctx() {
     // re-supplying an unchanged saved_tune every tick.
     let mut disable_ctx = ctx(false, false, WefaxState::Idle);
     disable_ctx.saved_tune = SavedTune {
+        airspy_request: None,
         center_hz: 999.0,
         demod_mode: sdr_types::DemodMode::Nfm,
         bandwidth_hz: 12_500.0,

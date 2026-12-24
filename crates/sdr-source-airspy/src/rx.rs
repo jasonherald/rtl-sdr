@@ -1,0 +1,240 @@
+//! One RX run owns one queue. Stop and join the old workers before
+//! changing a tune or rate, keeping the verified USB handle claimed.
+
+use super::{
+    BLOCK_CHANNEL_BOUND, PendingBlock, bias::BiasDevice, bridge_transfer, convert_samples,
+};
+use libairspy_rs::{Device, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
+use sdr_types::{Complex, SourceError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
+/// The firmware's 32 KiB ADC buffer fits in one unpacked transfer.
+const BOARD_BLOCKS: usize = 1;
+/// Match `airspy_rx`'s 10 ms minimum in delivered IQ pairs. Use the applied
+/// firmware rate, never elapsed host time or the user's requested rate.
+const INTERVALS_PER_SECOND: u32 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Setting {
+    Frequency(u32),
+    RateIndex(u32),
+}
+
+pub(super) trait Receiver: BiasDevice {
+    fn run(
+        &mut self,
+        callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
+    ) -> Result<(), SourceError>;
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError>;
+}
+
+impl Receiver for Device {
+    fn run(
+        &mut self,
+        mut callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
+    ) -> Result<(), SourceError> {
+        self.start_rx(move |transfer| callback(&transfer.samples, transfer.dropped_samples))
+            .map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))
+    }
+
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError> {
+        match setting {
+            Setting::Frequency(hz) => {
+                self.set_freq(hz)
+                    .map_err(|e| SourceError::TuneFailed(format!("Airspy {hz} Hz: {e}")))?;
+                Ok(rate)
+            }
+            Setting::RateIndex(index) => self.select_samplerate(index).map_err(|e| {
+                SourceError::InvalidParameter(format!("Airspy rate index {index}: {e}"))
+            }),
+        }
+    }
+}
+
+struct Settling {
+    blocks: usize,
+    pairs: usize,
+}
+
+impl Settling {
+    fn accept(&mut self, samples: &Samples<'_>) -> bool {
+        let Samples::Float32(block) = samples else {
+            // Pass unexpected sample types to the bridge's fatal error path.
+            return true;
+        };
+        if self.blocks > 0 {
+            self.blocks -= 1;
+            return false;
+        }
+        if self.pairs > 0 {
+            self.pairs = self.pairs.saturating_sub(block.len() / 2);
+            return false;
+        }
+        true
+    }
+}
+
+pub(super) struct Stream {
+    rate: u32,
+    blocks: mpsc::Receiver<Vec<f32>>,
+    current: Option<PendingBlock>,
+    gate: Arc<Mutex<Option<Settling>>>,
+    dead: Arc<AtomicBool>,
+}
+
+impl Stream {
+    /// Callbacks may run before `start_rx` returns. Remain closed until all
+    /// setup, including any requested antenna power, has succeeded.
+    pub fn start(device: &mut impl Receiver, rate: u32) -> Result<Self, SourceError> {
+        let (tx, blocks) = mpsc::sync_channel(BLOCK_CHANNEL_BOUND);
+        let gate = Arc::new(Mutex::new(None::<Settling>));
+        let dead = Arc::new(AtomicBool::new(false));
+        let callback_gate = Arc::clone(&gate);
+        let callback_dead = Arc::clone(&dead);
+        let dropped = AtomicU64::new(0);
+        device.run(move |samples, lost| {
+            // Never wait for the DSP thread. Holding the guard through the
+            // nonblocking send prevents a late enqueue across a bias edit.
+            let Ok(mut guard) = callback_gate.try_lock() else {
+                return true;
+            };
+            if !guard.as_mut().is_some_and(|s| s.accept(samples)) {
+                return true;
+            }
+            let keep = bridge_transfer(&tx, samples, lost, &dropped);
+            if !keep {
+                callback_dead.store(true, Ordering::Release);
+            }
+            keep
+        })?;
+        Ok(Self {
+            rate,
+            blocks,
+            current: None,
+            gate,
+            dead,
+        })
+    }
+
+    /// No lock is held while issuing USB commands or joining workers.
+    pub fn pause(&mut self) {
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.current = None;
+        self.blocks.try_iter().for_each(drop);
+    }
+
+    pub fn resume(&self, bias_changed: bool) {
+        // Only changes made with RX already running can have old requests
+        // outstanding in the host. A fresh run has a new USB transfer pool.
+        let blocks = BOARD_BLOCKS
+            + if bias_changed {
+                MAX_RX_BACKLOG_BLOCKS
+            } else {
+                0
+            };
+        let pairs = self.rate.div_ceil(INTERVALS_PER_SECOND) as usize;
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Settling { blocks, pairs });
+    }
+
+    pub fn read(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+        if self.dead.load(Ordering::Acquire) {
+            return Err(SourceError::ReadFailed("Airspy stream ended".into()));
+        }
+        if self.current.is_none() {
+            match self.blocks.try_recv() {
+                Ok(samples) => {
+                    self.current = Some(PendingBlock {
+                        samples,
+                        consumed: 0,
+                    });
+                }
+                Err(mpsc::TryRecvError::Empty) => return Ok(0),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(SourceError::ReadFailed("Airspy stream ended".into()));
+                }
+            }
+        }
+        let Some(block) = self.current.as_mut() else {
+            return Ok(0);
+        };
+        let count = convert_samples(&block.samples[block.consumed..], output);
+        block.consumed += count * 2;
+        if block.samples.len() - block.consumed < 2 {
+            self.current = None;
+        }
+        Ok(count)
+    }
+
+    fn restart(
+        device: &mut impl Receiver,
+        setting: Setting,
+        rate: u32,
+    ) -> Result<Self, SourceError> {
+        let applied = device.apply(setting, rate)?;
+        let stream = Self::start(device, applied)?;
+        if !device.streaming() {
+            return Err(SourceError::ReadFailed(
+                "Airspy RX ended during restart".into(),
+            ));
+        }
+        stream.resume(false);
+        Ok(stream)
+    }
+
+    /// A failed USB write may still have changed the device. Reapply the
+    /// previous setting in standby and use a fresh queue even on rollback.
+    pub fn change(
+        slot: &mut Option<Self>,
+        device: &mut impl Receiver,
+        previous: Setting,
+        requested: Setting,
+    ) -> Result<u32, SourceError> {
+        let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
+        let rate = stream.rate;
+        if previous == requested {
+            // A queued command can beat read() to observing worker exit.
+            if !device.streaming() || stream.dead.load(Ordering::Acquire) {
+                *slot = None;
+                return Err(SourceError::NotRunning);
+            }
+            return Ok(rate);
+        }
+        let stopped = device.stop();
+        // Retire the partial block and every queued or racing callback.
+        *slot = None;
+        stopped.map_err(|restore| SourceError::TuneRestoreFailed {
+            tune: "Could not pause Airspy RX".into(),
+            restore,
+        })?;
+        match Self::restart(device, requested, rate) {
+            Ok(stream) => {
+                let applied = stream.rate;
+                *slot = Some(stream);
+                Ok(applied)
+            }
+            Err(error) => {
+                // start_rx may have failed after the control succeeded.
+                let restored = device
+                    .stop()
+                    .map_err(SourceError::ReadFailed)
+                    .and_then(|()| Self::restart(device, previous, rate))
+                    .map_err(|restore| SourceError::TuneRestoreFailed {
+                        tune: error.to_string(),
+                        restore: restore.to_string(),
+                    })?;
+                *slot = Some(restored);
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

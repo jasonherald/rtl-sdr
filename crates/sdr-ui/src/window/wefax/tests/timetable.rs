@@ -19,7 +19,7 @@ fn assert_day_channel_tune(rx: &mpsc::Receiver<UiToDsp>) {
     let tunes: Vec<_> = rx
         .try_iter()
         .filter_map(|msg| match msg {
-            UiToDsp::Tune(hz) => Some(hz),
+            UiToDsp::Tune { freq_hz, .. } => Some(freq_hz),
             _ => None,
         })
         .collect();

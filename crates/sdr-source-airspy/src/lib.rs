@@ -1,13 +1,11 @@
 //! Airspy R2 / Mini source module — wraps `libairspy-rs` for the
 //! pipeline.
 //!
-//! Unlike the RTL-SDR source, no bespoke USB reader thread is needed:
-//! [`libairspy_rs::Device::start_rx`] owns the bulk-transfer reader and
-//! consumer threads and delivers converted sample blocks through a
-//! callback, and every control request (`set_freq`, gains, bias-T)
-//! takes `&self` and is safe mid-stream. The callback here bridges
-//! each block into a bounded channel; [`Source::read_samples`] drains
-//! it on the DSP thread. When the DSP falls behind, blocks are
+//! [`libairspy_rs::Device::start_rx`] owns the reader and consumer
+//! threads. A tune or rate change starts a fresh RX run on the same
+//! handle. Each run has a separate bounded channel, gated until setup
+//! and settling finish. [`Source::read_samples`] drains it on the DSP
+//! thread. When the DSP falls behind, blocks are
 //! dropped at the bridge (counted and logged) rather than stalling
 //! the driver's consumer thread — the driver additionally reports its
 //! own ring drops per transfer via `dropped_samples`.
@@ -19,11 +17,12 @@
 //! [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step is needed.
 
 mod bias;
+mod rx;
 
 use bias::Session;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use rx::{Setting, Stream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
 
 use libairspy_rs::commands::SampleType;
 use libairspy_rs::conversion::Samples;
@@ -61,9 +60,8 @@ pub const FIRST_TIME_LINEARITY_STEP: u8 = 14;
 pub const DEFAULT_SAMPLE_RATES: &[f64] = &[2_500_000.0, 10_000_000.0];
 
 /// Bound on the block channel between the driver's consumer thread
-/// and the DSP reader. The driver delivers ~16 blocks/s at 10 Msps
-/// (65536-sample transfers), so 16 blocks ≈ 1 s of buffered audio —
-/// the same headroom the RTL ring provides.
+/// and the DSP reader. At 65,536 pairs per unpacked transfer,
+/// 16 blocks buffer about 105 ms at 10 MS/s or 419 ms at 2.5 MS/s.
 const BLOCK_CHANNEL_BOUND: usize = 16;
 
 /// Tolerance for "the requested rate already matches a firmware
@@ -139,20 +137,17 @@ struct PendingBlock {
 /// Airspy IQ source for the pipeline.
 pub struct AirspySource {
     device: Option<Session<Device>>,
+    // The driver's USB mock is private. Inject its callback and control
+    // interface here for adapter tests without opening a real receiver.
+    #[cfg(test)]
+    test_receiver: Option<rx::tests::Mock>,
     sample_rate: f64,
     frequency: f64,
     /// Device-reported IQ rates, snapshotted at open (f64 for the
     /// trait). [`DEFAULT_SAMPLE_RATES`] until the first open.
     sample_rates: Vec<f64>,
-    /// DSP-side receiver of delivered blocks; `Some` while streaming.
-    blocks: Option<Receiver<Vec<f32>>>,
-    /// Block currently being drained by `read_samples`.
-    current: Option<PendingBlock>,
-    /// Set by the bridge callback when the driver reports the stream
-    /// ended (device error / unplug) so `read_samples` can surface it.
-    stream_dead: Arc<AtomicBool>,
-    /// Blocks dropped at the bridge because the DSP fell behind.
-    bridge_dropped_blocks: Arc<AtomicU64>,
+    /// Fresh queue and partial block for this RX run only.
+    stream: Option<Stream>,
     /// Most-recent linearity step dispatched via `set_gain` /
     /// `set_gain_by_index`; `None` until the first dispatch so
     /// `start()` can fall back to [`FIRST_TIME_LINEARITY_STEP`].
@@ -189,14 +184,13 @@ impl AirspySource {
     pub fn new() -> Self {
         Self {
             device: None,
+            #[cfg(test)]
+            test_receiver: None,
             device_serial: None,
             sample_rate: DEFAULT_SAMPLE_RATES[0],
             frequency: 100_000_000.0,
             sample_rates: DEFAULT_SAMPLE_RATES.to_vec(),
-            blocks: None,
-            current: None,
-            stream_dead: Arc::new(AtomicBool::new(false)),
-            bridge_dropped_blocks: Arc::new(AtomicU64::new(0)),
+            stream: None,
             last_linearity_step: None,
             last_gain_manual: None,
             bias_tee: false,
@@ -239,7 +233,7 @@ impl AirspySource {
         )
     }
 
-    fn configure(&mut self, device: &mut Device) -> Result<(), SourceError> {
+    fn configure(&mut self, device: &mut Device) -> Result<u32, SourceError> {
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device
@@ -285,28 +279,61 @@ impl AirspySource {
             self.last_linearity_step = Some(FIRST_TIME_LINEARITY_STEP);
         }
 
-        Ok(())
+        Ok(applied)
     }
 
     /// Translate a display frequency to the hardware tune target by
     /// adding the upconverter offset. Errors (rather than wrapping)
     /// when the sum leaves the u32 Hz domain — a misconfigured offset
     /// must not silently tune 4 GHz away. Per issue #848 phase 4.
+    fn hardware_freq_hz(&self, display_hz: f64) -> Result<u32, SourceError> {
+        Self::translated_hz(display_hz, self.converter_offset_hz)
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "hardware frequencies are range checked before conversion to u32 Hz"
+        reason = "hardware Hz is range checked before conversion"
     )]
-    fn hardware_freq_hz(&self, display_hz: f64) -> Result<u32, SourceError> {
-        let hw = display_hz + self.converter_offset_hz;
+    fn translated_hz(display_hz: f64, offset_hz: f64) -> Result<u32, SourceError> {
+        let hw = display_hz + offset_hz;
         if !(0.0..=f64::from(u32::MAX)).contains(&hw) {
             return Err(SourceError::TuneFailed(format!(
                 "{:.3} MHz with converter offset {:.3} MHz is outside the tunable range",
                 display_hz / HERTZ_PER_MHZ,
-                self.converter_offset_hz / HERTZ_PER_MHZ
+                offset_hz / HERTZ_PER_MHZ
             )));
         }
         Ok(hw as u32)
+    }
+
+    /// Apply a hardware change only to a live session. An unopened source
+    /// stores the request for standby configuration on the next start.
+    fn change_if_open(
+        &mut self,
+        previous: Setting,
+        requested: Setting,
+    ) -> Result<Option<u32>, SourceError> {
+        #[cfg(test)]
+        if let Some(receiver) = &mut self.test_receiver {
+            return Stream::change(&mut self.stream, receiver, previous, requested).map(Some);
+        }
+        self.device
+            .as_mut()
+            .map(|session| {
+                Stream::change(&mut self.stream, &mut session.device, previous, requested)
+            })
+            .transpose()
+    }
+
+    /// Validate both halves of the request before touching the running receiver.
+    fn retune(&mut self, display_hz: f64, offset_hz: f64) -> Result<(), SourceError> {
+        let target = Self::translated_hz(display_hz, offset_hz)?;
+        let previous = self.hardware_freq_hz(self.frequency)?;
+        self.change_if_open(Setting::Frequency(previous), Setting::Frequency(target))?;
+        self.frequency = display_hz;
+        self.converter_offset_hz = offset_hz;
+        Ok(())
     }
 
     /// Apply the remembered gain state to an open device: manual mode
@@ -413,61 +440,24 @@ impl Source for AirspySource {
         }
         let session = self.open_selected()?;
 
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(BLOCK_CHANNEL_BOUND);
-        // Fresh per-session state: if a previous `stop_rx` failed,
-        // its callback may still hold clones of the old Arcs — it
-        // must not be able to flag the NEW stream dead or pollute
-        // its drop counter. Per CR round 1 on PR #850.
-        self.stream_dead = Arc::new(AtomicBool::new(false));
-        self.bridge_dropped_blocks = Arc::new(AtomicU64::new(0));
-        let stream_dead = Arc::clone(&self.stream_dead);
-        let bridge_dropped = Arc::clone(&self.bridge_dropped_blocks);
-        let session = session.start(
+        let (session, stream) = session.start(
             self.bias_tee,
             |device| self.configure(device),
-            |device| {
-                device
-                    .start_rx(move |transfer| {
-                        let keep = bridge_transfer(
-                            &tx,
-                            &transfer.samples,
-                            transfer.dropped_samples,
-                            &bridge_dropped,
-                        );
-                        if !keep {
-                            stream_dead.store(true, Ordering::Release);
-                        }
-                        keep
-                    })
-                    .map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))
-            },
+            Stream::start,
         )?;
-
-        self.blocks = Some(rx);
-        self.current = None;
+        stream.resume(self.bias_tee);
+        self.stream = Some(stream);
         self.device = Some(session);
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
-        self.blocks = None;
-        self.current = None;
+        self.stream = None;
         self.device.take().map_or(Ok(()), Session::shutdown)
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
-        // Control requests are safe mid-stream (`set_freq` is `&self`
-        // vendor traffic, independent of the bulk endpoint). Commit
-        // only after the driver accepted; with no device open,
-        // remember for `start()` (same contract as RTL, #742).
-        let hardware_hz = self.hardware_freq_hz(frequency_hz)?;
-        if let Some(Session { device, .. }) = &self.device {
-            device.set_freq(hardware_hz).map_err(|e| {
-                SourceError::TuneFailed(format!("{:.3} MHz: {e}", frequency_hz / HERTZ_PER_MHZ))
-            })?;
-        }
-        self.frequency = frequency_hz;
-        Ok(())
+        self.retune(frequency_hz, self.converter_offset_hz)
     }
 
     fn sample_rates(&self) -> &[f64] {
@@ -479,53 +469,31 @@ impl Source for AirspySource {
     }
 
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), SourceError> {
-        if let Some(Session { device, .. }) = &self.device {
-            let (index, _) = nearest_rate_entry(&self.sample_rates, rate)
-                .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))?;
-            let applied = device
-                .select_samplerate(index)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
-            self.sample_rate = f64::from(applied);
-        } else {
-            // No device to validate against yet — accept verbatim;
-            // `start()` clamps to the firmware table.
-            self.sample_rate = rate;
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(SourceError::InvalidParameter(format!(
+                "Invalid Airspy rate {rate}"
+            )));
         }
+        if self.device.is_none() && self.stream.is_none() {
+            // A closed source may still have the last receiver's rate table.
+            self.sample_rate = rate;
+            return Ok(());
+        }
+        let index = |hz| {
+            nearest_rate_entry(&self.sample_rates, hz)
+                .map(|(index, _)| Setting::RateIndex(index))
+                .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))
+        };
+        let applied = self.change_if_open(index(self.sample_rate)?, index(rate)?)?;
+        self.sample_rate = f64::from(applied.ok_or(SourceError::NotRunning)?);
         Ok(())
     }
 
     fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
-        let rx = self.blocks.as_ref().ok_or(SourceError::NotRunning)?;
-        if self.stream_dead.load(Ordering::Acquire) {
-            return Err(SourceError::ReadFailed("Airspy stream ended".to_string()));
-        }
-        // Refill the working block from the channel when drained.
-        if self.current.is_none() {
-            match rx.try_recv() {
-                Ok(samples) => {
-                    self.current = Some(PendingBlock {
-                        samples,
-                        consumed: 0,
-                    });
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(0),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err(SourceError::ReadFailed("Airspy stream ended".to_string()));
-                }
-            }
-        }
-        let Some(block) = self.current.as_mut() else {
-            return Ok(0);
-        };
-        let count = convert_samples(&block.samples[block.consumed..], output);
-        block.consumed += count * 2;
-        // A trailing odd f32 can never form an IQ pair; count the
-        // block drained once every whole pair is out (consumer-side
-        // guard mirroring the RTL slot logic, #742/#785).
-        if block.consumed + block.samples.len() % 2 >= block.samples.len() {
-            self.current = None;
-        }
-        Ok(count)
+        self.stream
+            .as_mut()
+            .ok_or(SourceError::NotRunning)?
+            .read(output)
     }
 
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), SourceError> {
@@ -597,7 +565,12 @@ impl Source for AirspySource {
                     "Airspy selection changed. Restart playback first.".into(),
                 ));
             }
-            session.set_bias(enabled)?;
+            let stream = self.stream.as_mut().ok_or(SourceError::NotRunning)?;
+            stream.pause();
+            let result = session.set_bias(enabled);
+            // A failed transfer can still change the GPIO.
+            stream.resume(true);
+            result?;
         } else if enabled && self.device_serial.is_none_or(|sn| sn == 0) {
             return Err(SourceError::NotRunning);
         }
@@ -606,46 +579,7 @@ impl Source for AirspySource {
     }
 
     fn set_converter_offset(&mut self, offset_hz: f64) -> Result<(), SourceError> {
-        let device_open = self.device.is_some();
-        tracing::info!(
-            offset_hz,
-            device_open,
-            "AirspySource::set_converter_offset dispatch"
-        );
-        // Commit-or-rollback: a rejected offset must not be retained,
-        // or every later tune and restart fails until another offset
-        // is set. With a device open the live retune validates (and
-        // driver errors also roll back); closed, validate against the
-        // current display frequency the same way `tune` would. Per CR
-        // round 2 on PR #851.
-        let previous_offset_hz = self.converter_offset_hz;
-        self.converter_offset_hz = offset_hz;
-        let result = if self.device.is_some() {
-            let display = self.frequency;
-            self.tune(display)
-        } else {
-            self.hardware_freq_hz(self.frequency).map(|_| ())
-        };
-        if let Err(e) = result {
-            self.converter_offset_hz = previous_offset_hz;
-            // A failed driver tune can leave the hardware reset to
-            // DC while the source still reports the old state.
-            // Best-effort restore the previous hardware target (the
-            // rolled-back offset recomputes it exactly); validation
-            // failures never reached the driver, where this retune
-            // is a harmless no-op re-program. Keep the original
-            // error. Per CR round 3 on PR #851.
-            if self.device.is_some()
-                && let Err(restore) = self.tune(self.frequency)
-            {
-                tracing::warn!(
-                    error = %restore,
-                    "failed to restore hardware tune after rejected converter offset"
-                );
-            }
-            return Err(e);
-        }
-        Ok(())
+        self.retune(self.frequency, offset_hz)
     }
 }
 

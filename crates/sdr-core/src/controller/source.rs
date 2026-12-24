@@ -270,14 +270,15 @@ pub(super) fn rtl_sdr_pre_start_settings(state: &DspState, source: &mut dyn Sour
 /// RTL-era value lands at the nearest ladder end once, until the
 /// user touches the gain slider on the new device. Per issue #848;
 /// per-device gain persistence is follow-up scope there.
-pub(super) fn airspy_pre_start_settings(state: &DspState, source: &mut dyn Source) {
-    if let Err(e) = source.set_converter_offset(state.converter_offset_hz) {
-        tracing::warn!(
-            error = %e,
-            offset_hz = state.converter_offset_hz,
-            "pre-start converter-offset dispatch failed"
-        );
-    }
+pub(super) fn airspy_pre_start_settings(
+    state: &DspState,
+    source: &mut dyn Source,
+) -> Result<(), String> {
+    // The display tune is staged by configure_initial_tune. Validate the
+    // combination on the unopened source before gain, antenna power or RX.
+    // Keep the requested offset visible for correction on a rejected open.
+    source.set_converter_offset(state.converter_offset_hz)
+        .map_err(|e| format!("Airspy stayed closed. Bias-T unchanged. Check frequency and Upconverter Offset. {e}"))?;
     if let Err(e) = source.set_gain_mode(!state.tuner_agc_auto) {
         tracing::warn!(
             error = %e,
@@ -292,6 +293,7 @@ pub(super) fn airspy_pre_start_settings(state: &DspState, source: &mut dyn Sourc
             "pre-start Airspy gain dispatch failed"
         );
     }
+    Ok(())
 }
 
 /// Re-apply the persisted RTL-SDR settings tracked on
@@ -413,10 +415,8 @@ fn replay_tuner_gain_index(
 fn create_source_instance(state: &DspState) -> Box<dyn Source> {
     match state.source_type {
         SourceType::RtlSdr => Box::new(RtlSdrSource::new(DEVICE_INDEX)),
-        // First enumerated Airspy; serial-number selection is #848
-        // follow-up scope. The source snapshots the firmware rate
-        // table at start() and clamps a persisted RTL-era rate to
-        // the nearest supported value instead of failing Play.
+        // An invalid saved selection is rejected by prepare_airspy
+        // before start() can claim the first available receiver.
         SourceType::Airspy => {
             let mut source = sdr_source_airspy::AirspySource::new();
             if let AirspyUnit::Serial(serial) = state.airspy_unit {
@@ -525,7 +525,7 @@ pub(super) fn start_configured_source(
         rtl_sdr_pre_start_settings(state, source);
     }
     if state.source_type == SourceType::Airspy {
-        airspy_pre_start_settings(state, source);
+        airspy_pre_start_settings(state, source)?;
         bias::prepare_airspy(state, source)?;
     }
 
@@ -1027,9 +1027,31 @@ pub(super) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
     stop_source(state, dsp_tx);
 }
 
+/// A failed rollback or worker exit leaves no usable stream. Stop before
+/// queued commands can act on a source with an unknown tune or rate.
+fn stop_if_airspy_lost(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    error: &sdr_types::SourceError,
+) {
+    if state.source_type == SourceType::Airspy
+        && matches!(
+            error,
+            sdr_types::SourceError::TuneRestoreFailed { .. } | sdr_types::SourceError::NotRunning
+        )
+    {
+        stop_source(state, tx);
+    }
+}
+
 /// Handler for `UiToDsp::Tune`, extracted from `handle_command`
 /// (#816 PR B).
-pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
+pub(super) fn handle_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
+    freq: f64,
+) {
     if acars_lock_rejects_geometry_change(state, dsp_tx, "Tune") {
         return;
     }
@@ -1040,9 +1062,17 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     if let Some(source) = &mut state.source
         && let Err(e) = source.tune(freq)
     {
-        // Keep the current chart's actual tune and VFO on rejection.
-        // Other sessions retain the requested tune for the next open.
-        if state.wefax_decoder.is_none() {
+        if state.source_type == SourceType::Airspy {
+            // The adapter rolls back on failure. Do not relabel subsequent
+            // samples with the rejected frequency or reset the previous VFO.
+            let _ = dsp_tx.send(DspToUi::AirspyTuneRejected {
+                id,
+                requested_hz: freq,
+                center_hz: state.center_freq,
+                vfo_hz: state.vfo_offset,
+            });
+            stop_if_airspy_lost(state, dsp_tx, &e);
+        } else if state.wefax_decoder.is_none() {
             commit_tune(state, dsp_tx, freq);
         }
         tracing::warn!("tune failed: {e}");
@@ -1232,19 +1262,34 @@ pub(super) fn handle_set_sample_rate(
         return;
     }
     tracing::debug!(sample_rate = rate, "set sample rate");
+    // Keep the user's selection for the next Play even if a live USB
+    // write fails. Only sample_rate describes the stream currently in use.
+    if state.source_type == SourceType::Airspy && (!rate.is_finite() || rate <= 0.0) {
+        let _ = dsp_tx.send(DspToUi::Error("Invalid Airspy sample rate".into()));
+        return;
+    }
     state.configured_sample_rate = rate;
     if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
+            stop_if_airspy_lost(state, dsp_tx, &e);
             tracing::warn!("set sample rate failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Sample rate failed: {e}")));
             return;
         }
         // Use the source's actual rate (may differ due to hardware rounding)
-        state.sample_rate = source.sample_rate();
+        let applied = source.sample_rate();
+        if state.source_type == SourceType::Airspy {
+            state.configured_sample_rate = applied;
+            // A request rounded to the current firmware entry leaves the
+            // RX stream intact. Keep the frontend and VFO intact as well.
+            if applied.to_bits() == state.sample_rate.to_bits() {
+                return;
+            }
+        }
+        state.sample_rate = applied;
     } else {
         state.sample_rate = rate;
     }
-
     apply_rate_to_frontend(state, dsp_tx);
 }
 /// Frontend follow-through for [`handle_set_sample_rate`]: auto-pick
@@ -1678,6 +1723,7 @@ pub(super) fn handle_set_converter_offset(
         // rejected configuration on every later open. Per CR
         // round 4 on PR #851.
         state.converter_offset_hz = previous_offset_hz;
+        stop_if_airspy_lost(state, dsp_tx, &e);
         tracing::warn!("set converter offset failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
     } else {

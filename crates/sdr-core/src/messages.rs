@@ -94,6 +94,13 @@ pub enum DspToUi {
     LrptPassFinalized(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
     SatelliteTuneResult(Result<(), SatelliteTuneError>),
+    /// Roll back an optimistic manual tune only if it is still displayed.
+    AirspyTuneRejected {
+        id: u64,
+        requested_hz: f64,
+        center_hz: f64,
+        vfo_hz: f64,
+    },
     /// The live source accepted the frequency saved before the pass.
     SatelliteTuneRestored,
     /// The effective sample rate changed (after decimation, device reconfiguration).
@@ -452,8 +459,8 @@ pub enum UiToDsp {
     Stop,
     /// Terminal command. Acknowledge after cleanup and all earlier edits.
     Shutdown(std::sync::mpsc::Sender<ShutdownReport>),
-    /// Tune to a new center frequency (Hz).
-    Tune(f64),
+    /// Tune to a new center frequency. The ID distinguishes retries at the same Hz.
+    Tune { id: u64, freq_hz: f64 },
     /// Retune for one WEFAX dwell without queueing a disconnected tune.
     TryWefaxTune { id: u64, freq_hz: u64 },
     /// Transfer a running WEFAX receiver only if the source accepts the

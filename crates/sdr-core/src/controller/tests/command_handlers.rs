@@ -1,4 +1,5 @@
 use super::*;
+mod airspy;
 mod power;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as
@@ -226,12 +227,26 @@ struct RecordingSource {
     stop_error: Option<&'static str>,
     reject_tune: bool,
     fail_restore: bool,
+    offset_error: Option<&'static str>,
+    rate_error: Option<&'static str>,
     fail_read: bool,
     rtl_tcp_status: Option<RtlTcpConnectionState>,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     offsets: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
+}
+
+impl RecordingSource {
+    fn check_restore(&self) -> Result<(), sdr_types::SourceError> {
+        if self.fail_restore {
+            return Err(sdr_types::SourceError::TuneRestoreFailed {
+                tune: "PLL unlocked".into(),
+                restore: "device lost".into(),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Source for RecordingSource {
@@ -252,12 +267,6 @@ impl Source for RecordingSource {
         {
             return Err(sdr_types::SourceError::NotRunning);
         }
-        if self.fail_restore {
-            return Err(sdr_types::SourceError::TuneRestoreFailed {
-                tune: "PLL unlocked".into(),
-                restore: "device lost".into(),
-            });
-        }
         self.tune(freq)
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
@@ -270,6 +279,7 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+        self.check_restore()?;
         if self.reject_tune {
             return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
         }
@@ -282,7 +292,10 @@ impl Source for RecordingSource {
         2_500_000.0
     }
     fn set_sample_rate(&mut self, _rate: f64) -> Result<(), sdr_types::SourceError> {
-        Ok(())
+        if let Some(error) = self.rate_error {
+            return Err(sdr_types::SourceError::InvalidParameter(error.into()));
+        }
+        self.check_restore()
     }
     fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
         if self.fail_read {
@@ -307,7 +320,10 @@ impl Source for RecordingSource {
     }
     fn set_converter_offset(&mut self, offset_hz: f64) -> Result<(), sdr_types::SourceError> {
         self.offsets.lock().unwrap().push(offset_hz);
-        Ok(())
+        if let Some(error) = self.offset_error {
+            return Err(sdr_types::SourceError::TuneFailed(error.into()));
+        }
+        self.check_restore()
     }
 }
 
@@ -322,7 +338,7 @@ fn airspy_pre_start_dispatches_mode_before_gain() {
         std::sync::Arc::clone(&source.gain_modes),
         std::sync::Arc::clone(&source.gains),
     );
-    super::super::source::airspy_pre_start_settings(&state, &mut source);
+    super::super::source::airspy_pre_start_settings(&state, &mut source).expect("valid offset");
     // Manual mode (AGC off) then the persisted gain — order matters:
     // the composite gain write assumes AGCs are being disabled, and
     // the value maps to the 0-21 linearity ladder inside the source.
@@ -337,7 +353,7 @@ fn airspy_pre_start_respects_agc_auto() {
     state.tuner_agc_auto = true;
     let mut source = RecordingSource::default();
     let modes = std::sync::Arc::clone(&source.gain_modes);
-    super::super::source::airspy_pre_start_settings(&state, &mut source);
+    super::super::source::airspy_pre_start_settings(&state, &mut source).expect("valid offset");
     assert_eq!(
         *modes.lock().unwrap(),
         vec![false],
@@ -371,7 +387,7 @@ fn pre_start_settings_replay_converter_offset_on_both_sources() {
     state.converter_offset_hz = 120_000_000.0;
     let mut source = RecordingSource::default();
     let offsets = std::sync::Arc::clone(&source.offsets);
-    super::super::source::airspy_pre_start_settings(&state, &mut source);
+    super::super::source::airspy_pre_start_settings(&state, &mut source).expect("valid offset");
     super::super::source::rtl_sdr_pre_start_settings(&state, &mut source);
     assert_eq!(*offsets.lock().unwrap(), vec![120_000_000.0, 120_000_000.0]);
 }
@@ -396,11 +412,11 @@ fn airspy_converter_keeps_entry_click_and_one_hz_nudge_in_rf_units() {
     // A closed Airspy runs the same translation and range check without USB I/O.
     state.source = Some(Box::new(sdr_source_airspy::AirspySource::new()));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    handle_command(&mut state, &tx, tune_request(4_235_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
     assert_eq!(state.center_freq, 4_235_000.0);
     assert_eq!(state.center_freq + state.vfo_offset, 4_235_500.0);
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_501.0));
+    handle_command(&mut state, &tx, tune_request(4_235_501.0));
     assert_eq!(state.center_freq, 4_235_501.0);
     assert_eq!(state.vfo_offset, 0.0);
     assert_eq!(state.converter_offset_hz, 120_000_000.0);
@@ -620,14 +636,14 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
         reject_tune: true,
         ..Default::default()
     }));
-    handle_command(&mut state, &tx, UiToDsp::Tune(6_340_500.0));
+    handle_command(&mut state, &tx, tune_request(6_340_500.0));
     assert!(matches!(drain(&rx).as_slice(), [DspToUi::Error(_)]));
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
     assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
     assert_wefax_chart(&state, true);
 
     state.source = Some(Box::new(RecordingSource::default()));
-    handle_command(&mut state, &tx, UiToDsp::Tune(6_340_500.0));
+    handle_command(&mut state, &tx, tune_request(6_340_500.0));
     assert!((state.center_freq - 6_340_500.0).abs() < f64::EPSILON);
     assert!(matches!(
         drain(&rx).as_slice(),
@@ -639,13 +655,13 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
 #[test]
 fn wefax_tune_compares_the_frequency_after_recentering() {
     let (mut state, tx, _rx) = wefax_chart_in_progress();
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    handle_command(&mut state, &tx, tune_request(4_235_000.0));
     assert_wefax_chart(&state, true);
     state.vfo_offset = -850.0;
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_234_150.0));
+    handle_command(&mut state, &tx, tune_request(4_234_150.0));
     assert_wefax_chart(&state, true);
     state.vfo_offset = -850.0;
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_234_150.0));
+    handle_command(&mut state, &tx, tune_request(4_234_150.0));
     assert_wefax_chart(&state, false);
 }
 

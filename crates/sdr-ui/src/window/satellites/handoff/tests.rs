@@ -257,7 +257,7 @@ fn wefax_rapid_restart_does_not_replay_a_cancelled_recording_batch() {
                 unreachable!("cancelled batch unexpectedly started: {action:?}");
             };
             restore_pass(&state, saved, |tune| {
-                state.send_dsp(UiToDsp::Tune(tune.freq_hz));
+                state.dispatch_tune(tune.freq_hz);
             });
         })
     };
@@ -276,7 +276,10 @@ fn wefax_rapid_restart_does_not_replay_a_cancelled_recording_batch() {
         [
             UiToDsp::TrySatelliteTune(_),
             UiToDsp::Stop,
-            UiToDsp::Tune(14_230_000.0),
+            UiToDsp::Tune {
+                freq_hz: 14_230_000.0,
+                ..
+            },
             UiToDsp::Start
         ]
     ));
@@ -292,7 +295,7 @@ fn wefax_rapid_restart_waits_for_the_active_pass_restore() {
         Rc::new(move |action| match action {
             Action::StartAutoRecord { .. } => wefax::begin_satellite_pass(&state),
             Action::RestoreTune(saved) => restore_pass(&state, saved, |tune| {
-                state.send_dsp(UiToDsp::Tune(tune.freq_hz));
+                state.dispatch_tune(tune.freq_hz);
                 state.dispatch_vfo_offset(tune.vfo_offset_hz);
             }),
             _ => {}
@@ -312,7 +315,10 @@ fn wefax_rapid_restart_waits_for_the_active_pass_restore() {
         rx.try_iter().collect::<Vec<_>>().as_slice(),
         [
             UiToDsp::Stop,
-            UiToDsp::Tune(14_230_000.0),
+            UiToDsp::Tune {
+                freq_hz: 14_230_000.0,
+                ..
+            },
             UiToDsp::SetVfoOffset(-1_250.0),
             UiToDsp::Start
         ]

@@ -44,7 +44,7 @@ type VfoOffsetCallback = Rc<RefCell<Option<Box<dyn Fn(f64)>>>>;
 /// `ScannerForceDisable::trigger`, which flips the master
 /// switch and tears down the lock) and dispatches a manual
 /// tune. Distinct from `VfoOffsetCallback` because the
-/// dispatch shape is different — `UiToDsp::Tune(absolute)`,
+/// dispatch shape is different — `UiToDsp::Tune { .. }`,
 /// not `UiToDsp::SetVfoOffset(relative)` — and because the
 /// scanner-disable side-effect needs widget access that
 /// `attach_click_gesture` doesn't have. Per issue #563.

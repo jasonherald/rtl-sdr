@@ -136,7 +136,7 @@ fn apply_manual_tune(
     wefax::supersede_single_pass(state);
     force_disable.trigger(reason);
     state.center_frequency.set(freq_hz);
-    state.send_dsp(UiToDsp::Tune(freq_hz));
+    state.dispatch_tune(freq_hz);
     status_bar.update_frequency(freq_hz);
     spectrum_handle.set_center_frequency(freq_hz);
     radio_panel.update_distance_frequency(freq_hz);
@@ -266,7 +266,7 @@ fn apply_tune_target(
     state.demod_mode.set(mode);
     if send_tune {
         wefax::supersede_single_pass(state);
-        state.send_dsp(UiToDsp::Tune(freq_f64));
+        state.dispatch_tune(freq_f64);
     }
     ctx.freq_selector.set_frequency(freq_hz);
     ctx.spectrum_handle.set_center_frequency(freq_f64);
@@ -1081,16 +1081,8 @@ pub fn build_window(
     let state_for_vfo = Rc::clone(&state);
     let fs_for_vfo = freq_selector.clone();
     spectrum_handle.connect_vfo_offset_changed(move |offset_hz| {
-        // Single source of truth for the actual VFO offset DSP
-        // currently holds. Fires from BOTH the DSP echo
-        // (`DspToUi::VfoOffsetChanged`) and direct user-drag
-        // dispatches, so any path that mutates the VFO offset
-        // (auto-record AOS reset, spectrum drag, our own
-        // Doppler ticks, click-to-tune, etc.) keeps this in
-        // sync. Doppler's rate-limit gate reads from here so it
-        // never compares against a stale local baseline. Per CR
-        // round 7 on PR #554.
-        state_for_vfo.last_dispatched_vfo_offset_hz.set(offset_hz);
+        // Spectrum gestures send the offset directly to the DSP.
+        state_for_vfo.note_vfo_request(offset_hz);
         let center = state_for_vfo.center_frequency.get();
         let tuned = center + offset_hz;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

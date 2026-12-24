@@ -169,7 +169,7 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     // nudge on the dial must be the very next command on the wire.
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
     assert_eq!(state.center_freq + state.vfo_offset, f64::from(RF + 500));
-    handle_command(&mut state, &tx, UiToDsp::Tune(f64::from(RF + 501)));
+    handle_command(&mut state, &tx, tune_request(f64::from(RF + 501)));
     expect_tune(&mut peer, RF + 501 + OFFSET);
     assert_eq!(state.center_freq, f64::from(RF + 501));
     assert_eq!(state.vfo_offset, 0.0);

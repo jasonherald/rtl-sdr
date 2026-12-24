@@ -9,8 +9,13 @@ fn test_ui_to_dsp_variants_1() {
     let stop = UiToDsp::Stop;
     assert!(matches!(stop, UiToDsp::Stop));
 
-    let tune = UiToDsp::Tune(144_000_000.0);
-    assert!(matches!(tune, UiToDsp::Tune(f) if (f - 144_000_000.0).abs() < f64::EPSILON));
+    let tune = UiToDsp::Tune {
+        id: 1,
+        freq_hz: 144_000_000.0,
+    };
+    assert!(
+        matches!(tune, UiToDsp::Tune { id: 1, freq_hz: f } if (f - 144_000_000.0).abs() < f64::EPSILON)
+    );
 
     let mode = UiToDsp::SetDemodMode(DemodMode::Am);
     assert!(matches!(mode, UiToDsp::SetDemodMode(DemodMode::Am)));

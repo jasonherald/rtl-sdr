@@ -380,6 +380,9 @@ mod power {
     }
 
     impl BiasDevice for &Mock {
+        fn streaming(&self) -> bool {
+            true
+        }
         fn bias(&self, enabled: bool) -> Result<(), String> {
             self.calls
                 .borrow_mut()
@@ -483,7 +486,7 @@ mod power {
         for failure in ["configure", "ON stalled", "RX failed"] {
             let mock = Mock {
                 fail_on: failure == "ON stalled",
-                off_failures: Cell::new(10),
+                fail_rx: true,
                 ..Mock::default()
             };
             let result = Session::new(&mock, Some(42)).start(
@@ -492,15 +495,21 @@ mod power {
                     if failure == "configure" {
                         Err(super::SourceError::TuneFailed("configure".into()))
                     } else {
+                        Ok(2_500_000)
+                    }
+                },
+                |_, _| {
+                    if failure == "RX failed" {
+                        Err(super::SourceError::OpenFailed("RX failed".into()))
+                    } else {
                         Ok(())
                     }
                 },
-                |_| Err(super::SourceError::OpenFailed("RX failed".into())),
             );
             assert!(
                 matches!(result,
                     Err(super::SourceError::StartCleanupFailed {start, cleanup})
-                    if start.contains(failure) && cleanup.contains("OFF unconfirmed")
+                    if start.contains(failure) && cleanup.contains("RX stalled")
                 ),
                 "expected a distinct release error for {failure}"
             );
@@ -528,22 +537,37 @@ mod power {
                     if fail_config {
                         return Err(super::SourceError::TuneFailed("gain".into()));
                     }
-                    Ok(())
+                    Ok(2_500_000)
                 },
-                |device| {
+                |device, _| {
                     device.calls.borrow_mut().push("start");
-                    Err(super::SourceError::OpenFailed("RX failed".into()))
+                    Err::<(), _>(super::SourceError::OpenFailed("RX failed".into()))
                 },
             );
             assert!(result.is_err());
             if fail_config {
                 assert_eq!(*mock.calls.borrow(), ["configure", "OFF", "stop"]);
             } else {
-                assert_eq!(
-                    *mock.calls.borrow(),
-                    ["configure", "ON", "start", "OFF", "stop"]
-                );
+                assert_eq!(*mock.calls.borrow(), ["configure", "OFF", "start", "stop"]);
             }
         }
+    }
+}
+
+#[test]
+fn converter_recovery_and_both_signs_reach_the_same_hardware_target() {
+    let mut source = AirspySource::new();
+    source.tune(100_000_000.0).expect("idle tune");
+    assert!(source.set_converter_offset(-120_000_000.0).is_err());
+    for (rf, offset) in [
+        (4_235_000.0, 120_000_000.0),
+        (224_235_000.0, -100_000_000.0),
+    ] {
+        source.tune(rf).expect("RF tune");
+        source.set_converter_offset(offset).expect("valid offset");
+        assert_eq!(
+            source.hardware_freq_hz(source.frequency).expect("target"),
+            124_235_000
+        );
     }
 }

@@ -81,7 +81,7 @@ fn gtk_scan_now_starts_immediately_and_cancel_restores_the_previous_tune() {
     finish_tune(&deps.tune, id, Ok(())).expect("tuned first candidate");
     assert_eq!(mode.get(), DemodMode::Wefax);
     assert_eq!(handles.scan_now.label().as_deref(), Some("Cancel scan"));
-    assert!(!rx.try_iter().any(|cmd| matches!(cmd, UiToDsp::Tune(_))));
+    assert!(!rx.try_iter().any(|cmd| matches!(cmd, UiToDsp::Tune { .. })));
     handles.scan_now.emit_clicked();
     assert!(!state.wefax_enabled.get());
     assert!(handles.enable_switch.is_sensitive() && handles.station_row.is_sensitive());
@@ -91,7 +91,10 @@ fn gtk_scan_now_starts_immediately_and_cancel_restores_the_previous_tune() {
         rx.try_iter().collect::<Vec<_>>().as_slice(),
         [
             UiToDsp::ResetWefaxDecoder,
-            UiToDsp::Tune(14_230_000.0),
+            UiToDsp::Tune {
+                freq_hz: 14_230_000.0,
+                ..
+            },
             UiToDsp::SetDemodMode(DemodMode::Usb),
             UiToDsp::SetBandwidth(3_100.0),
             UiToDsp::SetVfoOffset(-1_250.0),
@@ -139,7 +142,10 @@ fn gtk_manual_tune_supersedes_an_outstanding_scan_reply() {
     assert_eq!(next_actions(&state), [] as [Action; 0]);
     assert!(matches!(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
-        [UiToDsp::Tune(9_500_000.0)]
+        [UiToDsp::Tune {
+            freq_hz: 9_500_000.0,
+            ..
+        }]
     ));
 }
 
@@ -220,10 +226,13 @@ fn gtk_scan_waits_for_control_and_stops_on_a_lost_connection() {
         &sdr_types::RtlTcpConnectionState::Disconnected
     ));
     assert_released(&state);
-    assert!(
-        rx.try_iter()
-            .any(|cmd| matches!(cmd, UiToDsp::Tune(14_230_000.0)))
-    );
+    assert!(rx.try_iter().any(|cmd| matches!(
+        cmd,
+        UiToDsp::Tune {
+            freq_hz: 14_230_000.0,
+            ..
+        }
+    )));
 }
 
 #[test]

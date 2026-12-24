@@ -7,9 +7,14 @@ use sdr_types::SourceError;
 pub(super) trait BiasDevice {
     fn bias(&self, enabled: bool) -> Result<(), String>;
     fn stop(&mut self) -> Result<(), String>;
+    fn streaming(&self) -> bool;
 }
 
 impl BiasDevice for Device {
+    fn streaming(&self) -> bool {
+        self.is_streaming()
+    }
+
     fn bias(&self, enabled: bool) -> Result<(), String> {
         self.set_rf_bias(enabled).map_err(|e| e.to_string())
     }
@@ -50,17 +55,35 @@ impl<D: BiasDevice> Session<D> {
         Ok(Self::new(device, serial))
     }
 
-    pub fn start(
+    /// Program tune and gain in standby. Confirm OFF before starting
+    /// the workers and never send ON if the stream failed to start.
+    pub fn start<R>(
         mut self,
         enabled: bool,
-        configure: impl FnOnce(&mut D) -> Result<(), SourceError>,
-        start_rx: impl FnOnce(&mut D) -> Result<(), SourceError>,
-    ) -> Result<Self, SourceError> {
-        let result = configure(&mut self.device)
-            .and_then(|()| self.set_bias(enabled))
-            .and_then(|()| start_rx(&mut self.device));
+        configure: impl FnOnce(&mut D) -> Result<u32, SourceError>,
+        start_rx: impl FnOnce(&mut D, u32) -> Result<R, SourceError>,
+    ) -> Result<(Self, R), SourceError> {
+        let result = (|| {
+            let rate = configure(&mut self.device)?;
+            self.set_bias(false)?;
+            let stream = start_rx(&mut self.device, rate)?;
+            if !self.device.streaming() {
+                return Err(SourceError::OpenFailed(
+                    "Airspy RX stopped during startup".into(),
+                ));
+            }
+            if enabled {
+                self.set_bias(true)?;
+                if !self.device.streaming() {
+                    return Err(SourceError::OpenFailed(
+                        "Airspy RX stopped during bias setup".into(),
+                    ));
+                }
+            }
+            Ok(stream)
+        })();
         match result {
-            Ok(()) => Ok(self),
+            Ok(stream) => Ok((self, stream)),
             Err(error) => match self.shutdown() {
                 Ok(()) => Err(error),
                 Err(cleanup) => Err(SourceError::StartCleanupFailed {
