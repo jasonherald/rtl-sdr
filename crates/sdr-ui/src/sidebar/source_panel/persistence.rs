@@ -6,16 +6,17 @@
 
 use std::sync::Arc;
 
+use crate::messages::{AirspyUnit, BiasPreferences};
 use sdr_config::ConfigManager;
 use sdr_source_rtlsdr::SAMPLE_RATES;
 
 use super::{
     AgcType, DECIMATION_FACTORS, DEFAULT_SAMPLE_RATE_INDEX, DEVICE_AIRSPY, DEVICE_RTLSDR,
     DIRECT_SAMPLING_DISABLED_IDX, DIRECT_SAMPLING_MAX_IDX, KEY_AGC_TYPE, KEY_AIRSPY_SERIAL,
-    KEY_LEGACY_AGC_ENABLED, KEY_SOURCE_CONVERTER_OFFSET_HZ, KEY_SOURCE_DC_BLOCKING,
-    KEY_SOURCE_DECIMATION_INDEX, KEY_SOURCE_DEVICE_INDEX, KEY_SOURCE_FILE_PATH,
-    KEY_SOURCE_IQ_CORRECTION, KEY_SOURCE_IQ_INVERSION, KEY_SOURCE_NETWORK_HOSTNAME,
-    KEY_SOURCE_NETWORK_PORT, KEY_SOURCE_NETWORK_PROTOCOL_INDEX, KEY_SOURCE_RTL_BIAS_TEE,
+    KEY_BIAS_PREFERENCES, KEY_LEGACY_AGC_ENABLED, KEY_SOURCE_CONVERTER_OFFSET_HZ,
+    KEY_SOURCE_DC_BLOCKING, KEY_SOURCE_DECIMATION_INDEX, KEY_SOURCE_DEVICE_INDEX,
+    KEY_SOURCE_FILE_PATH, KEY_SOURCE_IQ_CORRECTION, KEY_SOURCE_IQ_INVERSION,
+    KEY_SOURCE_NETWORK_HOSTNAME, KEY_SOURCE_NETWORK_PORT, KEY_SOURCE_NETWORK_PROTOCOL_INDEX,
     KEY_SOURCE_RTL_DIRECT_SAMPLING_MODE, KEY_SOURCE_RTL_GAIN_DB, KEY_SOURCE_RTL_OFFSET_TUNING,
     KEY_SOURCE_RTL_PPM, KEY_SOURCE_SAMPLE_RATE_INDEX, NETWORK_PROTOCOL_TCPCLIENT_IDX,
     NETWORK_PROTOCOL_UDP_IDX,
@@ -58,24 +59,55 @@ pub fn save_agc_type(config: &Arc<ConfigManager>, agc_type: AgcType) {
     });
 }
 
-/// Load the persisted bias-T toggle. Defaults to `false` —
-/// users without powered antennas should never have 5 V on
-/// the coax accidentally on first launch. Per issue #537.
+/// Neutralize a previously shared ON even if the user rolls back to
+/// an older version that only reads this key.
+pub fn clear_legacy_bias(config: &Arc<ConfigManager>) -> Result<(), sdr_types::ConfigError> {
+    const LEGACY: &str = "src_rtl_bias_tee";
+    if config.read(|v| v[LEGACY].as_bool() == Some(true)) {
+        config.write(|v| v[LEGACY] = serde_json::json!(false));
+        // Wait for any concurrent autosave. A flush alone could see its
+        // dirty flag already cleared before the disk write has finished.
+        config.save()?;
+    }
+    Ok(())
+}
+
+/// Ignore the old shared boolean, even when it was enabled. It cannot
+/// authorize either a particular Airspy or the RTL-SDR at index zero.
 #[must_use]
-pub fn load_source_rtl_bias_tee(config: &Arc<ConfigManager>) -> bool {
+pub fn load_bias_preferences(config: &Arc<ConfigManager>) -> BiasPreferences {
     config.read(|v| {
-        v.get(KEY_SOURCE_RTL_BIAS_TEE)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+        let saved = &v[KEY_BIAS_PREFERENCES];
+        BiasPreferences {
+            rtl: saved["rtl"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|sn| !sn.trim().is_empty())
+                .map(str::to_owned)
+                .collect(),
+            airspy: saved["airspy"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(sdr_source_airspy::parse_device_serial)
+                .collect(),
+        }
     })
 }
 
-/// Persist the bias-T toggle. Written on every
-/// `bias_tee_row.connect_active_notify` event in
-/// `window.rs::connect_source_panel`. Per issue #537.
-pub fn save_source_rtl_bias_tee(config: &Arc<ConfigManager>, enabled: bool) {
+/// Persist only identities, never an unqualified ON.
+pub fn save_bias_preferences(config: &Arc<ConfigManager>, preferences: &BiasPreferences) {
+    let airspy: Vec<_> = preferences
+        .airspy
+        .iter()
+        .copied()
+        .map(sdr_source_airspy::format_device_serial)
+        .collect();
     config.write(|v| {
-        v[KEY_SOURCE_RTL_BIAS_TEE] = serde_json::json!(enabled);
+        v[KEY_BIAS_PREFERENCES] = serde_json::json!({"rtl": preferences.rtl, "airspy": airspy});
     });
 }
 
@@ -96,12 +128,16 @@ pub fn save_source_converter_offset_hz(config: &Arc<ConfigManager>, offset_hz: f
     });
 }
 
-/// Load the persisted Airspy serial; `None` = first available.
-pub fn load_airspy_serial(config: &Arc<ConfigManager>) -> Option<u64> {
-    config.read(|v| {
-        v.get(KEY_AIRSPY_SERIAL)
-            .and_then(serde_json::Value::as_str)
+/// Only an absent key or a deliberately cleared string means First available.
+#[must_use]
+pub fn load_airspy_unit(config: &Arc<ConfigManager>) -> AirspyUnit {
+    config.read(|v| match v.get(KEY_AIRSPY_SERIAL) {
+        None => AirspyUnit::FirstAvailable,
+        Some(value) if value.as_str() == Some("") => AirspyUnit::FirstAvailable,
+        Some(value) => value
+            .as_str()
             .and_then(sdr_source_airspy::parse_device_serial)
+            .map_or(AirspyUnit::Invalid, AirspyUnit::Serial),
     })
 }
 

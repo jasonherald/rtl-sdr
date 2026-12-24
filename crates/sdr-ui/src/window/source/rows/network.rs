@@ -1,7 +1,6 @@
 //! Network / `rtl_tcp`-client source-panel rows: raw-Network
-//! hostname/port/protocol, file path + IQ recording, the Airspy
-//! unit selector, and the `rtl_tcp` client role/server-key/restart
-//! rows. Split out of `window/source/rows.rs` per the Codacy
+//! hostname/port/protocol, file path + IQ recording, and the `rtl_tcp`
+//! role/server-key/restart rows. Split out per the Codacy
 //! large-file gate (#846).
 
 use gtk4::prelude::*;
@@ -28,67 +27,6 @@ pub(in crate::window::source) fn wire_rtl_tcp_client_rows(
     last_good_auth_key: &Rc<RefCell<Option<Vec<u8>>>>,
 ) {
     restore_rtl_tcp_client_state(panels, state, config, last_good_auth_key);
-}
-
-/// Airspy unit selector (#848 phase 5): restore-then-wire. The
-/// persisted serial is dispatched at startup so the next Play opens
-/// the chosen unit even before the combo has real entries; the
-/// enumeration answer (`AirspyDeviceList`) later rebuilds the combo
-/// and re-selects it. Selection changes persist the serial and
-/// dispatch it — taking effect at the next Play, matching how the
-/// RTL/Airspy device switch itself behaves. Split out of
-/// `window/source/rows.rs` per the Codacy large-file gate (#846).
-pub(in crate::window::source) fn wire_airspy_device_row(
-    panels: &SidebarPanels,
-    state: &Rc<AppState>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
-) {
-    {
-        let persisted = sidebar::source_panel::load_airspy_serial(config);
-        if persisted.is_some() {
-            state.send_dsp(UiToDsp::SetAirspyDeviceSerial(persisted));
-        }
-        // Enumerate at startup when the panel restores to Airspy so
-        // the combo has real entries without a device-switch nudge.
-        let device = sidebar::source_panel::load_source_device_index(config);
-        if device == sidebar::source_panel::DEVICE_AIRSPY {
-            state.send_dsp(UiToDsp::RefreshAirspyDevices);
-        }
-    }
-    let state_serial = Rc::clone(state);
-    let config_serial = std::sync::Arc::clone(config);
-    panels
-        .source
-        .airspy_device_row
-        .connect_selected_notify(move |row| {
-            // Programmatic rebuilds from the device-list event must
-            // not round-trip into config writes — see
-            // `AppState::suppress_airspy_unit_notify`.
-            if state_serial.suppress_airspy_unit_notify.get() {
-                return;
-            }
-            let idx = row.selected();
-            // "First available" vs an enumerated serial parsed back
-            // from its label. A transient out-of-range index during
-            // model churn parses to None and is discarded.
-            let serial = if idx == sidebar::source_panel::AIRSPY_FIRST_AVAILABLE_INDEX {
-                None
-            } else {
-                let Some(label) = row
-                    .model()
-                    .and_then(|m| m.downcast::<gtk4::StringList>().ok())
-                    .and_then(|m| m.string(idx))
-                else {
-                    return;
-                };
-                let Some(serial) = sdr_source_airspy::parse_device_serial(&label) else {
-                    return;
-                };
-                Some(serial)
-            };
-            sidebar::source_panel::save_airspy_serial(&config_serial, serial);
-            state_serial.send_dsp(UiToDsp::SetAirspyDeviceSerial(serial));
-        });
 }
 
 /// IQ correction, PPM, and the stop/start buttons.

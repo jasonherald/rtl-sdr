@@ -80,6 +80,8 @@ pub enum DspToUi {
     SignalLevel(f32),
     /// A non-fatal error occurred in the pipeline.
     Error(String),
+    /// A released receiver needs attention even after another source opens.
+    ReceiverReleaseFailed(String),
     /// Echo the effective value even if the tuner rejected an edit.
     ConverterOffsetApplied { requested_hz: f64, active_hz: f64 },
     /// Only a live tune can start a one-pass WEFAX dwell.
@@ -114,7 +116,11 @@ pub enum DspToUi {
     },
     /// Serial numbers of the connected Airspy devices, answering
     /// [`UiToDsp::RefreshAirspyDevices`]. Per #848 phase 5.
-    AirspyDeviceList(Vec<u64>),
+    AirspyDeviceList(Result<Vec<u64>, String>),
+    /// Controller acknowledgement for the displayed receiver and session.
+    BiasTeeStatus(BiasTeeStatus),
+    /// Persist only acknowledged changes and explicit revocations.
+    BiasPreferencesChanged(BiasPreferences),
     /// Raw (pre-decimation) sample rate for spectrum display bandwidth.
     DisplayBandwidth(f64),
     /// Audio recording started (contains the file path for display).
@@ -385,6 +391,58 @@ pub enum SourceType {
     Airspy,
 }
 
+/// Invalid persisted data must never be treated as an explicit wildcard.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AirspyUnit {
+    #[default]
+    FirstAvailable,
+    Serial(u64),
+    Invalid,
+}
+
+/// Receivers authorized for automatic antenna power.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BiasPreferences {
+    pub airspy: std::collections::BTreeSet<u64>,
+    pub rtl: std::collections::BTreeSet<String>,
+}
+
+impl BiasPreferences {
+    /// Revocation follows the displayed serial even if Stop or a switch
+    /// made the original hardware command stale.
+    pub fn revoke(&mut self, receiver: &BiasTeeStatus) -> bool {
+        match receiver.source {
+            SourceType::Airspy => {
+                matches!(receiver.unit, AirspyUnit::Serial(sn) if self.airspy.remove(&sn))
+            }
+            SourceType::RtlSdr => receiver
+                .rtl_serial
+                .as_ref()
+                .is_some_and(|sn| self.rtl.remove(sn)),
+            _ => false,
+        }
+    }
+}
+
+/// The UI may already have stopped draining events when cleanup runs.
+#[derive(Debug, Default)]
+pub struct ShutdownReport {
+    pub preferences: BiasPreferences,
+    pub release_failures: std::collections::BTreeSet<String>,
+}
+
+/// Only the session that produced this status may accept a hardware toggle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BiasTeeStatus {
+    pub generation: u64,
+    pub source: SourceType,
+    pub unit: AirspyUnit,
+    pub rtl_serial: Option<String>,
+    pub live: bool,
+    /// None means a write failed and the hardware state is unknown.
+    pub enabled: Option<bool>,
+}
+
 /// Messages sent from the UI thread to the DSP pipeline thread.
 #[derive(Debug)]
 pub enum UiToDsp {
@@ -392,6 +450,8 @@ pub enum UiToDsp {
     Start,
     /// Stop the DSP pipeline.
     Stop,
+    /// Terminal command. Acknowledge after cleanup and all earlier edits.
+    Shutdown(std::sync::mpsc::Sender<ShutdownReport>),
     /// Tune to a new center frequency (Hz).
     Tune(f64),
     /// Retune for one WEFAX dwell without queueing a disconnected tune.
@@ -556,13 +616,15 @@ pub enum UiToDsp {
     //  rtl_tcp wire protocol exposes that aren't on the generic
     //  source surface.
     // ------------------------------------------------------
-    /// Enable or disable the tuner's bias tee (powers an LNA
-    /// over coax).
-    SetBiasTee(bool),
-    /// Select which Airspy unit the next start opens by serial
-    /// number; `None` = first available. Takes effect on the next
-    /// open. Per #848 phase 5.
-    SetAirspyDeviceSerial(Option<u64>),
+    /// Restore intent without writing to an idle or unrelated device.
+    RestoreBiasPreferences(BiasPreferences),
+    /// A live toggle must refer to the same receiver even across a restart.
+    SetBiasTee {
+        receiver: BiasTeeStatus,
+        enabled: bool,
+    },
+    /// Select the receiver for the next Airspy open.
+    SetAirspyUnit(AirspyUnit),
     /// Enumerate connected Airspy devices; the controller answers
     /// with [`DspToUi::AirspyDeviceList`]. Per #848 phase 5.
     RefreshAirspyDevices,

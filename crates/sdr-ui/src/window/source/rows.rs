@@ -17,8 +17,8 @@ mod network;
 
 pub(super) use agc::wire_gain_and_agc_rows;
 pub(super) use network::{
-    wire_airspy_device_row, wire_iq_ppm_and_restart_rows, wire_network_source_rows,
-    wire_role_and_server_key_rows, wire_rtl_tcp_client_rows,
+    wire_iq_ppm_and_restart_rows, wire_network_source_rows, wire_role_and_server_key_rows,
+    wire_rtl_tcp_client_rows,
 };
 
 /// Interval for refreshing the source combo's RTL-SDR slot label
@@ -204,38 +204,6 @@ pub(super) fn wire_rtl_frontend_toggles(
             state_dc_block.send_dsp(UiToDsp::SetDcBlocking(enabled));
         });
 
-    // Bias-T toggle (#537). Powers an inline LNA over the
-    // RTL-SDR's coax. The startup restore must run BEFORE
-    // wiring the change-notify handler — same idiom as the
-    // satellites-panel auto-record toggle: a programmatic
-    // `set_active` fires `connect_active_notify`, which would
-    // otherwise re-save the just-loaded value (cheap) AND
-    // dispatch a redundant `SetBiasTee` (also cheap, but
-    // misleading in tracing logs).
-    {
-        let persisted = sidebar::source_panel::load_source_rtl_bias_tee(config);
-        panels.source.bias_tee_row.set_active(persisted);
-        // Dispatch the persisted value once at startup so the
-        // dongle's GPIO matches the UI from the first source
-        // open, not just after the user toggles. The
-        // `SetBiasTee` handler stores the value in `DspState`
-        // up-front, and `open_source` re-applies it to the
-        // freshly-opened RTL-SDR source — so this dispatch
-        // works regardless of whether a source is open at
-        // startup. Per CR on PR #550.
-        state.send_dsp(UiToDsp::SetBiasTee(persisted));
-    }
-    let state_bias_tee = Rc::clone(state);
-    let config_bias_tee = std::sync::Arc::clone(config);
-    panels
-        .source
-        .bias_tee_row
-        .connect_active_notify(move |row| {
-            let enabled = row.is_active();
-            sidebar::source_panel::save_source_rtl_bias_tee(&config_bias_tee, enabled);
-            state_bias_tee.send_dsp(UiToDsp::SetBiasTee(enabled));
-        });
-
     wire_converter_offset_row(panels, state, toast_overlay, config);
 
     wire_sampling_mode_rows(panels, state, toast_overlay, config);
@@ -382,8 +350,11 @@ pub(super) fn wire_source_type_guard(
     // Without it the revert would re-enter this handler, see the
     // previous illegal value as "new", and endlessly toggle.
     let reverting: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
-    let sample_rate_row_for_device = panels.source.sample_rate_row.downgrade();
-    let gain_row_for_device = panels.source.gain_row.downgrade();
+    let controls = ReceiverControls {
+        sample_rate: panels.source.sample_rate_row.downgrade(),
+        gain: panels.source.gain_row.downgrade(),
+        bias: panels.source.bias_tee_row.downgrade(),
+    };
     let config_for_device_rates = std::sync::Arc::clone(config);
     panels
         .source
@@ -408,48 +379,53 @@ pub(super) fn wire_source_type_guard(
                 return; // ignore transient indices
             };
             last_legal_selection.set(selected);
-            state_source.send_dsp(UiToDsp::SetSourceType(source_type));
-            reset_device_scoped_state(selected, &state_source);
-            reseed_rate_and_gain_rows_for_device(
+            controls.change_source(
                 selected,
+                source_type,
                 &state_source,
                 &config_for_device_rates,
-                &gain_row_for_device,
-                &sample_rate_row_for_device,
             );
         });
 }
 
-/// Swap the rate combo to the new device's table and re-seed a
-/// legal selection: the persisted index when it fits, else the
-/// table's first entry. Also applies the new device's gain-row
-/// bounds. The dispatch keeps the DSP's configured rate in the new
-/// device's range so the next Play doesn't need the start()-side
-/// clamp. Per #848. Split out of `wire_source_type_guard` per the
-/// 50-NLOC gate (#846).
-fn reseed_rate_and_gain_rows_for_device(
-    selected: u32,
-    state_source: &Rc<AppState>,
-    config_for_device_rates: &std::sync::Arc<sdr_config::ConfigManager>,
-    gain_row_for_device: &glib::WeakRef<adw::SpinRow>,
-    sample_rate_row_for_device: &glib::WeakRef<adw::ComboRow>,
-) {
-    if let Some(gain_row) = gain_row_for_device.upgrade() {
-        sidebar::source_panel::apply_device_gain_row(&gain_row, selected);
-    }
-    if let Some(rate_row) = sample_rate_row_for_device.upgrade() {
-        sidebar::source_panel::repopulate_sample_rate_model(&rate_row, selected);
-        let rates = sidebar::source_panel::sample_rates_for_device(selected);
-        let persisted =
-            sidebar::source_panel::load_source_sample_rate_index(config_for_device_rates);
-        let idx = if (persisted as usize) < rates.len() {
-            persisted
-        } else {
-            0
-        };
-        rate_row.set_selected(idx);
-        if let Some(&rate) = rates.get(idx as usize) {
-            state_source.send_dsp(UiToDsp::SetSampleRate(rate));
+struct ReceiverControls {
+    sample_rate: glib::WeakRef<adw::ComboRow>,
+    gain: glib::WeakRef<adw::SpinRow>,
+    bias: glib::WeakRef<adw::SwitchRow>,
+}
+
+impl ReceiverControls {
+    /// Invalidate the old power permission before switching. Restore
+    /// gain bounds and rate choices for the new source afterwards.
+    fn change_source(
+        &self,
+        selected: u32,
+        source_type: SourceType,
+        state_source: &Rc<AppState>,
+        config_for_device_rates: &std::sync::Arc<sdr_config::ConfigManager>,
+    ) {
+        if let Some(row) = self.bias.upgrade() {
+            super::receiver::invalidate(state_source, &row);
+        }
+        state_source.send_dsp(UiToDsp::SetSourceType(source_type));
+        reset_device_scoped_state(selected, state_source);
+        if let Some(gain_row) = self.gain.upgrade() {
+            sidebar::source_panel::apply_device_gain_row(&gain_row, selected);
+        }
+        if let Some(rate_row) = self.sample_rate.upgrade() {
+            sidebar::source_panel::repopulate_sample_rate_model(&rate_row, selected);
+            let rates = sidebar::source_panel::sample_rates_for_device(selected);
+            let persisted =
+                sidebar::source_panel::load_source_sample_rate_index(config_for_device_rates);
+            let idx = if (persisted as usize) < rates.len() {
+                persisted
+            } else {
+                0
+            };
+            rate_row.set_selected(idx);
+            if let Some(&rate) = rates.get(idx as usize) {
+                state_source.send_dsp(UiToDsp::SetSampleRate(rate));
+            }
         }
     }
 }

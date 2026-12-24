@@ -34,6 +34,9 @@ pub enum SourceError {
     DeviceNotFound(String),
     #[error("device open failed: {0}")]
     OpenFailed(String),
+    /// Failed startup and a separate failure while releasing the device.
+    #[error("{start}. Receiver cleanup failed. {cleanup}")]
+    StartCleanupFailed { start: String, cleanup: String },
     #[error("tune failed: {0}")]
     TuneFailed(String),
     /// The hardware may no longer be receiving the displayed frequency.

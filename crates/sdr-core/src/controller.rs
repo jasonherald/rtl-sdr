@@ -35,7 +35,7 @@ use sdr_radio::RadioModule;
 // both live behind `AudioSinkSlot` (see `crate::sink_slot`) so the
 // controller's audio path stays uniform regardless of which sink
 // the user has selected.
-use sdr_source_rtlsdr::{RtlSdrSource, apply_bias_tee_idle};
+use sdr_source_rtlsdr::RtlSdrSource;
 use sdr_types::{Complex, RtlTcpConnectionState, SinkError, Stereo};
 
 use crate::fft_buffer::SharedFftBuffer;
@@ -117,7 +117,7 @@ const IQ_CHANNELS: u16 = 2;
 /// allocation across thread boundaries.
 ///
 /// Returns the spawned [`std::thread::JoinHandle`] so callers can join on
-/// shutdown. The DSP thread exits when `ui_rx` is dropped.
+/// shutdown. The DSP thread exits on Shutdown or loss of all command senders.
 ///
 /// `pub(crate)`: only [`crate::engine::Engine`] calls this. External
 /// consumers go through the `Engine` facade.
@@ -135,7 +135,7 @@ pub(crate) fn spawn_dsp_thread(
 
 /// Main function for the DSP controller thread.
 ///
-/// Runs until the `ui_rx` channel is disconnected (UI closed).
+/// Initialize the DSP state and service commands until shutdown.
 #[allow(clippy::needless_pass_by_value)]
 fn dsp_thread_main(
     dsp_tx: mpsc::Sender<DspToUi>,
@@ -153,44 +153,45 @@ fn dsp_thread_main(
         }
     };
 
-    loop {
-        if state.running {
-            // Non-blocking: drain all pending commands.
-            loop {
-                match ui_rx.try_recv() {
-                    Ok(cmd) => handle_command(&mut state, &dsp_tx, cmd),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        tracing::info!("UI channel disconnected — DSP thread exiting");
-                        cleanup(&mut state, &dsp_tx);
-                        return;
-                    }
-                }
-            }
+    run_controller(&mut state, &dsp_tx, &ui_rx, &fft_shared);
+}
 
-            // A stop or failed tune during command dispatch already
-            // sent SourceStopped. Do not report the closed source again.
-            if !state.running {
-                continue;
-            }
-            // Read and process one IQ block.
-            process_iq_block(&mut state, &dsp_tx, &fft_shared);
-            // Edge-emit rtl_tcp connection-state changes. Poll is
-            // time-throttled inside the helper so at ~106 Hz block
-            // cadence we only hit the source's state mutex twice a
-            // second.
-            poll_rtl_tcp_connection_state(&mut state, &dsp_tx);
-        } else {
-            // Pipeline stopped — block with timeout to avoid busy-waiting.
-            match ui_rx.recv_timeout(Duration::from_millis(RECV_TIMEOUT_MS)) {
-                Ok(cmd) => handle_command(&mut state, &dsp_tx, cmd),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    tracing::info!("UI channel disconnected — DSP thread exiting");
-                    return;
+/// Drain commands before reading more IQ. A shutdown ends the loop even
+/// when GTK still holds command senders or has queued another command.
+fn run_controller(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    ui_rx: &mpsc::Receiver<UiToDsp>,
+    fft_shared: &SharedFftBuffer,
+) {
+    while state.shutdown_reply.is_none() {
+        let cmd = if state.running {
+            match ui_rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    process_iq_block(state, dsp_tx, fft_shared);
+                    poll_rtl_tcp_connection_state(state, dsp_tx);
+                    continue;
                 }
             }
-        }
+        } else {
+            match ui_rx.recv_timeout(Duration::from_millis(RECV_TIMEOUT_MS)) {
+                Ok(cmd) => cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        handle_command(state, dsp_tx, cmd);
+    }
+
+    if state.running {
+        source::handle_stop(state, dsp_tx);
+    } else if state.source.is_some() {
+        cleanup(state, dsp_tx);
+    }
+    if let Some(reply) = state.shutdown_reply.take() {
+        let _ = reply.send(state.bias.take_shutdown_report());
     }
 }
 
@@ -206,6 +207,7 @@ use crate::acars_output::AcarsOutputs;
 mod acars;
 mod apt;
 mod audio;
+mod bias;
 mod lrpt;
 mod orbcomm;
 mod radio;
@@ -300,6 +302,8 @@ struct DspState {
     /// Per `CodeRabbit` round 2 on PR #351.
     audio_sink_offline: bool,
     running: bool,
+    /// Set by the terminal command. Only the controller loop replies, after cleanup.
+    shutdown_reply: Option<mpsc::Sender<crate::messages::ShutdownReport>>,
     center_freq: f64,
     sample_rate: f64,
     volume: f32,
@@ -349,23 +353,14 @@ struct DspState {
     /// and to the newly-opened source when the source is rebuilt
     /// from a path or source-type change. Per issue #236.
     file_looping: bool,
-    /// RTL-SDR USB bias-T (5 V on coax) toggle. Persisted in
-    /// state so a `SetBiasTee` dispatched while no source is
-    /// open isn't silently dropped — `open_source` re-applies
-    /// the value to the freshly-built RTL-SDR source. Without
-    /// this, first-play after restart would always start with
-    /// bias-T off regardless of the persisted UI switch.
-    /// Per CR round 1 on PR #550.
-    bias_tee_enabled: bool,
+    /// Power preferences and acknowledgements for the current USB session.
+    bias: bias::Power,
     /// Upconverter offset in Hz — replayed to the source on every
     /// open so the setting survives stop/start (#848 phase 4).
     converter_offset_hz: f64,
-    /// Airspy device serial to open (`None` = first available) —
-    /// applied by the source factory at the next open (#848 phase 5).
-    airspy_serial: Option<u64>,
+    /// Selection for the next Airspy open.
+    airspy_unit: crate::messages::AirspyUnit,
     /// RTL-SDR direct-sampling mode (0 = disabled, 1 = I, 2 = Q).
-    /// Persist-and-replay companion to `bias_tee_enabled` —
-    /// see [issue `#551`].
     direct_sampling_mode: i32,
     /// RTL-SDR tuner offset-tuning toggle (E4000-only, harmless
     /// no-op on other tuners). Per issue `#551`.
@@ -821,6 +816,7 @@ impl DspState {
             network_sink_protocol: DEFAULT_NETWORK_SINK_PROTOCOL,
             audio_sink_offline: false,
             running: false,
+            shutdown_reply: None,
             center_freq: DEFAULT_CENTER_FREQ,
             sample_rate: DEFAULT_SAMPLE_RATE,
             configured_sample_rate: DEFAULT_SAMPLE_RATE,
@@ -847,9 +843,9 @@ impl DspState {
             rtl_tcp_auth_key: None,
             file_path: std::path::PathBuf::new(),
             file_looping: false,
-            bias_tee_enabled: false,
+            bias: bias::Power::new(),
             converter_offset_hz: 0.0,
-            airspy_serial: None,
+            airspy_unit: crate::messages::AirspyUnit::default(),
             direct_sampling_mode: 0,
             offset_tuning_enabled: false,
             rtl_agc_enabled: false,
@@ -936,6 +932,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::Stop => {
             source::handle_stop(state, dsp_tx);
         }
+
+        UiToDsp::Shutdown(reply) => state.shutdown_reply = Some(reply),
 
         UiToDsp::TryWefaxTune { id, freq_hz } => {
             source::handle_wefax_tune(state, dsp_tx, id, freq_hz);
@@ -1201,14 +1199,23 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::SetConverterOffset(offset_hz) => {
             source::handle_set_converter_offset(state, dsp_tx, offset_hz);
         }
-        UiToDsp::SetAirspyDeviceSerial(serial) => {
-            source::handle_set_airspy_device_serial(state, serial);
+        UiToDsp::SetAirspyUnit(unit) => {
+            state.airspy_unit = unit;
+            if state.source_type == SourceType::Airspy {
+                bias::selection_changed(state, dsp_tx);
+            }
         }
         UiToDsp::RefreshAirspyDevices => {
             source::handle_refresh_airspy_devices(dsp_tx);
         }
-        UiToDsp::SetBiasTee(enabled) => {
-            source::handle_set_bias_tee(state, dsp_tx, enabled);
+        UiToDsp::RestoreBiasPreferences(preferences) => {
+            if state.source.is_none() {
+                state.bias.preferences = preferences;
+                bias::source_selected(state, dsp_tx);
+            }
+        }
+        UiToDsp::SetBiasTee { receiver, enabled } => {
+            bias::toggle(state, dsp_tx, &receiver, enabled);
         }
 
         UiToDsp::SetDirectSampling(mode) => {
@@ -1568,8 +1575,10 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // and the UI toggle can't stay latched on across a Stop.
     handle_set_orbcomm_enabled(state, dsp_tx, false);
 
+    bias::release_unidentified_rtl(state, dsp_tx);
+    let receiver = bias::receiver_label(state);
     if let Some(source) = &mut state.source {
-        let _ = source.stop();
+        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
     }
 
     // Snapshot whether the network sink was active BEFORE we
@@ -1591,6 +1600,7 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     }
 
     state.source = None;
+    bias::selection_changed(state, dsp_tx);
     state.wefax_handoff = None;
 
     // Hard stream discontinuity — flush imaging-decoder state so

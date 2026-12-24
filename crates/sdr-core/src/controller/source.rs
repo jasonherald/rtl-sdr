@@ -6,10 +6,10 @@ use super::{
     AcarsHandlerOutcome, AudioSinkType, DEVICE_INDEX, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN,
     DspState, DspToUi, IqFrontend, NetworkSinkStatus, RTL_TCP_STATE_POLL_INTERVAL, RtlSdrSource,
     RtlTcpConnectionState, RxVfo, Source, SourceType, acars_lock_rejects_geometry_change,
-    apply_acars_geometry, apply_bias_tee_idle, cleanup, handle_set_acars_enabled,
+    apply_acars_geometry, bias, cleanup, handle_set_acars_enabled,
     iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change, stop_source,
 };
-use crate::messages::SatelliteTuneError;
+use crate::messages::{AirspyUnit, SatelliteTuneError};
 
 /// Poll the active source's projected `rtl_tcp_connection_state()`
 /// and emit `DspToUi::RtlTcpConnectionState` on edge (state changed
@@ -294,26 +294,6 @@ pub(super) fn airspy_pre_start_settings(state: &DspState, source: &mut dyn Sourc
     }
 }
 
-/// Airspy counterpart of [`rtl_sdr_replay_persisted_settings`].
-/// Only bias-T applies post-start (no PPM — 0.5 ppm TCXO; no direct
-/// sampling / offset tuning / RTL AGC — RTL2832 concepts). Warn +
-/// toast on failure so the UI switch can't silently lie about
-/// hardware state (same contract as the RTL replay, #551).
-pub(super) fn airspy_replay_persisted_settings(
-    state: &DspState,
-    source: &mut dyn Source,
-    dsp_tx: &mpsc::Sender<DspToUi>,
-) {
-    if let Err(e) = source.set_bias_tee(state.bias_tee_enabled) {
-        tracing::warn!(
-            error = %e,
-            enabled = state.bias_tee_enabled,
-            "re-applying persisted bias-T on Airspy open failed"
-        );
-        let _ = dsp_tx.send(DspToUi::Error(format!("Bias tee failed: {e}")));
-    }
-}
-
 /// Re-apply the persisted RTL-SDR settings tracked on
 /// [`DspState`] to a freshly-opened source. Each setting is
 /// best-effort — we warn-log and toast on failure but never
@@ -327,10 +307,9 @@ pub(super) fn airspy_replay_persisted_settings(
 /// the freshly-built `Box<dyn Source>` before it's stored on
 /// `state.source`.
 ///
-/// Replay order matches the rationale in the call site comment:
-/// PPM (clock baseline) → offset-tuning → discrete gain index →
-/// bias-T last (LNA power should follow the established signal
-/// path, not lead it). Direct sampling, RTL AGC, tuner gain mode
+/// Apply PPM, offset tuning and the discrete gain index. Bias-T is
+/// handled by [`bias::opened`] after confirming the receiver identity.
+/// Direct sampling, RTL AGC, tuner gain mode
 /// and gain are NOT replayed here: they are dispatched by
 /// [`rtl_sdr_pre_start_settings`] ahead of `start()`, which
 /// programs them itself (#703).
@@ -389,18 +368,6 @@ pub(super) fn rtl_sdr_replay_persisted_settings(
     // does fill the table at open time. Per CR round 1 on
     // PR #553.
     replay_tuner_gain_index(state, source, dsp_tx);
-
-    if let Err(e) = source.set_bias_tee(state.bias_tee_enabled) {
-        tracing::warn!(
-            error = %e,
-            enabled = state.bias_tee_enabled,
-            "re-applying persisted bias-T on source open failed"
-        );
-        let _ = dsp_tx.send(DspToUi::Error(format!(
-            "Bias tee {} failed: {e}",
-            if state.bias_tee_enabled { "on" } else { "off" }
-        )));
-    }
 }
 
 /// Replay a persisted discrete tuner-gain index, bounds-checked
@@ -452,7 +419,9 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
         // the nearest supported value instead of failing Play.
         SourceType::Airspy => {
             let mut source = sdr_source_airspy::AirspySource::new();
-            source.set_device_serial(state.airspy_serial);
+            if let AirspyUnit::Serial(serial) = state.airspy_unit {
+                source.set_device_serial(Some(serial));
+            }
             Box::new(source)
         }
         SourceType::Network => Box::new(sdr_source_network::NetworkSource::new(
@@ -544,8 +513,8 @@ fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(
     Ok(())
 }
 
-fn start_configured_source(
-    state: &DspState,
+pub(super) fn start_configured_source(
+    state: &mut DspState,
     source: &mut dyn Source,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> Result<(), String> {
@@ -557,40 +526,24 @@ fn start_configured_source(
     }
     if state.source_type == SourceType::Airspy {
         airspy_pre_start_settings(state, source);
+        bias::prepare_airspy(state, source)?;
     }
 
-    source.start().map_err(|e| e.to_string())?;
+    match source.start() {
+        Ok(()) => {}
+        Err(sdr_types::SourceError::StartCleanupFailed { start, cleanup }) => {
+            let receiver = bias::receiver_label(state);
+            state
+                .bias
+                .report_release_failure(dsp_tx, &receiver, &cleanup);
+            return Err(start);
+        }
+        Err(error) => return Err(error.to_string()),
+    }
 
-    // Re-apply persisted RTL-SDR settings to the freshly-opened
-    // source. Each `UiToDsp::SetX` handler writes to state up-
-    // front (so dispatches with no live source aren't lost) and
-    // forwards to the live source if any. Without this replay,
-    // first-play after restart would land with each setting at
-    // the dongle's power-on default rather than the user's
-    // persisted choice.
-    //
-    // All settings always apply (not gated on non-default
-    // values) so explicit OFF / 0 / disabled-mode also wins
-    // over any stale state from a prior app. No-op for non-RTL-
-    // SDR sources, so we gate on `SourceType::RtlSdr`. Warn-
-    // and-continue on each failure plus a non-fatal toast so
-    // the user isn't left with a UI switch that silently lies
-    // about hardware state.
-    //
-    // Replay order: PPM first (clock baseline that affects the
-    // tuner's sample-rate / freq accuracy), then path-shaping
-    // toggles (direct sampling, offset tuning, RTL-AGC), then
-    // tuner gain mode + value, then bias-T (LNA power last so
-    // earlier failures don't leave the LNA powered without the
-    // intended signal path).
-    //
-    // Per #551 (and CR round 2 on PR #550 for the bias-T
-    // template).
+    // Replay the remaining tuner settings after the device is running.
     if state.source_type == SourceType::RtlSdr {
         rtl_sdr_replay_persisted_settings(state, source, dsp_tx);
-    }
-    if state.source_type == SourceType::Airspy {
-        airspy_replay_persisted_settings(state, source, dsp_tx);
     }
     Ok(())
 }
@@ -619,10 +572,12 @@ pub(super) fn open_source(
     // Rebuild frontend and VFO before committing the source to state.
     // If either fails, stop the source to avoid a leaked running source.
     if let Err(e) = rebuild_frontend(state).and_then(|()| rebuild_vfo_echoing(state, dsp_tx)) {
-        let _ = source.stop();
+        let receiver = bias::receiver_label(state);
+        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
         return Err(e);
     }
     state.source = Some(source);
+    bias::opened(state, dsp_tx);
 
     tracing::info!(
         sample_rate = state.sample_rate,
@@ -1530,6 +1485,7 @@ pub(super) fn handle_set_source_type(
         stop_source(state, dsp_tx);
     }
     state.source_type = source_type;
+    bias::source_selected(state, dsp_tx);
     // Force the rtl_tcp status row to reset when switching
     // away from RTL-TCP. Without this, a user mid-session
     // who switches to a different source would see the
@@ -1733,70 +1689,10 @@ pub(super) fn handle_set_converter_offset(
     });
 }
 
-/// Handler for `UiToDsp::SetAirspyDeviceSerial` (#848 phase 5).
-/// Stored only — the source factory applies it at the next open; an
-/// already-running stream is not re-opened.
-pub(super) fn handle_set_airspy_device_serial(state: &mut DspState, serial: Option<u64>) {
-    tracing::info!(?serial, "set airspy device serial");
-    state.airspy_serial = serial;
-}
-
-/// Handler for `UiToDsp::RefreshAirspyDevices` (#848 phase 5):
-/// enumerate connected devices and answer with the serial list.
-/// Enumeration only reads USB descriptors, so it is safe while a
-/// stream is running.
+/// A failed scan carries no evidence that a saved selection disappeared.
 pub(super) fn handle_refresh_airspy_devices(dsp_tx: &mpsc::Sender<DspToUi>) {
-    match sdr_source_airspy::list_device_serials() {
-        Ok(serials) => {
-            tracing::info!(count = serials.len(), "airspy device enumeration");
-            let _ = dsp_tx.send(DspToUi::AirspyDeviceList(serials));
-        }
-        Err(e) => {
-            tracing::warn!("airspy device enumeration failed: {e}");
-            let _ = dsp_tx.send(DspToUi::AirspyDeviceList(Vec::new()));
-        }
-    }
-}
-
-/// Handler for `UiToDsp::SetBiasTee`, extracted from `handle_command`
-/// (#816 PR B).
-pub(super) fn handle_set_bias_tee(
-    state: &mut DspState,
-    dsp_tx: &mpsc::Sender<DspToUi>,
-    enabled: bool,
-) {
-    tracing::debug!(enabled, "set bias tee");
-    // Persist FIRST so a dispatch with no live source
-    // (e.g. startup before the user hits Play) survives
-    // until `open_source` runs. Per CR on PR #550.
-    state.bias_tee_enabled = enabled;
-    if let Some(source) = &mut state.source {
-        // Live-stream path: dongle is open and held by the
-        // running source.
-        if let Err(e) = source.set_bias_tee(enabled) {
-            tracing::warn!("set bias tee failed: {e}");
-            let _ = dsp_tx.send(DspToUi::Error(format!("Bias tee failed: {e}")));
-        }
-    } else if state.source_type == SourceType::RtlSdr {
-        // Idle path (#652): no live source, but the user has
-        // selected RTL-SDR. Briefly open the dongle, set the
-        // GPIO, and drop. Lets a user toggle bias-T between
-        // sessions to power their SAWbird+ on/off without
-        // having to start playback first. The RTL-SDR Blog v3
-        // GPIO latches state across device close, so the
-        // change persists until the next toggle (or until a
-        // streaming session reapplies via
-        // `rtl_sdr_replay_persisted_settings`).
-        if let Err(e) = apply_bias_tee_idle(DEVICE_INDEX, enabled) {
-            tracing::warn!("idle bias-T toggle failed: {e}");
-            let _ = dsp_tx.send(DspToUi::Error(format!(
-                "Bias tee toggle failed (device busy or unavailable): {e}"
-            )));
-        }
-    }
-    // For non-RTL-SDR source types (file / network), bias-T
-    // doesn't apply — silent no-op consistent with
-    // `RtlSdrSource::set_bias_tee`'s default trait fallback.
+    let result = sdr_source_airspy::list_device_serials().map_err(|e| e.to_string());
+    let _ = dsp_tx.send(DspToUi::AirspyDeviceList(result));
 }
 
 /// Handler for `UiToDsp::SetDirectSampling`, extracted from `handle_command`

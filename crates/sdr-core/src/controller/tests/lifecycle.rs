@@ -22,7 +22,10 @@ fn dsp_state_rtl_sdr_persist_fields_default_correctly() {
     // dispatch yet) doesn't change hardware behavior.
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let state = DspState::new(dsp_tx).unwrap();
-    assert!(!state.bias_tee_enabled);
+    assert_eq!(
+        state.bias.preferences,
+        crate::messages::BiasPreferences::default()
+    );
     assert_eq!(state.direct_sampling_mode, 0);
     assert!(!state.offset_tuning_enabled);
     assert!(!state.rtl_agc_enabled);

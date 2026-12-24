@@ -335,9 +335,7 @@ pub fn build_window(
     // channel-and-Arc plumbing the previous `dsp_controller::spawn_dsp_thread`
     // call assembled inline. The Engine itself is wrapped in `Rc` and
     // captured by the DSP-poll closure below so it lives for the lifetime
-    // of this window. When the window closes, the closure (and therefore
-    // the Engine) is dropped, the command channel disconnects, and the
-    // detached DSP thread exits naturally.
+    // of this window. Both quit paths explicitly wait for receiver cleanup.
     //
     // `Engine::new` can fail if the OS rejects `std::thread::Builder::spawn`
     // (rare, but possible under resource pressure). Earlier drafts of this
@@ -790,6 +788,7 @@ pub fn build_window(
     // rather than "tune via stale state". Per CR round 1 on PR #568.
     let app_for_close = app.clone();
     let state_for_close = std::rc::Rc::clone(&state);
+    let engine_for_close = Rc::clone(&engine);
     let config_for_close = std::sync::Arc::clone(config);
     let toast_overlay_close = toast_overlay.downgrade();
     let transcription_engine_close = std::rc::Rc::clone(&transcription_engine);
@@ -799,6 +798,9 @@ pub fn build_window(
     // own window and form a retention cycle. Per CR round 1 on PR
     // #572.
     window.connect_close_request(move |w| {
+        if state_for_close.quitting.get() {
+            return glib::Propagation::Stop;
+        }
         let bt = std::backtrace::Backtrace::capture();
         tracing::info!(backtrace = ?bt, "main window close-request fired");
 
@@ -830,6 +832,7 @@ pub fn build_window(
             return glib::Propagation::Stop;
         }
 
+        state_for_close.quitting.set(true);
         // Real close — tray failed to spawn (or the user disabled
         // close-to-tray). Drop the application hold guard so the
         // GApplication can release its reference and exit naturally
@@ -841,8 +844,9 @@ pub fn build_window(
         app_for_close.remove_action(crate::notify::TUNE_SATELLITE_ACTION);
         transcription_engine_close.borrow_mut().shutdown_nonblocking();
         // Same synchronous persist as the tray quit path (#762).
-        if let Err(e) = config_for_close.flush() {
-            tracing::warn!("config flush at close failed: {e}");
+        if let Some(message) = quit::shutdown_and_flush(&engine_for_close, &config_for_close) {
+            quit::warn_before_close(w, &message);
+            return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
     });
@@ -903,6 +907,7 @@ pub fn build_window(
     let state_for_quit = Rc::clone(&state);
     let window_for_quit = window.clone();
     let transcription_for_quit = Rc::clone(&transcription_engine);
+    let engine_for_quit = Rc::clone(&engine);
     let config_for_quit = std::sync::Arc::clone(config);
     let tray_quit = quit::tray_quit_action(&state, &window, move || {
         perform_real_quit(
@@ -910,6 +915,7 @@ pub fn build_window(
             &state_for_quit,
             &window_for_quit,
             &transcription_for_quit,
+            &engine_for_quit,
             &config_for_quit,
         );
     });
@@ -1251,20 +1257,8 @@ pub fn build_window(
 
     // --- Poll DspToUi channel and shared FFT buffer from the GTK main loop ---
     //
-    // The DSP thread itself was already spawned by `Engine::new` above;
-    // we just hook the GTK main loop into the channels and FFT buffer it
-    // exposed. The closure captures an `Rc<Engine>` clone, which is what
-    // keeps the engine alive while the timeout is registered. To make
-    // the lifetime self-cleaning, the closure also captures a `Weak`
-    // reference to the window: when the window drops (i.e., on close),
-    // the next timeout tick fails to upgrade the weak ref, calls
-    // `engine.shutdown()` to send a final `Stop`, and returns
-    // `ControlFlow::Break`. Returning Break removes this source from the
-    // GLib main context, which drops the closure and the captured
-    // `Rc<Engine>` clone — at which point the engine itself drops (its
-    // last Rc), closing the command channel and letting the detached
-    // controller thread exit naturally on its next `recv_timeout` tick.
-    //
+    // Normal close and Quit wait for receiver cleanup before flushing
+    // preferences. Keep a fallback for a window destroyed by the host.
     // Without this Weak check the closure would outlive the window
     // (`glib::timeout_add_local` attaches to the *global* main context,
     // not to the window) and the engine would persist as a headless
@@ -1358,6 +1352,7 @@ pub fn build_window(
         demod_dropdown: demod_dropdown_for_dsp.clone(),
         sample_rate_row: sample_rate_row_for_dsp.clone(),
         airspy_device_row: panels.source.airspy_device_row.clone(),
+        bias_tee_row: panels.source.bias_tee_row.clone(),
         converter_offset_row: panels.source.converter_offset_row.clone(),
         config: std::sync::Arc::clone(config),
         decimation_row: decimation_row_for_dsp.clone(),
@@ -1386,6 +1381,9 @@ pub fn build_window(
     };
 
     let _ = glib::timeout_add_local(Duration::from_millis(DSP_POLL_INTERVAL_MS), move || {
+        if dsp_event_ctx.state.quitting.get() {
+            return glib::ControlFlow::Break;
+        }
         // Window-lifecycle gate. If the window is gone, send the engine
         // an explicit Stop and ask GLib to drop this source. The
         // shutdown call is best-effort: if the engine has already torn
@@ -1773,15 +1771,14 @@ fn perform_real_quit(
     state: &Rc<AppState>,
     window: &adw::ApplicationWindow,
     transcription_engine: &Rc<RefCell<sdr_transcription::TranscriptionEngine>>,
+    engine: &Engine,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     tracing::info!("tray-quit: shutting down");
-    // Persist synchronously: the auto-save handle's `Drop` only runs
-    // once every `Arc` clone captured by GTK closures and timers has
-    // died, which is too late for a setting changed < 1 s ago (#762).
-    if let Err(e) = config.flush() {
-        tracing::warn!("config flush at quit failed: {e}");
+    if state.quitting.replace(true) {
+        return;
     }
+    let warning = quit::shutdown_and_flush(engine, config);
     // Join the tray worker thread first so its callbacks can't fire
     // against torn-down state during the rest of this teardown.
     if let Some(mut handle) = state.tray_handle.borrow_mut().take() {
@@ -1797,5 +1794,9 @@ fn perform_real_quit(
     // close-to-tray took it over.
     app.remove_action(crate::notify::TUNE_SATELLITE_ACTION);
     transcription_engine.borrow_mut().shutdown_nonblocking();
-    window.destroy();
+    if let Some(message) = warning {
+        quit::warn_before_close(window, &message);
+    } else {
+        window.destroy();
+    }
 }

@@ -137,13 +137,12 @@ pub struct AppState {
     /// which would in turn re-emit `BandwidthChanged` and waste a
     /// round trip per UI reflection.
     pub suppress_bandwidth_notify: Cell<bool>,
-    /// Re-entrancy guard for programmatic Airspy-unit combo updates
-    /// from the `DspToUi::AirspyDeviceList` handler. Without it, the
-    /// fallback re-select of "First available" when the persisted
-    /// unit is temporarily disconnected would fire the notify
-    /// handler and WIPE the saved serial from config. Same pattern
-    /// as [`Self::suppress_bandwidth_notify`]. Per Codacy round 1 on
-    /// PR #852.
+    /// A real quit has begun. Ignore repeated quits and queued status
+    /// updates while a receiver warning is awaiting acknowledgement.
+    pub quitting: Cell<bool>,
+    /// Only a controller acknowledgement may arm the bias switch.
+    pub bias_status: Cell<Option<crate::messages::BiasTeeStatus>>,
+    /// Suppress selection notifications while rebuilding the USB list.
     pub suppress_airspy_unit_notify: Cell<bool>,
     /// Mirror of `suppress_bandwidth_notify` for the demod dropdown.
     /// Set true when we're programmatically changing the selected
@@ -647,6 +646,8 @@ impl AppState {
             is_running: Cell::new(false),
             play_after_stop: Cell::new(None),
             live_source_rates: RefCell::new(None),
+            quitting: Cell::new(false),
+            bias_status: Cell::new(None),
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),
             last_dispatched_vfo_offset_hz: Cell::new(0.0),

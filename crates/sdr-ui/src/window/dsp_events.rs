@@ -50,6 +50,7 @@ pub(super) struct DspEventCtx {
     pub(super) demod_dropdown: gtk4::DropDown,
     pub(super) sample_rate_row: adw::ComboRow,
     pub(super) airspy_device_row: adw::ComboRow,
+    pub(super) bias_tee_row: adw::SwitchRow,
     pub(super) converter_offset_row: adw::SpinRow,
     pub(super) config: std::sync::Arc<sdr_config::ConfigManager>,
     pub(super) decimation_row: adw::ComboRow,
@@ -98,17 +99,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
-        DspToUi::ConverterOffsetApplied {
-            requested_hz,
-            active_hz,
-        } => {
-            apply_converter_offset(
-                &ctx.state,
-                &ctx.converter_offset_row,
-                requested_hz,
-                active_hz,
-            );
-        }
+        DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
         DspToUi::WefaxTuneResult { id, result } => {
             if let Err(message) = super::wefax::finish_tune(&ctx.tune_ctx, id, result) {
                 on_error(ctx, &message);
@@ -128,8 +119,11 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::SampleRateChanged(rate) => on_sample_rate_changed(ctx, rate),
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
         msg @ (DspToUi::DeviceInfo(_)
+        | DspToUi::ConverterOffsetApplied { .. }
         | DspToUi::GainList(_)
         | DspToUi::SampleRateList { .. }
+        | DspToUi::BiasTeeStatus(_)
+        | DspToUi::BiasPreferencesChanged(_)
         | DspToUi::AirspyDeviceList(_)) => on_device_capability_event(ctx, msg),
         DspToUi::AudioRecordingStarted(path) => on_audio_recording_started(ctx, &path),
         DspToUi::AudioRecordingStopped => on_audio_recording_stopped(ctx),
@@ -305,10 +299,37 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
         DspToUi::SampleRateList { rates, current_hz } => {
             on_sample_rate_list(ctx, &rates, current_hz);
         }
-        DspToUi::AirspyDeviceList(serials) => on_airspy_device_list(ctx, &serials),
-        // The outer dispatch only routes the four variants above; a
-        // stray event is a wiring bug worth logging, not a panic
-        // (no-panic rule for library crates).
+        DspToUi::ConverterOffsetApplied {
+            requested_hz,
+            active_hz,
+        } => {
+            apply_converter_offset(
+                &ctx.state,
+                &ctx.converter_offset_row,
+                requested_hz,
+                active_hz,
+            );
+        }
+        DspToUi::AirspyDeviceList(scan) => {
+            if let Err(error) = &scan {
+                on_error(ctx, &format!("Airspy discovery failed. {error}"));
+            }
+            super::source::receiver::refresh(
+                &ctx.state,
+                &ctx.airspy_device_row,
+                scan.as_deref().ok(),
+            );
+        }
+        DspToUi::BiasTeeStatus(status) => super::source::receiver::show_status(
+            &ctx.state,
+            &ctx.airspy_device_row,
+            &ctx.bias_tee_row,
+            &status,
+        ),
+        DspToUi::BiasPreferencesChanged(prefs) => {
+            sidebar::source_panel::save_bias_preferences(&ctx.config, &prefs);
+        }
+        // Log unexpected routing without disrupting the GTK event loop.
         other => tracing::warn!(
             ?other,
             "non-capability event routed to on_device_capability_event"
@@ -357,61 +378,6 @@ fn on_sample_rate_list(ctx: &DspEventCtx, rates: &[f64], current_hz: f64) {
         #[allow(clippy::cast_possible_truncation, reason = "rate tables are tiny")]
         sample_rate_row.set_selected(idx as u32);
     }
-}
-
-/// `DspToUi::AirspyDeviceList` arm of [`handle_dsp_message`] (#848
-/// phase 5): rebuild the Airspy unit combo as "First available" plus
-/// one entry per enumerated serial, then re-select the persisted
-/// serial when it is still connected (falling back to "first
-/// available" otherwise — the splice fires transient notifies the
-/// wiring's bounds guard discards).
-fn on_airspy_device_list(ctx: &DspEventCtx, serials: &[u64]) {
-    let DspEventCtx {
-        state,
-        airspy_device_row,
-        config,
-        ..
-    } = ctx;
-    tracing::info!(count = serials.len(), "airspy device list received");
-    let Some(model) = airspy_device_row
-        .model()
-        .and_then(|m| m.downcast::<gtk4::StringList>().ok())
-    else {
-        tracing::warn!("airspy unit combo model is not a StringList; skipping repopulate");
-        return;
-    };
-    let mut labels = vec![sidebar::source_panel::AIRSPY_FIRST_AVAILABLE_LABEL.to_string()];
-    labels.extend(
-        serials
-            .iter()
-            .map(|&sn| sdr_source_airspy::format_device_serial(sn)),
-    );
-    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    // Guard the whole programmatic update: the splice and the
-    // re-select both fire `selected` notifies, and the fallback to
-    // "First available" for a temporarily disconnected unit must NOT
-    // overwrite the persisted serial — it stays saved so the unit is
-    // re-selected when it reappears. Per Codacy round 1 on PR #852.
-    state.suppress_airspy_unit_notify.set(true);
-    model.splice(0, model.n_items(), &label_refs);
-    let persisted = sidebar::source_panel::load_airspy_serial(config);
-    // Runtime selection = the persisted unit only while it is
-    // actually connected. The guard keeps the CONFIG untouched, but
-    // the DSP state must match what the combo shows — otherwise the
-    // factory would try to open the missing serial while the UI says
-    // "First available". Dispatch explicitly (None = first
-    // available); the persisted value re-selects and re-dispatches
-    // when the unit reappears. Per CR round 3 on PR #852.
-    let connected_serial = persisted.filter(|sn| serials.contains(sn));
-    #[allow(clippy::cast_possible_truncation, reason = "device lists are tiny")]
-    let selected = connected_serial
-        .and_then(|sn| serials.iter().position(|&s| s == sn))
-        .map_or(sidebar::source_panel::AIRSPY_FIRST_AVAILABLE_INDEX, |pos| {
-            pos as u32 + sidebar::source_panel::AIRSPY_FIRST_SERIAL_INDEX
-        });
-    airspy_device_row.set_selected(selected);
-    state.send_dsp(super::UiToDsp::SetAirspyDeviceSerial(connected_serial));
-    state.suppress_airspy_unit_notify.set(false);
 }
 
 /// Recording ↔ transcription mutex, UI leg: the controller's
@@ -929,6 +895,16 @@ fn on_signal_level(ctx: &DspEventCtx, level: f32) {
     // frequency so the display refreshes if the user later
     // tweaks ERP / calibration.
     radio_panel.update_distance_from_signal(level, state.center_frequency.get());
+}
+
+/// Keep the old session's warning visible across subsequent source changes.
+fn on_release_failure(ctx: &DspEventCtx, message: &str) {
+    if let Some(overlay) = ctx.toast_overlay_weak.upgrade() {
+        let toast = plain_toast(message);
+        toast.set_timeout(TOAST_TIMEOUT_PERSISTENT);
+        toast.set_priority(adw::ToastPriority::High);
+        overlay.add_toast(toast);
+    }
 }
 
 /// `DspToUi::Error` arm of [`handle_dsp_message`], split out per

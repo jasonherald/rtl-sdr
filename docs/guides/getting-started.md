@@ -34,9 +34,40 @@ SDR-RS also supports the **Airspy R2 / Mini** — a step-up receiver
 instead of ~2.4, and a cleaner front end). Everything in this guide
 applies to it too: pick "Airspy R2 / Mini" in the Source panel's
 Device row and the sample-rate and gain controls adapt to it
-automatically. If you have more than one Airspy plugged in, an
-"Airspy Unit" row appears so you can pick which serial number to
-open.
+automatically.
+
+In **Airspy Unit**, choose a serial number to use a particular receiver.
+If it goes missing or more than one unit reports the same serial,
+SDR-RS keeps your selection. Reconnect the receiver and use the refresh
+button, or choose another unit. An invalid saved serial also requires a
+new selection.
+
+**Bias-T** supplies power over the antenna cable. The old shared setting
+starts off after upgrading. If your accessory needs power, enable it
+again for the intended receiver.
+
+- With a specific Airspy selected, the idle switch shows the preference
+  for the next **Play**. SDR-RS checks the board serial before applying it.
+  **Stop** requests power off and keeps the preference.
+- With **First available**, start playback before enabling **Bias-T**.
+  It applies only to that session.
+- RTL-SDR remembers power separately for each identifiable dongle.
+  Idle control and replay require a unique matching USB serial. If
+  serials are missing or duplicated, use the live switch during playback.
+  An RTL-SDR can retain power after **Stop**. The idle switch shows a
+  saved setting. With OFF saved, press **Play** to apply it to the connected
+  dongle. If an OFF request was interrupted, verify the selected dongle
+  and retry OFF.
+
+If the Airspy cannot confirm the requested Bias-T setting, playback
+does not start. This also applies when the requested setting is OFF.
+Turning the switch off cancels automatic power for the displayed
+receiver even if you just pressed **Stop**.
+
+If SDR-RS cannot confirm shutdown, it shows a warning before closing.
+Do not assume that the antenna connector is unpowered. If saving the
+old shared setting failed, verify that it is OFF before using an older
+version of SDR-RS.
 
 > **Legal note:** Monitoring rules vary by country and (in the US)
 > by state. Broadcast and amateur radio are universally legal to

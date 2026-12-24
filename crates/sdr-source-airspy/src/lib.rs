@@ -18,6 +18,9 @@
 //! fullscale to the pipeline's ±1.0 convention (see
 //! [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step is needed.
 
+mod bias;
+
+use bias::Session;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
@@ -135,7 +138,7 @@ struct PendingBlock {
 
 /// Airspy IQ source for the pipeline.
 pub struct AirspySource {
-    device: Option<Device>,
+    device: Option<Session<Device>>,
     sample_rate: f64,
     frequency: f64,
     /// Device-reported IQ rates, snapshotted at open (f64 for the
@@ -159,8 +162,8 @@ pub struct AirspySource {
     /// Most-recent gain mode (`Some(true)` = manual). Manual is the
     /// default: composite linearity gain applied, per-stage AGCs off.
     last_gain_manual: Option<bool>,
-    /// Bias-T state to replay on open (powers a `SpyVerter` / external
-    /// LNA). Dispatches are remembered even with the device closed.
+    /// Desired power for a named unit. First available always opens
+    /// unpowered and accepts an explicit live toggle for this session.
     bias_tee: bool,
     /// Serial number of the device to open at `start()`; `None`
     /// opens the first enumerated device. Per #848 phase 5.
@@ -213,23 +216,30 @@ impl AirspySource {
     /// re-opened. Per #848 phase 5.
     pub fn set_device_serial(&mut self, serial: Option<u64>) {
         tracing::info!(?serial, "AirspySource::set_device_serial dispatch");
-        self.device_serial = serial;
+        if self.device_serial != serial {
+            self.bias_tee = false;
+            self.device_serial = serial;
+        }
     }
 
-    /// Open the selected (or first enumerated) device and program the pre-stream
-    /// state: latch `Float32Iq` (before the rate snapshot —
-    /// `try_samplerates()` reports per-sample-type values), snapshot the
-    /// firmware rate table, clamp + apply the requested rate, tune,
-    /// replay gain state, and apply bias-T (non-fatal). Split out of
-    /// `start()` per the 50-NLOC gate on PR #850.
-    fn open_and_configure(&mut self) -> Result<Device, SourceError> {
-        let mut device = match self.device_serial {
-            Some(serial) => Device::open_serial(serial).map_err(|e| {
-                SourceError::OpenFailed(format!("serial {}: {e}", format_device_serial(serial)))
-            })?,
-            None => Device::open().map_err(|e| SourceError::OpenFailed(e.to_string()))?,
-        };
+    fn open_selected(&self) -> Result<Session<Device>, SourceError> {
+        Session::open(
+            self.device_serial,
+            || Device::open().map_err(|e| SourceError::OpenFailed(e.to_string())),
+            |serial| {
+                Device::open_verified(Some(serial))
+                    .map(|(device, _)| device)
+                    .map_err(|e| {
+                        SourceError::OpenFailed(format!(
+                            "Airspy {}: {e}. Check the Airspy Unit selection.",
+                            format_device_serial(serial)
+                        ))
+                    })
+            },
+        )
+    }
 
+    fn configure(&mut self, device: &mut Device) -> Result<(), SourceError> {
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device
@@ -267,7 +277,7 @@ impl AirspySource {
             SourceError::TuneFailed(format!("{:.3} MHz: {e}", self.frequency / HERTZ_PER_MHZ))
         })?;
 
-        self.apply_gain_state(&device)?;
+        self.apply_gain_state(device)?;
         // Remember the effective state so later mode flips replay the
         // same values (mirrors the RTL source's start() contract).
         self.last_gain_manual = Some(self.last_gain_manual.unwrap_or(true));
@@ -275,12 +285,7 @@ impl AirspySource {
             self.last_linearity_step = Some(FIRST_TIME_LINEARITY_STEP);
         }
 
-        if let Err(e) = device.set_rf_bias(self.bias_tee) {
-            // Non-fatal: bias-T only matters for externally powered
-            // frontends; surface it in the log and stream anyway.
-            tracing::warn!(enabled = self.bias_tee, error = %e, "set_rf_bias failed");
-        }
-        Ok(device)
+        Ok(())
     }
 
     /// Translate a display frequency to the hardware tune target by
@@ -378,15 +383,16 @@ pub fn format_device_serial(serial: u64) -> String {
     format!("{serial:016X}")
 }
 
-/// Parse a serial persisted by [`format_device_serial`]. Accepts
-/// lowercase for hand-edited configs; `None` on empty or non-hex
-/// input.
+/// Only a full, nonzero serial identifies a receiver. The driver treats
+/// zero as a wildcard on some open paths.
 #[must_use]
 pub fn parse_device_serial(text: &str) -> Option<u64> {
-    if text.is_empty() {
+    if text.len() != 16 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    u64::from_str_radix(text, 16).ok()
+    u64::from_str_radix(text, 16)
+        .ok()
+        .filter(|&serial| serial != 0)
 }
 
 impl Source for AirspySource {
@@ -402,7 +408,10 @@ impl Source for AirspySource {
             bias_tee = self.bias_tee,
             "AirspySource::start: opening device"
         );
-        let mut device = self.open_and_configure()?;
+        if self.device.is_some() {
+            return Err(SourceError::AlreadyRunning);
+        }
+        let session = self.open_selected()?;
 
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(BLOCK_CHANNEL_BOUND);
         // Fresh per-session state: if a previous `stop_rx` failed,
@@ -413,37 +422,37 @@ impl Source for AirspySource {
         self.bridge_dropped_blocks = Arc::new(AtomicU64::new(0));
         let stream_dead = Arc::clone(&self.stream_dead);
         let bridge_dropped = Arc::clone(&self.bridge_dropped_blocks);
-        device
-            .start_rx(move |transfer| {
-                let keep = bridge_transfer(
-                    &tx,
-                    &transfer.samples,
-                    transfer.dropped_samples,
-                    &bridge_dropped,
-                );
-                if !keep {
-                    stream_dead.store(true, Ordering::Release);
-                }
-                keep
-            })
-            .map_err(|e| SourceError::OpenFailed(format!("start_rx: {e}")))?;
+        let session = session.start(
+            self.bias_tee,
+            |device| self.configure(device),
+            |device| {
+                device
+                    .start_rx(move |transfer| {
+                        let keep = bridge_transfer(
+                            &tx,
+                            &transfer.samples,
+                            transfer.dropped_samples,
+                            &bridge_dropped,
+                        );
+                        if !keep {
+                            stream_dead.store(true, Ordering::Release);
+                        }
+                        keep
+                    })
+                    .map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))
+            },
+        )?;
 
         self.blocks = Some(rx);
         self.current = None;
-        self.device = Some(device);
+        self.device = Some(session);
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
-        if let Some(mut device) = self.device.take()
-            && let Err(e) = device.stop_rx()
-        {
-            // Drop still closes the USB handle after a failed stop.
-            tracing::warn!(error = %e, "AirspySource::stop: stop_rx failed");
-        }
         self.blocks = None;
         self.current = None;
-        Ok(())
+        self.device.take().map_or(Ok(()), Session::shutdown)
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
@@ -452,7 +461,7 @@ impl Source for AirspySource {
         // only after the driver accepted; with no device open,
         // remember for `start()` (same contract as RTL, #742).
         let hardware_hz = self.hardware_freq_hz(frequency_hz)?;
-        if let Some(device) = &self.device {
+        if let Some(Session { device, .. }) = &self.device {
             device.set_freq(hardware_hz).map_err(|e| {
                 SourceError::TuneFailed(format!("{:.3} MHz: {e}", frequency_hz / HERTZ_PER_MHZ))
             })?;
@@ -470,7 +479,7 @@ impl Source for AirspySource {
     }
 
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), SourceError> {
-        if let Some(device) = &self.device {
+        if let Some(Session { device, .. }) = &self.device {
             let (index, _) = nearest_rate_entry(&self.sample_rates, rate)
                 .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))?;
             let applied = device
@@ -531,7 +540,7 @@ impl Source for AirspySource {
         // Remember even when closed so `start()` replays the user's
         // choice instead of the first-time default (#626 contract).
         self.last_linearity_step = Some(step);
-        if let Some(device) = &self.device {
+        if let Some(Session { device, .. }) = &self.device {
             device
                 .set_linearity_gain(step)
                 .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
@@ -543,7 +552,7 @@ impl Source for AirspySource {
         let device_open = self.device.is_some();
         tracing::info!(manual, device_open, "AirspySource::set_gain_mode dispatch");
         self.last_gain_manual = Some(manual);
-        if let Some(device) = &self.device {
+        if let Some(Session { device, .. }) = &self.device {
             if manual {
                 // Composite gain write disables both AGCs itself.
                 let step = self
@@ -580,17 +589,19 @@ impl Source for AirspySource {
     }
 
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), SourceError> {
-        // Powers a SpyVerter / mast-head LNA over the RF port.
-        // Remembered for replay on open, forwarded live otherwise —
-        // same contract as the RTL source (#537 / #739 lineage).
-        let device_open = self.device.is_some();
-        tracing::info!(enabled, device_open, "AirspySource::set_bias_tee dispatch");
-        self.bias_tee = enabled;
-        if let Some(device) = &self.device {
-            device
-                .set_rf_bias(enabled)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+        // First available can refer to a different receiver on every open.
+        self.bias_tee = false;
+        if let Some(session) = &mut self.device {
+            if enabled && session.serial != self.device_serial {
+                return Err(SourceError::InvalidParameter(
+                    "Airspy selection changed. Restart playback first.".into(),
+                ));
+            }
+            session.set_bias(enabled)?;
+        } else if enabled && self.device_serial.is_none_or(|sn| sn == 0) {
+            return Err(SourceError::NotRunning);
         }
+        self.bias_tee = enabled && self.device_serial.is_some();
         Ok(())
     }
 
