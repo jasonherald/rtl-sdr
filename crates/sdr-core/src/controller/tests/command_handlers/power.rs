@@ -40,12 +40,12 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
             ..Default::default()
         },
     );
-    let generation = status(&rx).generation;
+    let receiver = status(&rx);
     handle_command(
         &mut state,
         &tx,
         UiToDsp::SetBiasTee {
-            generation,
+            receiver: receiver.clone(),
             enabled: true,
         },
     );
@@ -62,7 +62,7 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
         &mut state,
         &tx,
         UiToDsp::SetBiasTee {
-            generation,
+            receiver,
             enabled: true,
         },
     );
@@ -105,7 +105,7 @@ fn airspy_authorization_is_per_serial_and_never_replayed_for_first_available() {
     let a = AirspyUnit::Serial(1);
     let b = AirspyUnit::Serial(2);
     handle_command(&mut state, &tx, UiToDsp::SetAirspyUnit(a));
-    bias::toggle(&mut state, &tx, status(&rx).generation, true);
+    bias::toggle(&mut state, &tx, &status(&rx), true);
     assert!(rx.try_iter().any(
         |msg| matches!(msg, DspToUi::BiasPreferencesChanged(prefs) if prefs.airspy.contains(&1))
     ));
@@ -129,16 +129,16 @@ fn first_available_requires_the_current_live_session_and_rejects_queued_toggles(
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     handle_command(&mut state, &tx, UiToDsp::SetSourceType(SourceType::Airspy));
-    bias::toggle(&mut state, &tx, status(&rx).generation, true);
+    bias::toggle(&mut state, &tx, &status(&rx), true);
     assert_eq!(status(&rx).enabled, Some(false));
     let first = attach(&mut state, &tx, RecordingSource::default());
-    let generation = status(&rx).generation;
-    bias::toggle(&mut state, &tx, generation, true);
+    let receiver = status(&rx);
+    bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(*first.lock().unwrap(), [false, true]);
     assert!(state.bias.preferences.airspy.is_empty());
     stop_source(&mut state, &tx);
     let next = attach(&mut state, &tx, RecordingSource::default());
-    bias::toggle(&mut state, &tx, generation, true);
+    bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(*next.lock().unwrap(), [false]);
     assert_eq!(status(&rx).enabled, Some(false));
 }
@@ -156,12 +156,12 @@ fn rejected_bias_write_is_unconfirmed_and_off_still_revokes_replay() {
     }));
     state.running = true;
     bias::opened(&mut state, &tx);
-    let generation = status(&rx).generation;
-    bias::toggle(&mut state, &tx, generation, true);
+    let receiver = status(&rx);
+    bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(status(&rx).enabled, None);
     assert!(state.bias.preferences.airspy.is_empty());
     state.bias.preferences.airspy.insert(1);
-    bias::toggle(&mut state, &tx, generation, false);
+    bias::toggle(&mut state, &tx, &receiver, false);
     assert!(state.bias.preferences.airspy.is_empty());
     assert!(
         rx.try_iter()
@@ -189,7 +189,7 @@ fn queued_unit_change_cannot_power_the_still_open_board() {
     );
     let current = status(&rx);
     assert_eq!(current.unit, AirspyUnit::Serial(11));
-    bias::toggle(&mut state, &tx, current.generation, true);
+    bias::toggle(&mut state, &tx, &current, true);
     assert_eq!(*writes.lock().unwrap(), [false]);
     assert!(state.bias.preferences.airspy.is_empty());
     stop_source(&mut state, &tx);
@@ -244,7 +244,7 @@ fn changing_rtl_bias_only_updates_the_authorized_dongle() {
         );
         let current = status(&rx);
         assert_eq!(current.rtl_serial.as_deref(), sn);
-        bias::toggle(&mut state, &tx, current.generation, enabled);
+        bias::toggle(&mut state, &tx, &current, enabled);
         assert_eq!(writes.lock().unwrap().last(), Some(&enabled));
         stop_source(&mut state, &tx);
         if sn.is_none() {
@@ -254,7 +254,7 @@ fn changing_rtl_bias_only_updates_the_authorized_dongle() {
     assert_eq!(state.bias.preferences.rtl, ["B".to_string()].into());
     let idle = status(&rx);
     assert!(idle.rtl_serial.is_none());
-    bias::toggle(&mut state, &tx, idle.generation, true);
+    bias::toggle(&mut state, &tx, &idle, true);
     assert_eq!(state.bias.preferences.rtl, ["B".to_string()].into());
     assert!(rx.try_iter().any(|m| matches!(m, DspToUi::Error(_))));
 }
@@ -280,9 +280,94 @@ fn shutdown_ack_follows_the_receiver_release_attempt_even_on_error() {
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
     run_controller(&mut state, &tx, &queue, &fft);
     assert!(matches!(queue.try_recv(), Ok(UiToDsp::Stop)));
-    assert!(ack.try_recv().is_ok());
+    let report = ack.try_recv().unwrap();
+    assert!(
+        report
+            .release_failures
+            .iter()
+            .any(|message| message.contains("First available, session")
+                && message.contains("OFF unconfirmed"))
+    );
     assert!(!state.running && state.source.is_none());
     assert!(rx.try_iter().any(|msg| matches!(msg,
         DspToUi::ReceiverReleaseFailed(text) if text.contains("First available, session") && text.contains("OFF unconfirmed")
     )));
+}
+
+#[test]
+fn stop_before_off_revokes_only_the_displayed_unit_and_never_writes_to_its_replacement() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    state.bias.preferences.airspy.extend([42, 43]);
+    state.airspy_unit = AirspyUnit::Serial(42);
+    attach(&mut state, &tx, RecordingSource::default());
+    let receiver = status(&rx);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    state.airspy_unit = AirspyUnit::Serial(43);
+    let writes = attach(&mut state, &tx, RecordingSource::default());
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetBiasTee {
+            receiver,
+            enabled: false,
+        },
+    );
+    assert_eq!(*writes.lock().unwrap(), [true]);
+    assert!(rx.try_iter().any(
+        |msg| matches!(msg, DspToUi::BiasPreferencesChanged(prefs) if prefs.airspy == [43].into())
+    ));
+    assert_eq!(
+        state.bias.take_shutdown_report().preferences.airspy,
+        [43].into()
+    );
+}
+
+#[test]
+fn live_rtl_losing_its_unique_serial_cannot_replay_a_previous_grant() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::RtlSdr;
+    state.bias.preferences.rtl.insert("A".into());
+    let named = || RecordingSource {
+        rtl_serial: Some("A"),
+        ..Default::default()
+    };
+    attach(&mut state, &tx, named());
+    bias::toggle(&mut state, &tx, &status(&rx), true);
+    assert!(state.bias.preferences.rtl.contains("A"));
+    // A second dongle with the same serial now makes the identity ambiguous.
+    state.source = Some(Box::new(RecordingSource::default()));
+    bias::toggle(&mut state, &tx, &status(&rx), true);
+    let unidentified = status(&rx);
+    assert!(unidentified.rtl_serial.is_none());
+    bias::toggle(&mut state, &tx, &unidentified, false);
+    stop_source(&mut state, &tx);
+    let writes = attach(&mut state, &tx, named());
+    assert_eq!(*writes.lock().unwrap(), [false]);
+}
+
+#[test]
+fn startup_cleanup_failure_identifies_the_receiver_and_preserves_the_start_error() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    state.airspy_unit = AirspyUnit::Serial(42);
+    let mut source = RecordingSource {
+        start_error: Some(sdr_types::SourceError::StartCleanupFailed {
+            start: "RX failed".into(),
+            cleanup: "OFF unconfirmed".into(),
+        }),
+        ..Default::default()
+    };
+    let error = source::start_configured_source(&mut state, &mut source, &tx).unwrap_err();
+    assert_eq!(error, "RX failed");
+    let report = state.bias.take_shutdown_report();
+    assert!(
+        matches!(rx.try_recv(), Ok(DspToUi::ReceiverReleaseFailed(warning))
+        if warning.contains("Airspy 000000000000002A")
+        && warning.contains("OFF unconfirmed")
+        && report.release_failures.contains(&warning))
+    );
 }

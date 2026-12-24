@@ -191,7 +191,7 @@ fn run_controller(
         cleanup(state, dsp_tx);
     }
     if let Some(reply) = state.shutdown_reply.take() {
-        let _ = reply.send(std::mem::take(&mut state.bias.preferences));
+        let _ = reply.send(state.bias.take_shutdown_report());
     }
 }
 
@@ -303,7 +303,7 @@ struct DspState {
     audio_sink_offline: bool,
     running: bool,
     /// Set by the terminal command. Only the controller loop replies, after cleanup.
-    shutdown_reply: Option<mpsc::Sender<crate::messages::BiasPreferences>>,
+    shutdown_reply: Option<mpsc::Sender<crate::messages::ShutdownReport>>,
     center_freq: f64,
     sample_rate: f64,
     volume: f32,
@@ -1214,11 +1214,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
                 bias::source_selected(state, dsp_tx);
             }
         }
-        UiToDsp::SetBiasTee {
-            generation,
-            enabled,
-        } => {
-            bias::toggle(state, dsp_tx, generation, enabled);
+        UiToDsp::SetBiasTee { receiver, enabled } => {
+            bias::toggle(state, dsp_tx, &receiver, enabled);
         }
 
         UiToDsp::SetDirectSampling(mode) => {
@@ -1581,7 +1578,7 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     bias::release_unidentified_rtl(state, dsp_tx);
     let receiver = bias::receiver_label(state);
     if let Some(source) = &mut state.source {
-        bias::stop(source.as_mut(), dsp_tx, &receiver);
+        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
     }
 
     // Snapshot whether the network sink was active BEFORE we

@@ -119,7 +119,7 @@ fn power_switch_only_sends_user_toggles_for_the_displayed_session() {
     assert!(matches!(
         rx.try_recv(),
         Ok(UiToDsp::SetBiasTee {
-            generation: 3,
+            receiver: BiasTeeStatus { generation: 3, .. },
             enabled: true
         })
     ));
@@ -178,7 +178,7 @@ fn an_off_click_revokes_the_named_grant_without_waiting_for_an_ack() {
     assert_eq!(panel::load_bias_preferences(&state.config), prefs);
     assert!(matches!(
         rx.try_recv(),
-        Ok(UiToDsp::SetBiasTee { enabled: false, .. })
+        Ok(UiToDsp::SetBiasTee { receiver, enabled: false }) if receiver == status
     ));
     assert_eq!(
         state.config.read(|v| v["src_rtl_bias_tee"].as_bool()),

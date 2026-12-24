@@ -2,12 +2,15 @@
 //! previous source, a menu position, or an old live switch notification.
 
 use super::{DEVICE_INDEX, DspState, DspToUi, Source, SourceType, mpsc};
-use crate::messages::{AirspyUnit, BiasPreferences, BiasTeeStatus};
+use crate::messages::{AirspyUnit, BiasPreferences, BiasTeeStatus, ShutdownReport};
 use sdr_types::SourceError;
 
 #[derive(Default)]
 pub(super) struct Power {
     pub preferences: BiasPreferences,
+    // Keep distinct release warnings through quit even if GTK has stopped
+    // draining events. A later successful stop can be a different device.
+    release_failures: std::collections::BTreeSet<String>,
     generation: u64,
     live_unit: Option<AirspyUnit>,
     airspy_enabled: Option<bool>,
@@ -25,6 +28,25 @@ impl Power {
         }
     }
 
+    pub fn take_shutdown_report(&mut self) -> ShutdownReport {
+        ShutdownReport {
+            preferences: std::mem::take(&mut self.preferences),
+            release_failures: std::mem::take(&mut self.release_failures),
+        }
+    }
+
+    pub fn report_release_failure(
+        &mut self,
+        tx: &mpsc::Sender<DspToUi>,
+        receiver: &str,
+        error: &str,
+    ) {
+        let message = format!("{receiver} shutdown failed. {error}");
+        tracing::error!(%message);
+        self.release_failures.insert(message.clone());
+        let _ = tx.send(DspToUi::ReceiverReleaseFailed(message));
+    }
+
     fn select_rtl(&mut self, serial: Option<&str>) -> bool {
         self.rtl_target = serial.filter(|sn| !sn.trim().is_empty()).map(str::to_owned);
         self.rtl_target
@@ -34,16 +56,6 @@ impl Power {
 
     fn requested(&self, unit: AirspyUnit) -> bool {
         matches!(unit, AirspyUnit::Serial(sn) if sn != 0 && self.preferences.airspy.contains(&sn))
-    }
-
-    fn remember_airspy(&mut self, unit: AirspyUnit, enabled: bool) {
-        if let AirspyUnit::Serial(sn) = unit {
-            if enabled {
-                self.preferences.airspy.insert(sn);
-            } else {
-                self.preferences.airspy.remove(&sn);
-            }
-        }
     }
 }
 
@@ -137,8 +149,11 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
     let result = if let Some(source) = state.source.as_mut() {
         // A live request acts on the held handle. Only remember it when
         // the identity remains unique at the time of the explicit ON.
-        if enabled && source.rtl_serial() != power.rtl_target.as_deref() {
-            power.rtl_target = None;
+        if enabled
+            && source.rtl_serial() != power.rtl_target.as_deref()
+            && let Some(sn) = power.rtl_target.take()
+        {
+            power.preferences.rtl.remove(&sn);
         }
         source.set_bias_tee(enabled)
     } else if let Some(expected) = &power.rtl_target {
@@ -146,12 +161,11 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
     } else {
         Err(SourceError::NotRunning)
     };
-    if let Some(sn) = &power.rtl_target {
-        if !enabled {
-            power.preferences.rtl.remove(sn);
-        } else if result.is_ok() {
-            power.preferences.rtl.insert(sn.clone());
-        }
+    if enabled
+        && result.is_ok()
+        && let Some(sn) = &power.rtl_target
+    {
+        power.preferences.rtl.insert(sn.clone());
     }
     power.rtl_enabled = acknowledge(result, enabled, tx);
 }
@@ -168,34 +182,55 @@ fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool
             return;
         }
     };
-    // OFF revokes future ON even when the current device is unreachable.
-    if !enabled || result.is_ok() {
-        state.bias.remember_airspy(unit, enabled);
+    if enabled
+        && result.is_ok()
+        && let AirspyUnit::Serial(sn) = unit
+    {
+        state.bias.preferences.airspy.insert(sn);
     }
     state.bias.airspy_enabled = acknowledge(result, enabled, tx);
+}
+
+fn matches_session(state: &DspState, receiver: &BiasTeeStatus) -> bool {
+    if receiver.generation != state.bias.generation
+        || receiver.source != state.source_type
+        || receiver.live != state.source.is_some()
+    {
+        return false;
+    }
+    match state.source_type {
+        SourceType::Airspy => receiver.unit == state.bias.live_unit.unwrap_or(state.airspy_unit),
+        SourceType::RtlSdr => receiver.rtl_serial == state.bias.rtl_target,
+        _ => false,
+    }
 }
 
 pub(super) fn toggle(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
-    generation: u64,
+    receiver: &BiasTeeStatus,
     enabled: bool,
 ) {
-    if generation == state.bias.generation {
-        let previous = state.bias.preferences.clone();
+    let previous = state.bias.preferences.clone();
+    // Intent follows the displayed serial. Only the matching session may
+    // receive a hardware command, even if it uses the same serial again.
+    if !enabled {
+        state.bias.preferences.revoke(receiver);
+    }
+    if matches_session(state, receiver) {
         match state.source_type {
             SourceType::RtlSdr => toggle_rtl(state, tx, enabled),
             SourceType::Airspy => toggle_airspy(state, tx, enabled),
             _ => return,
         }
-        if previous != state.bias.preferences {
-            let _ = tx.send(DspToUi::BiasPreferencesChanged(
-                state.bias.preferences.clone(),
-            ));
-        }
     } else {
         let _ = tx.send(DspToUi::Error(
             "Receiver changed. Check Bias-T on the selected unit.".into(),
+        ));
+    }
+    if previous != state.bias.preferences {
+        let _ = tx.send(DspToUi::BiasPreferencesChanged(
+            state.bias.preferences.clone(),
         ));
     }
     publish(state, tx);
@@ -209,7 +244,17 @@ pub(super) fn release_unidentified_rtl(state: &mut DspState, tx: &mpsc::Sender<D
         && state.bias.rtl_enabled != Some(false)
         && let Some(source) = state.source.as_mut()
     {
-        state.bias.rtl_enabled = acknowledge(source.set_bias_tee(false), false, tx);
+        match source.set_bias_tee(false) {
+            Ok(()) => state.bias.rtl_enabled = Some(false),
+            Err(error) => {
+                state.bias.rtl_enabled = None;
+                state.bias.report_release_failure(
+                    tx,
+                    "Unidentified RTL-SDR",
+                    &format!("Bias-T OFF unconfirmed. {error}"),
+                );
+            }
+        }
     }
 }
 
@@ -226,11 +271,13 @@ pub(super) fn receiver_label(state: &DspState) -> String {
     }
 }
 
-pub(super) fn stop(source: &mut dyn Source, tx: &mpsc::Sender<DspToUi>, receiver: &str) {
+pub(super) fn stop(
+    power: &mut Power,
+    source: &mut dyn Source,
+    tx: &mpsc::Sender<DspToUi>,
+    receiver: &str,
+) {
     if let Err(error) = source.stop() {
-        tracing::error!(%receiver, %error, "receiver shutdown failed");
-        let _ = tx.send(DspToUi::ReceiverReleaseFailed(format!(
-            "{receiver} shutdown failed. {error}"
-        )));
+        power.report_release_failure(tx, receiver, &error.to_string());
     }
 }

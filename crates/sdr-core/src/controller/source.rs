@@ -513,8 +513,8 @@ fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(
     Ok(())
 }
 
-fn start_configured_source(
-    state: &DspState,
+pub(super) fn start_configured_source(
+    state: &mut DspState,
     source: &mut dyn Source,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> Result<(), String> {
@@ -529,7 +529,17 @@ fn start_configured_source(
         bias::prepare_airspy(state, source)?;
     }
 
-    source.start().map_err(|e| e.to_string())?;
+    match source.start() {
+        Ok(()) => {}
+        Err(sdr_types::SourceError::StartCleanupFailed { start, cleanup }) => {
+            let receiver = bias::receiver_label(state);
+            state
+                .bias
+                .report_release_failure(dsp_tx, &receiver, &cleanup);
+            return Err(start);
+        }
+        Err(error) => return Err(error.to_string()),
+    }
 
     // Replay the remaining tuner settings after the device is running.
     if state.source_type == SourceType::RtlSdr {
@@ -562,7 +572,8 @@ pub(super) fn open_source(
     // Rebuild frontend and VFO before committing the source to state.
     // If either fails, stop the source to avoid a leaked running source.
     if let Err(e) = rebuild_frontend(state).and_then(|()| rebuild_vfo_echoing(state, dsp_tx)) {
-        bias::stop(source.as_mut(), dsp_tx, &bias::receiver_label(state));
+        let receiver = bias::receiver_label(state);
+        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
         return Err(e);
     }
     state.source = Some(source);

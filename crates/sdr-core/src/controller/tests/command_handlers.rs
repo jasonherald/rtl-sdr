@@ -220,6 +220,7 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 /// helpers can be verified without hardware.
 #[derive(Default)]
 struct RecordingSource {
+    start_error: Option<sdr_types::SourceError>,
     rtl_serial: Option<&'static str>,
     bias_error: Option<&'static str>,
     stop_error: Option<&'static str>,
@@ -260,7 +261,7 @@ impl Source for RecordingSource {
         self.tune(freq)
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
-        Ok(())
+        self.start_error.take().map_or(Ok(()), Err)
     }
     fn stop(&mut self) -> Result<(), sdr_types::SourceError> {
         if let Some(error) = self.stop_error {

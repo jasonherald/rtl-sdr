@@ -51,7 +51,7 @@ pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
             }
             row.set_subtitle("Waiting for receiver");
             toggled.send_dsp(UiToDsp::SetBiasTee {
-                generation: status.generation,
+                receiver: status,
                 enabled: row.is_active(),
             });
         }
@@ -62,17 +62,7 @@ pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
 /// quit cannot leave an old grant in the config waiting for an event.
 fn revoke(state: &AppState, status: &BiasTeeStatus) {
     let mut prefs = panel::load_bias_preferences(&state.config);
-    let removed = match status.source {
-        SourceType::Airspy => {
-            matches!(status.unit, AirspyUnit::Serial(sn) if prefs.airspy.remove(&sn))
-        }
-        SourceType::RtlSdr => status
-            .rtl_serial
-            .as_ref()
-            .is_some_and(|sn| prefs.rtl.remove(sn)),
-        _ => false,
-    };
-    if removed {
+    if prefs.revoke(status) {
         panel::save_bias_preferences(&state.config, &prefs);
     }
 }

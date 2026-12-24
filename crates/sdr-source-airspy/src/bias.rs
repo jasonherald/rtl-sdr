@@ -63,7 +63,10 @@ impl<D: BiasDevice> Session<D> {
             Ok(()) => Ok(self),
             Err(error) => match self.shutdown() {
                 Ok(()) => Err(error),
-                Err(cleanup) => Err(SourceError::OpenFailed(format!("{error}. {cleanup}"))),
+                Err(cleanup) => Err(SourceError::StartCleanupFailed {
+                    start: error.to_string(),
+                    cleanup: cleanup.to_string(),
+                }),
             },
         }
     }

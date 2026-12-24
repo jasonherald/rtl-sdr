@@ -56,7 +56,12 @@ again for the intended receiver.
   serials are missing or duplicated, use the live switch during playback.
   If you swap dongles while stopped, press **Play** to verify the new one.
 
-If SDR-RS reports that power is unconfirmed, the USB command failed.
+If the Airspy cannot confirm the requested Bias-T setting, playback
+does not start. This also applies when the requested setting is OFF.
+Turning the switch off cancels automatic power for the displayed
+receiver even if you just pressed **Stop**.
+
+If SDR-RS cannot confirm shutdown, it shows a warning before closing.
 Do not assume that the antenna connector is unpowered.
 
 > **Legal note:** Monitoring rules vary by country and (in the US)

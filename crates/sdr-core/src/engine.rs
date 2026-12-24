@@ -55,6 +55,8 @@ pub enum EngineError {
     CommandChannelClosed,
     #[error("DSP shutdown timed out. Receiver power is unconfirmed.")]
     ShutdownTimeout,
+    #[error("Receiver shutdown unconfirmed. {0}")]
+    ReceiverRelease(String),
 }
 
 /// The headless SDR engine.
@@ -196,15 +198,24 @@ impl Engine {
 
     /// Stop the receiver and wait for cleanup before the host exits.
     pub fn shutdown(&self) -> Result<(), EngineError> {
-        self.shutdown_with_preferences().map(drop)
+        let report = self.shutdown_report()?;
+        if report.release_failures.is_empty() {
+            Ok(())
+        } else {
+            Err(EngineError::ReceiverRelease(
+                report
+                    .release_failures
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ))
+        }
     }
 
-    /// Drain commands in order and return the final power preferences.
+    /// Drain commands in order and return final preferences and receiver warnings.
     /// GTK can persist an OFF even when the last event is still queued.
     /// A disconnected or stalled driver must not hang application quit.
-    pub fn shutdown_with_preferences(
-        &self,
-    ) -> Result<crate::messages::BiasPreferences, EngineError> {
+    pub fn shutdown_report(&self) -> Result<crate::messages::ShutdownReport, EngineError> {
         let (reply, ack) = mpsc::channel();
         self.send_command(UiToDsp::Shutdown(reply))?;
         ack.recv_timeout(std::time::Duration::from_secs(10))

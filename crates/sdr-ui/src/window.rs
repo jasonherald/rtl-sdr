@@ -798,6 +798,9 @@ pub fn build_window(
     // own window and form a retention cycle. Per CR round 1 on PR
     // #572.
     window.connect_close_request(move |w| {
+        if state_for_close.quitting.get() {
+            return glib::Propagation::Stop;
+        }
         let bt = std::backtrace::Backtrace::capture();
         tracing::info!(backtrace = ?bt, "main window close-request fired");
 
@@ -829,6 +832,7 @@ pub fn build_window(
             return glib::Propagation::Stop;
         }
 
+        state_for_close.quitting.set(true);
         // Real close — tray failed to spawn (or the user disabled
         // close-to-tray). Drop the application hold guard so the
         // GApplication can release its reference and exit naturally
@@ -840,7 +844,10 @@ pub fn build_window(
         app_for_close.remove_action(crate::notify::TUNE_SATELLITE_ACTION);
         transcription_engine_close.borrow_mut().shutdown_nonblocking();
         // Same synchronous persist as the tray quit path (#762).
-        quit::shutdown_and_flush(&engine_for_close, &config_for_close);
+        if let Some(message) = quit::shutdown_and_flush(&engine_for_close, &config_for_close) {
+            quit::warn_before_close(w, &message);
+            return glib::Propagation::Stop;
+        }
         glib::Propagation::Proceed
     });
 
@@ -1374,6 +1381,9 @@ pub fn build_window(
     };
 
     let _ = glib::timeout_add_local(Duration::from_millis(DSP_POLL_INTERVAL_MS), move || {
+        if dsp_event_ctx.state.quitting.get() {
+            return glib::ControlFlow::Break;
+        }
         // Window-lifecycle gate. If the window is gone, send the engine
         // an explicit Stop and ask GLib to drop this source. The
         // shutdown call is best-effort: if the engine has already torn
@@ -1765,7 +1775,10 @@ fn perform_real_quit(
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     tracing::info!("tray-quit: shutting down");
-    quit::shutdown_and_flush(engine, config);
+    if state.quitting.replace(true) {
+        return;
+    }
+    let warning = quit::shutdown_and_flush(engine, config);
     // Join the tray worker thread first so its callbacks can't fire
     // against torn-down state during the rest of this teardown.
     if let Some(mut handle) = state.tray_handle.borrow_mut().take() {
@@ -1781,5 +1794,9 @@ fn perform_real_quit(
     // close-to-tray took it over.
     app.remove_action(crate::notify::TUNE_SATELLITE_ACTION);
     transcription_engine.borrow_mut().shutdown_nonblocking();
-    window.destroy();
+    if let Some(message) = warning {
+        quit::warn_before_close(window, &message);
+    } else {
+        window.destroy();
+    }
 }

@@ -479,6 +479,36 @@ mod power {
     }
 
     #[test]
+    fn startup_and_cleanup_errors_remain_distinguishable() {
+        for failure in ["configure", "ON stalled", "RX failed"] {
+            let mock = Mock {
+                fail_on: failure == "ON stalled",
+                off_failures: Cell::new(10),
+                ..Mock::default()
+            };
+            let result = Session::new(&mock, Some(42)).start(
+                true,
+                |_| {
+                    if failure == "configure" {
+                        Err(super::SourceError::TuneFailed("configure".into()))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_| Err(super::SourceError::OpenFailed("RX failed".into())),
+            );
+            assert!(
+                matches!(result,
+                    Err(super::SourceError::StartCleanupFailed {start, cleanup})
+                    if start.contains(failure) && cleanup.contains("OFF unconfirmed")
+                ),
+                "expected a distinct release error for {failure}"
+            );
+            assert!(mock.calls.borrow().contains(&"stop"));
+        }
+    }
+
+    #[test]
     fn pre_rx_errors_clean_up_the_claimed_handle() {
         for fail_config in [false, true] {
             let mock = Mock::default();

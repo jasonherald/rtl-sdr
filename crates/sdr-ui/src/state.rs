@@ -137,6 +137,9 @@ pub struct AppState {
     /// which would in turn re-emit `BandwidthChanged` and waste a
     /// round trip per UI reflection.
     pub suppress_bandwidth_notify: Cell<bool>,
+    /// A real quit has begun. Ignore repeated quits and queued status
+    /// updates while a receiver warning is awaiting acknowledgement.
+    pub quitting: Cell<bool>,
     /// Only a controller acknowledgement may arm the bias switch.
     pub bias_status: Cell<Option<crate::messages::BiasTeeStatus>>,
     /// Suppress selection notifications while rebuilding the USB list.
@@ -643,6 +646,7 @@ impl AppState {
             is_running: Cell::new(false),
             play_after_stop: Cell::new(None),
             live_source_rates: RefCell::new(None),
+            quitting: Cell::new(false),
             bias_status: Cell::new(None),
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),

@@ -407,7 +407,31 @@ pub struct BiasPreferences {
     pub rtl: std::collections::BTreeSet<String>,
 }
 
-/// Only the session that produced this status may accept a toggle.
+impl BiasPreferences {
+    /// Revocation follows the displayed serial even if Stop or a switch
+    /// made the original hardware command stale.
+    pub fn revoke(&mut self, receiver: &BiasTeeStatus) -> bool {
+        match receiver.source {
+            SourceType::Airspy => {
+                matches!(receiver.unit, AirspyUnit::Serial(sn) if self.airspy.remove(&sn))
+            }
+            SourceType::RtlSdr => receiver
+                .rtl_serial
+                .as_ref()
+                .is_some_and(|sn| self.rtl.remove(sn)),
+            _ => false,
+        }
+    }
+}
+
+/// The UI may already have stopped draining events when cleanup runs.
+#[derive(Debug, Default)]
+pub struct ShutdownReport {
+    pub preferences: BiasPreferences,
+    pub release_failures: std::collections::BTreeSet<String>,
+}
+
+/// Only the session that produced this status may accept a hardware toggle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BiasTeeStatus {
     pub generation: u64,
@@ -427,7 +451,7 @@ pub enum UiToDsp {
     /// Stop the DSP pipeline.
     Stop,
     /// Terminal command. Acknowledge after cleanup and all earlier edits.
-    Shutdown(std::sync::mpsc::Sender<BiasPreferences>),
+    Shutdown(std::sync::mpsc::Sender<ShutdownReport>),
     /// Tune to a new center frequency (Hz).
     Tune(f64),
     /// Retune for one WEFAX dwell without queueing a disconnected tune.
@@ -595,7 +619,10 @@ pub enum UiToDsp {
     /// Restore intent without writing to an idle or unrelated device.
     RestoreBiasPreferences(BiasPreferences),
     /// A live toggle must refer to the same receiver even across a restart.
-    SetBiasTee { generation: u64, enabled: bool },
+    SetBiasTee {
+        receiver: BiasTeeStatus,
+        enabled: bool,
+    },
     /// Select the receiver for the next Airspy open.
     SetAirspyUnit(AirspyUnit),
     /// Enumerate connected Airspy devices; the controller answers
