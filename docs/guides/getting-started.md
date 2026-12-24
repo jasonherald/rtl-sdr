@@ -42,6 +42,12 @@ SDR-RS keeps your selection. Reconnect the receiver and use the refresh
 button, or choose another unit. An invalid saved serial also requires a
 new selection.
 
+For an upconverter, set **Upconverter Offset** to the difference between
+the hardware tune and the frequency on the dial. For example, a +120 MHz
+offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the
+combination is invalid at startup, playback stays stopped. Correct the
+frequency or offset and press **Play** again.
+
 **Bias-T** supplies power over the antenna cable. The old shared setting
 starts off after upgrading. If your accessory needs power, enable it
 again for the intended receiver.
@@ -58,6 +64,12 @@ again for the intended receiver.
   saved setting. With OFF saved, press **Play** to apply it to the connected
   dongle. If an OFF request was interrupted, verify the selected dongle
   and retry OFF.
+
+SDR-RS starts Airspy reception with power off and applies saved power
+only after RX starts on the selected receiver. Expect a short gap after
+starting, retuning or changing the sample rate while the receiver settles.
+Switching power can take about a second at 2.5 MS/s before fresh samples
+reach the waterfall and recordings.
 
 If the Airspy cannot confirm the requested Bias-T setting, playback
 does not start. This also applies when the requested setting is OFF.

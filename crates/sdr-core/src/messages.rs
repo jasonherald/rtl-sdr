@@ -94,6 +94,12 @@ pub enum DspToUi {
     LrptPassFinalized(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
     SatelliteTuneResult(Result<(), SatelliteTuneError>),
+    /// Roll back an optimistic manual tune only if it is still displayed.
+    AirspyTuneRejected {
+        requested_hz: f64,
+        center_hz: f64,
+        vfo_hz: f64,
+    },
     /// The live source accepted the frequency saved before the pass.
     SatelliteTuneRestored,
     /// The effective sample rate changed (after decimation, device reconfiguration).
