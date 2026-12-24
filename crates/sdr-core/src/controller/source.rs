@@ -1262,14 +1262,16 @@ pub(super) fn handle_set_sample_rate(
         return;
     }
     tracing::debug!(sample_rate = rate, "set sample rate");
-    let previous = state.configured_sample_rate;
+    // Keep the user's selection for the next Play even if a live USB
+    // write fails. Only sample_rate describes the stream currently in use.
+    if state.source_type == SourceType::Airspy && (!rate.is_finite() || rate <= 0.0) {
+        let _ = dsp_tx.send(DspToUi::Error("Invalid Airspy sample rate".into()));
+        return;
+    }
     state.configured_sample_rate = rate;
     if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
-            if state.source_type == SourceType::Airspy {
-                state.configured_sample_rate = previous;
-                stop_if_airspy_lost(state, dsp_tx, &e);
-            }
+            stop_if_airspy_lost(state, dsp_tx, &e);
             tracing::warn!("set sample rate failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Sample rate failed: {e}")));
             return;

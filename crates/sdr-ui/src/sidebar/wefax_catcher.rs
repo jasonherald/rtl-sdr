@@ -63,7 +63,7 @@ pub enum StationChoice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedTune {
     /// A manual Airspy tune can still be awaiting its DSP reply at enable.
-    pub airspy_request: Option<u64>,
+    pub airspy_request: Option<crate::state::AirspyRequest>,
     /// The RF center frequency the user was tuned to before auto-catch.
     pub center_hz: f64,
     /// The user's demod mode, stored as the domain enum directly so the
@@ -79,7 +79,10 @@ pub struct SavedTune {
 
 impl SavedTune {
     pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
-        if self.airspy_request == Some(id) {
+        if let Some(offset_hz) = self
+            .airspy_request
+            .and_then(|r| r.restored_offset(id, offset_hz))
+        {
             self.airspy_request = None;
             self.center_hz = center_hz;
             self.vfo_offset_hz = offset_hz;

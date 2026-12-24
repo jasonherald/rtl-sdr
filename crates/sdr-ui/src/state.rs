@@ -91,6 +91,21 @@ impl ScannerTarget {
     }
 }
 
+/// Copied into each return tune at acquisition. A later VFO gesture,
+/// including an explicit reset to zero, takes precedence over the offset
+/// the DSP held when it processed the earlier center request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AirspyRequest {
+    pub(crate) id: u64,
+    pub(crate) later_vfo_hz: Option<f64>,
+}
+
+impl AirspyRequest {
+    pub(crate) fn restored_offset(self, id: u64, previous: f64) -> Option<f64> {
+        (self.id == id).then_some(self.later_vfo_hz.unwrap_or(previous))
+    }
+}
+
 /// Shared application state, designed for single-threaded GTK main loop access.
 ///
 /// Wrap in `Rc<AppState>` and clone into GTK closures.
@@ -106,22 +121,8 @@ pub struct AppState {
     tune_id: Cell<u64>,
     /// The DSP carries the center across receiver switches. Remember the
     /// source at dispatch so switching cannot hide an earlier refusal.
-    pub(crate) airspy_request: Cell<Option<u64>>,
-    /// Latest VFO offset (Hz) the DSP is known to hold. Updated
-    /// from the [`spectrum::SpectrumHandle::connect_vfo_offset_changed`]
-    /// callback (which fires on both DSP echo via
-    /// `DspToUi::VfoOffsetChanged` AND direct user-drag dispatches),
-    /// so it stays in sync regardless of which path produced the
-    /// change.
-    ///
-    /// Read by [`crate::doppler_tracker`]'s wiring in `window.rs`
-    /// to gate its rate-limited `SetVfoOffset` dispatches —
-    /// without this echo-driven baseline, an external write
-    /// (spectrum drag, auto-record AOS reset) would leave the
-    /// tracker's local "last dispatched" value stale and the
-    /// next Doppler dispatch could be falsely suppressed by
-    /// `DOPPLER_DISPATCH_THRESHOLD_HZ`. Per CR round 7 on PR
-    /// #554.
+    pub(crate) airspy_request: Cell<Option<AirspyRequest>>,
+    /// Last gesture or programmatic VFO command used by Doppler rate limiting.
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
     /// Current demodulation mode.
     pub demod_mode: Cell<DemodMode>,
@@ -743,7 +744,10 @@ impl AppState {
         let id = self.tune_id.get().wrapping_add(1);
         self.tune_id.set(id);
         let airspy = load_source_device_index(&self.config) == DEVICE_AIRSPY;
-        self.airspy_request.set(airspy.then_some(id));
+        self.airspy_request.set(airspy.then_some(AirspyRequest {
+            id,
+            later_vfo_hz: None,
+        }));
         self.send_dsp(UiToDsp::Tune { id, freq_hz });
     }
 
@@ -805,25 +809,18 @@ impl AppState {
             )
     }
 
-    /// Dispatch `UiToDsp::SetVfoOffset(hz)` AND synchronously
-    /// update [`Self::last_dispatched_vfo_offset_hz`] in the
-    /// same call. Use this for every programmatic VFO-offset
-    /// dispatch (auto-record AOS reset, LOS `RestoreTune`, mode-
-    /// change reset, Doppler tracker sends, etc.) so the
-    /// Doppler dispatch-baseline cell stays in sync without
-    /// waiting for the `DspToUi::VfoOffsetChanged` echo to
-    /// round-trip through the controller.
-    ///
-    /// The `connect_vfo_offset_changed` callback in `window.rs`
-    /// also writes the cell on echo (and on direct
-    /// spectrum-widget drag dispatches that update the spectrum
-    /// locally), so this helper's optimistic write is reconciled
-    /// with the actual applied value when the echo lands —
-    /// matching values overwrite harmlessly; clamped or
-    /// rejected values overwrite to truth. Per CR round 10 on
-    /// PR #554.
-    pub fn dispatch_vfo_offset(&self, hz: f64) {
+    /// Track both spectrum gestures and commands from the rest of GTK.
+    /// DSP echoes are display updates and must not count as new requests.
+    pub(crate) fn note_vfo_request(&self, hz: f64) {
         self.last_dispatched_vfo_offset_hz.set(hz);
+        if let Some(mut request) = self.airspy_request.get() {
+            request.later_vfo_hz = Some(hz);
+            self.airspy_request.set(Some(request));
+        }
+    }
+
+    pub fn dispatch_vfo_offset(&self, hz: f64) {
+        self.note_vfo_request(hz);
         self.send_dsp(UiToDsp::SetVfoOffset(hz));
     }
 }

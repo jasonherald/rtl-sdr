@@ -1081,16 +1081,8 @@ pub fn build_window(
     let state_for_vfo = Rc::clone(&state);
     let fs_for_vfo = freq_selector.clone();
     spectrum_handle.connect_vfo_offset_changed(move |offset_hz| {
-        // Single source of truth for the actual VFO offset DSP
-        // currently holds. Fires from BOTH the DSP echo
-        // (`DspToUi::VfoOffsetChanged`) and direct user-drag
-        // dispatches, so any path that mutates the VFO offset
-        // (auto-record AOS reset, spectrum drag, our own
-        // Doppler ticks, click-to-tune, etc.) keeps this in
-        // sync. Doppler's rate-limit gate reads from here so it
-        // never compares against a stale local baseline. Per CR
-        // round 7 on PR #554.
-        state_for_vfo.last_dispatched_vfo_offset_hz.set(offset_hz);
+        // Spectrum gestures send the offset directly to the DSP.
+        state_for_vfo.note_vfo_request(offset_hz);
         let center = state_for_vfo.center_frequency.get();
         let tuned = center + offset_hz;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

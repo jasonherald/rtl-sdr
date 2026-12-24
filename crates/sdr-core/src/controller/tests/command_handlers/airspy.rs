@@ -82,6 +82,7 @@ fn failed_restore_stops_airspy_without_committing_the_change() {
         state.source_type = SourceType::Airspy;
         state.center_freq = 100_000_000.0;
         state.configured_sample_rate = 2_500_000.0;
+        state.sample_rate = 2_500_000.0;
         state.running = true;
         state.source = Some(Box::new(RecordingSource {
             fail_restore: true,
@@ -91,7 +92,7 @@ fn failed_restore_stops_airspy_without_committing_the_change() {
         assert!(!state.running && state.source.is_none());
         assert_eq!(state.center_freq, 100_000_000.0);
         assert_eq!(state.converter_offset_hz, 0.0);
-        assert_eq!(state.configured_sample_rate, 2_500_000.0);
+        assert_eq!(state.sample_rate, 2_500_000.0);
         assert!(
             rx.try_iter()
                 .any(|msg| matches!(msg, DspToUi::Error(e) if e.contains("device lost")))
@@ -117,4 +118,28 @@ fn matching_applied_rate_keeps_the_frontend_and_existing_decimation() {
         !rx.try_iter()
             .any(|msg| matches!(msg, DspToUi::SampleRateChanged(_) | DspToUi::Error(_)))
     );
+}
+
+#[test]
+fn failed_live_rate_write_keeps_rx_running_and_the_selection_for_next_play() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    state.sample_rate = 2_500_000.0;
+    state.configured_sample_rate = state.sample_rate;
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource {
+        rate_error: Some("USB stalled"),
+        ..Default::default()
+    }));
+    handle_command(&mut state, &tx, UiToDsp::SetSampleRate(10_000_000.0));
+    assert!(
+        rx.try_iter()
+            .any(|msg| matches!(msg, DspToUi::Error(e) if e.contains("USB stalled")))
+    );
+    assert!(state.running && state.source.is_some());
+    assert_eq!(state.sample_rate, 2_500_000.0);
+    assert_eq!(state.configured_sample_rate, 10_000_000.0);
+    handle_command(&mut state, &tx, UiToDsp::SetSampleRate(f64::NAN));
+    assert_eq!(state.configured_sample_rate, 10_000_000.0);
 }

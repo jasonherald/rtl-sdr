@@ -186,7 +186,10 @@ fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
     let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 0, 600, 75.0);
     let saved = SavedTune {
-        airspy_request: Some(3),
+        airspy_request: Some(crate::state::AirspyRequest {
+            id: 3,
+            later_vfo_hz: Some(-250.0),
+        }),
         freq_hz: 107_000_000.0,
         ..default_tune()
     };
@@ -208,10 +211,37 @@ fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
         State::BeforePass {
             saved_tune: SavedTune {
                 freq_hz: 100_000_000.0,
-                vfo_offset_hz: 500.0,
+                vfo_offset_hz: -250.0,
                 ..
             },
             ..
         }
     ));
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn later_vfo_edits_belong_to_the_display_and_the_snapshot_that_observed_them() {
+    use crate::window::wefax;
+    adw::init().expect("GTK display");
+    let (ctx, rx) = receiver();
+    let state = &ctx.state;
+    save_source_device_index(&state.config, DEVICE_AIRSPY);
+    let request = manual_request(&ctx, &rx, 107_000_000);
+    // The click happened after the center request but before Scan Now.
+    state.note_vfo_request(-250.0);
+    *state.wefax_saved_tune.borrow_mut() = wefax::original_tune(state, 3_100.0, -250.0);
+    state.wefax_enabled.set(true);
+    request_scan(state);
+    // An explicit reset after acquisition changes only the live overlay.
+    state.dispatch_vfo_offset(0.0);
+    on_airspy_tune_rejected(&ctx, request, 107_000_000.0, 100_000_000.0, 500.0);
+    assert_display(&ctx, 100_000_000.0, 0.0, 100_000_000);
+    let saved = state.wefax_catcher.borrow_mut().release_tune().unwrap();
+    assert_eq!(saved.center_hz, 100_000_000.0);
+    assert_eq!(saved.vfo_offset_hz, -250.0);
+    assert_eq!(state.wefax_saved_tune.borrow().vfo_offset_hz, -250.0);
 }

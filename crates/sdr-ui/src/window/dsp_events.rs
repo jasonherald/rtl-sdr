@@ -658,9 +658,14 @@ fn on_airspy_tune_rejected(
         .auto_recorder
         .borrow_mut()
         .reject_airspy_tune(id, center_hz, vfo_hz);
-    if state.airspy_request.get() != Some(id)
-        || state.center_frequency.get().to_bits() != requested_hz.to_bits()
-    {
+    let Some(vfo_hz) = state
+        .airspy_request
+        .get()
+        .and_then(|r| r.restored_offset(id, vfo_hz))
+    else {
+        return;
+    };
+    if state.center_frequency.get().to_bits() != requested_hz.to_bits() {
         return;
     }
     state.airspy_request.set(None);

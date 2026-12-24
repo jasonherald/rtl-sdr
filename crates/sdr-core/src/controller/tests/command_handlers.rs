@@ -228,6 +228,7 @@ struct RecordingSource {
     reject_tune: bool,
     fail_restore: bool,
     offset_error: Option<&'static str>,
+    rate_error: Option<&'static str>,
     fail_read: bool,
     rtl_tcp_status: Option<RtlTcpConnectionState>,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
@@ -291,6 +292,9 @@ impl Source for RecordingSource {
         2_500_000.0
     }
     fn set_sample_rate(&mut self, _rate: f64) -> Result<(), sdr_types::SourceError> {
+        if let Some(error) = self.rate_error {
+            return Err(sdr_types::SourceError::InvalidParameter(error.into()));
+        }
         self.check_restore()
     }
     fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {

@@ -208,7 +208,7 @@ pub enum State {
 #[derive(Debug, Clone, Copy)]
 pub struct SavedTune {
     /// Identifies an optimistic manual tune inherited at acquisition.
-    pub airspy_request: Option<u64>,
+    pub airspy_request: Option<crate::state::AirspyRequest>,
     pub freq_hz: f64,
     pub vfo_offset_hz: f64,
     pub mode: DemodMode,
@@ -451,7 +451,10 @@ impl AutoRecorder {
             | State::Recording { saved_tune, .. }
             | State::Finalizing { saved_tune, .. } => saved_tune,
         };
-        if saved.airspy_request == Some(id) {
+        if let Some(offset_hz) = saved
+            .airspy_request
+            .and_then(|r| r.restored_offset(id, offset_hz))
+        {
             saved.airspy_request = None;
             saved.freq_hz = center_hz;
             saved.vfo_offset_hz = offset_hz;
