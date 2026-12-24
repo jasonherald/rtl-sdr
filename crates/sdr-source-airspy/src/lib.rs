@@ -224,21 +224,22 @@ impl AirspySource {
 
     /// A requested serial must identify exactly one board. A failed scan,
     /// claim or identity check must never degrade to first available.
-    fn open_and_configure(&mut self) -> Result<Session<Device>, SourceError> {
-        let mut device = match self.device_serial {
-            Some(serial) => {
-                Device::open_verified(Some(serial))
-                    .map_err(|e| {
-                        SourceError::OpenFailed(format!(
-                            "Airspy {}: {e}. Check the Airspy Unit selection.",
-                            format_device_serial(serial)
-                        ))
-                    })?
-                    .0
-            }
-            None => Device::open().map_err(|e| SourceError::OpenFailed(e.to_string()))?,
-        };
+    fn open_selected(&self) -> Result<Device, SourceError> {
+        match self.device_serial {
+            Some(serial) => Device::open_verified(Some(serial))
+                .map(|(device, _)| device)
+                .map_err(|e| {
+                    SourceError::OpenFailed(format!(
+                        "Airspy {}: {e}. Check the Airspy Unit selection.",
+                        format_device_serial(serial)
+                    ))
+                }),
+            None => Device::open().map_err(|e| SourceError::OpenFailed(e.to_string())),
+        }
+    }
 
+    fn open_and_configure(&mut self) -> Result<Session<Device>, SourceError> {
+        let mut device = self.open_selected()?;
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device

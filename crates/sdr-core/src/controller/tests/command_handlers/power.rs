@@ -28,7 +28,7 @@ fn attach(
 }
 
 #[test]
-fn rtl_power_cannot_follow_an_airspy_or_a_different_dongle() {
+fn rtl_power_cannot_follow_a_switch_to_airspy() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::RtlSdr;
@@ -69,6 +69,18 @@ fn rtl_power_cannot_follow_an_airspy_or_a_different_dongle() {
     assert_eq!(*second.lock().unwrap(), [false]);
     assert_eq!(status(&rx).enabled, Some(false));
     stop_source(&mut state, &tx);
+}
+
+#[test]
+fn rtl_replay_requires_a_matching_nonempty_serial() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let saved = crate::messages::BiasPreferences {
+        rtl_serial: Some("A".into()),
+        ..Default::default()
+    };
+    handle_command(&mut state, &tx, UiToDsp::RestoreBiasPreferences(saved));
+    assert_eq!(status(&rx).enabled, Some(true));
     state.source_type = SourceType::RtlSdr;
     for (serial, expected) in [(Some("B"), false), (None, false), (Some("A"), true)] {
         let writes = attach(
