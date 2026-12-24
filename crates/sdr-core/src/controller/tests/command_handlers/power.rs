@@ -273,7 +273,13 @@ fn shutdown_ack_follows_the_receiver_release_attempt_even_on_error() {
         },
     );
     let (reply, ack) = mpsc::channel();
-    assert!(handle_command(&mut state, &tx, UiToDsp::Shutdown(reply)));
+    let (commands, queue) = mpsc::channel();
+    commands.send(UiToDsp::Shutdown(reply)).unwrap();
+    commands.send(UiToDsp::Stop).unwrap();
+    drop(commands);
+    let fft = SharedFftBuffer::new(state.frontend.fft_size());
+    run_controller(&mut state, &tx, &queue, &fft);
+    assert!(matches!(queue.try_recv(), Ok(UiToDsp::Stop)));
     assert!(ack.try_recv().is_ok());
     assert!(!state.running && state.source.is_none());
     assert!(rx.try_iter().any(|msg| matches!(msg,

@@ -117,7 +117,7 @@ const IQ_CHANNELS: u16 = 2;
 /// allocation across thread boundaries.
 ///
 /// Returns the spawned [`std::thread::JoinHandle`] so callers can join on
-/// shutdown. The DSP thread exits when `ui_rx` is dropped.
+/// shutdown. The DSP thread exits on Shutdown or loss of all command senders.
 ///
 /// `pub(crate)`: only [`crate::engine::Engine`] calls this. External
 /// consumers go through the `Engine` facade.
@@ -135,7 +135,7 @@ pub(crate) fn spawn_dsp_thread(
 
 /// Main function for the DSP controller thread.
 ///
-/// Runs until the `ui_rx` channel is disconnected (UI closed).
+/// Initialize the DSP state and service commands until shutdown.
 #[allow(clippy::needless_pass_by_value)]
 fn dsp_thread_main(
     dsp_tx: mpsc::Sender<DspToUi>,
@@ -153,62 +153,45 @@ fn dsp_thread_main(
         }
     };
 
-    loop {
-        if state.running {
-            if drain_commands(&mut state, &dsp_tx, &ui_rx) {
-                return;
-            }
-
-            // A stop or failed tune during command dispatch already
-            // sent SourceStopped. Do not report the closed source again.
-            if !state.running {
-                continue;
-            }
-            // Read and process one IQ block.
-            process_iq_block(&mut state, &dsp_tx, &fft_shared);
-            // Edge-emit rtl_tcp connection-state changes. Poll is
-            // time-throttled inside the helper so at ~106 Hz block
-            // cadence we only hit the source's state mutex twice a
-            // second.
-            poll_rtl_tcp_connection_state(&mut state, &dsp_tx);
-        } else {
-            // Pipeline stopped — block with timeout to avoid busy-waiting.
-            match ui_rx.recv_timeout(Duration::from_millis(RECV_TIMEOUT_MS)) {
-                Ok(cmd) => {
-                    if handle_command(&mut state, &dsp_tx, cmd) {
-                        return;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    tracing::info!("UI channel disconnected — DSP thread exiting");
-                    return;
-                }
-            }
-        }
-    }
+    run_controller(&mut state, &dsp_tx, &ui_rx, &fft_shared);
 }
 
-/// Drain pending commands without blocking the IQ reader. Shutdown is
-/// terminal even if other GTK components still hold command senders.
-fn drain_commands(
+/// Drain commands before reading more IQ. A shutdown ends the loop even
+/// when GTK still holds command senders or has queued another command.
+fn run_controller(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
     ui_rx: &mpsc::Receiver<UiToDsp>,
-) -> bool {
-    loop {
-        match ui_rx.try_recv() {
-            Ok(cmd) => {
-                if handle_command(state, dsp_tx, cmd) {
-                    return true;
+    fft_shared: &SharedFftBuffer,
+) {
+    while state.shutdown_reply.is_none() {
+        let cmd = if state.running {
+            match ui_rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    process_iq_block(state, dsp_tx, fft_shared);
+                    poll_rtl_tcp_connection_state(state, dsp_tx);
+                    continue;
                 }
             }
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                cleanup(state, dsp_tx);
-                return true;
+        } else {
+            match ui_rx.recv_timeout(Duration::from_millis(RECV_TIMEOUT_MS)) {
+                Ok(cmd) => cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        }
+        };
+        handle_command(state, dsp_tx, cmd);
+    }
+
+    if state.running {
+        source::handle_stop(state, dsp_tx);
+    } else if state.source.is_some() {
+        cleanup(state, dsp_tx);
+    }
+    if let Some(reply) = state.shutdown_reply.take() {
+        let _ = reply.send(std::mem::take(&mut state.bias.preferences));
     }
 }
 
@@ -319,6 +302,8 @@ struct DspState {
     /// Per `CodeRabbit` round 2 on PR #351.
     audio_sink_offline: bool,
     running: bool,
+    /// Set by the terminal command. Only the controller loop replies, after cleanup.
+    shutdown_reply: Option<mpsc::Sender<crate::messages::BiasPreferences>>,
     center_freq: f64,
     sample_rate: f64,
     volume: f32,
@@ -831,6 +816,7 @@ impl DspState {
             network_sink_protocol: DEFAULT_NETWORK_SINK_PROTOCOL,
             audio_sink_offline: false,
             running: false,
+            shutdown_reply: None,
             center_freq: DEFAULT_CENTER_FREQ,
             sample_rate: DEFAULT_SAMPLE_RATE,
             configured_sample_rate: DEFAULT_SAMPLE_RATE,
@@ -935,9 +921,9 @@ impl DspState {
     }
 }
 
-/// Handle a single UI command. Return true only for terminal shutdown.
+/// Handle a single UI command.
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
-fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) -> bool {
+fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     match cmd {
         UiToDsp::Start => {
             source::handle_start(state, dsp_tx);
@@ -947,15 +933,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             source::handle_stop(state, dsp_tx);
         }
 
-        UiToDsp::Shutdown(reply) => {
-            if state.running {
-                source::handle_stop(state, dsp_tx);
-            } else if state.source.is_some() {
-                cleanup(state, dsp_tx);
-            }
-            let _ = reply.send(std::mem::take(&mut state.bias.preferences));
-            return true;
-        }
+        UiToDsp::Shutdown(reply) => state.shutdown_reply = Some(reply),
 
         UiToDsp::TryWefaxTune { id, freq_hz } => {
             source::handle_wefax_tune(state, dsp_tx, id, freq_hz);
@@ -1486,7 +1464,6 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             handle_set_orbcomm_enabled(state, dsp_tx, enable);
         }
     }
-    false
 }
 
 /// Detach exactly once, whether source stop or scheduled LOS arrives first.
