@@ -195,7 +195,7 @@ fn tune_resets_vfo_offset_and_echoes_it() {
     assert!((state.vfo_offset - 50_000.0).abs() < f64::EPSILON);
     let _ = drain(&dsp_rx);
 
-    handle_command(&mut state, &dsp_tx, UiToDsp::Tune(101_000_000.0));
+    handle_command(&mut state, &dsp_tx, tune_request(101_000_000.0));
     assert!(
         state.vfo_offset.abs() < f64::EPSILON,
         "Tune must reset the engine VFO offset"

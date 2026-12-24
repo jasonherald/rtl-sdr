@@ -7,6 +7,9 @@ use libadwaita::prelude::*;
 mod acars_events;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod airspy_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod apt_tests;
 mod orbcomm_events;
 mod scanner_events;
@@ -101,10 +104,11 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
         DspToUi::AirspyTuneRejected {
+            id,
             requested_hz,
             center_hz,
             vfo_hz,
-        } => on_airspy_tune_rejected(ctx, requested_hz, center_hz, vfo_hz),
+        } => on_airspy_tune_rejected(&ctx.tune_ctx, id, requested_hz, center_hz, vfo_hz),
         DspToUi::WefaxTuneResult { id, result } => {
             if let Err(message) = super::wefax::finish_tune(&ctx.tune_ctx, id, result) {
                 on_error(ctx, &message);
@@ -136,7 +140,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::IqRecordingStopped => on_iq_recording_stopped(ctx),
         DspToUi::DemodModeChanged(new_mode) => on_demod_mode_changed(ctx, new_mode),
         DspToUi::BandwidthChanged(bw) => on_bandwidth_changed(ctx, bw),
-        DspToUi::VfoOffsetChanged(offset) => on_vfo_offset_changed(ctx, offset),
+        DspToUi::VfoOffsetChanged(offset) => on_vfo_offset_changed(&ctx.tune_ctx, offset),
         DspToUi::CtcssSustainedChanged(sustained) => on_ctcss_sustained_changed(ctx, sustained),
         DspToUi::VoiceSquelchOpenChanged(open) => on_voice_squelch_open_changed(ctx, open),
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
@@ -632,9 +636,16 @@ fn on_bandwidth_changed(ctx: &DspEventCtx, bw: f64) {
     spectrum_handle.set_vfo_bandwidth(bw);
 }
 
-fn on_airspy_tune_rejected(ctx: &DspEventCtx, requested_hz: f64, center_hz: f64, vfo_hz: f64) {
-    if ctx.state.center_frequency.get().to_bits() != requested_hz.to_bits()
-        || sidebar::source_panel::load_source_device_index(&ctx.config)
+fn on_airspy_tune_rejected(
+    ctx: &super::TuneCtx,
+    id: u64,
+    requested_hz: f64,
+    center_hz: f64,
+    vfo_hz: f64,
+) {
+    if ctx.state.tune_id.get() != id
+        || ctx.state.center_frequency.get().to_bits() != requested_hz.to_bits()
+        || sidebar::source_panel::load_source_device_index(&ctx.state.config)
             != sidebar::source_panel::DEVICE_AIRSPY
     {
         return;
@@ -648,8 +659,8 @@ fn on_airspy_tune_rejected(ctx: &DspEventCtx, requested_hz: f64, center_hz: f64,
 
 /// `DspToUi::VfoOffsetChanged` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
-fn on_vfo_offset_changed(ctx: &DspEventCtx, offset: f64) {
-    let DspEventCtx {
+fn on_vfo_offset_changed(ctx: &super::TuneCtx, offset: f64) {
+    let super::TuneCtx {
         spectrum_handle,
         state,
         status_bar,

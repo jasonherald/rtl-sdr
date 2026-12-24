@@ -305,6 +305,11 @@ impl SpectrumHandle {
         self.waterfall_area.queue_draw();
     }
 
+    #[cfg(test)]
+    pub(crate) fn center_frequency(&self) -> f64 {
+        self.center_freq.get()
+    }
+
     /// Engage the scanner X-axis lock. The wiring layer calls
     /// this on `UiToDsp::SetScannerEnabled(true)` with the
     /// (min, max) envelope of all scanner-channel downlink
@@ -516,7 +521,7 @@ impl SpectrumHandle {
     /// click. The wiring layer registers a callback that
     /// force-disables the scanner (which tears down the lock
     /// via the master switch's `connect_active_notify`) and
-    /// dispatches `UiToDsp::Tune(absolute)` plus the usual
+    /// dispatches `UiToDsp::Tune { .. }` plus the usual
     /// frequency-display + spectrum-centre + status-bar
     /// updates. Without this, click in scanner mode would
     /// dispatch a centre-relative VFO offset against a

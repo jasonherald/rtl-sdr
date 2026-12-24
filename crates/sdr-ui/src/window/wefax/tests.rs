@@ -192,7 +192,10 @@ fn check_restart_after_wefax_restore(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
         [
             UiToDsp::Stop,
-            UiToDsp::Tune(14_230_000.0),
+            UiToDsp::Tune {
+                freq_hz: 14_230_000.0,
+                ..
+            },
             UiToDsp::SetDemodMode(DemodMode::Usb),
             UiToDsp::SetBandwidth(3_100.0),
             UiToDsp::SetVfoOffset(-1_250.0),

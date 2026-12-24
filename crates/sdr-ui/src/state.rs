@@ -102,6 +102,8 @@ pub struct AppState {
     play_after_stop: Cell<Option<bool>>,
     /// Current center frequency in Hz.
     pub center_frequency: Cell<f64>,
+    /// Identify the most recent optimistic tune even across same-Hz retries.
+    pub(crate) tune_id: Cell<u64>,
     /// Latest VFO offset (Hz) the DSP is known to hold. Updated
     /// from the [`spectrum::SpectrumHandle::connect_vfo_offset_changed`]
     /// callback (which fires on both DSP echo via
@@ -650,6 +652,7 @@ impl AppState {
             bias_status: Cell::new(None),
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),
+            tune_id: Cell::new(0),
             last_dispatched_vfo_offset_hz: Cell::new(0.0),
             demod_mode: Cell::new(DemodMode::Wfm),
             ui_tx,
@@ -731,8 +734,25 @@ impl AppState {
         })
     }
 
+    pub(crate) fn dispatch_tune(&self, freq_hz: f64) {
+        let id = self.tune_id.get().wrapping_add(1);
+        self.tune_id.set(id);
+        self.send_dsp(UiToDsp::Tune { id, freq_hz });
+    }
+
     /// Send a command to the DSP thread, logging on failure.
     pub fn send_dsp(&self, msg: UiToDsp) {
+        // A different receiver or a dedicated handoff owns any subsequent tune.
+        if matches!(
+            msg,
+            UiToDsp::SetSourceType(_)
+                | UiToDsp::SetAirspyUnit(_)
+                | UiToDsp::TryWefaxTune { .. }
+                | UiToDsp::TrySatelliteTune(_)
+                | UiToDsp::RestoreSatelliteTune(_)
+        ) {
+            self.tune_id.set(self.tune_id.get().wrapping_add(1));
+        }
         let converter_edit = matches!(msg, UiToDsp::SetConverterOffset(_));
         if let Err(e) = self.ui_tx.send(msg) {
             tracing::warn!("failed to send DSP command: {e}");

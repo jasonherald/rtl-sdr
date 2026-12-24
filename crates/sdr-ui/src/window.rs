@@ -136,7 +136,7 @@ fn apply_manual_tune(
     wefax::supersede_single_pass(state);
     force_disable.trigger(reason);
     state.center_frequency.set(freq_hz);
-    state.send_dsp(UiToDsp::Tune(freq_hz));
+    state.dispatch_tune(freq_hz);
     status_bar.update_frequency(freq_hz);
     spectrum_handle.set_center_frequency(freq_hz);
     radio_panel.update_distance_frequency(freq_hz);
@@ -266,7 +266,7 @@ fn apply_tune_target(
     state.demod_mode.set(mode);
     if send_tune {
         wefax::supersede_single_pass(state);
-        state.send_dsp(UiToDsp::Tune(freq_f64));
+        state.dispatch_tune(freq_f64);
     }
     ctx.freq_selector.set_frequency(freq_hz);
     ctx.spectrum_handle.set_center_frequency(freq_f64);

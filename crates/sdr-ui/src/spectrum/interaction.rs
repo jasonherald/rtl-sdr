@@ -56,7 +56,7 @@ fn on_spectrum_click(
     // the chosen frequency. The wiring layer's callback
     // handles both: flips the master switch off (which
     // tears down the lock via `connect_active_notify`)
-    // and dispatches `UiToDsp::Tune(absolute_freq)`. Skip
+    // and dispatches `UiToDsp::Tune { .. }`. Skip
     // the regular SetVfoOffset path entirely — it'd dispatch
     // a centre-relative offset against a wandering active-
     // channel centre, which is meaningless. Per issue #563.

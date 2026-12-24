@@ -196,8 +196,14 @@ impl Stream {
         previous: Setting,
         requested: Setting,
     ) -> Result<u32, SourceError> {
-        let rate = slot.as_ref().ok_or(SourceError::NotRunning)?.rate;
+        let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
+        let rate = stream.rate;
         if previous == requested {
+            // A queued command can beat read() to observing worker exit.
+            if !device.streaming() || stream.dead.load(Ordering::Acquire) {
+                *slot = None;
+                return Err(SourceError::NotRunning);
+            }
             return Ok(rate);
         }
         let stopped = device.stop();
@@ -231,4 +237,4 @@ impl Stream {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

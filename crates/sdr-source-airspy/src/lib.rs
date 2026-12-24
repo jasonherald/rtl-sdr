@@ -137,6 +137,10 @@ struct PendingBlock {
 /// Airspy IQ source for the pipeline.
 pub struct AirspySource {
     device: Option<Session<Device>>,
+    // The driver's USB mock is private. Inject its callback and control
+    // interface here for adapter tests without opening a real receiver.
+    #[cfg(test)]
+    test_receiver: Option<rx::tests::Mock>,
     sample_rate: f64,
     frequency: f64,
     /// Device-reported IQ rates, snapshotted at open (f64 for the
@@ -180,6 +184,8 @@ impl AirspySource {
     pub fn new() -> Self {
         Self {
             device: None,
+            #[cfg(test)]
+            test_receiver: None,
             device_serial: None,
             sample_rate: DEFAULT_SAMPLE_RATES[0],
             frequency: 100_000_000.0,
@@ -301,18 +307,30 @@ impl AirspySource {
         Ok(hw as u32)
     }
 
+    /// Apply a hardware change only to a live session. An unopened source
+    /// stores the request for standby configuration on the next start.
+    fn change_if_open(
+        &mut self,
+        previous: Setting,
+        requested: Setting,
+    ) -> Result<Option<u32>, SourceError> {
+        #[cfg(test)]
+        if let Some(receiver) = &mut self.test_receiver {
+            return Stream::change(&mut self.stream, receiver, previous, requested).map(Some);
+        }
+        self.device
+            .as_mut()
+            .map(|session| {
+                Stream::change(&mut self.stream, &mut session.device, previous, requested)
+            })
+            .transpose()
+    }
+
     /// Validate both halves of the request before touching the running receiver.
     fn retune(&mut self, display_hz: f64, offset_hz: f64) -> Result<(), SourceError> {
         let target = Self::translated_hz(display_hz, offset_hz)?;
         let previous = self.hardware_freq_hz(self.frequency)?;
-        if let Some(session) = &mut self.device {
-            Stream::change(
-                &mut self.stream,
-                &mut session.device,
-                Setting::Frequency(previous),
-                Setting::Frequency(target),
-            )?;
-        }
+        self.change_if_open(Setting::Frequency(previous), Setting::Frequency(target))?;
         self.frequency = display_hz;
         self.converter_offset_hz = offset_hz;
         Ok(())
@@ -456,22 +474,18 @@ impl Source for AirspySource {
                 "Invalid Airspy rate {rate}"
             )));
         }
-        if let Some(session) = &mut self.device {
-            let index = |hz| {
-                nearest_rate_entry(&self.sample_rates, hz)
-                    .map(|(index, _)| Setting::RateIndex(index))
-                    .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))
-            };
-            let applied = Stream::change(
-                &mut self.stream,
-                &mut session.device,
-                index(self.sample_rate)?,
-                index(rate)?,
-            )?;
-            self.sample_rate = f64::from(applied);
-        } else {
+        if self.device.is_none() && self.stream.is_none() {
+            // A closed source may still have the last receiver's rate table.
             self.sample_rate = rate;
+            return Ok(());
         }
+        let index = |hz| {
+            nearest_rate_entry(&self.sample_rates, hz)
+                .map(|(index, _)| Setting::RateIndex(index))
+                .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))
+        };
+        let applied = self.change_if_open(index(self.sample_rate)?, index(rate)?)?;
+        self.sample_rate = f64::from(applied.ok_or(SourceError::NotRunning)?);
         Ok(())
     }
 

@@ -945,8 +945,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             source::handle_satellite_restore(state, dsp_tx, freq);
         }
 
-        UiToDsp::Tune(freq) => {
-            source::handle_tune(state, dsp_tx, freq);
+        UiToDsp::Tune { id, freq_hz } => {
+            source::handle_tune(state, dsp_tx, id, freq_hz);
         }
 
         UiToDsp::SetDemodMode(mode) => {

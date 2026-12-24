@@ -1,5 +1,6 @@
 use super::*;
-use crate::bias::Session;
+use crate::{AirspySource, bias::Session};
+use sdr_pipeline::source_manager::Source;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
@@ -8,7 +9,7 @@ type Callback = Box<dyn FnMut(&Samples<'_>, u64) -> bool + Send>;
 /// Keep retired callbacks callable to inject completions even later
 /// than the real `stop_rx` worker join would allow.
 #[derive(Default)]
-struct Mock {
+pub(crate) struct Mock {
     callbacks: Vec<Callback>,
     events: RefCell<Vec<&'static str>>,
     changes: Vec<Setting>,
@@ -261,4 +262,97 @@ fn live_bias_edit_drops_partial_queued_and_in_flight_samples() {
     settle(&mut device, &mut stream, true);
     deliver(&mut device, 1, 0.25);
     assert_eq!(read(&mut stream), Some(Complex::new(0.5, 0.5)));
+}
+
+fn live_adapter() -> AirspySource {
+    let (receiver, stream) = pending();
+    AirspySource {
+        test_receiver: Some(receiver),
+        stream,
+        sample_rates: vec![10_000_000.0, 2_500_000.0],
+        ..AirspySource::new()
+    }
+}
+
+#[test]
+fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
+    for driver_exited in [true, false] {
+        let mut source = live_adapter();
+        if driver_exited {
+            source.test_receiver.as_mut().expect("receiver").stopped = true;
+        } else {
+            source
+                .stream
+                .as_ref()
+                .expect("stream")
+                .dead
+                .store(true, Ordering::Release);
+        }
+        assert!(matches!(
+            source.tune(100_000_000.0),
+            Err(SourceError::NotRunning)
+        ));
+        assert!(matches!(
+            source.read_samples(&mut [Complex::default()]),
+            Err(SourceError::NotRunning)
+        ));
+    }
+}
+
+#[test]
+fn adapter_commits_only_successful_changes_and_discards_stale_iq_on_rollback() {
+    for (kind, (old, new)) in TARGETS.into_iter().enumerate() {
+        for fail in [false, true] {
+            let mut source = live_adapter();
+            source
+                .test_receiver
+                .as_mut()
+                .expect("receiver")
+                .fail_start
+                .push_back(fail);
+            let result = match kind {
+                0 => source.tune(107_000_000.0),
+                1 => source.set_converter_offset(120_000_000.0),
+                _ => source.set_sample_rate(10_000_000.0),
+            };
+            assert_eq!(result.is_err(), fail);
+            let expected = if fail { old } else { new };
+            let hw = source
+                .hardware_freq_hz(source.frequency)
+                .expect("hardware tune");
+            let rate = source.sample_rate();
+            let receiver = source.test_receiver.as_mut().expect("receiver");
+            assert_eq!(receiver.changes.last(), Some(&expected));
+            match expected {
+                Setting::Frequency(hz) => assert_eq!(hw, hz),
+                Setting::RateIndex(index) => assert_eq!(rate, source.sample_rates[index as usize]),
+            }
+            let mut out = [Complex::default(); 8];
+            assert_eq!(source.read_samples(&mut out).expect("no previous IQ"), 0);
+            let receiver = source.test_receiver.as_mut().expect("receiver");
+            settle(receiver, source.stream.as_mut().expect("running"), false);
+            deliver(receiver, 8, -0.25);
+            assert_eq!(source.read_samples(&mut out).expect("fresh"), 8);
+            assert_eq!(out, [Complex::new(-0.5, -0.5); 8]);
+        }
+    }
+}
+
+#[test]
+fn adapter_preserves_effective_rate_and_iq_on_equivalent_requests() {
+    let mut source = live_adapter();
+    source.tune(100_000_000.0).expect("same tune");
+    source.set_converter_offset(0.0).expect("same offset");
+    source
+        .set_sample_rate(2_400_000.0)
+        .expect("same rate index");
+    assert_eq!(source.sample_rate(), 2_500_000.0);
+    let mut out = vec![Complex::default(); 65_536];
+    assert_eq!(source.read_samples(&mut out).expect("partial"), 65_528);
+    assert_eq!(out[0], Complex::new(0.5, 0.5));
+    assert_eq!(source.read_samples(&mut out).expect("queued"), 65_536);
+    assert_eq!(out[0], Complex::new(1.0, 1.0));
+    let receiver = source.test_receiver.expect("receiver");
+    assert_eq!(receiver.callbacks.len(), 1);
+    assert_eq!(receiver.changes, Vec::<Setting>::new());
 }

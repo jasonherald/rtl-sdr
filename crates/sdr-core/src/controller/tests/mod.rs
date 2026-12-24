@@ -1,5 +1,9 @@
 use super::*;
 
+fn tune_request(freq_hz: f64) -> UiToDsp {
+    UiToDsp::Tune { id: 42, freq_hz }
+}
+
 /// Compile-time validation that DSP buffer constants are consistent.
 const _: () = {
     assert!(DEFAULT_FFT_SIZE > 0);

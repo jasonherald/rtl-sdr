@@ -1027,7 +1027,7 @@ pub(super) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
     stop_source(state, dsp_tx);
 }
 
-/// A failed rollback leaves no usable stream. Stop now, before any
+/// A failed rollback or worker exit leaves no usable stream. Stop before
 /// queued commands can act on a source with an unknown tune or rate.
 fn stop_if_airspy_lost(
     state: &mut DspState,
@@ -1035,7 +1035,10 @@ fn stop_if_airspy_lost(
     error: &sdr_types::SourceError,
 ) {
     if state.source_type == SourceType::Airspy
-        && matches!(error, sdr_types::SourceError::TuneRestoreFailed { .. })
+        && matches!(
+            error,
+            sdr_types::SourceError::TuneRestoreFailed { .. } | sdr_types::SourceError::NotRunning
+        )
     {
         stop_source(state, tx);
     }
@@ -1043,7 +1046,12 @@ fn stop_if_airspy_lost(
 
 /// Handler for `UiToDsp::Tune`, extracted from `handle_command`
 /// (#816 PR B).
-pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
+pub(super) fn handle_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
+    freq: f64,
+) {
     if acars_lock_rejects_geometry_change(state, dsp_tx, "Tune") {
         return;
     }
@@ -1058,6 +1066,7 @@ pub(super) fn handle_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
             // The adapter rolls back on failure. Do not relabel subsequent
             // samples with the rejected frequency or reset the previous VFO.
             let _ = dsp_tx.send(DspToUi::AirspyTuneRejected {
+                id,
                 requested_hz: freq,
                 center_hz: state.center_freq,
                 vfo_hz: state.vfo_offset,

@@ -408,11 +408,11 @@ fn airspy_converter_keeps_entry_click_and_one_hz_nudge_in_rf_units() {
     // A closed Airspy runs the same translation and range check without USB I/O.
     state.source = Some(Box::new(sdr_source_airspy::AirspySource::new()));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    handle_command(&mut state, &tx, tune_request(4_235_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
     assert_eq!(state.center_freq, 4_235_000.0);
     assert_eq!(state.center_freq + state.vfo_offset, 4_235_500.0);
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_501.0));
+    handle_command(&mut state, &tx, tune_request(4_235_501.0));
     assert_eq!(state.center_freq, 4_235_501.0);
     assert_eq!(state.vfo_offset, 0.0);
     assert_eq!(state.converter_offset_hz, 120_000_000.0);
@@ -632,14 +632,14 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
         reject_tune: true,
         ..Default::default()
     }));
-    handle_command(&mut state, &tx, UiToDsp::Tune(6_340_500.0));
+    handle_command(&mut state, &tx, tune_request(6_340_500.0));
     assert!(matches!(drain(&rx).as_slice(), [DspToUi::Error(_)]));
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
     assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
     assert_wefax_chart(&state, true);
 
     state.source = Some(Box::new(RecordingSource::default()));
-    handle_command(&mut state, &tx, UiToDsp::Tune(6_340_500.0));
+    handle_command(&mut state, &tx, tune_request(6_340_500.0));
     assert!((state.center_freq - 6_340_500.0).abs() < f64::EPSILON);
     assert!(matches!(
         drain(&rx).as_slice(),
@@ -651,13 +651,13 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
 #[test]
 fn wefax_tune_compares_the_frequency_after_recentering() {
     let (mut state, tx, _rx) = wefax_chart_in_progress();
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    handle_command(&mut state, &tx, tune_request(4_235_000.0));
     assert_wefax_chart(&state, true);
     state.vfo_offset = -850.0;
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_234_150.0));
+    handle_command(&mut state, &tx, tune_request(4_234_150.0));
     assert_wefax_chart(&state, true);
     state.vfo_offset = -850.0;
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_234_150.0));
+    handle_command(&mut state, &tx, tune_request(4_234_150.0));
     assert_wefax_chart(&state, false);
 }
 

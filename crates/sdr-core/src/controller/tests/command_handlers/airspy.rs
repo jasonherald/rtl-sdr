@@ -8,7 +8,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     state.source_type = SourceType::Airspy;
     state.airspy_unit = AirspyUnit::Serial(42);
     state.bias.preferences.airspy.insert(42);
-    handle_command(&mut state, &tx, UiToDsp::Tune(100_000_000.0));
+    handle_command(&mut state, &tx, tune_request(100_000_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(-120_000_000.0));
 
     // Run the actual adapter's validation without ever opening hardware.
@@ -29,7 +29,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     assert!(!state.running);
     assert!(state.bias.preferences.airspy.contains(&42));
 
-    handle_command(&mut state, &tx, UiToDsp::Tune(4_235_000.0));
+    handle_command(&mut state, &tx, tune_request(4_235_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));
     closed.tune(state.center_freq).unwrap();
     source::airspy_pre_start_settings(&state, &mut closed).unwrap();
@@ -54,13 +54,14 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
         reject_tune: true,
         ..Default::default()
     }));
-    handle_command(&mut state, &tx, UiToDsp::Tune(107_000_000.0));
+    handle_command(&mut state, &tx, tune_request(107_000_000.0));
     assert!(state.running && state.source.is_some());
     assert_eq!(state.center_freq, 100_000_000.0);
     assert_eq!(state.vfo_offset, 500.0);
     assert!(rx.try_iter().any(|msg| matches!(
         msg,
         DspToUi::AirspyTuneRejected {
+            id: 42,
             requested_hz: 107_000_000.0,
             center_hz: 100_000_000.0,
             vfo_hz: 500.0
@@ -71,7 +72,7 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
 #[test]
 fn failed_restore_stops_airspy_without_committing_the_change() {
     for command in [
-        UiToDsp::Tune(107_000_000.0),
+        tune_request(107_000_000.0),
         UiToDsp::SetConverterOffset(120_000_000.0),
         UiToDsp::SetSampleRate(10_000_000.0),
     ] {
