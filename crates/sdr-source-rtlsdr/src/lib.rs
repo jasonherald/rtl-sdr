@@ -494,8 +494,8 @@ fn log_buffer_stats(buf: &[u8], event: &'static str) {
 /// or the GPIO is explicitly toggled. So setting the line here
 /// persists past the device drop — the SAWbird+ stays on (or off)
 /// after this returns. The next `RtlSdrSource::start()` will
-/// re-apply the same value via `rtl_sdr_replay_persisted_settings`,
-/// keeping behavior consistent across the pause boundary.
+/// re-apply ON only if the opened serial matches the one returned here.
+/// An empty serial cannot authorize automatic power on a later open.
 ///
 /// # Errors
 ///
@@ -503,7 +503,7 @@ fn log_buffer_stats(buf: &[u8], event: &'static str) {
 /// opened (busy / not present / older V3 clone without bias-T
 /// circuitry — driver returns Err on those, same as the live
 /// path).
-pub fn apply_bias_tee_idle(device_index: u32, enabled: bool) -> Result<(), SourceError> {
+pub fn apply_bias_tee_idle(device_index: u32, enabled: bool) -> Result<String, SourceError> {
     tracing::info!(
         device_index,
         enabled,
@@ -514,8 +514,8 @@ pub fn apply_bias_tee_idle(device_index: u32, enabled: bool) -> Result<(), Sourc
     device
         .set_bias_tee(enabled)
         .map_err(|e| SourceError::TuneFailed(format!("set_bias_tee: {e}")))?;
-    // Device drops at end of scope, releasing the USB handle.
-    Ok(())
+    // Return the identity from the same handle that accepted the write.
+    Ok(device.serial().to_owned())
 }
 
 impl RtlSdrSource {
@@ -1078,6 +1078,13 @@ impl Source for RtlSdrSource {
             return Err(e);
         }
         Ok(())
+    }
+
+    fn rtl_serial(&self) -> Option<&str> {
+        self.device
+            .as_ref()
+            .map(RtlSdrDevice::serial)
+            .filter(|s| !s.trim().is_empty())
     }
 
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), SourceError> {

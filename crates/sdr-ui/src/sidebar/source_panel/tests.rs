@@ -423,38 +423,37 @@ fn agc_type_selected_index_helpers_round_trip() {
     assert_eq!(agc_type_from_selected(u32::MAX), None);
 }
 
-// --- Bias-T persistence tests (#537) ---
-
-/// Fresh config (no key present) defaults to `false`.
-/// "Safe by default" — a user without a powered antenna
-/// shouldn't get 5 V on the coax on first launch.
 #[test]
-fn load_source_rtl_bias_tee_defaults_to_off() {
+fn unscoped_or_corrupt_bias_settings_cannot_enable_power() {
     let config = make_config();
-    assert!(!load_source_rtl_bias_tee(&config));
-}
-
-/// Round-trip: write `true`, read back `true`.
-#[test]
-fn save_and_load_source_rtl_bias_tee_round_trip() {
-    let config = make_config();
-    save_source_rtl_bias_tee(&config, true);
-    assert!(load_source_rtl_bias_tee(&config));
-    save_source_rtl_bias_tee(&config, false);
-    assert!(!load_source_rtl_bias_tee(&config));
-}
-
-/// Corrupt value (wrong JSON type) falls back to default
-/// rather than panicking. Mirrors the
-/// `load_agc_type_tolerates_corrupt_new_key` resilience
-/// pattern.
-#[test]
-fn load_source_rtl_bias_tee_tolerates_non_bool() {
-    let config = make_config();
+    assert_eq!(
+        load_bias_preferences(&config),
+        crate::messages::BiasPreferences::default()
+    );
     config.write(|v| {
-        v[KEY_SOURCE_RTL_BIAS_TEE] = serde_json::json!("not a bool");
+        v["src_rtl_bias_tee"] = serde_json::json!(true);
+        v[KEY_BIAS_PREFERENCES] = serde_json::json!({
+            "rtl": " ", "airspy": [true, 12, "0000000000000000", "+123", "abc"]
+        });
     });
-    assert!(!load_source_rtl_bias_tee(&config));
+    assert_eq!(
+        load_bias_preferences(&config),
+        crate::messages::BiasPreferences::default()
+    );
+}
+
+#[test]
+fn bias_preferences_round_trip_separately_for_each_receiver() {
+    let config = make_config();
+    let mut saved = crate::messages::BiasPreferences {
+        rtl_serial: Some("usb-rtl".into()),
+        airspy: [1, u64::MAX].into(),
+    };
+    save_bias_preferences(&config, &saved);
+    assert_eq!(load_bias_preferences(&config), saved);
+    saved.airspy.remove(&1);
+    save_bias_preferences(&config, &saved);
+    assert_eq!(load_bias_preferences(&config), saved);
 }
 
 /// #538 persistence: direct-sampling combo index.
@@ -785,12 +784,39 @@ fn dynamic_rate_labels_match_static_airspy_table() {
 #[test]
 fn airspy_serial_round_trips_and_defaults_to_first_available() {
     let config = make_config();
-    assert_eq!(load_airspy_serial(&config), None);
+    assert_eq!(
+        load_airspy_unit(&config),
+        crate::messages::AirspyUnit::FirstAvailable
+    );
     save_airspy_serial(&config, Some(0x1A2B_3C4D_5E6F_7788));
-    assert_eq!(load_airspy_serial(&config), Some(0x1A2B_3C4D_5E6F_7788));
+    assert_eq!(
+        load_airspy_unit(&config),
+        crate::messages::AirspyUnit::Serial(0x1A2B_3C4D_5E6F_7788)
+    );
     // Clearing back to "first available" persists as empty.
     save_airspy_serial(&config, None);
-    assert_eq!(load_airspy_serial(&config), None);
+    assert_eq!(
+        load_airspy_unit(&config),
+        crate::messages::AirspyUnit::FirstAvailable
+    );
+}
+
+#[test]
+fn invalid_airspy_serial_does_not_authorize_a_wildcard_open() {
+    use crate::messages::AirspyUnit;
+    let config = make_config();
+    for bad in [
+        serde_json::json!(null),
+        serde_json::json!(42),
+        serde_json::json!("+123"),
+        serde_json::json!("0000000000000000"),
+        serde_json::json!("00000000000000001"),
+    ] {
+        config.write(|v| v[KEY_AIRSPY_SERIAL] = bad);
+        assert_eq!(load_airspy_unit(&config), AirspyUnit::Invalid);
+    }
+    config.write(|v| v[KEY_AIRSPY_SERIAL] = serde_json::json!("00000000000000af"));
+    assert_eq!(load_airspy_unit(&config), AirspyUnit::Serial(0xaf));
 }
 
 #[test]

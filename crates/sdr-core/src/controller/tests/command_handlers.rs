@@ -1,4 +1,5 @@
 use super::*;
+mod power;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as
 // untested: the gain-index bounds fallback (which must not dispatch
@@ -219,6 +220,9 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 /// helpers can be verified without hardware.
 #[derive(Default)]
 struct RecordingSource {
+    rtl_serial: Option<&'static str>,
+    bias_error: Option<&'static str>,
+    stop_error: Option<&'static str>,
     reject_tune: bool,
     fail_restore: bool,
     fail_read: bool,
@@ -230,6 +234,9 @@ struct RecordingSource {
 }
 
 impl Source for RecordingSource {
+    fn rtl_serial(&self) -> Option<&str> {
+        self.rtl_serial
+    }
     fn name(&self) -> &'static str {
         "recording"
     }
@@ -256,6 +263,9 @@ impl Source for RecordingSource {
         Ok(())
     }
     fn stop(&mut self) -> Result<(), sdr_types::SourceError> {
+        if let Some(error) = self.stop_error {
+            return Err(sdr_types::SourceError::ReadFailed(error.into()));
+        }
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
@@ -289,6 +299,9 @@ impl Source for RecordingSource {
     }
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), sdr_types::SourceError> {
         self.bias.lock().unwrap().push(enabled);
+        if let Some(error) = self.bias_error {
+            return Err(sdr_types::SourceError::TuneFailed(error.into()));
+        }
         Ok(())
     }
     fn set_converter_offset(&mut self, offset_hz: f64) -> Result<(), sdr_types::SourceError> {
@@ -335,10 +348,11 @@ fn airspy_pre_start_respects_agc_auto() {
 fn airspy_replay_applies_persisted_bias_tee() {
     let (dsp_tx, rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.bias_tee_enabled = true;
+    state.airspy_unit = crate::messages::AirspyUnit::Serial(123);
+    state.bias.preferences.airspy.insert(123);
     let mut source = RecordingSource::default();
     let bias = std::sync::Arc::clone(&source.bias);
-    super::super::source::airspy_replay_persisted_settings(&state, &mut source, &dsp_tx);
+    super::super::bias::prepare_airspy(&state, &mut source).unwrap();
     assert_eq!(*bias.lock().unwrap(), vec![true]);
     // Success path emits no error event.
     assert!(
@@ -490,11 +504,21 @@ fn handle_command_routes_set_airspy_device_serial() {
     handle_command(
         &mut state,
         &dsp_tx,
-        UiToDsp::SetAirspyDeviceSerial(Some(SERIAL)),
+        UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(SERIAL)),
     );
-    assert_eq!(state.airspy_serial, Some(SERIAL));
-    handle_command(&mut state, &dsp_tx, UiToDsp::SetAirspyDeviceSerial(None));
-    assert_eq!(state.airspy_serial, None);
+    assert_eq!(
+        state.airspy_unit,
+        crate::messages::AirspyUnit::Serial(SERIAL)
+    );
+    handle_command(
+        &mut state,
+        &dsp_tx,
+        UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::FirstAvailable),
+    );
+    assert_eq!(
+        state.airspy_unit,
+        crate::messages::AirspyUnit::FirstAvailable
+    );
 }
 
 #[test]
@@ -534,7 +558,8 @@ fn refresh_airspy_devices_always_answers_with_a_list() {
     // Airspy hardware, so the expected answer here is an empty list
     // — never silence. (With hardware attached the list carries the
     // real serials; both are valid.)
-    rx.try_iter()
+    let _scan = rx
+        .try_iter()
         .find_map(|m| match m {
             DspToUi::AirspyDeviceList(serials) => Some(serials),
             _ => None,

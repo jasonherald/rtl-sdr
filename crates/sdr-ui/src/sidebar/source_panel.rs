@@ -50,13 +50,9 @@ pub const KEY_AGC_TYPE: &str = "rtl_sdr_agc_type";
 /// don't lose their AGC setting on first launch.
 pub const KEY_LEGACY_AGC_ENABLED: &str = "rtl_sdr_agc_enabled";
 
-/// Config key for the persisted bias-T toggle. Powers an
-/// inline LNA over the dongle's coax connector — only
-/// meaningful on RTL-SDR hardware that has the bias-T circuit
-/// (V3+; older clones don't). Default `false` so users without
-/// powered antennas don't accidentally feed 5 V into a passive
-/// LNA. Per issue #537.
-pub const KEY_SOURCE_RTL_BIAS_TEE: &str = "src_rtl_bias_tee";
+/// Receiver identities authorized for automatic bias-T. The old
+/// `src_rtl_bias_tee` flag was shared across sources and has no identity.
+const KEY_BIAS_PREFERENCES: &str = "src_bias_receivers";
 
 /// Config key for the persisted upconverter offset in Hz. Shared
 /// across the USB tuners and `rtl_tcp`. Use 0.0 for no converter.
@@ -486,14 +482,8 @@ pub struct SourcePanel {
     pub agc_row: adw::ComboRow,
     /// RTL-SDR PPM frequency correction.
     pub ppm_row: adw::SpinRow,
-    /// RTL-SDR bias tee toggle. Powers an inline LNA over the
-    /// coax (V3+ dongles only — older clones lack the circuit
-    /// and the driver returns Err on those, surfaced as a
-    /// toast). Visibility-gated to local RTL-SDR USB only in
-    /// this panel (hidden for Network / File / `rtl_tcp`).
-    /// `rtl_tcp` has its own remote-bias-T default in the
-    /// share-server panel rather than reusing this row. Per
-    /// issue #537.
+    /// Local USB antenna power. The DSP acknowledges each change for
+    /// the selected receiver. The network server has its own default.
     pub bias_tee_row: adw::SwitchRow,
     /// Upconverter offset `SpinRow` in MHz (hardware = display +
     /// offset). Visible for the USB tuner sources. Per #848 phase 4.
@@ -697,16 +687,16 @@ pub use favorites::{
     now_unix_seconds, save_favorites, save_last_connected,
 };
 pub use persistence::{
-    load_agc_type, load_airspy_serial, load_source_converter_offset_hz, load_source_dc_blocking,
-    load_source_decimation_index, load_source_device_index, load_source_file_path,
-    load_source_iq_correction, load_source_iq_inversion, load_source_network_hostname,
-    load_source_network_port, load_source_network_protocol_index, load_source_rtl_bias_tee,
+    load_agc_type, load_airspy_unit, load_bias_preferences, load_source_converter_offset_hz,
+    load_source_dc_blocking, load_source_decimation_index, load_source_device_index,
+    load_source_file_path, load_source_iq_correction, load_source_iq_inversion,
+    load_source_network_hostname, load_source_network_port, load_source_network_protocol_index,
     load_source_rtl_direct_sampling_mode, load_source_rtl_gain_db, load_source_rtl_offset_tuning,
     load_source_rtl_ppm, load_source_sample_rate_index, save_agc_type, save_airspy_serial,
-    save_source_converter_offset_hz, save_source_dc_blocking, save_source_decimation_index,
-    save_source_device_index, save_source_file_path, save_source_iq_correction,
-    save_source_iq_inversion, save_source_network_hostname, save_source_network_port,
-    save_source_network_protocol_index, save_source_rtl_bias_tee,
+    save_bias_preferences, save_source_converter_offset_hz, save_source_dc_blocking,
+    save_source_decimation_index, save_source_device_index, save_source_file_path,
+    save_source_iq_correction, save_source_iq_inversion, save_source_network_hostname,
+    save_source_network_port, save_source_network_protocol_index,
     save_source_rtl_direct_sampling_mode, save_source_rtl_gain_db, save_source_rtl_offset_tuning,
     save_source_rtl_ppm, save_source_sample_rate_index,
 };

@@ -27,6 +27,9 @@ with WEFAX. You can browse the timetable while the scanner runs.
    connected device designed to receive that power, such as a SpyVerter
    powered through the Airspy. Leave it off for an externally powered
    converter. Switch it off before disconnecting the converter.
+   For unattended reception, choose the specific **Airspy Unit** and
+   set **Bias-T** for that receiver. **First available** always starts
+   with bias off and requires a live toggle after each **Play**.
 4. For distance estimates, set **Ground Station** in **Satellites**
    (`Ctrl+7`). WEFAX uses the coordinates to sort fixed transmitters.
    You can skip orbital data and pass prediction.

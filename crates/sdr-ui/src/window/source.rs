@@ -26,6 +26,7 @@ const SATELLITE_SOURCE_BUSY: &str =
 mod connect;
 mod discovery;
 mod favorites;
+pub(super) mod receiver;
 mod rows;
 
 pub(in crate::window) use connect::{apply_rtl_tcp_connection_state, handle_rtl_tcp_state_toast};
@@ -77,7 +78,7 @@ pub(super) fn connect_source_panel(
 
     rows::wire_source_type_guard(panels, state, toast_overlay, server_running, config);
 
-    rows::wire_airspy_device_row(panels, state, config);
+    receiver::wire(panels, state);
     rows::wire_network_source_rows(panels, state, config);
 
     rows::wire_role_and_server_key_rows(panels, state, config, favorites, &last_good_auth_key);

@@ -114,7 +114,11 @@ pub enum DspToUi {
     },
     /// Serial numbers of the connected Airspy devices, answering
     /// [`UiToDsp::RefreshAirspyDevices`]. Per #848 phase 5.
-    AirspyDeviceList(Vec<u64>),
+    AirspyDeviceList(Result<Vec<u64>, String>),
+    /// Controller acknowledgement for the displayed receiver and session.
+    BiasTeeStatus(BiasTeeStatus),
+    /// Persist only acknowledged changes and explicit revocations.
+    BiasPreferencesChanged(BiasPreferences),
     /// Raw (pre-decimation) sample rate for spectrum display bandwidth.
     DisplayBandwidth(f64),
     /// Audio recording started (contains the file path for display).
@@ -385,6 +389,33 @@ pub enum SourceType {
     Airspy,
 }
 
+/// Invalid persisted data must never be treated as an explicit wildcard.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AirspyUnit {
+    #[default]
+    FirstAvailable,
+    Serial(u64),
+    Invalid,
+}
+
+/// Receivers authorized for automatic antenna power.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BiasPreferences {
+    pub airspy: std::collections::BTreeSet<u64>,
+    pub rtl_serial: Option<String>,
+}
+
+/// Only the session that produced this status may accept a toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BiasTeeStatus {
+    pub generation: u64,
+    pub source: SourceType,
+    pub unit: AirspyUnit,
+    pub live: bool,
+    /// None means a write failed and the hardware state is unknown.
+    pub enabled: Option<bool>,
+}
+
 /// Messages sent from the UI thread to the DSP pipeline thread.
 #[derive(Debug)]
 pub enum UiToDsp {
@@ -556,13 +587,12 @@ pub enum UiToDsp {
     //  rtl_tcp wire protocol exposes that aren't on the generic
     //  source surface.
     // ------------------------------------------------------
-    /// Enable or disable the tuner's bias tee (powers an LNA
-    /// over coax).
-    SetBiasTee(bool),
-    /// Select which Airspy unit the next start opens by serial
-    /// number; `None` = first available. Takes effect on the next
-    /// open. Per #848 phase 5.
-    SetAirspyDeviceSerial(Option<u64>),
+    /// Restore intent without writing to an idle or unrelated device.
+    RestoreBiasPreferences(BiasPreferences),
+    /// A live toggle must refer to the same receiver even across a restart.
+    SetBiasTee { generation: u64, enabled: bool },
+    /// Select the receiver for the next Airspy open.
+    SetAirspyUnit(AirspyUnit),
     /// Enumerate connected Airspy devices; the controller answers
     /// with [`DspToUi::AirspyDeviceList`]. Per #848 phase 5.
     RefreshAirspyDevices,

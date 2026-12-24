@@ -85,20 +85,16 @@ pub trait Source: Send {
     }
 
     // ----------------------------------------------------------
-    //  rtl_tcp-specific command hooks
-    //
-    //  Only `RtlTcpSource` overrides these. Other sources get
-    //  the default no-op so the controller can dispatch a
-    //  `UiToDsp::SetBiasTee(true)` uniformly — an active RTL-SDR
-    //  USB source simply ignores the command rather than the
-    //  controller having to branch on `SourceType`. Mirrors the
-    //  established pattern for `set_gain` / `set_gain_mode` /
-    //  `set_ppm_correction` above.
+    //  Device-specific command hooks
     // ----------------------------------------------------------
 
-    /// Enable or disable the dongle's bias tee (powers an inline
-    /// LNA over the coax). Only meaningful on RTL-SDR hardware;
-    /// sources that don't control a dongle silently accept.
+    /// USB serial read from the open RTL-SDR, for matching a saved bias-T
+    /// request to the actual dongle. Unknown receivers get no automatic ON.
+    fn rtl_serial(&self) -> Option<&str> {
+        None
+    }
+
+    /// Enable or disable the receiver's bias tee (powers an inline LNA).
     fn set_bias_tee(&mut self, _enabled: bool) -> Result<(), SourceError> {
         Ok(())
     }
