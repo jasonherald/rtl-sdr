@@ -80,6 +80,8 @@ pub enum DspToUi {
     SignalLevel(f32),
     /// A non-fatal error occurred in the pipeline.
     Error(String),
+    /// A released receiver needs attention even after another source opens.
+    ReceiverReleaseFailed(String),
     /// Echo the effective value even if the tuner rejected an edit.
     ConverterOffsetApplied { requested_hz: f64, active_hz: f64 },
     /// Only a live tune can start a one-pass WEFAX dwell.
@@ -402,15 +404,16 @@ pub enum AirspyUnit {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BiasPreferences {
     pub airspy: std::collections::BTreeSet<u64>,
-    pub rtl_serial: Option<String>,
+    pub rtl: std::collections::BTreeSet<String>,
 }
 
 /// Only the session that produced this status may accept a toggle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BiasTeeStatus {
     pub generation: u64,
     pub source: SourceType,
     pub unit: AirspyUnit,
+    pub rtl_serial: Option<String>,
     pub live: bool,
     /// None means a write failed and the hardware state is unknown.
     pub enabled: Option<bool>,
@@ -423,6 +426,8 @@ pub enum UiToDsp {
     Start,
     /// Stop the DSP pipeline.
     Stop,
+    /// Terminal command. Acknowledge after cleanup and all earlier edits.
+    Shutdown(std::sync::mpsc::Sender<BiasPreferences>),
     /// Tune to a new center frequency (Hz).
     Tune(f64),
     /// Retune for one WEFAX dwell without queueing a disconnected tune.

@@ -75,12 +75,13 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
 fn rtl_replay_requires_a_matching_nonempty_serial() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
     let saved = crate::messages::BiasPreferences {
-        rtl_serial: Some("A".into()),
+        rtl: ["A".into()].into(),
         ..Default::default()
     };
     handle_command(&mut state, &tx, UiToDsp::RestoreBiasPreferences(saved));
-    assert_eq!(status(&rx).enabled, Some(true));
+    assert_eq!(status(&rx).enabled, Some(false));
     state.source_type = SourceType::RtlSdr;
     for (serial, expected) in [(Some("B"), false), (None, false), (Some("A"), true)] {
         let writes = attach(
@@ -170,7 +171,7 @@ fn rejected_bias_write_is_unconfirmed_and_off_still_revokes_replay() {
     assert!(state.source.is_none());
     assert!(
         rx.try_iter()
-            .any(|msg| matches!(msg, DspToUi::Error(e) if e.contains("OFF unconfirmed")))
+            .any(|msg| matches!(msg, DspToUi::ReceiverReleaseFailed(e) if e.contains("OFF unconfirmed") && e.contains("Airspy 00000000000000")))
     );
 }
 
@@ -215,9 +216,67 @@ fn hot_switch_reports_failed_cleanup_even_if_the_new_source_fails_to_open() {
     handle_command(&mut state, &tx, UiToDsp::SetSourceType(SourceType::File));
     assert!(
         rx.try_iter()
-            .any(|msg| matches!(msg, DspToUi::Error(e) if e.contains("OFF unconfirmed")))
+            .any(|msg| matches!(msg, DspToUi::ReceiverReleaseFailed(e) if e.contains("OFF unconfirmed") && e.contains("Airspy 00000000000000")))
     );
     assert!(state.source.is_none());
     assert!(!state.running);
     assert!(state.bias.preferences.airspy.contains(&11));
+}
+
+#[test]
+fn changing_rtl_bias_only_updates_the_authorized_dongle() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::RtlSdr;
+    for (sn, enabled) in [
+        (Some("A"), true),
+        (Some("B"), true),
+        (Some("A"), false),
+        (None, true),
+    ] {
+        let writes = attach(
+            &mut state,
+            &tx,
+            RecordingSource {
+                rtl_serial: sn,
+                ..Default::default()
+            },
+        );
+        let current = status(&rx);
+        assert_eq!(current.rtl_serial.as_deref(), sn);
+        bias::toggle(&mut state, &tx, current.generation, enabled);
+        assert_eq!(writes.lock().unwrap().last(), Some(&enabled));
+        stop_source(&mut state, &tx);
+        if sn.is_none() {
+            assert_eq!(writes.lock().unwrap().last(), Some(&false));
+        }
+    }
+    assert_eq!(state.bias.preferences.rtl, ["B".to_string()].into());
+    let idle = status(&rx);
+    assert!(idle.rtl_serial.is_none());
+    bias::toggle(&mut state, &tx, idle.generation, true);
+    assert_eq!(state.bias.preferences.rtl, ["B".to_string()].into());
+    assert!(rx.try_iter().any(|m| matches!(m, DspToUi::Error(_))));
+}
+
+#[test]
+fn shutdown_ack_follows_the_receiver_release_attempt_even_on_error() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    attach(
+        &mut state,
+        &tx,
+        RecordingSource {
+            stop_error: Some("OFF unconfirmed"),
+            ..Default::default()
+        },
+    );
+    let (reply, ack) = mpsc::channel();
+    assert!(handle_command(&mut state, &tx, UiToDsp::Shutdown(reply)));
+    assert!(ack.try_recv().is_ok());
+    assert!(!state.running && state.source.is_none());
+    assert!(rx.try_iter().any(|msg| matches!(msg,
+        DspToUi::ReceiverReleaseFailed(text) if text.contains("First available, session") && text.contains("OFF unconfirmed")
+    )));
 }

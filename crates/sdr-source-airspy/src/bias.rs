@@ -30,7 +30,41 @@ impl<D: BiasDevice> Session<D> {
         Self {
             device,
             serial,
-            needs_off: false,
+            // The board may have been left powered by a previous process.
+            needs_off: true,
+        }
+    }
+
+    /// Wrap the claimed handle immediately. A failed named open must never
+    /// be retried through the wildcard path.
+    pub fn open(
+        serial: Option<u64>,
+        first: impl FnOnce() -> Result<D, SourceError>,
+        verified: impl FnOnce(u64) -> Result<D, SourceError>,
+    ) -> Result<Self, SourceError> {
+        let device = match serial {
+            Some(0) => return Err(SourceError::OpenFailed("Invalid zero Airspy serial".into())),
+            Some(sn) => verified(sn)?,
+            None => first()?,
+        };
+        Ok(Self::new(device, serial))
+    }
+
+    pub fn start(
+        mut self,
+        enabled: bool,
+        configure: impl FnOnce(&mut D) -> Result<(), SourceError>,
+        start_rx: impl FnOnce(&mut D) -> Result<(), SourceError>,
+    ) -> Result<Self, SourceError> {
+        let result = configure(&mut self.device)
+            .and_then(|()| self.set_bias(enabled))
+            .and_then(|()| start_rx(&mut self.device));
+        match result {
+            Ok(()) => Ok(self),
+            Err(error) => match self.shutdown() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(SourceError::OpenFailed(format!("{error}. {cleanup}"))),
+            },
         }
     }
 

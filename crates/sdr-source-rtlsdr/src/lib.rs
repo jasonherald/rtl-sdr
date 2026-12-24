@@ -17,6 +17,9 @@
 //! uint8 IQ samples from the USB device to f32 Complex samples for
 //! the signal processing pipeline.
 
+mod bias;
+pub use bias::{apply_bias_tee_idle, idle_bias_target};
+
 use librtlsdr_rs::{RtlSdrDevice, TunerType};
 use sdr_pipeline::source_manager::Source;
 use sdr_types::{Complex, SourceError};
@@ -473,49 +476,6 @@ fn log_buffer_stats(buf: &[u8], event: &'static str) {
         frac_at_255 = format!("{:.4}", stats.frac_at_255),
         event,
     );
-}
-
-/// Apply a bias-T toggle to a dongle that isn't currently being
-/// streamed by an active [`RtlSdrSource`]. Briefly opens the device
-/// at `device_index`, calls `set_bias_tee(enabled)`, and drops the
-/// handle — releasing it back to other consumers (or to the next
-/// `start()` call).
-///
-/// **When to call this.** The streaming path on a live
-/// [`RtlSdrSource`] is `RtlSdrSource::set_bias_tee`; this helper
-/// covers the **paused / pre-play** case where there is no source
-/// instance and therefore no held device handle. Without it, a user
-/// flipping bias-T off between sessions would leave their SAWbird+
-/// (or other LNA powered by the bias-T supply) in whatever state the
-/// last play session set it to — see #652.
-///
-/// **Bias-T state is sticky across device close.** RTL-SDR Blog v3
-/// dongles latch the GPIO output until the dongle is power-cycled
-/// or the GPIO is explicitly toggled. So setting the line here
-/// persists past the device drop — the SAWbird+ stays on (or off)
-/// after this returns. The next `RtlSdrSource::start()` will
-/// re-apply ON only if the opened serial matches the one returned here.
-/// An empty serial cannot authorize automatic power on a later open.
-///
-/// # Errors
-///
-/// Returns [`SourceError::TuneFailed`] if the device can't be
-/// opened (busy / not present / older V3 clone without bias-T
-/// circuitry — driver returns Err on those, same as the live
-/// path).
-pub fn apply_bias_tee_idle(device_index: u32, enabled: bool) -> Result<String, SourceError> {
-    tracing::info!(
-        device_index,
-        enabled,
-        "apply_bias_tee_idle: brief open + set_bias_tee + drop"
-    );
-    let device = RtlSdrDevice::open(device_index)
-        .map_err(|e| SourceError::TuneFailed(format!("open for bias-T: {e}")))?;
-    device
-        .set_bias_tee(enabled)
-        .map_err(|e| SourceError::TuneFailed(format!("set_bias_tee: {e}")))?;
-    // Return the identity from the same handle that accepted the write.
-    Ok(device.serial().to_owned())
 }
 
 impl RtlSdrSource {
@@ -1081,10 +1041,8 @@ impl Source for RtlSdrSource {
     }
 
     fn rtl_serial(&self) -> Option<&str> {
-        self.device
-            .as_ref()
-            .map(RtlSdrDevice::serial)
-            .filter(|s| !s.trim().is_empty())
+        let opened = self.device.as_ref()?.serial();
+        bias::verified_serial(opened, idle_bias_target(self.device_index).as_deref())
     }
 
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), SourceError> {

@@ -155,17 +155,8 @@ fn dsp_thread_main(
 
     loop {
         if state.running {
-            // Non-blocking: drain all pending commands.
-            loop {
-                match ui_rx.try_recv() {
-                    Ok(cmd) => handle_command(&mut state, &dsp_tx, cmd),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        tracing::info!("UI channel disconnected — DSP thread exiting");
-                        cleanup(&mut state, &dsp_tx);
-                        return;
-                    }
-                }
+            if drain_commands(&mut state, &dsp_tx, &ui_rx) {
+                return;
             }
 
             // A stop or failed tune during command dispatch already
@@ -183,12 +174,39 @@ fn dsp_thread_main(
         } else {
             // Pipeline stopped — block with timeout to avoid busy-waiting.
             match ui_rx.recv_timeout(Duration::from_millis(RECV_TIMEOUT_MS)) {
-                Ok(cmd) => handle_command(&mut state, &dsp_tx, cmd),
+                Ok(cmd) => {
+                    if handle_command(&mut state, &dsp_tx, cmd) {
+                        return;
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     tracing::info!("UI channel disconnected — DSP thread exiting");
                     return;
                 }
+            }
+        }
+    }
+}
+
+/// Drain pending commands without blocking the IQ reader. Shutdown is
+/// terminal even if other GTK components still hold command senders.
+fn drain_commands(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    ui_rx: &mpsc::Receiver<UiToDsp>,
+) -> bool {
+    loop {
+        match ui_rx.try_recv() {
+            Ok(cmd) => {
+                if handle_command(state, dsp_tx, cmd) {
+                    return true;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                cleanup(state, dsp_tx);
+                return true;
             }
         }
     }
@@ -917,9 +935,9 @@ impl DspState {
     }
 }
 
-/// Handle a single UI command.
+/// Handle a single UI command. Return true only for terminal shutdown.
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
-fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
+fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) -> bool {
     match cmd {
         UiToDsp::Start => {
             source::handle_start(state, dsp_tx);
@@ -927,6 +945,16 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::Stop => {
             source::handle_stop(state, dsp_tx);
+        }
+
+        UiToDsp::Shutdown(reply) => {
+            if state.running {
+                source::handle_stop(state, dsp_tx);
+            } else if state.source.is_some() {
+                cleanup(state, dsp_tx);
+            }
+            let _ = reply.send(std::mem::take(&mut state.bias.preferences));
+            return true;
         }
 
         UiToDsp::TryWefaxTune { id, freq_hz } => {
@@ -1204,8 +1232,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         }
         UiToDsp::RestoreBiasPreferences(preferences) => {
             if state.source.is_none() {
-                state.bias.restore(preferences);
-                bias::selection_changed(state, dsp_tx);
+                state.bias.preferences = preferences;
+                bias::source_selected(state, dsp_tx);
             }
         }
         UiToDsp::SetBiasTee {
@@ -1458,6 +1486,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             handle_set_orbcomm_enabled(state, dsp_tx, enable);
         }
     }
+    false
 }
 
 /// Detach exactly once, whether source stop or scheduled LOS arrives first.
@@ -1572,8 +1601,10 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // and the UI toggle can't stay latched on across a Stop.
     handle_set_orbcomm_enabled(state, dsp_tx, false);
 
+    bias::release_unidentified_rtl(state, dsp_tx);
+    let receiver = bias::receiver_label(state);
     if let Some(source) = &mut state.source {
-        bias::stop(source.as_mut(), dsp_tx);
+        bias::stop(source.as_mut(), dsp_tx, &receiver);
     }
 
     // Snapshot whether the network sink was active BEFORE we

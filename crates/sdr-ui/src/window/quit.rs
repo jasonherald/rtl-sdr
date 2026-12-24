@@ -4,6 +4,21 @@ use super::{AppState, Rc, adw, gio};
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
+/// Wait for the final GPIO/stop attempts before releasing the application.
+/// GTK cannot rely on another polling tick once a quit has been confirmed.
+pub(super) fn shutdown_and_flush(
+    engine: &sdr_core::Engine,
+    config: &std::sync::Arc<sdr_config::ConfigManager>,
+) {
+    match engine.shutdown_with_preferences() {
+        Ok(prefs) => crate::sidebar::source_panel::save_bias_preferences(config, &prefs),
+        Err(error) => tracing::error!(%error, "receiver shutdown unconfirmed"),
+    }
+    if let Err(error) = config.flush() {
+        tracing::warn!(%error, "config flush at quit failed");
+    }
+}
+
 /// Use the same confirmation for an actual main-window close as for Quit.
 /// The confirmed action destroys the window directly.
 pub(super) fn confirm_image_close(state: &AppState, actions: &impl IsA<gio::ActionGroup>) -> bool {
@@ -59,4 +74,55 @@ pub(super) fn tray_quit_action(
         dialog.present();
     });
     action
+}
+
+#[test]
+fn real_quit_saves_queued_off_even_if_gtk_never_reads_the_update() {
+    use crate::messages::{AirspyUnit, BiasPreferences, DspToUi, SourceType, UiToDsp};
+    use crate::sidebar::source_panel::{load_bias_preferences, save_bias_preferences};
+    use sdr_config::ConfigManager;
+    use std::sync::Arc;
+
+    let (_dir, path) = crate::test_util::test_output_path("quit.json");
+    let defaults = serde_json::json!({});
+    let config = Arc::new(ConfigManager::load(&path, &defaults).expect("config"));
+    let mut prefs = BiasPreferences {
+        airspy: [42, 43].into(),
+        rtl: ["A".into()].into(),
+    };
+    save_bias_preferences(&config, &prefs);
+    config.flush().expect("initial ON");
+    let engine = sdr_core::Engine::new(path.clone()).expect("DSP");
+    let events = engine.subscribe().expect("GTK receiver");
+    let sender = engine.command_sender();
+    sender
+        .send(UiToDsp::SetSourceType(SourceType::Airspy))
+        .expect("source");
+    sender
+        .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(42)))
+        .expect("unit");
+    sender
+        .send(UiToDsp::RestoreBiasPreferences(prefs.clone()))
+        .expect("restore");
+    let generation = loop {
+        let msg = events
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("status");
+        if let DspToUi::BiasTeeStatus(status) = msg
+            && status.enabled == Some(true)
+        {
+            break status.generation;
+        }
+    };
+    sender
+        .send(UiToDsp::SetBiasTee {
+            generation,
+            enabled: false,
+        })
+        .expect("OFF");
+    // Keep the command sender alive and deliberately do not drain the event.
+    shutdown_and_flush(&engine, &config);
+    let reopened = Arc::new(ConfigManager::load(&path, &defaults).expect("reload"));
+    prefs.airspy.remove(&42);
+    assert_eq!(load_bias_preferences(&reopened), prefs);
 }

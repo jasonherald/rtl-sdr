@@ -14,6 +14,7 @@ pub(super) struct Power {
     // RTL GPIO can latch across close. Retain the last acknowledgement
     // for the idle switch, but check the newly opened serial before replay.
     rtl_enabled: Option<bool>,
+    rtl_target: Option<String>,
 }
 
 impl Power {
@@ -24,9 +25,11 @@ impl Power {
         }
     }
 
-    pub fn restore(&mut self, preferences: BiasPreferences) {
-        self.rtl_enabled = Some(preferences.rtl_serial.is_some());
-        self.preferences = preferences;
+    fn select_rtl(&mut self, serial: Option<&str>) -> bool {
+        self.rtl_target = serial.filter(|sn| !sn.trim().is_empty()).map(str::to_owned);
+        self.rtl_target
+            .as_ref()
+            .is_some_and(|sn| self.preferences.rtl.contains(sn))
     }
 
     fn requested(&self, unit: AirspyUnit) -> bool {
@@ -70,12 +73,20 @@ pub(super) fn opened(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
             state.bias.airspy_enabled = Some(state.bias.requested(state.airspy_unit));
         }
         SourceType::RtlSdr => {
-            let enabled = source.rtl_serial().is_some_and(|sn| {
-                !sn.trim().is_empty() && Some(sn) == state.bias.preferences.rtl_serial.as_deref()
-            });
+            let enabled = state.bias.select_rtl(source.rtl_serial());
             state.bias.rtl_enabled = acknowledge(source.set_bias_tee(enabled), enabled, tx);
         }
         _ => return,
+    }
+    selection_changed(state, tx);
+}
+
+/// Only an explicit source selection or startup restore may acquire
+/// a new idle target. Stop retains the identity of the live handle.
+pub(super) fn source_selected(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
+    if state.source_type == SourceType::RtlSdr && state.source.is_none() {
+        let target = sdr_source_rtlsdr::idle_bias_target(DEVICE_INDEX);
+        state.bias.rtl_enabled = Some(state.bias.select_rtl(target.as_deref()));
     }
     selection_changed(state, tx);
 }
@@ -102,6 +113,7 @@ fn publish(state: &DspState, tx: &mpsc::Sender<DspToUi>) {
         source: state.source_type,
         unit: power.live_unit.unwrap_or(state.airspy_unit),
         live: state.source.is_some(),
+        rtl_serial: power.rtl_target.clone(),
         enabled,
     }));
 }
@@ -121,19 +133,27 @@ fn acknowledge(
 }
 
 fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
-    let serial = if let Some(source) = state.source.as_mut() {
-        source
-            .set_bias_tee(enabled)
-            .map(|()| source.rtl_serial().unwrap_or_default().to_owned())
+    let power = &mut state.bias;
+    let result = if let Some(source) = state.source.as_mut() {
+        // A live request acts on the held handle. Only remember it when
+        // the identity remains unique at the time of the explicit ON.
+        if enabled && source.rtl_serial() != power.rtl_target.as_deref() {
+            power.rtl_target = None;
+        }
+        source.set_bias_tee(enabled)
+    } else if let Some(expected) = &power.rtl_target {
+        sdr_source_rtlsdr::apply_bias_tee_idle(DEVICE_INDEX, expected, enabled)
     } else {
-        sdr_source_rtlsdr::apply_bias_tee_idle(DEVICE_INDEX, enabled)
+        Err(SourceError::NotRunning)
     };
-    if !enabled {
-        state.bias.preferences.rtl_serial = None;
-    } else if let Ok(sn) = &serial {
-        state.bias.preferences.rtl_serial = (!sn.trim().is_empty()).then(|| sn.clone());
+    if let Some(sn) = &power.rtl_target {
+        if !enabled {
+            power.preferences.rtl.remove(sn);
+        } else if result.is_ok() {
+            power.preferences.rtl.insert(sn.clone());
+        }
     }
-    state.bias.rtl_enabled = acknowledge(serial.map(drop), enabled, tx);
+    power.rtl_enabled = acknowledge(result, enabled, tx);
 }
 
 fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
@@ -181,9 +201,36 @@ pub(super) fn toggle(
     publish(state, tx);
 }
 
-pub(super) fn stop(source: &mut dyn Source, tx: &mpsc::Sender<DspToUi>) {
+/// With no unique identity an idle command cannot safely recover the
+/// dongle after close. Revoke live-only power while the handle is held.
+pub(super) fn release_unidentified_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
+    if state.source_type == SourceType::RtlSdr
+        && state.bias.rtl_target.is_none()
+        && state.bias.rtl_enabled != Some(false)
+        && let Some(source) = state.source.as_mut()
+    {
+        state.bias.rtl_enabled = acknowledge(source.set_bias_tee(false), false, tx);
+    }
+}
+
+pub(super) fn receiver_label(state: &DspState) -> String {
+    if state.source_type != SourceType::Airspy {
+        return format!("{:?}", state.source_type);
+    }
+    match state.bias.live_unit.unwrap_or(state.airspy_unit) {
+        AirspyUnit::Serial(sn) => format!("Airspy {sn:016X}"),
+        _ => format!(
+            "Airspy (First available, session {})",
+            state.bias.generation
+        ),
+    }
+}
+
+pub(super) fn stop(source: &mut dyn Source, tx: &mpsc::Sender<DspToUi>, receiver: &str) {
     if let Err(error) = source.stop() {
-        tracing::error!(%error, "receiver shutdown failed");
-        let _ = tx.send(DspToUi::Error(format!("Receiver shutdown failed. {error}")));
+        tracing::error!(%receiver, %error, "receiver shutdown failed");
+        let _ = tx.send(DspToUi::ReceiverReleaseFailed(format!(
+            "{receiver} shutdown failed. {error}"
+        )));
     }
 }

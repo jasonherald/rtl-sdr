@@ -94,10 +94,11 @@ fn power_switch_only_sends_user_toggles_for_the_displayed_session() {
         source: SourceType::Airspy,
         unit: AirspyUnit::Serial(42),
         generation: 1,
+        rtl_serial: None,
         enabled: Some(true),
         live: false,
     };
-    show_status(&state, row, switch, status);
+    show_status(&state, row, switch, &status);
     assert!(switch.is_active());
     row.set_selected(0);
     assert!(!switch.is_active());
@@ -107,11 +108,11 @@ fn power_switch_only_sends_user_toggles_for_the_displayed_session() {
     ));
     status.unit = AirspyUnit::FirstAvailable;
     status.enabled = Some(false);
-    show_status(&state, row, switch, status);
+    show_status(&state, row, switch, &status);
     assert!(!switch.is_sensitive());
     status.live = true;
     status.generation = 3;
-    show_status(&state, row, switch, status);
+    show_status(&state, row, switch, &status);
     assert!(!row.is_sensitive());
     assert!(switch.is_sensitive());
     switch.set_active(true);
@@ -124,13 +125,63 @@ fn power_switch_only_sends_user_toggles_for_the_displayed_session() {
     ));
     assert!(!switch.is_sensitive());
     status.enabled = None;
-    show_status(&state, row, switch, status);
+    show_status(&state, row, switch, &status);
     assert!(switch.subtitle().is_some_and(|s| s.contains("unconfirmed")));
     status.live = false;
     status.enabled = Some(false);
-    show_status(&state, row, switch, status);
+    show_status(&state, row, switch, &status);
     assert!(!switch.is_active());
     assert!(!switch.is_sensitive());
     assert!(row.is_sensitive());
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn unidentified_rtl_requires_a_live_session_for_power() {
+    let mut status = BiasTeeStatus {
+        source: SourceType::RtlSdr,
+        unit: AirspyUnit::FirstAvailable,
+        generation: 5,
+        rtl_serial: None,
+        live: false,
+        enabled: Some(false),
+    };
+    assert!(!switch_presentation(&status).0);
+    status.live = true;
+    assert!(switch_presentation(&status).0);
+    status.live = false;
+    status.rtl_serial = Some("A".into());
+    assert!(switch_presentation(&status).0);
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn an_off_click_revokes_the_named_grant_without_waiting_for_an_ack() {
+    let (state, panels, rx) = setup();
+    let mut prefs = crate::messages::BiasPreferences {
+        airspy: [42, 43].into(),
+        rtl: ["A".into()].into(),
+    };
+    panel::save_bias_preferences(&state.config, &prefs);
+    let switch = &panels.source.bias_tee_row;
+    let status = BiasTeeStatus {
+        source: SourceType::Airspy,
+        unit: AirspyUnit::Serial(42),
+        generation: 5,
+        rtl_serial: None,
+        live: true,
+        enabled: Some(true),
+    };
+    show_status(&state, &panels.source.airspy_device_row, switch, &status);
+    switch.set_active(false);
+    prefs.airspy.remove(&42);
+    assert_eq!(panel::load_bias_preferences(&state.config), prefs);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::SetBiasTee { enabled: false, .. })
+    ));
+    assert_eq!(
+        state.config.read(|v| v["src_rtl_bias_tee"].as_bool()),
+        Some(false)
+    );
 }

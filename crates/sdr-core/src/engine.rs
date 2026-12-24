@@ -53,6 +53,8 @@ pub enum EngineError {
     /// Failed to deliver a command to the DSP thread (channel disconnected).
     #[error("DSP command channel disconnected")]
     CommandChannelClosed,
+    #[error("DSP shutdown timed out. Receiver power is unconfirmed.")]
+    ShutdownTimeout,
 }
 
 /// The headless SDR engine.
@@ -66,9 +68,8 @@ pub enum EngineError {
 /// drop-order hazard of holding a `JoinHandle` alongside the only sender
 /// — joining without first closing the channel would deadlock.
 ///
-/// `shutdown` is provided as an explicit form for callers that want a
-/// deterministic teardown signal, but in v1 it is functionally
-/// equivalent to dropping the engine.
+/// Explicit shutdown waits for receiver cleanup even if widgets still
+/// hold cloned command senders.
 pub struct Engine {
     cmd_tx: mpsc::Sender<UiToDsp>,
     /// One-shot subscription slot. `subscribe()` takes the receiver out.
@@ -193,24 +194,24 @@ impl Engine {
         Arc::clone(&self.fft)
     }
 
-    /// Explicit teardown signal. Sends [`UiToDsp::Stop`] so the DSP thread
-    /// stops the active source cleanly, then returns. The DSP thread will
-    /// exit fully when this `Engine` is dropped (which closes `cmd_tx` and
-    /// causes the thread's `recv_timeout` loop to see Disconnected).
-    ///
-    /// In v1 this is informational — the same teardown happens implicitly
-    /// on drop. The method exists so future consumers can declare an
-    /// explicit "engine done" hand-off without changing the API later.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EngineError::CommandChannelClosed`] if the DSP thread
-    /// has already exited and the channel receiver has been dropped.
+    /// Stop the receiver and wait for cleanup before the host exits.
     pub fn shutdown(&self) -> Result<(), EngineError> {
-        // Best-effort Stop. If the channel is already closed (e.g., the
-        // DSP thread panicked earlier), report it but don't escalate —
-        // the engine is being torn down anyway.
-        self.send_command(UiToDsp::Stop)
+        self.shutdown_with_preferences().map(drop)
+    }
+
+    /// Drain commands in order and return the final power preferences.
+    /// GTK can persist an OFF even when the last event is still queued.
+    /// A disconnected or stalled driver must not hang application quit.
+    pub fn shutdown_with_preferences(
+        &self,
+    ) -> Result<crate::messages::BiasPreferences, EngineError> {
+        let (reply, ack) = mpsc::channel();
+        self.send_command(UiToDsp::Shutdown(reply))?;
+        ack.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => EngineError::ShutdownTimeout,
+                mpsc::RecvTimeoutError::Disconnected => EngineError::CommandChannelClosed,
+            })
     }
 }
 

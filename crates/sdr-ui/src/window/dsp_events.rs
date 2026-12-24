@@ -99,6 +99,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
+        DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
         DspToUi::WefaxTuneResult { id, result } => {
             if let Err(message) = super::wefax::finish_tune(&ctx.tune_ctx, id, result) {
                 on_error(ctx, &message);
@@ -323,7 +324,7 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
             &ctx.state,
             &ctx.airspy_device_row,
             &ctx.bias_tee_row,
-            status,
+            &status,
         ),
         DspToUi::BiasPreferencesChanged(prefs) => {
             sidebar::source_panel::save_bias_preferences(&ctx.config, &prefs);
@@ -894,6 +895,16 @@ fn on_signal_level(ctx: &DspEventCtx, level: f32) {
     // frequency so the display refreshes if the user later
     // tweaks ERP / calibration.
     radio_panel.update_distance_from_signal(level, state.center_frequency.get());
+}
+
+/// Keep the old session's warning visible across subsequent source changes.
+fn on_release_failure(ctx: &DspEventCtx, message: &str) {
+    if let Some(overlay) = ctx.toast_overlay_weak.upgrade() {
+        let toast = plain_toast(message);
+        toast.set_timeout(TOAST_TIMEOUT_PERSISTENT);
+        toast.set_priority(adw::ToastPriority::High);
+        overlay.add_toast(toast);
+    }
 }
 
 /// `DspToUi::Error` arm of [`handle_dsp_message`], split out per

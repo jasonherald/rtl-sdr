@@ -222,24 +222,24 @@ impl AirspySource {
         }
     }
 
-    /// A requested serial must identify exactly one board. A failed scan,
-    /// claim or identity check must never degrade to first available.
-    fn open_selected(&self) -> Result<Device, SourceError> {
-        match self.device_serial {
-            Some(serial) => Device::open_verified(Some(serial))
-                .map(|(device, _)| device)
-                .map_err(|e| {
-                    SourceError::OpenFailed(format!(
-                        "Airspy {}: {e}. Check the Airspy Unit selection.",
-                        format_device_serial(serial)
-                    ))
-                }),
-            None => Device::open().map_err(|e| SourceError::OpenFailed(e.to_string())),
-        }
+    fn open_selected(&self) -> Result<Session<Device>, SourceError> {
+        Session::open(
+            self.device_serial,
+            || Device::open().map_err(|e| SourceError::OpenFailed(e.to_string())),
+            |serial| {
+                Device::open_verified(Some(serial))
+                    .map(|(device, _)| device)
+                    .map_err(|e| {
+                        SourceError::OpenFailed(format!(
+                            "Airspy {}: {e}. Check the Airspy Unit selection.",
+                            format_device_serial(serial)
+                        ))
+                    })
+            },
+        )
     }
 
-    fn open_and_configure(&mut self) -> Result<Session<Device>, SourceError> {
-        let mut device = self.open_selected()?;
+    fn configure(&mut self, device: &mut Device) -> Result<(), SourceError> {
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device
@@ -277,7 +277,7 @@ impl AirspySource {
             SourceError::TuneFailed(format!("{:.3} MHz: {e}", self.frequency / HERTZ_PER_MHZ))
         })?;
 
-        self.apply_gain_state(&device)?;
+        self.apply_gain_state(device)?;
         // Remember the effective state so later mode flips replay the
         // same values (mirrors the RTL source's start() contract).
         self.last_gain_manual = Some(self.last_gain_manual.unwrap_or(true));
@@ -285,9 +285,7 @@ impl AirspySource {
             self.last_linearity_step = Some(FIRST_TIME_LINEARITY_STEP);
         }
 
-        let mut session = Session::new(device, self.device_serial);
-        session.set_bias(self.bias_tee)?;
-        Ok(session)
+        Ok(())
     }
 
     /// Translate a display frequency to the hardware tune target by
@@ -413,7 +411,7 @@ impl Source for AirspySource {
         if self.device.is_some() {
             return Err(SourceError::AlreadyRunning);
         }
-        let mut session = self.open_and_configure()?;
+        let session = self.open_selected()?;
 
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(BLOCK_CHANNEL_BOUND);
         // Fresh per-session state: if a previous `stop_rx` failed,
@@ -424,26 +422,26 @@ impl Source for AirspySource {
         self.bridge_dropped_blocks = Arc::new(AtomicU64::new(0));
         let stream_dead = Arc::clone(&self.stream_dead);
         let bridge_dropped = Arc::clone(&self.bridge_dropped_blocks);
-        if let Err(error) = session.device.start_rx(move |transfer| {
-            let keep = bridge_transfer(
-                &tx,
-                &transfer.samples,
-                transfer.dropped_samples,
-                &bridge_dropped,
-            );
-            if !keep {
-                stream_dead.store(true, Ordering::Release);
-            }
-            keep
-        }) {
-            let cleanup = session
-                .shutdown()
-                .err()
-                .map_or_default(|e| format!(". {e}"));
-            return Err(SourceError::OpenFailed(format!(
-                "start_rx: {error}{cleanup}"
-            )));
-        }
+        let session = session.start(
+            self.bias_tee,
+            |device| self.configure(device),
+            |device| {
+                device
+                    .start_rx(move |transfer| {
+                        let keep = bridge_transfer(
+                            &tx,
+                            &transfer.samples,
+                            transfer.dropped_samples,
+                            &bridge_dropped,
+                        );
+                        if !keep {
+                            stream_dead.store(true, Ordering::Release);
+                        }
+                        keep
+                    })
+                    .map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))
+            },
+        )?;
 
         self.blocks = Some(rx);
         self.current = None;

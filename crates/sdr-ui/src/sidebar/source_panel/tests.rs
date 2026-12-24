@@ -446,12 +446,13 @@ fn unscoped_or_corrupt_bias_settings_cannot_enable_power() {
 fn bias_preferences_round_trip_separately_for_each_receiver() {
     let config = make_config();
     let mut saved = crate::messages::BiasPreferences {
-        rtl_serial: Some("usb-rtl".into()),
+        rtl: ["usb-rtl".into(), "other".into()].into(),
         airspy: [1, u64::MAX].into(),
     };
     save_bias_preferences(&config, &saved);
     assert_eq!(load_bias_preferences(&config), saved);
     saved.airspy.remove(&1);
+    saved.rtl.remove("other");
     save_bias_preferences(&config, &saved);
     assert_eq!(load_bias_preferences(&config), saved);
 }

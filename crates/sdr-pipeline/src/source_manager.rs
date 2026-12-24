@@ -88,7 +88,7 @@ pub trait Source: Send {
     //  Device-specific command hooks
     // ----------------------------------------------------------
 
-    /// USB serial read from the open RTL-SDR, for matching a saved bias-T
+    /// Unique USB serial verified against the open RTL-SDR, for matching a saved bias-T
     /// request to the actual dongle. Unknown receivers get no automatic ON.
     fn rtl_serial(&self) -> Option<&str> {
         None

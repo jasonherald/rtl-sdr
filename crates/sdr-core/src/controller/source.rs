@@ -562,7 +562,7 @@ pub(super) fn open_source(
     // Rebuild frontend and VFO before committing the source to state.
     // If either fails, stop the source to avoid a leaked running source.
     if let Err(e) = rebuild_frontend(state).and_then(|()| rebuild_vfo_echoing(state, dsp_tx)) {
-        bias::stop(source.as_mut(), dsp_tx);
+        bias::stop(source.as_mut(), dsp_tx, &bias::receiver_label(state));
         return Err(e);
     }
     state.source = Some(source);
@@ -1474,7 +1474,7 @@ pub(super) fn handle_set_source_type(
         stop_source(state, dsp_tx);
     }
     state.source_type = source_type;
-    bias::selection_changed(state, dsp_tx);
+    bias::source_selected(state, dsp_tx);
     // Force the rtl_tcp status row to reset when switching
     // away from RTL-TCP. Without this, a user mid-session
     // who switches to a different source would see the

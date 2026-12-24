@@ -462,4 +462,58 @@ mod power {
                 .starts_with(&["ON", "OFF", "OFF", "stop"])
         );
     }
+
+    #[test]
+    fn named_open_never_falls_back_to_first_available() {
+        let mock = Mock::default();
+        let first = || Ok(&mock);
+        let named = |sn| {
+            assert_eq!(sn, 42);
+            Err(super::SourceError::OpenFailed("ambiguous".into()))
+        };
+        assert!(Session::open(Some(42), first, named).is_err());
+        assert!(Session::open(Some(0), first, named).is_err());
+        assert!(mock.calls.borrow().is_empty());
+        let session = Session::open(None, first, named).expect("explicit wildcard");
+        assert!(session.serial.is_none());
+    }
+
+    #[test]
+    fn pre_rx_errors_clean_up_the_claimed_handle() {
+        for fail_config in [false, true] {
+            let mock = Mock::default();
+            let session = Session::open(
+                Some(42),
+                || Err(super::SourceError::OpenFailed("unexpected wildcard".into())),
+                |sn| {
+                    assert_eq!(sn, 42);
+                    Ok(&mock)
+                },
+            )
+            .expect("verified");
+            let result = session.start(
+                true,
+                |device| {
+                    device.calls.borrow_mut().push("configure");
+                    if fail_config {
+                        return Err(super::SourceError::TuneFailed("gain".into()));
+                    }
+                    Ok(())
+                },
+                |device| {
+                    device.calls.borrow_mut().push("start");
+                    Err(super::SourceError::OpenFailed("RX failed".into()))
+                },
+            );
+            assert!(result.is_err());
+            if fail_config {
+                assert_eq!(*mock.calls.borrow(), ["configure", "OFF", "stop"]);
+            } else {
+                assert_eq!(
+                    *mock.calls.borrow(),
+                    ["configure", "ON", "start", "OFF", "stop"]
+                );
+            }
+        }
+    }
 }

@@ -59,6 +59,18 @@ pub fn save_agc_type(config: &Arc<ConfigManager>, agc_type: AgcType) {
     });
 }
 
+/// Neutralize a previously shared ON even if the user rolls back to
+/// an older version that only reads this key.
+pub fn clear_legacy_bias(config: &Arc<ConfigManager>) {
+    const LEGACY: &str = "src_rtl_bias_tee";
+    if config.read(|v| v[LEGACY].as_bool() == Some(true)) {
+        config.write(|v| v[LEGACY] = serde_json::json!(false));
+        if let Err(error) = config.flush() {
+            tracing::warn!(%error, "could not flush legacy bias-T reset");
+        }
+    }
+}
+
 /// Ignore the old shared boolean, even when it was enabled. It cannot
 /// authorize either a particular Airspy or the RTL-SDR at index zero.
 #[must_use]
@@ -66,10 +78,14 @@ pub fn load_bias_preferences(config: &Arc<ConfigManager>) -> BiasPreferences {
     config.read(|v| {
         let saved = &v[KEY_BIAS_PREFERENCES];
         BiasPreferences {
-            rtl_serial: saved["rtl"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned),
+            rtl: saved["rtl"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|sn| !sn.trim().is_empty())
+                .map(str::to_owned)
+                .collect(),
             airspy: saved["airspy"]
                 .as_array()
                 .into_iter()
@@ -90,8 +106,7 @@ pub fn save_bias_preferences(config: &Arc<ConfigManager>, preferences: &BiasPref
         .map(sdr_source_airspy::format_device_serial)
         .collect();
     config.write(|v| {
-        v[KEY_BIAS_PREFERENCES] =
-            serde_json::json!({"rtl": preferences.rtl_serial, "airspy": airspy});
+        v[KEY_BIAS_PREFERENCES] = serde_json::json!({"rtl": preferences.rtl, "airspy": airspy});
     });
 }
 

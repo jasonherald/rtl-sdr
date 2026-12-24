@@ -687,18 +687,19 @@ pub use favorites::{
     now_unix_seconds, save_favorites, save_last_connected,
 };
 pub use persistence::{
-    load_agc_type, load_airspy_unit, load_bias_preferences, load_source_converter_offset_hz,
-    load_source_dc_blocking, load_source_decimation_index, load_source_device_index,
-    load_source_file_path, load_source_iq_correction, load_source_iq_inversion,
-    load_source_network_hostname, load_source_network_port, load_source_network_protocol_index,
-    load_source_rtl_direct_sampling_mode, load_source_rtl_gain_db, load_source_rtl_offset_tuning,
-    load_source_rtl_ppm, load_source_sample_rate_index, save_agc_type, save_airspy_serial,
-    save_bias_preferences, save_source_converter_offset_hz, save_source_dc_blocking,
-    save_source_decimation_index, save_source_device_index, save_source_file_path,
-    save_source_iq_correction, save_source_iq_inversion, save_source_network_hostname,
-    save_source_network_port, save_source_network_protocol_index,
-    save_source_rtl_direct_sampling_mode, save_source_rtl_gain_db, save_source_rtl_offset_tuning,
-    save_source_rtl_ppm, save_source_sample_rate_index,
+    clear_legacy_bias, load_agc_type, load_airspy_unit, load_bias_preferences,
+    load_source_converter_offset_hz, load_source_dc_blocking, load_source_decimation_index,
+    load_source_device_index, load_source_file_path, load_source_iq_correction,
+    load_source_iq_inversion, load_source_network_hostname, load_source_network_port,
+    load_source_network_protocol_index, load_source_rtl_direct_sampling_mode,
+    load_source_rtl_gain_db, load_source_rtl_offset_tuning, load_source_rtl_ppm,
+    load_source_sample_rate_index, save_agc_type, save_airspy_serial, save_bias_preferences,
+    save_source_converter_offset_hz, save_source_dc_blocking, save_source_decimation_index,
+    save_source_device_index, save_source_file_path, save_source_iq_correction,
+    save_source_iq_inversion, save_source_network_hostname, save_source_network_port,
+    save_source_network_protocol_index, save_source_rtl_direct_sampling_mode,
+    save_source_rtl_gain_db, save_source_rtl_offset_tuning, save_source_rtl_ppm,
+    save_source_sample_rate_index,
 };
 
 #[cfg(test)]

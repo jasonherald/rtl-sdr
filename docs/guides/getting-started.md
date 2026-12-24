@@ -51,8 +51,10 @@ again for the intended receiver.
   **Stop** requests power off and keeps the preference.
 - With **First available**, start playback before enabling **Bias-T**.
   It applies only to that session.
-- RTL-SDR has a separate setting. Automatic power requires a matching
-  nonempty USB serial. The idle switch can still control the local dongle.
+- RTL-SDR remembers power separately for each identifiable dongle.
+  Idle control and replay require a unique matching USB serial. If
+  serials are missing or duplicated, use the live switch during playback.
+  If you swap dongles while stopped, press **Play** to verify the new one.
 
 If SDR-RS reports that power is unconfirmed, the USB command failed.
 Do not assume that the antenna connector is unpowered.

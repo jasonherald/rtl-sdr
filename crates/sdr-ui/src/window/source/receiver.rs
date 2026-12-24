@@ -12,6 +12,7 @@ pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
     let unit = &panels.source.airspy_device_row;
     let switch = &panels.source.bias_tee_row;
     switch.set_sensitive(false);
+    panel::clear_legacy_bias(&state.config);
     let target = panel::load_airspy_unit(&state.config);
     state.send_dsp(UiToDsp::SetAirspyUnit(target));
     state.send_dsp(UiToDsp::RestoreBiasPreferences(
@@ -27,6 +28,7 @@ pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
         .valign(gtk4::Align::Center)
         .css_classes(["flat"])
         .build();
+    button.update_property(&[gtk4::accessible::Property::Label("Refresh Airspy units")]);
     let scan = Rc::clone(state);
     button.connect_clicked(move |_| scan.send_dsp(UiToDsp::RefreshAirspyDevices));
     unit.add_suffix(&button);
@@ -44,6 +46,9 @@ pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
     switch.connect_active_notify(move |row| {
         if let Some(status) = toggled.bias_status.take() {
             row.set_sensitive(false);
+            if !row.is_active() {
+                revoke(&toggled, &status);
+            }
             row.set_subtitle("Waiting for receiver");
             toggled.send_dsp(UiToDsp::SetBiasTee {
                 generation: status.generation,
@@ -51,6 +56,25 @@ pub(super) fn wire(panels: &SidebarPanels, state: &Rc<AppState>) {
             });
         }
     });
+}
+
+/// Revoke synchronously so even a disconnected DSP or a timeout during
+/// quit cannot leave an old grant in the config waiting for an event.
+fn revoke(state: &AppState, status: &BiasTeeStatus) {
+    let mut prefs = panel::load_bias_preferences(&state.config);
+    let removed = match status.source {
+        SourceType::Airspy => {
+            matches!(status.unit, AirspyUnit::Serial(sn) if prefs.airspy.remove(&sn))
+        }
+        SourceType::RtlSdr => status
+            .rtl_serial
+            .as_ref()
+            .is_some_and(|sn| prefs.rtl.remove(sn)),
+        _ => false,
+    };
+    if removed {
+        panel::save_bias_preferences(&state.config, &prefs);
+    }
 }
 
 pub(super) fn invalidate(state: &AppState, switch: &adw::SwitchRow) {
@@ -164,11 +188,39 @@ pub(in crate::window) fn refresh(state: &AppState, row: &adw::ComboRow, scan: Op
     state.suppress_airspy_unit_notify.set(false);
 }
 
+fn switch_presentation(status: &BiasTeeStatus) -> (bool, &'static str) {
+    match (status.source, status.unit, status.live, status.enabled) {
+        (SourceType::Airspy, AirspyUnit::Invalid, _, _) => (false, "Choose an Airspy Unit first"),
+        (SourceType::Airspy, AirspyUnit::FirstAvailable, false, _) => {
+            (false, "Start playback to enable for this session")
+        }
+        (SourceType::RtlSdr, _, false, _) if status.rtl_serial.is_none() => {
+            (false, "Start playback to control an unidentified RTL-SDR")
+        }
+        (_, _, _, None) => (true, "Power unconfirmed. Switch off to retry."),
+        (SourceType::Airspy, _, false, _) => (true, "Apply on Play after verifying this Airspy"),
+        (SourceType::Airspy, AirspyUnit::FirstAvailable, true, _) => {
+            (true, "Only for the current playback session")
+        }
+        (SourceType::Airspy, _, true, _) => {
+            (true, "Remember for this Airspy and switch off on Stop")
+        }
+        (SourceType::RtlSdr, _, false, _) => {
+            (true, "Saved setting. Play or toggle to verify hardware.")
+        }
+        (SourceType::RtlSdr, _, true, _) if status.rtl_serial.is_none() => (
+            true,
+            "No unique serial. Power applies only during playback.",
+        ),
+        _ => (true, "Power an inline LNA over the antenna coax"),
+    }
+}
+
 pub(in crate::window) fn show_status(
     state: &AppState,
     unit: &adw::ComboRow,
     switch: &adw::SwitchRow,
-    status: BiasTeeStatus,
+    status: &BiasTeeStatus,
 ) {
     let device = panel::load_source_device_index(&state.config);
     if !matches!(
@@ -184,30 +236,13 @@ pub(in crate::window) fn show_status(
         switch.set_subtitle("Stop playback to change the active Airspy");
         return;
     }
-    let (sensitive, hint) = match (status.source, status.unit, status.live, status.enabled) {
-        (SourceType::Airspy, AirspyUnit::Invalid, _, _) => (false, "Choose an Airspy Unit first"),
-        (SourceType::Airspy, AirspyUnit::FirstAvailable, false, _) => {
-            (false, "Start playback to enable for this session")
-        }
-        (_, _, _, None) => (true, "Power unconfirmed. Switch off to retry."),
-        (SourceType::Airspy, _, false, _) => (true, "Apply on Play after verifying this Airspy"),
-        (SourceType::Airspy, AirspyUnit::FirstAvailable, true, _) => {
-            (true, "Only for the current playback session")
-        }
-        (SourceType::Airspy, _, true, _) => {
-            (true, "Remember for this Airspy and switch off on Stop")
-        }
-        (SourceType::RtlSdr, _, false, Some(true)) => {
-            (true, "Check the RTL-SDR serial again on Play")
-        }
-        _ => (true, "Power an inline LNA over the antenna coax"),
-    };
+    let (sensitive, hint) = switch_presentation(status);
     state.bias_status.set(None);
     // For an unconfirmed write the next action must be OFF.
     switch.set_active(status.enabled.unwrap_or(true));
     switch.set_subtitle(hint);
     switch.set_sensitive(sensitive);
-    state.bias_status.set(sensitive.then_some(status));
+    state.bias_status.set(sensitive.then(|| status.clone()));
 }
 
 #[cfg(test)]
