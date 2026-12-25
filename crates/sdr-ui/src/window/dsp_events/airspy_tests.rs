@@ -75,6 +75,36 @@ fn take_tunes(rx: &mpsc::Receiver<UiToDsp>) -> Vec<f64> {
         .collect()
 }
 
+fn override_tune(ctx: &TuneCtx, hz: f64) -> u64 {
+    assert!(crate::window::apply_manual_tune(
+        hz,
+        "manual override",
+        &ctx.state,
+        &ctx.scanner_force_disable,
+        &ctx.status_bar,
+        &ctx.spectrum_handle,
+        &ctx.radio_panel,
+    ));
+    ctx.state.airspy_request.get().unwrap().id
+}
+
+#[test]
+fn airspy_acceptance_clears_only_the_matching_request() {
+    let (tx, _rx) = mpsc::channel();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let state = AppState::new_shared(tx, Arc::new(config));
+    save_source_device_index(&state.config, DEVICE_AIRSPY);
+    state.dispatch_tune(107_000_000.0);
+    let first = state.airspy_request.get().unwrap();
+    state.dispatch_tune(107_000_000.0);
+    state.note_vfo_request(-250.0);
+    let retry = state.airspy_request.get().unwrap();
+    on_airspy_tune_accepted(&state, first.id);
+    assert_eq!(state.airspy_request.get(), Some(retry));
+    on_airspy_tune_accepted(&state, retry.id);
+    assert_eq!(state.airspy_request.get(), None);
+}
+
 #[gtk4::test]
 #[cfg_attr(
     not(feature = "gtk-tests"),
@@ -166,24 +196,41 @@ fn cancel_scan_restores_an_accepted_airspy_tune_once_and_immediately_if_confirme
     not(feature = "gtk-tests"),
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
-fn pending_airspy_cancellation_yields_to_a_new_manual_tune() {
+fn pending_airspy_cancellation_yields_to_a_confirmed_manual_tune() {
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
     button.emit_clicked();
-    assert!(crate::window::apply_manual_tune(
-        108_000_000.0,
-        "test manual tune",
-        &ctx.state,
-        &ctx.scanner_force_disable,
-        &ctx.status_bar,
-        &ctx.spectrum_handle,
-        &ctx.radio_panel,
-    ));
+    let replacement = override_tune(&ctx, 108_000_000.0);
     on_airspy_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
     wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
-    assert_eq!(take_tunes(&rx), [108_000_000.0]);
+    let latest = override_tune(&ctx, 109_000_000.0);
+    on_airspy_tune_accepted(&ctx.state, replacement);
+    assert_eq!(ctx.state.airspy_request.get().unwrap().id, latest);
+    on_airspy_tune_rejected(&ctx, latest, 109_000_000.0, 108_000_000.0, 0.0);
+    assert_eq!(take_tunes(&rx), [108_000_000.0, 109_000_000.0]);
     assert_eq!(ctx.state.center_frequency.get(), 108_000_000.0);
+    assert!(!ctx.state.wefax_enabled.get());
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn failed_manual_override_cannot_strand_the_receiver_on_a_scan_channel() {
+    adw::init().expect("GTK display");
+    let (ctx, rx) = receiver();
+    let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
+    button.emit_clicked();
+    let replacement = override_tune(&ctx, 108_000_000.0);
+    on_airspy_tune_accepted(&ctx.state, manual);
+    wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
+    assert_eq!(take_tunes(&rx), [108_000_000.0]);
+    on_airspy_tune_accepted(&ctx.state, manual);
+    on_airspy_tune_rejected(&ctx, replacement, 108_000_000.0, 4_235_000.0, 0.0);
+    assert_eq!(take_tunes(&rx), [107_000_000.0]);
+    assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
     assert!(!ctx.state.wefax_enabled.get());
 }
 

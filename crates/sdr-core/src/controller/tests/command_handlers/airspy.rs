@@ -91,17 +91,26 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
     state.center_freq = 130_000_000.0;
+    state.vfo_offset = -750.0;
     state.acars_pre_lock = Some(test_pre_lock_snapshot());
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
-    assert!(rx.try_iter().any(|event| matches!(
+    let replies = drain(&rx);
+    assert!(replies.iter().any(|event| matches!(
         event,
         DspToUi::AirspyTuneRejected {
             id: 42,
+            requested_hz: 107_000_000.0,
             center_hz: 130_000_000.0,
-            ..
+            vfo_hz: -750.0,
         }
     )));
+    assert!(
+        !replies
+            .iter()
+            .any(|event| matches!(event, DspToUi::AirspyTuneAccepted { .. }))
+    );
     assert_eq!(state.center_freq, 130_000_000.0);
+    assert_eq!(state.vfo_offset, -750.0);
 }
 
 #[test]

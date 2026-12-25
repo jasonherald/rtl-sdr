@@ -27,6 +27,21 @@ pub(in crate::window) fn finish_tune(
     let Some(tune) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
         return Ok(());
     };
+    // The pre-scan Airspy reply was delivered before this one. Any
+    // outstanding manual request now belongs to the user's next tune.
+    if let Some(original_id) = tune.cancelled_from
+        && result.is_ok()
+        && state
+            .airspy_request
+            .get()
+            .is_some_and(|r| r.id != original_id)
+    {
+        state
+            .wefax_catcher
+            .borrow_mut()
+            .await_manual_tune(original_id);
+        return Ok(());
+    }
     if state.satellite_owns_receiver() {
         // No competing tune or mode change while the satellite request is
         // in flight. Its rejection must still leave us a tune to restore.
@@ -43,7 +58,7 @@ pub(in crate::window) fn finish_tune(
         }
         return Err(format!("WEFAX scan stopped. {reason}"));
     }
-    if tune.cancelled {
+    if tune.cancelled_from.is_some() {
         super::cancel_scan(ctx);
         return Ok(());
     }

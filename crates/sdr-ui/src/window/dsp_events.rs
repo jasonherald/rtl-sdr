@@ -638,7 +638,11 @@ fn on_bandwidth_changed(ctx: &DspEventCtx, bw: f64) {
 }
 
 fn on_airspy_tune_accepted(state: &AppState, id: u64) {
-    if state.airspy_request.get().is_some_and(|r| r.id == id) {
+    let Some(request) = state.airspy_request.get() else {
+        return;
+    };
+    super::wefax::manual_tune_accepted(state, id, request.id);
+    if request.id == id {
         state.airspy_request.set(None);
     }
 }
@@ -676,6 +680,9 @@ fn on_airspy_tune_rejected(
         return;
     }
     state.airspy_request.set(None);
+    if super::wefax::restore_after_manual_rejection(ctx) {
+        return;
+    }
     ctx.state.center_frequency.set(center_hz);
     ctx.spectrum_handle.set_center_frequency(center_hz);
     ctx.radio_panel

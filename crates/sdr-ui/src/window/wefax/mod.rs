@@ -215,7 +215,7 @@ fn tune_and_camp(deps: &WefaxDeps, station: &'static str, freq_hz: u64) {
     if state.satellite_owns_receiver() {
         return;
     }
-    if state.wefax_enabled.get() {
+    if state.wefax_enabled.get() && !state.wefax_catcher.borrow().is_cancelling() {
         // The manual tune supersedes the saved tune.
         handoff::disable(state);
     }
@@ -284,11 +284,34 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
     }
 }
 
-/// An explicit user tune supersedes the snapshot and all pending replies.
+/// Called just after dispatch. A cancelled scan may still have moved the
+/// receiver, so keep its fallback until the replacement Airspy tune commits.
 pub(super) fn supersede_single_pass(state: &AppState) {
+    if state.airspy_request.get().is_some() && state.wefax_catcher.borrow().is_cancelling() {
+        return;
+    }
     if state.wefax_catcher.borrow().is_single_pass() {
         handoff::disable(state);
     }
+}
+
+pub(super) fn manual_tune_accepted(state: &AppState, id: u64, latest: u64) {
+    if state.wefax_catcher.borrow().accepts_override(id, latest) {
+        handoff::disable(state);
+    }
+}
+
+pub(super) fn restore_after_manual_rejection(ctx: &TuneCtx) -> bool {
+    let state = &ctx.state;
+    if !state.wefax_catcher.borrow().awaiting_manual_tune() {
+        return false;
+    }
+    if state.satellite_owns_receiver() {
+        state.wefax_catcher.borrow_mut().defer_restore();
+    } else {
+        cancel_scan(ctx);
+    }
+    true
 }
 
 fn cancel_scan(ctx: &TuneCtx) {

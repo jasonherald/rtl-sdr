@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn only_overrides_between_cancel_and_the_latest_request_retire_the_fallback() {
+    let mut catcher = crate::sidebar::wefax_catcher::WefaxCatcher::new();
+    let original = u64::MAX - 1;
+    assert!(!catcher.accepts_override(0, 1));
+    catcher.await_manual_tune(original);
+    assert!(!catcher.accepts_override(original, 1));
+    assert!(!catcher.accepts_override(original - 1, 1));
+    assert!(catcher.accepts_override(u64::MAX, 1));
+    assert!(catcher.accepts_override(0, 1));
+    assert!(catcher.accepts_override(1, 1));
+    assert!(!catcher.accepts_override(2, 1));
+}
+
 fn start_once(state: &AppState) -> SavedTune {
     state.wefax_catcher.borrow_mut().scan_once();
     start_scan(state)
@@ -147,6 +161,56 @@ fn gtk_manual_tune_supersedes_an_outstanding_scan_reply() {
             ..
         }]
     ));
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_rejected_satellite_handoff_finishes_a_pending_airspy_cancel_once() {
+    use crate::messages::SatelliteTuneError;
+    use crate::sidebar::source_panel::{DEVICE_AIRSPY, save_source_device_index};
+    use crate::state::SatelliteHandoff;
+    adw::init().expect("GTK display");
+    let (state, rx) = receiver();
+    let panels = crate::sidebar::build_panels();
+    let overlay = adw::ToastOverlay::new();
+    let (deps, _) = widget_deps(&state, &panels, &overlay);
+    connect_wefax_panel(&panels, &state, &deps.tune, &overlay);
+    save_source_device_index(&state.config, DEVICE_AIRSPY);
+    state.dispatch_tune(state.center_frequency.get());
+    let _ = rx.try_iter().count();
+    let button = &panels.wefax.handles.scan_now;
+    button.emit_clicked();
+    let scan = requested_tune(&rx);
+    button.emit_clicked();
+    assert!(state.wefax_catcher.borrow().is_cancelling());
+    state
+        .satellite_handoff
+        .replace(SatelliteHandoff::Waiting(Vec::new()));
+    // Manual acceptance, scan success and a failed takeover arrive in order.
+    state.airspy_request.set(None);
+    finish_tune(&deps.tune, scan, Ok(())).expect("first channel accepted");
+    tick_once(&state, &deps);
+    assert!(rx.try_recv().is_err());
+    assert!(satellites::finish_wefax_handoff(&state, Err(SatelliteTuneError::Locked)).is_err());
+    tick_once(&state, &deps);
+    assert_released(&state);
+    assert!(!state.wefax_enabled.get());
+    let tunes: Vec<_> = rx
+        .try_iter()
+        .filter_map(|msg| match msg {
+            UiToDsp::Tune { freq_hz, .. } => Some(freq_hz),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tunes, [14_230_000.0]);
+    tick_once(&state, &deps);
+    assert!(
+        rx.try_recv().is_err(),
+        "no resumed scan or duplicate restore"
+    );
 }
 
 #[gtk4::test]
