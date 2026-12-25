@@ -11,7 +11,7 @@ SDR-RS is a **Linux software-defined radio receiver** written in Rust with GTK4 
 
 ## Build and install
 
-Install Rust with [rustup](https://rustup.rs/). The [toolchain file](rust-toolchain.toml) selects **Rust 1.100.1** with Clippy and rustfmt. The workspace uses the 2024 edition.
+Install Rust with [rustup](https://rustup.rs/). The [toolchain file](rust-toolchain.toml) selects **Rust 1.101.0** with Clippy and rustfmt. The workspace uses the 2024 edition.
 
 The desktop app needs GTK 4.10+, libadwaita 1.5+, PipeWire, libusb and D-Bus. The commands below include the build tools for the default **Whisper CPU** backend. A GPU is optional.
 
@@ -27,8 +27,6 @@ sudo pacman -S base-devel git gtk4 libadwaita pipewire libusb dbus clang cmake
 sudo apt install build-essential git pkg-config cmake libclang-dev \
   libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libusb-1.0-0-dev libdbus-1-dev dbus-daemon
 ```
-
-The tray currently uses a pinned Git revision of `ksni` for zbus 6 support. On the first build, Cargo also checks out about 1.1 GB of upstream reference projects in its Git cache. These files stay out of the installed app.
 
 From the repository root, build and run directly with Cargo.
 

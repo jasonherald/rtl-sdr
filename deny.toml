@@ -95,8 +95,6 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    # Pinned to the upstream zbus 6 port until the next ksni release.
-    "https://github.com/iovxw/ksni",
     # `sherpa-onnx` is pinned to jasonherald/sherpa-onnx while the `cuda`
     # feature awaits upstream merge into k2-fsa/sherpa-onnx. Switch back
     # to a crates.io version pin once upstream ships a release with the

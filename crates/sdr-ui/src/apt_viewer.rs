@@ -184,11 +184,7 @@ impl AptImageRenderer {
         // mirror push (we'd never have reached this point if the
         // mirror had hit the cap, but defensive) can't drive the
         // surface write past row index `MAX_LINES - 1`.
-        let preview_ok = if self.n_lines < MAX_LINES {
-            self.write_line_to_surface(line)
-        } else {
-            false
-        };
+        let preview_ok = self.n_lines < MAX_LINES && self.write_line_to_surface(line);
         if preview_ok {
             self.n_lines += 1;
         }
