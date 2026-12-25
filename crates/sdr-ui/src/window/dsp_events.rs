@@ -657,14 +657,7 @@ fn on_airspy_tune_rejected(
     // A handoff can snapshot this request before GTK reads the refusal.
     // Correct each matching snapshot independently of the current dial.
     let state = &ctx.state;
-    state
-        .wefax_saved_tune
-        .borrow_mut()
-        .reject_airspy_tune(id, center_hz, vfo_hz);
-    state
-        .wefax_catcher
-        .borrow_mut()
-        .reject_airspy_tune(id, center_hz, vfo_hz);
+    state.update_wefax_return(|saved| saved.reject_airspy_tune(id, center_hz, vfo_hz));
     state
         .auto_recorder
         .borrow_mut()

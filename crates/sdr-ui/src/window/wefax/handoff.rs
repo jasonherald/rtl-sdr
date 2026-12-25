@@ -69,6 +69,9 @@ pub(super) fn restore_tune(ctx: &TuneCtx, saved: &SavedTune) {
         "WEFAX restore",
     );
     ctx.state.dispatch_vfo_offset(saved.vfo_offset_hz);
+    // The recorder can snapshot the restored center before the offset
+    // echo reaches GTK. Keep the two parts of that tune together.
+    ctx.spectrum_handle.set_vfo_offset(saved.vfo_offset_hz);
 }
 
 /// The recorder must restore the user's original tune even if auto-catch

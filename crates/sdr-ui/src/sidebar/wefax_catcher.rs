@@ -364,14 +364,12 @@ impl WefaxCatcher {
     }
 
     /// Once scanning starts the catcher owns a copy of the return tune.
-    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+    pub(crate) fn saved_tune_mut(&mut self) -> Option<&mut SavedTune> {
         match &mut self.state {
-            CatcherState::Idle => {}
+            CatcherState::Idle => None,
             CatcherState::Scanning { saved, .. }
             | CatcherState::Locked { saved, .. }
-            | CatcherState::Imaging { saved, .. } => {
-                saved.reject_airspy_tune(id, center_hz, offset_hz);
-            }
+            | CatcherState::Imaging { saved, .. } => Some(saved),
         }
     }
 

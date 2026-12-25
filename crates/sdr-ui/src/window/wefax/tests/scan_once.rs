@@ -168,6 +168,62 @@ fn gtk_manual_tune_supersedes_an_outstanding_scan_reply() {
     not(feature = "gtk-tests"),
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
+fn gtk_airspy_cancel_keeps_the_restore_ahead_of_a_source_switch() {
+    use crate::sidebar::source_panel as settings;
+    adw::init().expect("GTK display");
+    let (state, rx) = receiver();
+    settings::save_source_device_index(&state.config, settings::DEVICE_AIRSPY);
+    let panels = crate::sidebar::build_panels();
+    let overlay = adw::ToastOverlay::new();
+    let (deps, _) = widget_deps(&state, &panels, &overlay);
+    crate::window::connect_source_panel(
+        &panels,
+        &state,
+        &overlay,
+        Rc::default(),
+        &state.config,
+        &Rc::default(),
+    );
+    connect_wefax_panel(&panels, &state, &deps.tune, &overlay);
+    let row = &panels.source.device_row;
+    let button = &panels.wefax.handles.scan_now;
+    state.dispatch_tune(state.center_frequency.get());
+    let _ = rx.try_iter().count();
+    button.emit_clicked();
+    let scan = requested_tune(&rx);
+    button.emit_clicked();
+    row.set_selected(settings::DEVICE_RTLSDR);
+    assert_eq!(row.selected(), settings::DEVICE_AIRSPY);
+    assert_eq!(
+        settings::load_source_device_index(&state.config),
+        settings::DEVICE_AIRSPY
+    );
+    assert!(
+        !rx.try_iter()
+            .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+    );
+    state.airspy_request.set(None);
+    finish_tune(&deps.tune, scan, Ok(())).expect("first scan channel");
+    row.set_selected(settings::DEVICE_RTLSDR);
+    let mut commands = rx.try_iter();
+    assert!(commands.any(|cmd| matches!(
+        cmd,
+        UiToDsp::Tune {
+            freq_hz: 14_230_000.0,
+            ..
+        }
+    )));
+    assert!(commands.any(|cmd| matches!(
+        cmd,
+        UiToDsp::SetSourceType(crate::messages::SourceType::RtlSdr)
+    )));
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
 fn gtk_rejected_satellite_handoff_finishes_a_pending_airspy_cancel_once() {
     use crate::messages::SatelliteTuneError;
     use crate::sidebar::source_panel::{DEVICE_AIRSPY, save_source_device_index};

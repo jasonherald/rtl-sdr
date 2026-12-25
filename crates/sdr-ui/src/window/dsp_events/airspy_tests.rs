@@ -224,14 +224,59 @@ fn failed_manual_override_cannot_strand_the_receiver_on_a_scan_channel() {
     let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
     button.emit_clicked();
     let replacement = override_tune(&ctx, 108_000_000.0);
+    ctx.state.note_vfo_request(-250.0);
     on_airspy_tune_accepted(&ctx.state, manual);
     wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
+    assert!(ctx.state.recorder_waiting());
     assert_eq!(take_tunes(&rx), [108_000_000.0]);
     on_airspy_tune_accepted(&ctx.state, manual);
     on_airspy_tune_rejected(&ctx, replacement, 108_000_000.0, 4_235_000.0, 0.0);
     assert_eq!(take_tunes(&rx), [107_000_000.0]);
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
+    assert!(!ctx.state.recorder_waiting());
     assert!(!ctx.state.wefax_enabled.get());
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn satellite_snapshot_waits_for_the_airspy_replacement_to_commit() {
+    adw::init().expect("GTK display");
+    let (ctx, rx) = receiver();
+    let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
+    button.emit_clicked();
+    let replacement = override_tune(&ctx, 108_000_000.0);
+    assert!(ctx.state.recorder_waiting());
+    on_airspy_tune_accepted(&ctx.state, manual);
+    wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
+    assert!(ctx.state.recorder_waiting());
+    on_airspy_tune_accepted(&ctx.state, replacement);
+    assert!(!ctx.state.recorder_waiting());
+    let snapshot = wefax::original_tune(&ctx.state, 3_100.0, ctx.spectrum_handle.vfo_offset_hz());
+    assert_eq!(snapshot.center_hz, 108_000_000.0);
+    assert_eq!(take_tunes(&rx), [108_000_000.0]);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn spectrum_gesture_after_cancel_follows_the_confirmed_airspy_center() {
+    adw::init().expect("GTK display");
+    let (ctx, rx) = receiver();
+    let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
+    button.emit_clicked();
+    ctx.state.note_vfo_request(750.0);
+    on_airspy_tune_accepted(&ctx.state, manual);
+    wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
+    assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 750.0);
+    assert!(
+        rx.try_iter()
+            .any(|msg| matches!(msg, UiToDsp::SetVfoOffset(750.0)))
+    );
 }
 
 #[gtk4::test]
