@@ -138,7 +138,9 @@ pub const DIRECT_SAMPLING_MAX_IDX: u32 = DIRECT_SAMPLING_Q_BRANCH_IDX;
 /// constants (`DEVICE_RTLSDR` / `DEVICE_NETWORK` / etc.).
 /// Default `DEVICE_RTLSDR` (`0`). Per issue `#552`.
 pub const KEY_SOURCE_DEVICE_INDEX: &str = "src_device_index";
-/// Sample rate dropdown index (into `SAMPLE_RATES`). Default
+/// Raw Airspy preference, independent of the firmware's menu order.
+pub const KEY_AIRSPY_RATE_HZ: &str = "src_airspy_rate_hz";
+/// RTL sample rate dropdown index (into `SAMPLE_RATES`). Default
 /// matches the widget's initial selection. Per issue `#552`.
 pub const KEY_SOURCE_SAMPLE_RATE_INDEX: &str = "src_sample_rate_index";
 /// Decimation dropdown index (into `DECIMATION_FACTORS`).
@@ -258,8 +260,7 @@ pub fn apply_device_gain_row(gain_row: &adw::SpinRow, device: u32) {
 /// Swap the rate combo's `StringList` contents to the device's label
 /// set. Splice keeps the model object (the `ComboRow` holds it), so
 /// only the rows change; the caller re-seeds the selection afterwards
-/// (the splice itself fires transient `selected` notifies that the
-/// out-of-range guards in the notify handler discard).
+/// while suppressing the splice's transient selection notifications.
 pub fn repopulate_sample_rate_model(sample_rate_row: &adw::ComboRow, device: u32) {
     let Some(model) = sample_rate_row
         .model()
@@ -687,19 +688,19 @@ pub use favorites::{
     now_unix_seconds, save_favorites, save_last_connected,
 };
 pub use persistence::{
-    clear_legacy_bias, load_agc_type, load_airspy_unit, load_bias_preferences,
+    clear_legacy_bias, load_agc_type, load_airspy_rate_hz, load_airspy_unit, load_bias_preferences,
     load_source_converter_offset_hz, load_source_dc_blocking, load_source_decimation_index,
     load_source_device_index, load_source_file_path, load_source_iq_correction,
     load_source_iq_inversion, load_source_network_hostname, load_source_network_port,
     load_source_network_protocol_index, load_source_rtl_direct_sampling_mode,
     load_source_rtl_gain_db, load_source_rtl_offset_tuning, load_source_rtl_ppm,
-    load_source_sample_rate_index, save_agc_type, save_airspy_serial, save_bias_preferences,
-    save_source_converter_offset_hz, save_source_dc_blocking, save_source_decimation_index,
-    save_source_device_index, save_source_file_path, save_source_iq_correction,
-    save_source_iq_inversion, save_source_network_hostname, save_source_network_port,
-    save_source_network_protocol_index, save_source_rtl_direct_sampling_mode,
-    save_source_rtl_gain_db, save_source_rtl_offset_tuning, save_source_rtl_ppm,
-    save_source_sample_rate_index,
+    load_source_sample_rate_index, save_agc_type, save_airspy_rate_hz, save_airspy_serial,
+    save_bias_preferences, save_source_converter_offset_hz, save_source_dc_blocking,
+    save_source_decimation_index, save_source_device_index, save_source_file_path,
+    save_source_iq_correction, save_source_iq_inversion, save_source_network_hostname,
+    save_source_network_port, save_source_network_protocol_index,
+    save_source_rtl_direct_sampling_mode, save_source_rtl_gain_db, save_source_rtl_offset_tuning,
+    save_source_rtl_ppm, save_source_sample_rate_index,
 };
 
 #[cfg(test)]

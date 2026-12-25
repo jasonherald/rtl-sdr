@@ -2,7 +2,7 @@ use super::*;
 
 /// Records the order of `Source` setter calls.
 #[derive(Default)]
-struct RecordingSource {
+pub(super) struct RecordingSource {
     calls: Vec<String>,
 }
 
@@ -87,7 +87,7 @@ fn rtl_sdr_pre_start_settings_dispatch_gain_before_start() {
     );
 }
 
-fn temp_wav(name: &str) -> std::path::PathBuf {
+pub(super) fn temp_wav(name: &str) -> std::path::PathBuf {
     // Randomized, 0700 per-process `tempfile` root; unique file names
     // beneath it instead of fixed names in the system temp dir.
     static TEST_TMP_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
@@ -114,7 +114,7 @@ fn set_sample_rate_is_rejected_while_iq_recording() {
     let before = state.configured_sample_rate;
     let _ = drain(&dsp_rx);
 
-    handle_command(&mut state, &dsp_tx, UiToDsp::SetSampleRate(NEW_RATE_HZ));
+    handle_command(&mut state, &dsp_tx, rate_request(1, NEW_RATE_HZ));
 
     assert!((state.configured_sample_rate - before).abs() < f64::EPSILON);
     let events = drain(&dsp_rx);
@@ -265,11 +265,7 @@ fn source_type_switch_while_iq_recording_defers_acars_teardown_to_cleanup() {
 
     // File source with an empty path: the restart after cleanup fails
     // fast and without hardware.
-    handle_command(
-        &mut state,
-        &dsp_tx,
-        UiToDsp::SetSourceType(SourceType::File),
-    );
+    handle_command(&mut state, &dsp_tx, select_source(1, SourceType::File));
 
     let events = drain(&dsp_rx);
     assert!(
@@ -390,11 +386,7 @@ fn source_switch_while_engaged_tears_down_on_type_change() {
     let _ = drain(&dsp_rx);
 
     // Same-type dispatch (snapshot is RtlSdr): lock survives.
-    handle_command(
-        &mut state,
-        &dsp_tx,
-        UiToDsp::SetSourceType(SourceType::RtlSdr),
-    );
+    handle_command(&mut state, &dsp_tx, select_source(1, SourceType::RtlSdr));
     assert!(
         state.acars_pre_lock.is_some(),
         "same-type dispatch must not tear ACARS down"
@@ -402,11 +394,7 @@ fn source_switch_while_engaged_tears_down_on_type_change() {
 
     // RTL → Airspy: capable hardware, but DIFFERENT hardware — the
     // snapshot can't restore faithfully, so the lock tears down.
-    handle_command(
-        &mut state,
-        &dsp_tx,
-        UiToDsp::SetSourceType(SourceType::Airspy),
-    );
+    handle_command(&mut state, &dsp_tx, select_source(1, SourceType::Airspy));
     assert!(
         state.acars_pre_lock.is_none(),
         "cross-type switch must tear ACARS down"
@@ -447,8 +435,9 @@ fn channel_bank_builds_at_airspy_mini_clamped_rates() {
 /// requested rate clamps to the nearest entry of
 /// [`AIRSPY_MINI_RATES_HZ`], like `AirspySource::set_sample_rate`
 /// does against its firmware snapshot.
-struct MiniLikeSource {
-    rate: f64,
+pub(super) struct MiniLikeSource {
+    pub(super) rate: f64,
+    pub(super) rates: &'static [f64],
 }
 
 impl Source for MiniLikeSource {
@@ -456,7 +445,7 @@ impl Source for MiniLikeSource {
         "mini-like"
     }
     fn sample_rates(&self) -> &[f64] {
-        &AIRSPY_MINI_RATES_HZ
+        self.rates
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
         Ok(())
@@ -471,7 +460,8 @@ impl Source for MiniLikeSource {
         self.rate
     }
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), sdr_types::SourceError> {
-        self.rate = AIRSPY_MINI_RATES_HZ
+        self.rate = self
+            .rates
             .iter()
             .copied()
             .min_by(|a, b| (a - rate).abs().total_cmp(&(b - rate).abs()))
@@ -494,6 +484,7 @@ fn acars_engage_builds_bank_at_the_clamped_rate() {
     state.source_type = SourceType::Airspy;
     state.source = Some(Box::new(MiniLikeSource {
         rate: AIRSPY_MINI_MAX_RATE_HZ,
+        rates: &AIRSPY_MINI_RATES_HZ,
     }));
     let _ = drain(&dsp_rx);
 

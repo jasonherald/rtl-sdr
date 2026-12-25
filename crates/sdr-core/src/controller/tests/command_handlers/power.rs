@@ -51,7 +51,7 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
     );
     assert_eq!(*first.lock().unwrap(), [false, true]);
     stop_source(&mut state, &tx);
-    handle_command(&mut state, &tx, UiToDsp::SetSourceType(SourceType::Airspy));
+    handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
     handle_command(
         &mut state,
         &tx,
@@ -128,7 +128,7 @@ fn airspy_authorization_is_per_serial_and_never_replayed_for_first_available() {
 fn first_available_requires_the_current_live_session_and_rejects_queued_toggles() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
-    handle_command(&mut state, &tx, UiToDsp::SetSourceType(SourceType::Airspy));
+    handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
     bias::toggle(&mut state, &tx, &status(&rx), true);
     assert_eq!(status(&rx).enabled, Some(false));
     let first = attach(&mut state, &tx, RecordingSource::default());
@@ -213,7 +213,7 @@ fn hot_switch_reports_failed_cleanup_even_if_the_new_source_fails_to_open() {
     );
     assert_eq!(*writes.lock().unwrap(), [true]);
     state.file_path = std::path::PathBuf::new();
-    handle_command(&mut state, &tx, UiToDsp::SetSourceType(SourceType::File));
+    handle_command(&mut state, &tx, select_source(1, SourceType::File));
     assert!(
         rx.try_iter()
             .any(|msg| matches!(msg, DspToUi::ReceiverReleaseFailed(e) if e.contains("OFF unconfirmed") && e.contains("Airspy 00000000000000")))

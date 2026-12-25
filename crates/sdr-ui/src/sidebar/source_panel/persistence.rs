@@ -270,6 +270,44 @@ pub fn save_source_device_index(config: &Arc<ConfigManager>, index: u32) {
     });
 }
 
+/// Migrate the old shared index once, before the device row can change.
+/// Only a saved Airspy selection identifies a legacy Airspy index. Its
+/// startup table was [2.5, 10] MHz. A third firmware entry is unknowable.
+#[must_use]
+pub fn load_airspy_rate_hz(config: &ConfigManager) -> u32 {
+    const DEFAULT_HZ: u32 = 2_500_000;
+    if let Some(value) = config.read(|v| v.get(super::KEY_AIRSPY_RATE_HZ).cloned()) {
+        return value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&hz| hz > 0)
+            .unwrap_or(DEFAULT_HZ);
+    }
+    let legacy_high = config.read(|v| {
+        v[KEY_SOURCE_DEVICE_INDEX].as_u64() == Some(u64::from(DEVICE_AIRSPY))
+            && v[KEY_SOURCE_SAMPLE_RATE_INDEX].as_u64() == Some(1)
+    });
+    let hz = if legacy_high { 10_000_000 } else { DEFAULT_HZ };
+    save_airspy_rate_hz(config, f64::from(hz));
+    hz
+}
+
+pub fn save_airspy_rate_hz(config: &ConfigManager, hz: f64) {
+    // The adapter converts whole-Hz firmware entries to the Source API's f64.
+    if !(1.0..=f64::from(u32::MAX)).contains(&hz) || hz.fract() != 0.0 {
+        return;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked whole u32 Hz above"
+    )]
+    let hz = hz as u32;
+    if config.read(|v| v[super::KEY_AIRSPY_RATE_HZ].as_u64() != Some(u64::from(hz))) {
+        config.write(|v| v[super::KEY_AIRSPY_RATE_HZ] = serde_json::json!(hz));
+    }
+}
+
 /// Load the persisted sample-rate combo index. Falls back to
 /// [`DEFAULT_SAMPLE_RATE_INDEX`] (matches the widget's initial
 /// selection at panel build time) when the key is missing, the

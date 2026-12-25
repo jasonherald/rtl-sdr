@@ -117,12 +117,22 @@ pub enum DspToUi {
     /// device-reported one (Airspy R2 and Mini differ). Per #848
     /// phase 5.
     SampleRateList {
-        /// The device's supported rates in Hz, ascending.
+        /// Source selection that initiated this open.
+        source_id: u64,
+        /// The device's supported rates in firmware order.
         rates: Vec<f64>,
         /// The rate the pipeline is actually running (the source may
         /// clamp a persisted request to the nearest supported value)
         /// so the UI can select the matching entry.
         current_hz: f64,
+    },
+    /// Completion of an Airspy rate edit, including refusals. The selector
+    /// uses raw Hz, independently of the decimated status readout.
+    AirspyRateResult {
+        source_id: u64,
+        id: u64,
+        current_hz: f64,
+        accepted: bool,
     },
     /// Serial numbers of the connected Airspy devices, answering
     /// [`UiToDsp::RefreshAirspyDevices`]. Per #848 phase 5.
@@ -437,6 +447,8 @@ impl BiasPreferences {
 /// The UI may already have stopped draining events when cleanup runs.
 #[derive(Debug, Default)]
 pub struct ShutdownReport {
+    /// Last accepted Airspy preference, even if GTK missed the reply.
+    pub airspy_rate_hz: Option<f64>,
     pub preferences: BiasPreferences,
     pub release_failures: std::collections::BTreeSet<String>,
 }
@@ -486,8 +498,10 @@ pub enum UiToDsp {
     SetVolume(f32),
     /// Set the FM deemphasis mode.
     SetDeemphasis(DeemphasisMode),
-    /// Change the source sample rate (Hz).
-    SetSampleRate(f64),
+    /// Seed both preferences before the first source selection.
+    RestoreSampleRates { rtl_hz: f64, airspy_hz: u32 },
+    /// Change the source sample rate (Hz). IDs distinguish repeated edits.
+    SetSampleRate { id: u64, rate_hz: f64 },
     /// Set the decimation ratio (power-of-2, 1 = none).
     SetDecimation(u32),
     /// Enable or disable DC blocking.
@@ -579,7 +593,7 @@ pub enum UiToDsp {
         protocol: Protocol,
     },
     /// Switch the source type (stops current source if running).
-    SetSourceType(SourceType),
+    SetSourceType { id: u64, source_type: SourceType },
     /// Configure network source hostname, port, and protocol.
     SetNetworkConfig {
         hostname: String,

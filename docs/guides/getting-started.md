@@ -42,6 +42,13 @@ SDR-RS keeps your selection. Reconnect the receiver and use the refresh
 button, or choose another unit. An invalid saved serial also requires a
 new selection.
 
+**Sample Rate** shows the rates reported by the receiver once playback
+starts. SDR-RS remembers one Airspy preference, separate from RTL-SDR.
+If you switch to a receiver with different choices, it uses the nearest
+available rate and keeps your preference for the next receiver. If a
+live change fails or IQ recording blocks it, the menu returns to the
+rate in use.
+
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
 offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the

@@ -30,6 +30,7 @@ impl Power {
 
     pub fn take_shutdown_report(&mut self) -> ShutdownReport {
         ShutdownReport {
+            airspy_rate_hz: None,
             preferences: std::mem::take(&mut self.preferences),
             release_failures: std::mem::take(&mut self.release_failures),
         }

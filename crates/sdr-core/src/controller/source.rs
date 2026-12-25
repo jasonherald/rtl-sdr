@@ -413,6 +413,10 @@ fn replay_tuner_gain_index(
 /// the persisted-settings replay stay in [`open_source`]. Split out
 /// per CR on PR #841.
 fn create_source_instance(state: &DspState) -> Box<dyn Source> {
+    #[cfg(test)]
+    if let Some(factory) = state.source_factory {
+        return factory(state.source_type);
+    }
     match state.source_type {
         SourceType::RtlSdr => Box::new(RtlSdrSource::new(DEVICE_INDEX)),
         // An invalid saved selection is rejected by prepare_airspy
@@ -489,7 +493,14 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
 
 /// Set the initial sample rate and display frequency before opening a device.
 fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
-    if let Err(e) = source.set_sample_rate(state.configured_sample_rate) {
+    // First available can resolve to a different board on the next Play.
+    // Map the saved request afresh, even if the previous open clamped it.
+    let requested = if state.source_type == SourceType::Airspy && state.acars_pre_lock.is_none() {
+        state.airspy_rate_hz.unwrap_or(state.configured_sample_rate)
+    } else {
+        state.configured_sample_rate
+    };
+    if let Err(e) = source.set_sample_rate(requested) {
         if state.source_type == SourceType::File {
             tracing::warn!("file source sample rate mismatch: {e}");
         } else {
@@ -575,6 +586,11 @@ pub(super) fn open_source(
         let receiver = bias::receiver_label(state);
         bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
         return Err(e);
+    }
+    // A fresh open can clamp the preference to this unit's table.
+    // Geometry snapshots and refused edits need the actual raw rate.
+    if state.source_type == SourceType::Airspy {
+        state.configured_sample_rate = state.sample_rate;
     }
     state.source = Some(source);
     bias::opened(state, dsp_tx);
@@ -985,6 +1001,7 @@ pub(super) fn send_started_device_info(state: &DspState, dsp_tx: &mpsc::Sender<D
         let rates = source.sample_rates().to_vec();
         if !rates.is_empty() {
             let _ = dsp_tx.send(DspToUi::SampleRateList {
+                source_id: state.source_id,
                 rates,
                 current_hz: state.frontend.sample_rate(),
             });
@@ -1252,56 +1269,67 @@ fn commit_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) 
     }
 }
 
-/// Handler for `UiToDsp::SetSampleRate`, extracted from `handle_command`
-/// (#816 PR B).
+/// Answer every Airspy edit, even when a recording or geometry lock
+/// refuses it before the source is touched.
 pub(super) fn handle_set_sample_rate(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
     rate: f64,
 ) {
-    if acars_lock_rejects_geometry_change(state, dsp_tx, "SetSampleRate") {
-        return;
+    let accepted = try_set_sample_rate(state, dsp_tx, rate);
+    if state.source_type == SourceType::Airspy {
+        let _ = dsp_tx.send(DspToUi::AirspyRateResult {
+            source_id: state.source_id,
+            id,
+            current_hz: state.sample_rate,
+            accepted,
+        });
     }
-    // `apply_rate_to_frontend` below auto-selects decimation for the
-    // new rate — that would silently walk it away from Orbcomm's
-    // forced 1 while engaged. Issue #865, CR round 4.
-    if orbcomm_lock_rejects_geometry_change(state, dsp_tx, "SetSampleRate") {
-        return;
-    }
-    if iq_recording_rejects_rate_change(state, dsp_tx, "SetSampleRate") {
-        return;
+}
+
+fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rate: f64) -> bool {
+    if acars_lock_rejects_geometry_change(state, dsp_tx, "SetSampleRate")
+        || orbcomm_lock_rejects_geometry_change(state, dsp_tx, "SetSampleRate")
+        || iq_recording_rejects_rate_change(state, dsp_tx, "SetSampleRate")
+    {
+        return false;
     }
     tracing::debug!(sample_rate = rate, "set sample rate");
-    // Keep the user's selection for the next Play even if a live USB
-    // write fails. Only sample_rate describes the stream currently in use.
-    if state.source_type == SourceType::Airspy && (!rate.is_finite() || rate <= 0.0) {
+    let airspy = state.source_type == SourceType::Airspy;
+    if airspy && (!rate.is_finite() || rate <= 0.0) {
         let _ = dsp_tx.send(DspToUi::Error("Invalid Airspy sample rate".into()));
-        return;
+        return false;
     }
-    state.configured_sample_rate = rate;
-    if let Some(source) = &mut state.source {
+    if !airspy {
+        state.rtl_rate_hz = rate;
+        state.configured_sample_rate = rate;
+    }
+    let applied = if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
             stop_if_airspy_lost(state, dsp_tx, &e);
             tracing::warn!("set sample rate failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Sample rate failed: {e}")));
-            return;
+            return false;
         }
-        // Use the source's actual rate (may differ due to hardware rounding)
-        let applied = source.sample_rate();
-        if state.source_type == SourceType::Airspy {
-            state.configured_sample_rate = applied;
-            // A request rounded to the current firmware entry leaves the
-            // RX stream intact. Keep the frontend and VFO intact as well.
-            if applied.to_bits() == state.sample_rate.to_bits() {
-                return;
-            }
-        }
-        state.sample_rate = applied;
+        source.sample_rate()
     } else {
-        state.sample_rate = rate;
+        // While stopped the choice is a request for the next open.
+        rate
+    };
+    if airspy {
+        state.airspy_rate_hz = Some(applied);
+        state.configured_sample_rate = applied;
+        // Rounding to the active firmware entry leaves RX intact.
+        if state.source.is_some() && applied.to_bits() == state.sample_rate.to_bits() {
+            return true;
+        }
     }
+    state.sample_rate = applied;
     apply_rate_to_frontend(state, dsp_tx);
+    true
 }
+
 /// Frontend follow-through for [`handle_set_sample_rate`]: auto-pick
 /// the decimation ratio for the new rate, rebuild the frontend and
 /// VFO, and echo the applied rates. Split out per the 50-NLOC gate
@@ -1540,6 +1568,21 @@ pub(super) fn handle_set_source_type(
         stop_source(state, dsp_tx);
     }
     state.source_type = source_type;
+    // Choose the new source's preference before it opens. A follow-up
+    // setter would start at the previous rate and interrupt RX again.
+    if state.acars_pre_lock.is_none() {
+        state.configured_sample_rate = if source_type == SourceType::Airspy {
+            state
+                .airspy_rate_hz
+                .unwrap_or(sdr_source_airspy::DEFAULT_SAMPLE_RATES[0])
+        } else {
+            state.rtl_rate_hz
+        };
+        if !was_running && !state.orbcomm_enabled {
+            state.sample_rate = state.configured_sample_rate;
+            apply_rate_to_frontend(state, dsp_tx);
+        }
+    }
     bias::source_selected(state, dsp_tx);
     // Force the rtl_tcp status row to reset when switching
     // away from RTL-TCP. Without this, a user mid-session
@@ -1649,14 +1692,10 @@ fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
             // PR #351.
             start_audio_sink(state, dsp_tx);
             state.running = true;
-            // Refresh UI with new source capabilities
-            if let Some(source) = &state.source {
-                send_gain_list(source.as_ref(), dsp_tx);
-            }
             let _ = dsp_tx.send(DspToUi::SampleRateChanged(
                 state.frontend.effective_sample_rate(),
             ));
-            let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
+            send_start_epilogue(state, dsp_tx);
         }
         Err(e) => {
             tracing::warn!("source switch failed: {e}");

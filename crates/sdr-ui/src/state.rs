@@ -106,6 +106,18 @@ impl AirspyRequest {
     }
 }
 
+/// The menu model and its asynchronous source and edit replies.
+#[derive(Default)]
+pub(crate) struct RateSelector {
+    pub source_id: Cell<u64>,
+    pub table: RefCell<Vec<f64>>,
+    pub refreshing: Cell<bool>,
+    pub airspy_placeholder: Cell<bool>,
+    pub edit_id: Cell<u64>,
+    pub pending_hz: Cell<Option<f64>>,
+    pub last_reply: Cell<u64>,
+}
+
 /// Shared application state, designed for single-threaded GTK main loop access.
 ///
 /// Wrap in `Rc<AppState>` and clone into GTK closures.
@@ -126,12 +138,7 @@ pub struct AppState {
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
     /// Current demodulation mode.
     pub demod_mode: Cell<DemodMode>,
-    /// The running source's device-reported sample rates (Hz), from
-    /// the `SampleRateList` event. `None` = no device-reported list
-    /// yet; the rate combo's static per-device table applies. Cleared
-    /// on device switch. Read by the rate-selector wiring so combo
-    /// indices map to the labels actually shown. Per #848 phase 5.
-    pub live_source_rates: RefCell<Option<Vec<f64>>>,
+    pub(crate) rates: RateSelector,
     /// Sender for dispatching commands to the DSP thread.
     pub ui_tx: mpsc::Sender<UiToDsp>,
     /// Re-entrancy guard for programmatic `bandwidth_row.set_value`
@@ -659,7 +666,7 @@ impl AppState {
         Rc::new(Self {
             is_running: Cell::new(false),
             play_after_stop: Cell::new(None),
-            live_source_rates: RefCell::new(None),
+            rates: RateSelector::default(),
             quitting: Cell::new(false),
             bias_status: Cell::new(None),
             suppress_airspy_unit_notify: Cell::new(false),

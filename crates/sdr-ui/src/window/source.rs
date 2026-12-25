@@ -33,6 +33,7 @@ fn source_switch_blocked(state: &AppState) -> Option<&'static str> {
 mod connect;
 mod discovery;
 mod favorites;
+pub(super) mod rates;
 pub(super) mod receiver;
 mod rows;
 
@@ -83,7 +84,7 @@ pub(super) fn connect_source_panel(
 
     rows::wire_iq_ppm_and_restart_rows(panels, state, config);
 
-    rows::wire_source_type_guard(panels, state, toast_overlay, server_running, config);
+    rows::wire_source_type_guard(panels, state, toast_overlay, server_running);
 
     receiver::wire(panels, state, toast_overlay);
     rows::wire_network_source_rows(panels, state, config);

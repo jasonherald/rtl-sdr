@@ -95,11 +95,8 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         return;
     }
     match msg {
-        DspToUi::FftData(_) => {
-            // FFT data now comes via SharedFftBuffer, not the channel.
-            // This variant is kept for backward compatibility but shouldn't
-            // be sent in normal operation.
-        }
+        // Legacy channel event. FFT data arrives via SharedFftBuffer.
+        DspToUi::FftData(_) => {}
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
@@ -132,6 +129,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         | DspToUi::ConverterOffsetApplied { .. }
         | DspToUi::GainList(_)
         | DspToUi::SampleRateList { .. }
+        | DspToUi::AirspyRateResult { .. }
         | DspToUi::BiasTeeStatus(_)
         | DspToUi::BiasPreferencesChanged(_)
         | DspToUi::AirspyDeviceList(_)) => on_device_capability_event(ctx, msg),
@@ -306,8 +304,8 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
     match msg {
         DspToUi::DeviceInfo(info) => on_device_info(ctx, &info),
         DspToUi::GainList(gains) => on_gain_list(ctx, &gains),
-        DspToUi::SampleRateList { rates, current_hz } => {
-            on_sample_rate_list(ctx, &rates, current_hz);
+        msg @ (DspToUi::SampleRateList { .. } | DspToUi::AirspyRateResult { .. }) => {
+            super::source::rates::handle_event(&ctx.state, &ctx.sample_rate_row, msg);
         }
         DspToUi::ConverterOffsetApplied {
             requested_hz,
@@ -361,32 +359,6 @@ fn on_gain_list(ctx: &DspEventCtx, gains: &[f64]) {
         // Update the gain slider range to match the device's actual capabilities
         gain_row.adjustment().set_lower(min);
         gain_row.adjustment().set_upper(max);
-    }
-}
-
-/// `DspToUi::SampleRateList` arm of [`handle_dsp_message`] (#848
-/// phase 5): swap the rate combo to the opened device's firmware
-/// table and select the entry the pipeline is actually running.
-/// The list also becomes the live index→Hz mapping for the rate
-/// selector's notify handler (via `AppState::live_source_rates`), so
-/// a Mini's 3/6/12 Msps table dispatches the right values even
-/// though the static per-device table only knows the R2.
-fn on_sample_rate_list(ctx: &DspEventCtx, rates: &[f64], current_hz: f64) {
-    let DspEventCtx {
-        state,
-        sample_rate_row,
-        ..
-    } = ctx;
-    tracing::info!(
-        count = rates.len(),
-        current_hz,
-        "device sample-rate list received"
-    );
-    *state.live_source_rates.borrow_mut() = Some(rates.to_vec());
-    sidebar::source_panel::repopulate_sample_rate_model_from_rates(sample_rate_row, rates);
-    if let Some(idx) = sidebar::source_panel::nearest_rate_index(rates, current_hz) {
-        #[allow(clippy::cast_possible_truncation, reason = "rate tables are tiny")]
-        sample_rate_row.set_selected(idx as u32);
     }
 }
 

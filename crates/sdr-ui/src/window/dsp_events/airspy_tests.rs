@@ -69,8 +69,10 @@ fn airspy_rejection_follows_the_latest_tune_across_a_source_switch() {
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
     // A receiver switch inherits the controller center until a newer tune.
     save_source_device_index(&ctx.state.config, DEVICE_RTLSDR);
-    ctx.state
-        .send_dsp(UiToDsp::SetSourceType(crate::messages::SourceType::RtlSdr));
+    ctx.state.send_dsp(UiToDsp::SetSourceType {
+        source_type: crate::messages::SourceType::RtlSdr,
+        id: 1,
+    });
     reject(retry);
     assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
     let rtl = request(107_000_000);

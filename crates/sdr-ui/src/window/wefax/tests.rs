@@ -297,7 +297,7 @@ fn check_source_switch_on_stop(
         );
         assert!(!rx.try_iter().any(|cmd| matches!(
             cmd,
-            UiToDsp::SetSourceType(_) | UiToDsp::SetConverterOffset(_)
+            UiToDsp::SetSourceType { .. } | UiToDsp::SetConverterOffset(_)
         )));
     }
     state.is_running.set(false);
@@ -316,7 +316,7 @@ fn check_source_switch_on_stop(
     assert_eq!(row.selected(), file);
     assert!(
         rx.try_iter()
-            .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+            .any(|cmd| matches!(cmd, UiToDsp::SetSourceType { .. }))
     );
 }
 
