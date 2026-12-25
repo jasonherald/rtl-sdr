@@ -103,6 +103,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
+        DspToUi::AirspyTuneAccepted { id } => on_airspy_tune_accepted(&ctx.tune_ctx, id),
         DspToUi::AirspyTuneRejected {
             id,
             requested_hz,
@@ -636,6 +637,16 @@ fn on_bandwidth_changed(ctx: &DspEventCtx, bw: f64) {
     spectrum_handle.set_vfo_bandwidth(bw);
 }
 
+fn on_airspy_tune_accepted(ctx: &super::TuneCtx, id: u64) {
+    let Some(request) = ctx.state.airspy_request.get() else {
+        return;
+    };
+    if request.id == id {
+        ctx.state.airspy_request.set(None);
+    }
+    super::wefax::manual_tune_accepted(ctx, id, request);
+}
+
 fn on_airspy_tune_rejected(
     ctx: &super::TuneCtx,
     id: u64,
@@ -646,14 +657,7 @@ fn on_airspy_tune_rejected(
     // A handoff can snapshot this request before GTK reads the refusal.
     // Correct each matching snapshot independently of the current dial.
     let state = &ctx.state;
-    state
-        .wefax_saved_tune
-        .borrow_mut()
-        .reject_airspy_tune(id, center_hz, vfo_hz);
-    state
-        .wefax_catcher
-        .borrow_mut()
-        .reject_airspy_tune(id, center_hz, vfo_hz);
+    state.update_wefax_return(|saved| saved.reject_airspy_tune(id, center_hz, vfo_hz));
     state
         .auto_recorder
         .borrow_mut()
@@ -669,6 +673,9 @@ fn on_airspy_tune_rejected(
         return;
     }
     state.airspy_request.set(None);
+    if super::wefax::restore_after_manual_rejection(ctx) {
+        return;
+    }
     ctx.state.center_frequency.set(center_hz);
     ctx.spectrum_handle.set_center_frequency(center_hz);
     ctx.radio_panel

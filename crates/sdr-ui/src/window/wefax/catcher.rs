@@ -24,9 +24,23 @@ pub(in crate::window) fn finish_tune(
     result: Result<(), String>,
 ) -> Result<(), String> {
     let state = &ctx.state;
-    let Some((freq_hz, first)) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
+    let Some(tune) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
         return Ok(());
     };
+    // The pre-scan Airspy reply was delivered before this one. Any
+    // outstanding manual request now belongs to the user's next tune.
+    if let Some(original_id) = tune.cancelled_from
+        && state
+            .airspy_request
+            .get()
+            .is_some_and(|r| r.id != original_id)
+    {
+        state
+            .wefax_catcher
+            .borrow_mut()
+            .await_manual_tune(original_id, result.is_ok() || !tune.first);
+        return result.map_err(|reason| format!("WEFAX scan stopped. {reason}"));
+    }
     if state.satellite_owns_receiver() {
         // No competing tune or mode change while the satellite request is
         // in flight. Its rejection must still leave us a tune to restore.
@@ -37,16 +51,20 @@ pub(in crate::window) fn finish_tune(
         // On a first rejection we never moved. In particular, do not
         // enqueue a restore on a disconnected or listen-only session.
         if let Some(saved) = handoff::disable(state)
-            && !first
+            && !tune.first
         {
             handoff::restore_tune(ctx, &saved);
         }
         return Err(format!("WEFAX scan stopped. {reason}"));
     }
+    if tune.cancelled_from.is_some() {
+        super::cancel_scan(ctx);
+        return Ok(());
+    }
     handoff::forget_signal(state);
     super::super::apply_tune_target(
         ctx,
-        freq_hz,
+        tune.freq_hz,
         DemodMode::Wefax,
         WEFAX_TUNE_BANDWIDTH_HZ,
         "WEFAX scan",

@@ -281,21 +281,20 @@ fn wire_converter_offset_row(
         });
 }
 
-/// Keep the accepted tune, recorded data and eventual restore on
-/// the same source until the pass ends or playback stops.
+/// Keep a pending return tune on the receiver that started the scan or pass.
 fn revert_conflicting_device_change(
     row: &adw::ComboRow,
-    satellite_owns_receiver: bool,
+    state: &AppState,
     server_running: bool,
     toast_overlay_weak: &glib::WeakRef<adw::ToastOverlay>,
     reverting: &Rc<std::cell::Cell<bool>>,
     last_legal_selection: &Rc<std::cell::Cell<u32>>,
 ) -> bool {
-    let reason = if satellite_owns_receiver {
+    let reason = if let Some(reason) = super::source_switch_blocked(state) {
         if row.selected() == last_legal_selection.get() {
             return true;
         }
-        super::SATELLITE_SOURCE_BUSY
+        reason
     } else if row.selected() == DEVICE_RTLSDR && server_running {
         "Stop the network server first before switching to local RTL-SDR."
     } else {
@@ -367,7 +366,7 @@ pub(super) fn wire_source_type_guard(
             let selected = row.selected();
             if revert_conflicting_device_change(
                 row,
-                state_source.satellite_owns_receiver(),
+                &state_source,
                 server_running.get(),
                 &toast_overlay_weak,
                 &reverting,
@@ -609,6 +608,7 @@ fn wire_device_selector(
         }
     }
     let config_device = std::sync::Arc::clone(config);
+    let state_device = Rc::clone(state);
     let apply_on_device = apply_source_bandwidth_advisory;
     panels
         .source
@@ -621,7 +621,9 @@ fn wire_device_selector(
             // PR #558; bound raised for Airspy per CR round 1 on
             // PR #852 (the stale RTLTCP bound silently dropped
             // the Airspy selection from config).
-            if idx > sidebar::source_panel::DEVICE_AIRSPY {
+            if idx > sidebar::source_panel::DEVICE_AIRSPY
+                || super::source_switch_blocked(&state_device).is_some()
+            {
                 return;
             }
             sidebar::source_panel::save_source_device_index(&config_device, idx);

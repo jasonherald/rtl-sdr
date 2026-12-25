@@ -625,6 +625,14 @@ impl AppState {
         !matches!(*self.satellite_handoff.borrow(), SatelliteHandoff::Idle)
     }
 
+    /// A scan cancellation must not delay an eligible pass. The recorder
+    /// can still correct its return tune while waiting for the handoff.
+    pub(crate) fn recorder_waiting(&self) -> bool {
+        self.stop_pending()
+            || self.satellite_tune_pending()
+            || self.pending_aos_actions.borrow().is_some()
+    }
+
     pub(crate) fn satellite_tune_pending(&self) -> bool {
         matches!(
             *self.satellite_handoff.borrow(),
@@ -809,6 +817,17 @@ impl AppState {
             )
     }
 
+    /// A scan and a satellite takeover must agree on the return channel.
+    pub(crate) fn update_wefax_return(
+        &self,
+        update: impl Fn(&mut crate::sidebar::wefax_catcher::SavedTune),
+    ) {
+        update(&mut self.wefax_saved_tune.borrow_mut());
+        if let Some(saved) = self.wefax_catcher.borrow_mut().saved_tune_mut() {
+            update(saved);
+        }
+    }
+
     /// Track both spectrum gestures and commands from the rest of GTK.
     /// DSP echoes are display updates and must not count as new requests.
     pub(crate) fn note_vfo_request(&self, hz: f64) {
@@ -816,6 +835,15 @@ impl AppState {
         if let Some(mut request) = self.airspy_request.get() {
             request.later_vfo_hz = Some(hz);
             self.airspy_request.set(Some(request));
+        }
+        // A gesture after Cancel targets the displayed center. Don't apply
+        // an offset from a different manual target to the fallback channel.
+        if self.wefax_catcher.borrow().is_cancelling() {
+            self.update_wefax_return(|saved| {
+                if saved.center_hz.to_bits() == self.center_frequency.get().to_bits() {
+                    saved.vfo_offset_hz = hz;
+                }
+            });
         }
     }
 

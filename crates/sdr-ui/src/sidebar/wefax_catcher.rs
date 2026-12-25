@@ -220,12 +220,30 @@ enum ScanMode {
     Continuous,
     Once,
     Tuning,
+    /// Keep the return tune available for correction until the pending
+    /// scan reply, without starting a dwell or visiting another channel.
+    Cancelling {
+        original_id: u64,
+    },
+    /// The replacement can still change the satellite return channel
+    /// even when the first scan request never moved the receiver.
+    AwaitingManual {
+        original_id: u64,
+        moved: bool,
+    },
     /// Wait until the satellite request settles. An accepted pass takes
     /// the snapshot, a rejected pass leaves it here for the next tick.
     Interrupted,
     /// The DSP delivered a chart between ticks. Its Stopped phase
     /// can already have returned to Idle by the next tick.
     ChartReceived,
+}
+
+/// The scan request matched by a DSP reply, before advancing the catcher.
+pub(crate) struct LiveTune {
+    pub freq_hz: u64,
+    pub first: bool,
+    pub cancelled_from: Option<u64>,
 }
 
 /// The pure WEFAX auto-catch state machine.
@@ -262,19 +280,71 @@ impl WefaxCatcher {
         self.tune_id
     }
 
-    /// Return the channel and whether this was the first request.
-    pub(crate) fn finish_live_tune(&mut self, id: u64) -> Option<(u64, bool)> {
-        if self.mode != ScanMode::Tuning || id != self.tune_id {
+    pub(crate) fn is_cancelling(&self) -> bool {
+        matches!(
+            self.mode,
+            ScanMode::Cancelling { .. } | ScanMode::AwaitingManual { .. }
+        )
+    }
+
+    pub(crate) fn await_manual_tune(&mut self, original_id: u64, moved: bool) {
+        self.mode = ScanMode::AwaitingManual { original_id, moved };
+    }
+
+    /// If a manual replacement is pending, did the scan move the receiver?
+    pub(crate) fn pending_manual_restore(&self) -> Option<bool> {
+        match self.mode {
+            ScanMode::AwaitingManual { moved, .. } => Some(moved),
+            _ => None,
+        }
+    }
+
+    /// Any accepted replacement retires the fallback, even when a later
+    /// request is still pending. Match the wrapping IDs from `dispatch_tune`.
+    pub(crate) fn accepts_override(&self, id: u64, latest: u64) -> bool {
+        let ScanMode::AwaitingManual { original_id, .. } = self.mode else {
+            return false;
+        };
+        (1..=latest.wrapping_sub(original_id)).contains(&id.wrapping_sub(original_id))
+    }
+
+    /// The DSP replies in order. By the time it answers the scan request,
+    /// GTK will have received any correction to the saved Airspy tune.
+    pub(crate) fn defer_cancel(&mut self, request_id: u64) -> bool {
+        if self.mode == ScanMode::Tuning
+            && let CatcherState::Scanning { saved, .. } = &self.state
+            && saved.airspy_request.is_some_and(|r| r.id == request_id)
+        {
+            self.mode = ScanMode::Cancelling {
+                original_id: request_id,
+            };
+        }
+        self.is_cancelling()
+    }
+
+    /// Consume only the current request. A late reply cannot cancel a new scan.
+    pub(crate) fn finish_live_tune(&mut self, id: u64) -> Option<LiveTune> {
+        if id != self.tune_id {
             return None;
         }
+        let cancelled_from = match self.mode {
+            ScanMode::Tuning => None,
+            ScanMode::Cancelling { original_id } => Some(original_id),
+            _ => return None,
+        };
         let CatcherState::Scanning {
             candidates, idx, ..
         } = &self.state
         else {
             return None;
         };
+        let tune = LiveTune {
+            freq_hz: candidates[*idx].freq_hz,
+            first: *idx == 0,
+            cancelled_from,
+        };
         self.mode = ScanMode::Once;
-        Some((candidates[*idx].freq_hz, *idx == 0))
+        Some(tune)
     }
 
     pub(crate) fn needs_live_signal(&self) -> bool {
@@ -299,14 +369,12 @@ impl WefaxCatcher {
     }
 
     /// Once scanning starts the catcher owns a copy of the return tune.
-    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+    pub(crate) fn saved_tune_mut(&mut self) -> Option<&mut SavedTune> {
         match &mut self.state {
-            CatcherState::Idle => {}
+            CatcherState::Idle => None,
             CatcherState::Scanning { saved, .. }
             | CatcherState::Locked { saved, .. }
-            | CatcherState::Imaging { saved, .. } => {
-                saved.reject_airspy_tune(id, center_hz, offset_hz);
-            }
+            | CatcherState::Imaging { saved, .. } => Some(saved),
         }
     }
 
@@ -346,7 +414,7 @@ impl WefaxCatcher {
         if !ctx.enabled {
             return self.go_idle();
         }
-        if self.mode == ScanMode::Tuning {
+        if self.mode == ScanMode::Tuning || self.is_cancelling() {
             return Vec::new();
         }
         if matches!(self.mode, ScanMode::ChartReceived | ScanMode::Interrupted) {

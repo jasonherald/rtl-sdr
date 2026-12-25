@@ -215,7 +215,7 @@ fn tune_and_camp(deps: &WefaxDeps, station: &'static str, freq_hz: u64) {
     if state.satellite_owns_receiver() {
         return;
     }
-    if state.wefax_enabled.get() {
+    if state.wefax_enabled.get() && !state.wefax_catcher.borrow().is_cancelling() {
         // The manual tune supersedes the saved tune.
         handoff::disable(state);
     }
@@ -244,7 +244,13 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
         return;
     }
     if state.wefax_catcher.borrow().is_single_pass() {
-        cancel_scan(deps);
+        if let Some(request) = state.airspy_request.get()
+            && state.wefax_catcher.borrow_mut().defer_cancel(request.id)
+        {
+            refresh_status_label(state);
+        } else {
+            cancel_scan(&deps.tune);
+        }
         return;
     }
     let blocked = if state.wefax_enabled.get() {
@@ -278,17 +284,66 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
     }
 }
 
-/// An explicit user tune supersedes the snapshot and all pending replies.
+/// Called just after dispatch. A cancelled scan may still have moved the
+/// receiver, so keep its fallback until the replacement Airspy tune commits.
 pub(super) fn supersede_single_pass(state: &AppState) {
+    if state.airspy_request.get().is_some() && state.wefax_catcher.borrow().is_cancelling() {
+        return;
+    }
     if state.wefax_catcher.borrow().is_single_pass() {
         handoff::disable(state);
     }
 }
 
-fn cancel_scan(deps: &WefaxDeps) {
-    if let Some(saved) = handoff::disable(&deps.tune.state) {
-        interpret_wefax_action(deps, Action::ResetDecoder);
-        handoff::restore_tune(&deps.tune, &saved);
+pub(super) fn manual_tune_accepted(ctx: &TuneCtx, id: u64, latest: crate::state::AirspyRequest) {
+    let state = &ctx.state;
+    if !state.wefax_catcher.borrow().accepts_override(id, latest.id) {
+        return;
+    }
+    handoff::disable(state);
+    // The recorder can already have queued its takeover behind this manual
+    // request. Keep the pass on schedule and change only its return channel.
+    // A still newer request carries its own ID for a possible rejection.
+    if let Some(saved) = state.auto_recorder.borrow_mut().pending_return_tune_mut() {
+        saved.airspy_request = state.airspy_request.get();
+        saved.freq_hz = state.center_frequency.get();
+        saved.vfo_offset_hz = latest.later_vfo_hz.unwrap_or(0.0);
+        saved.mode = state.demod_mode.get();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "bandwidth is a nonnegative, bounded spin row in Hz"
+        )]
+        {
+            saved.bandwidth_hz = ctx.bandwidth_row.value().round() as u32;
+        }
+    }
+}
+
+pub(super) fn restore_after_manual_rejection(ctx: &TuneCtx) -> bool {
+    let state = &ctx.state;
+    let Some(moved) = state.wefax_catcher.borrow().pending_manual_restore() else {
+        return false;
+    };
+    if !moved {
+        // Both requests failed. The DSP reply already describes the
+        // original channel, so let the normal rejection handler mirror it.
+        handoff::disable(state);
+        return false;
+    }
+    if state.satellite_owns_receiver() {
+        state.wefax_catcher.borrow_mut().defer_restore();
+    } else {
+        cancel_scan(ctx);
+    }
+    true
+}
+
+fn cancel_scan(ctx: &TuneCtx) {
+    if let Some(saved) = handoff::disable(&ctx.state) {
+        ctx.state
+            .send_dsp(crate::messages::UiToDsp::ResetWefaxDecoder);
+        handoff::restore_tune(ctx, &saved);
     }
 }
 
@@ -304,7 +359,7 @@ fn on_enable_toggled(
         return;
     }
     if !sw.is_active() {
-        cancel_scan(deps);
+        cancel_scan(&deps.tune);
         return;
     }
     if let Err(reason) = handoff::enable(
@@ -434,12 +489,17 @@ fn refresh_status_label(state: &AppState) {
     };
     let recording = state.satellite_owns_receiver();
     let single = state.wefax_catcher.borrow().is_single_pass();
+    let cancelling = state.wefax_catcher.borrow().is_cancelling();
+    handles.scan_now.set_label(if cancelling {
+        "Cancelling…"
+    } else if single {
+        "Cancel scan"
+    } else {
+        "Scan now"
+    });
     handles
         .scan_now
-        .set_label(if single { "Cancel scan" } else { "Scan now" });
-    handles
-        .scan_now
-        .set_sensitive(!recording && (single || !state.wefax_enabled.get()));
+        .set_sensitive(!recording && !cancelling && (single || !state.wefax_enabled.get()));
     handles.station_row.set_sensitive(!single);
     handles.stations_group.set_sensitive(!recording);
     // A paused scan can still be cancelled during the pass.

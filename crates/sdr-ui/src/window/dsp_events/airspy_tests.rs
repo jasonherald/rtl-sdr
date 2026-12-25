@@ -1,6 +1,7 @@
 use super::*;
 use crate::messages::UiToDsp;
 use crate::sidebar::source_panel::{DEVICE_AIRSPY, DEVICE_RTLSDR, save_source_device_index};
+use crate::window::wefax;
 use crate::window::{ScannerForceDisable, TuneCtx};
 use std::sync::{Arc, mpsc};
 
@@ -46,6 +47,8 @@ fn assert_display(ctx: &TuneCtx, center: f64, offset: f64, dial: u64) {
     assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), offset);
     assert_eq!(ctx.freq_selector.frequency(), dial);
 }
+
+mod scan_cancel;
 
 #[gtk4::test]
 #[cfg_attr(
@@ -109,7 +112,7 @@ fn request_scan(state: &AppState) -> u64 {
 fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
     use crate::messages::SatelliteTuneError;
     use crate::sidebar::satellites_recorder::Action;
-    use crate::window::{satellites, wefax};
+    use crate::window::satellites;
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     let state = &ctx.state;
@@ -148,7 +151,6 @@ fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
 fn confirmed_scan_restores_the_corrected_pre_scan_tune() {
-    use crate::window::wefax;
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     let state = &ctx.state;
@@ -225,7 +227,6 @@ fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
 fn later_vfo_edits_belong_to_the_display_and_the_snapshot_that_observed_them() {
-    use crate::window::wefax;
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     let state = &ctx.state;

@@ -222,14 +222,14 @@ fn arm_recorder_tick(deps: TickDeps) {
         // recording (matches `auto_record_on`'s
         // "in-flight pass keeps running" semantics).
         let audio_record_on = panel.auto_record_audio_switch.is_active();
-        let now_tune = snapshot_saved_tune(&deps);
         // Read the user's selected quality tier on every
         // tick — cheap (just a ComboRow.selected() call), and
         // means a mid-pass change applies immediately to the
         // next eligible pass without a restart. Per #511.
         let min_elev_deg =
             AutoRecordQuality::from_index(panel.auto_record_quality_row.selected()).min_elev_deg();
-        if !recorder_waiting(&deps.state) {
+        if !deps.state.recorder_waiting() {
+            let now_tune = snapshot_saved_tune(&deps);
             let actions = deps.state.auto_recorder.borrow_mut().tick(
                 now,
                 &passes_snapshot,
@@ -248,14 +248,6 @@ fn arm_recorder_tick(deps: TickDeps) {
         }
         glib::ControlFlow::Continue
     });
-}
-
-/// Do not advance the recorder while a stop, tune or ACARS release
-/// still owns the next transition. Countdown notifications can continue.
-fn recorder_waiting(state: &AppState) -> bool {
-    state.stop_pending()
-        || state.satellite_tune_pending()
-        || state.pending_aos_actions.borrow().is_some()
 }
 
 /// Shared wiring state built once by [`connect_satellites_panel`]

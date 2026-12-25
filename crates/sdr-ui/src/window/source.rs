@@ -20,8 +20,15 @@ pub(super) type StarButtonsMap =
 
 use super::{AppState, DiscoveredServer, Rc, RefCell, SidebarPanels, adw, glib, sidebar};
 
-const SATELLITE_SOURCE_BUSY: &str =
-    "Stop playback or wait for the satellite pass to finish before switching sources.";
+fn source_switch_blocked(state: &AppState) -> Option<&'static str> {
+    if state.satellite_owns_receiver() {
+        Some("Stop playback or wait for the satellite pass to finish before switching sources.")
+    } else if state.wefax_catcher.borrow().is_cancelling() {
+        Some("Wait for the WEFAX scan to finish cancelling before switching sources.")
+    } else {
+        None
+    }
+}
 
 mod connect;
 mod discovery;
