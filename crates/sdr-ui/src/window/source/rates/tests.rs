@@ -14,7 +14,7 @@ fn settings() -> Arc<ConfigManager> {
 }
 
 #[test]
-fn airspy_migrates_only_identifiable_static_indices_once() {
+fn airspy_migration_flags_ambiguous_legacy_indices_only_once() {
     for (index, hz) in [
         (0, 2_500_000),
         (1, 10_000_000),
@@ -23,13 +23,16 @@ fn airspy_migrates_only_identifiable_static_indices_once() {
     ] {
         let config = settings();
         panel::save_source_sample_rate_index(&config, index);
+        assert!(panel::migrate_airspy_rate(&config));
         assert_eq!(panel::load_airspy_rate_hz(&config), hz);
         panel::save_source_sample_rate_index(&config, 1);
+        assert!(!panel::migrate_airspy_rate(&config));
         assert_eq!(panel::load_airspy_rate_hz(&config), hz);
     }
     let config = settings();
     panel::save_source_device_index(&config, panel::DEVICE_RTLSDR);
     panel::save_source_sample_rate_index(&config, 1);
+    assert!(!panel::migrate_airspy_rate(&config));
     assert_eq!(panel::load_airspy_rate_hz(&config), 2_500_000);
     panel::save_airspy_rate_hz(&config, 12_000_000.0);
     assert_eq!(panel::load_source_sample_rate_index(&config), 1);
@@ -69,11 +72,11 @@ impl Panel {
         &self.panels.source.sample_rate_row
     }
 
-    fn source(&self) -> u64 {
+    fn source(&self) -> SourceSelectionId {
         self.state.rates.source_id.get()
     }
 
-    fn switch(&self, device: u32) -> u64 {
+    fn switch(&self, device: u32) -> SourceSelectionId {
         self.panels.source.device_row.set_selected(device);
         let mut ids = vec![];
         for cmd in self.rx.try_iter() {
@@ -89,7 +92,7 @@ impl Panel {
         self.source()
     }
 
-    fn edit(&self, index: u32, hz: f64) -> u64 {
+    fn edit(&self, index: u32, hz: f64) -> RateEditId {
         self.row().set_selected(index);
         let (id, rate_hz) = self
             .rx
@@ -207,6 +210,7 @@ fn airspy_delayed_acceptance_updates_only_a_provisional_menu_on_return() {
     let old = ui.source();
     let edit = ui.edit(1, R2[0]);
     ui.switch(panel::DEVICE_RTLSDR);
+    ui.edit(1, 1_024_000.0);
     ui.switch(panel::DEVICE_AIRSPY);
     handle_event(
         &ui.state,
@@ -219,6 +223,7 @@ fn airspy_delayed_acceptance_updates_only_a_provisional_menu_on_return() {
         },
     );
     ui.check(1, sdr_source_airspy::DEFAULT_SAMPLE_RATES);
+    assert_eq!(panel::load_source_sample_rate_index(&config), 1);
     let old = ui.source();
     let edit = ui.edit(0, R2[1]);
     ui.switch(panel::DEVICE_RTLSDR);
@@ -234,4 +239,26 @@ fn airspy_delayed_acceptance_updates_only_a_provisional_menu_on_return() {
     );
     completed(&ui.state, ui.row(), old, edit, R2[1], true);
     ui.check(1, &MINI);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn airspy_reversed_legacy_index_can_be_corrected_once_and_survives_reopen() {
+    adw::init().unwrap();
+    let config = settings();
+    // Legacy 1 is both the high startup entry and the low firmware entry.
+    panel::save_source_sample_rate_index(&config, 1);
+    assert!(panel::migrate_airspy_rate(&config));
+    let ui = Panel::new(&config, 10_000_000);
+    opened(&ui.state, ui.row(), ui.source(), R2.to_vec(), R2[0]);
+    ui.check(0, &R2);
+    let id = ui.edit(1, R2[1]);
+    completed(&ui.state, ui.row(), ui.source(), id, R2[1], true);
+    assert!(!panel::migrate_airspy_rate(&config));
+    let ui = Panel::new(&config, 2_500_000);
+    opened(&ui.state, ui.row(), ui.source(), R2.to_vec(), R2[1]);
+    ui.check(1, &R2);
 }

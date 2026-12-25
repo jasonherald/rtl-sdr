@@ -71,7 +71,7 @@ fn airspy_rejection_follows_the_latest_tune_across_a_source_switch() {
     save_source_device_index(&ctx.state.config, DEVICE_RTLSDR);
     ctx.state.send_dsp(UiToDsp::SetSourceType {
         source_type: crate::messages::SourceType::RtlSdr,
-        id: 1,
+        id: crate::messages::SourceSelectionId(1),
     });
     reject(retry);
     assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
@@ -247,4 +247,104 @@ fn later_vfo_edits_belong_to_the_display_and_the_snapshot_that_observed_them() {
     assert_eq!(saved.center_hz, 100_000_000.0);
     assert_eq!(saved.vfo_offset_hz, -250.0);
     assert_eq!(state.wefax_saved_tune.borrow().vfo_offset_hz, -250.0);
+}
+
+fn rate_dispatcher(tune: TuneCtx, panels: &sidebar::SidebarPanels) -> DspEventCtx {
+    let transcript = sidebar::build_transcript_panel(&tune.state.config);
+    DspEventCtx {
+        spectrum_handle: tune.spectrum_handle.clone(),
+        play_button_weak: glib::WeakRef::new(),
+        state: tune.state.clone(),
+        toast_overlay_weak: glib::WeakRef::new(),
+        status_bar: tune.status_bar.clone(),
+        gain_row: panels.source.gain_row.clone(),
+        record_audio_row: panels.audio.record_audio_row.clone(),
+        record_iq_row: panels.source.record_iq_row.clone(),
+        radio_panel: panels.radio.clone(),
+        scanner_panel: panels.scanner.clone(),
+        freq_selector: tune.freq_selector.clone(),
+        demod_dropdown: tune.demod_dropdown.clone(),
+        sample_rate_row: panels.source.sample_rate_row.clone(),
+        airspy_device_row: panels.source.airspy_device_row.clone(),
+        bias_tee_row: panels.source.bias_tee_row.clone(),
+        converter_offset_row: panels.source.converter_offset_row.clone(),
+        config: tune.state.config.clone(),
+        decimation_row: panels.source.decimation_row.clone(),
+        volume_button: gtk4::ScaleButton::builder().build(),
+        rtl_tcp_status_row_weak: glib::WeakRef::new(),
+        rtl_tcp_disconnect_button_weak: glib::WeakRef::new(),
+        rtl_tcp_retry_button_weak: glib::WeakRef::new(),
+        rtl_tcp_role_row_weak: glib::WeakRef::new(),
+        rtl_tcp_auth_key_row_weak: glib::WeakRef::new(),
+        rtl_tcp_hostname_row_weak: glib::WeakRef::new(),
+        rtl_tcp_port_row_weak: glib::WeakRef::new(),
+        pending_controller_busy_toasts: Rc::default(),
+        network_sink_status_row_weak: glib::WeakRef::new(),
+        transcription_enable_row: transcript.enable_row,
+        wefax_parent_provider: Rc::new(|| None),
+        #[cfg(feature = "sherpa")]
+        auto_break_row: transcript.auto_break_row,
+        #[cfg(feature = "sherpa")]
+        auto_break_min_open_row: transcript.auto_break_min_open_row,
+        #[cfg(feature = "sherpa")]
+        auto_break_tail_row: transcript.auto_break_tail_row,
+        #[cfg(feature = "sherpa")]
+        auto_break_min_segment_row: transcript.auto_break_min_segment_row,
+        #[cfg(feature = "sherpa")]
+        model_row: transcript.model_row,
+        tune_ctx: tune,
+    }
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn airspy_dispatcher_routes_discovery_and_live_rate_results() {
+    adw::init().unwrap();
+    let (tune, rx) = receiver();
+    let panels = sidebar::build_panels();
+    save_source_device_index(&tune.state.config, DEVICE_AIRSPY);
+    crate::window::connect_source_panel(
+        &panels,
+        &tune.state,
+        &adw::ToastOverlay::new(),
+        Rc::default(),
+        &tune.state.config,
+        &Rc::default(),
+    );
+    let ctx = rate_dispatcher(tune, &panels);
+    let source_id = ctx.state.rates.source_id.get();
+    let _ = rx.try_iter().count();
+    handle_dsp_message(
+        DspToUi::SampleRateList {
+            source_id,
+            rates: vec![6_000_000.0, 3_000_000.0],
+            current_hz: 3_000_000.0,
+        },
+        &ctx,
+    );
+    assert_eq!(ctx.sample_rate_row.selected(), 1);
+    assert!(rx.try_recv().is_err());
+    ctx.sample_rate_row.set_selected(0);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::SetSampleRate {
+            rate_hz: 6_000_000.0,
+            id: crate::messages::RateEditId(1)
+        })
+    ));
+    handle_dsp_message(
+        DspToUi::AirspyRateResult {
+            source_id,
+            id: crate::messages::RateEditId(1),
+            accepted: false,
+            current_hz: 3_000_000.0,
+        },
+        &ctx,
+    );
+    assert_eq!(ctx.sample_rate_row.selected(), 1);
+    assert_eq!(ctx.state.rates.pending_hz.get(), None);
+    assert!(rx.try_recv().is_err());
 }

@@ -1274,9 +1274,15 @@ fn commit_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) 
 pub(super) fn handle_set_sample_rate(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
-    id: u64,
+    id: crate::messages::RateEditId,
     rate: f64,
 ) {
+    // RTL and network rows save the requested index immediately. Keep
+    // that preference for the next source switch even when a recording
+    // blocks the live change. The current stream keeps its accepted rate.
+    if state.source_type != SourceType::Airspy && rate.is_finite() && rate > 0.0 {
+        state.rtl_rate_hz = rate;
+    }
     let accepted = try_set_sample_rate(state, dsp_tx, rate);
     if state.source_type == SourceType::Airspy {
         let _ = dsp_tx.send(DspToUi::AirspyRateResult {
@@ -1301,10 +1307,6 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
         let _ = dsp_tx.send(DspToUi::Error("Invalid Airspy sample rate".into()));
         return false;
     }
-    if !airspy {
-        state.rtl_rate_hz = rate;
-        state.configured_sample_rate = rate;
-    }
     let applied = if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
             stop_if_airspy_lost(state, dsp_tx, &e);
@@ -1324,6 +1326,8 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
         if state.source.is_some() && applied.to_bits() == state.sample_rate.to_bits() {
             return true;
         }
+    } else {
+        state.configured_sample_rate = rate;
     }
     state.sample_rate = applied;
     apply_rate_to_frontend(state, dsp_tx);
@@ -1567,10 +1571,16 @@ pub(super) fn handle_set_source_type(
         tracing::error!("ACARS auto-disable double-failure with !running; tearing down source");
         stop_source(state, dsp_tx);
     }
+    // Live switches release the previous source's decimation lock in
+    // cleanup. A stopped receiver can also have Orbcomm armed. Release
+    // it before changing geometry, but keep a same-source lock intact.
+    if state.source_type != source_type && state.orbcomm_pre_decim.is_some() {
+        super::handle_set_orbcomm_enabled(state, dsp_tx, false);
+    }
     state.source_type = source_type;
     // Choose the new source's preference before it opens. A follow-up
     // setter would start at the previous rate and interrupt RX again.
-    if state.acars_pre_lock.is_none() {
+    if state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none() {
         state.configured_sample_rate = if source_type == SourceType::Airspy {
             state
                 .airspy_rate_hz
@@ -1578,7 +1588,7 @@ pub(super) fn handle_set_source_type(
         } else {
             state.rtl_rate_hz
         };
-        if !was_running && !state.orbcomm_enabled {
+        if !was_running {
             state.sample_rate = state.configured_sample_rate;
             apply_rate_to_frontend(state, dsp_tx);
         }

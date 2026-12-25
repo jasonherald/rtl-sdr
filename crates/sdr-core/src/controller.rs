@@ -338,7 +338,7 @@ struct DspState {
     /// and back observes the last accepted edit even before GTK handles it.
     airspy_rate_hz: Option<f64>,
     rtl_rate_hz: f64,
-    source_id: u64,
+    source_id: crate::messages::SourceSelectionId,
     #[cfg(test)]
     source_factory: Option<fn(SourceType) -> Box<dyn Source>>,
     source_type: SourceType,
@@ -831,7 +831,7 @@ impl DspState {
             configured_sample_rate: DEFAULT_SAMPLE_RATE,
             airspy_rate_hz: None,
             rtl_rate_hz: DEFAULT_SAMPLE_RATE,
-            source_id: 0,
+            source_id: crate::messages::SourceSelectionId::default(),
             #[cfg(test)]
             source_factory: None,
             volume: 1.0,

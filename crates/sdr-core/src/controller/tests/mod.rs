@@ -1,11 +1,17 @@
 use super::*;
 
 fn rate_request(id: u64, rate_hz: f64) -> UiToDsp {
-    UiToDsp::SetSampleRate { id, rate_hz }
+    UiToDsp::SetSampleRate {
+        id: crate::messages::RateEditId(id),
+        rate_hz,
+    }
 }
 
 fn select_source(id: u64, source_type: SourceType) -> UiToDsp {
-    UiToDsp::SetSourceType { id, source_type }
+    UiToDsp::SetSourceType {
+        id: crate::messages::SourceSelectionId(id),
+        source_type,
+    }
 }
 
 fn tune_request(freq_hz: f64) -> UiToDsp {

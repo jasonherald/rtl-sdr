@@ -342,10 +342,10 @@ fn test_source_type_variants() {
 fn test_source_selection_and_rate_messages() {
     let sr = UiToDsp::SetSampleRate {
         rate_hz: 2_400_000.0,
-        id: 1,
+        id: RateEditId(1),
     };
     assert!(
-        matches!(sr, UiToDsp::SetSampleRate {rate_hz: r, id: 1} if (r - 2_400_000.0).abs() < f64::EPSILON)
+        matches!(sr, UiToDsp::SetSampleRate {rate_hz: r, id: RateEditId(1)} if (r - 2_400_000.0).abs() < f64::EPSILON)
     );
 
     for source_type in [
@@ -355,9 +355,12 @@ fn test_source_selection_and_rate_messages() {
         SourceType::File,
         SourceType::Airspy,
     ] {
-        let msg = UiToDsp::SetSourceType { id: 2, source_type };
+        let msg = UiToDsp::SetSourceType {
+            id: SourceSelectionId(2),
+            source_type,
+        };
         assert!(
-            matches!(msg, UiToDsp::SetSourceType {id: 2, source_type: actual} if actual == source_type)
+            matches!(msg, UiToDsp::SetSourceType {id: SourceSelectionId(2), source_type: actual} if actual == source_type)
         );
     }
 }

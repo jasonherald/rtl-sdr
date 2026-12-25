@@ -4,7 +4,7 @@
 use libadwaita::prelude::*;
 
 use super::{AppState, adw, sidebar::source_panel as panel};
-use crate::messages::{DspToUi, SourceType, UiToDsp};
+use crate::messages::{DspToUi, RateEditId, SourceSelectionId, SourceType, UiToDsp};
 
 pub(super) fn restore(state: &AppState, row: &adw::ComboRow, device: u32) {
     state.send_dsp(UiToDsp::RestoreSampleRates {
@@ -20,7 +20,7 @@ fn rtl_rate(state: &AppState) -> f64 {
 }
 
 pub(super) fn select_source(state: &AppState, source_type: SourceType) {
-    let id = state.rates.source_id.get().wrapping_add(1);
+    let id = SourceSelectionId(state.rates.source_id.get().0.wrapping_add(1));
     state.rates.source_id.set(id);
     state.rates.pending_hz.set(None);
     state.send_dsp(UiToDsp::SetSourceType { id, source_type });
@@ -68,13 +68,17 @@ pub(super) fn edited(state: &AppState, index: u32, device: u32) {
     let Some(&rate_hz) = rates.table.borrow().get(index as usize) else {
         return;
     };
-    let id = rates.edit_id.get().wrapping_add(1);
-    rates.edit_id.set(id);
-    if device == panel::DEVICE_AIRSPY {
+    // Only Airspy edits have an asynchronous reply. An intervening
+    // RTL edit must not supersede an outstanding Airspy completion.
+    let id = if device == panel::DEVICE_AIRSPY {
+        let next = RateEditId(rates.edit_id.get().0.wrapping_add(1));
+        rates.edit_id.set(next);
         rates.pending_hz.set(Some(rate_hz));
+        next
     } else {
         panel::save_source_sample_rate_index(&state.config, index);
-    }
+        RateEditId::default()
+    };
     state.send_dsp(UiToDsp::SetSampleRate { id, rate_hz });
 }
 
@@ -95,7 +99,13 @@ pub(in crate::window) fn handle_event(state: &AppState, row: &adw::ComboRow, msg
     }
 }
 
-fn opened(state: &AppState, row: &adw::ComboRow, source_id: u64, table: Vec<f64>, current_hz: f64) {
+fn opened(
+    state: &AppState,
+    row: &adw::ComboRow,
+    source_id: SourceSelectionId,
+    table: Vec<f64>,
+    current_hz: f64,
+) {
     let rates = &state.rates;
     if rates.source_id.get() != source_id || table.is_empty() {
         return;
@@ -112,8 +122,8 @@ fn opened(state: &AppState, row: &adw::ComboRow, source_id: u64, table: Vec<f64>
 fn completed(
     state: &AppState,
     row: &adw::ComboRow,
-    source_id: u64,
-    id: u64,
+    source_id: SourceSelectionId,
+    id: RateEditId,
     current_hz: f64,
     accepted: bool,
 ) {

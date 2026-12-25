@@ -152,18 +152,18 @@ mod tests {
         sender
             .send(UiToDsp::SetSourceType {
                 source_type: SourceType::Airspy,
-                id: 1,
+                id: crate::messages::SourceSelectionId(1),
             })
             .expect("source");
         sender
             .send(UiToDsp::SetSampleRate {
-                id: 1,
+                id: crate::messages::RateEditId(1),
                 rate_hz: 6_000_000.0,
             })
             .expect("edit");
         sender
             .send(UiToDsp::SetSampleRate {
-                id: 2,
+                id: crate::messages::RateEditId(2),
                 rate_hz: f64::NAN,
             })
             .expect("invalid edit");
@@ -197,7 +197,7 @@ mod tests {
         sender
             .send(UiToDsp::SetSourceType {
                 source_type: SourceType::Airspy,
-                id: 1,
+                id: crate::messages::SourceSelectionId(1),
             })
             .expect("source");
         sender

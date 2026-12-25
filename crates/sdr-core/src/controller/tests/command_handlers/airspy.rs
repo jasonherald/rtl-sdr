@@ -215,7 +215,7 @@ fn failed_live_rate_write_keeps_rx_running_and_the_accepted_rate_for_next_play()
         DspToUi::AirspyRateResult {
             accepted: false,
             current_hz: 2_500_000.0,
-            id: 1,
+            id: crate::messages::RateEditId(1),
             ..
         }
     )));

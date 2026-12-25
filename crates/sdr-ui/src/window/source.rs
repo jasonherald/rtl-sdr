@@ -53,6 +53,11 @@ pub(super) fn connect_source_panel(
     config: &std::sync::Arc<sdr_config::ConfigManager>,
     favorites: &FavoritesMap,
 ) {
+    if sidebar::source_panel::migrate_airspy_rate(config) {
+        toast_overlay.add_toast(crate::viewer::plain_toast(
+            "Older Airspy settings saved only the menu position. Check Sample Rate after pressing Play.",
+        ));
+    }
     rows::wire_sample_rate_and_device_rows(panels, state, config);
 
     rows::wire_rtl_frontend_toggles(panels, state, toast_overlay, config);

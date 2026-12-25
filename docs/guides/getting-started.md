@@ -49,6 +49,11 @@ available rate and keeps your preference for the next receiver. If a
 live change fails or IQ recording blocks it, the menu returns to the
 rate in use.
 
+Older versions saved only a menu position. On upgrade, SDR-RS uses the
+old startup order (2.5 then 10 MS/s). The same positions could mean
+different rates on your receiver. Check **Sample Rate** after the first
+**Play** and select your preferred rate if needed.
+
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
 offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the

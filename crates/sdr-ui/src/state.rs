@@ -109,13 +109,13 @@ impl AirspyRequest {
 /// The menu model and its asynchronous source and edit replies.
 #[derive(Default)]
 pub(crate) struct RateSelector {
-    pub source_id: Cell<u64>,
+    pub source_id: Cell<crate::messages::SourceSelectionId>,
     pub table: RefCell<Vec<f64>>,
     pub refreshing: Cell<bool>,
     pub airspy_placeholder: Cell<bool>,
-    pub edit_id: Cell<u64>,
+    pub edit_id: Cell<crate::messages::RateEditId>,
     pub pending_hz: Cell<Option<f64>>,
-    pub last_reply: Cell<u64>,
+    pub last_reply: Cell<crate::messages::RateEditId>,
 }
 
 /// Shared application state, designed for single-threaded GTK main loop access.
