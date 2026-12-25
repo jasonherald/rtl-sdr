@@ -31,7 +31,7 @@ pub enum TrayEvent {
 /// Errors returned by [`spawn`] when the tray cannot start.
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
-    #[error("no StatusNotifierWatcher on session bus (likely missing AppIndicator extension)")]
+    #[error("no tray watcher or host available on the session bus")]
     TrayWatcherUnavailable,
     #[error("tray spawn failed: {0}")]
     Other(String),
@@ -50,7 +50,7 @@ impl std::fmt::Debug for TrayHandle {
         f.debug_struct("TrayHandle")
             .field(
                 "running",
-                &self.handle.as_ref().is_some_and(|h| !h.is_closed()),
+                &self.handle.as_ref().is_some_and(|h| !h.is_stopped()),
             )
             .finish()
     }
@@ -154,10 +154,8 @@ impl ksni::Tray for SdrTray {
 /// # Errors
 ///
 /// - `SpawnError::TrayWatcherUnavailable` if the session has no
-///   `StatusNotifierWatcher` (typically missing `AppIndicator`
-///   extension on GNOME, or no SNI host on minimal WMs).
-/// - `SpawnError::Other` for everything else (D-Bus unreachable,
-///   `WontShow`, etc.).
+///   `StatusNotifierWatcher` or no registered host to display the item.
+/// - `SpawnError::Other` for D-Bus or worker startup errors.
 pub fn spawn(events: mpsc::Sender<TrayEvent>) -> Result<TrayHandle, SpawnError> {
     start_worker(move || SdrTray { events }.spawn())
 }
@@ -174,7 +172,7 @@ fn start_worker(
             handle: Some(handle),
         })
         .map_err(|error| match error {
-            ksni::Error::Watcher(_) => SpawnError::TrayWatcherUnavailable,
+            ksni::Error::NoWatcher | ksni::Error::NoHost => SpawnError::TrayWatcherUnavailable,
             other => SpawnError::Other(other.to_string()),
         })
 }

@@ -18,15 +18,6 @@ jobs:
     name: Check & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Hosted runners hit a KDE 403 and Xfce DNS failures during cold
-    # ksni checkouts. Fetch the same pinned commits from GitHub mirrors.
-    env: &cargo-git
-      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-      GIT_CONFIG_COUNT: "2"
-      GIT_CONFIG_KEY_0: url.https://github.com/KDE/kstatusnotifieritem.insteadOf
-      GIT_CONFIG_VALUE_0: https://invent.kde.org/frameworks/kstatusnotifieritem
-      GIT_CONFIG_KEY_1: url.https://github.com/xfce-mirror/xfce4-panel.insteadOf
-      GIT_CONFIG_VALUE_1: https://gitlab.xfce.org/xfce/xfce4-panel
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
@@ -64,7 +55,6 @@ jobs:
     name: Sherpa backends check
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env: *cargo-git
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
@@ -115,7 +105,6 @@ jobs:
     name: Coverage gate (sdr-lrpt)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env: *cargo-git
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
@@ -148,7 +137,6 @@ jobs:
     name: Coverage report (Codacy)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env: *cargo-git
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:

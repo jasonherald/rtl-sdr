@@ -37,9 +37,12 @@ fn private_tray_lifecycle() {
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)
         );
-        return;
+    } else {
+        check_tray_on_private_bus();
     }
+}
 
+fn check_tray_on_private_bus() {
     let (tx, rx) = mpsc::channel();
     assert!(matches!(
         spawn(tx.clone()),
@@ -49,12 +52,23 @@ fn private_tray_lifecycle() {
     let bus = Connection::new_session().expect("private bus");
     bus.request_name(WATCHER, false, false, true)
         .expect("claim watcher");
+    // A watcher alone cannot display the icon. Keep the window accessible
+    // until the desktop has a registered host.
+    let first = tx.clone();
+    let unavailable = std::thread::spawn(move || spawn(first));
+    register_item(&bus, false);
+    assert!(matches!(
+        unavailable.join().expect("tray startup without a host"),
+        Err(SpawnError::TrayWatcherUnavailable)
+    ));
+
     let worker = std::thread::spawn(move || spawn(tx));
-    let name = register_item(&bus);
+    let name = register_item(&bus, true);
     let mut handle = worker
         .join()
         .expect("tray startup")
         .expect("registered tray");
+    assert!(format!("{handle:?}").contains("running: true"));
     let item = bus.with_proxy(&name, "/StatusNotifierItem", TIMEOUT);
     let icons: Vec<(i32, i32, Vec<u8>)> = item.get(ITEM, "IconPixmap").expect("tray icons");
     let sizes: Vec<_> = icons.iter().map(|(w, h, _)| (*w, *h)).collect();
@@ -67,6 +81,7 @@ fn private_tray_lifecycle() {
     ));
 
     handle.shutdown();
+    assert!(format!("{handle:?}").contains("running: false"));
     handle.shutdown();
     drop(handle);
     assert!(matches!(
@@ -76,7 +91,7 @@ fn private_tray_lifecycle() {
 }
 
 /// Reply to the two calls required for registration and return the item's bus name.
-fn register_item(bus: &Connection) -> String {
+fn register_item(bus: &Connection, host_registered: bool) -> String {
     let register = next_call(bus);
     assert_eq!(
         register.member().as_deref(),
@@ -92,8 +107,8 @@ fn register_item(bus: &Connection) -> String {
     let (interface, property) = query.read2::<String, String>().expect("property request");
     assert_eq!(interface, WATCHER);
     assert_eq!(property, "IsStatusNotifierHostRegistered");
-    bus.send(query.method_return().append1(Variant(true)))
-        .expect("announce host");
+    bus.send(query.method_return().append1(Variant(host_registered)))
+        .expect("report host availability");
     bus.channel().flush();
     name
 }

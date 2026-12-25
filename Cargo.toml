@@ -178,8 +178,7 @@ sdr-splash = { path = "crates/sdr-splash" }
 sdr-splash-gtk = { path = "crates/sdr-splash-gtk" }
 sdr-ui = { path = "crates/sdr-ui" }
 sdr-tray = { path = "crates/sdr-tray" }
-# Upstream's zbus 6 port. Return to crates.io when ksni publishes it.
-ksni = { git = "https://github.com/iovxw/ksni", rev = "c7789bd90e3635a17aa4a32738dfcbaac3bc011e", default-features = false, features = ["zruntime", "blocking"] }
+ksni = { version = "0.4", default-features = false, features = ["zruntime", "blocking"] }
 
 # HTTP / XML (RadioReference)
 # Use `rustls-no-provider` with the explicit `ring` provider.
@@ -192,7 +191,7 @@ ksni = { git = "https://github.com/iovxw/ksni", rev = "c7789bd90e3635a17aa4a3273
 # `cargo test -p <crate>` still has a process-level CryptoProvider.
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 
 # Use the same platform stores as keyring v1, with encrypted Secret
 # Service sessions over libdbus on Unix to avoid the retired zbus 5 stack.
@@ -274,13 +273,8 @@ pipewire = "0.10"
 # WAV files
 hound = "3"
 
-# LZ4 streaming compression for the rtl_tcp extended protocol
-# (#307). Pure-Rust implementation of the LZ4 block + frame
-# formats, no C dependency. Chosen over `lz4-sys` / `lz4_flex`
-# for its first-class frame-format streaming API that
-# transparently handles chunk framing for our per-connection
-# codec wrapper.
-lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
+# The rtl_tcp extended protocol (#307) uses the streaming LZ4 frame API.
+lz4_flex = { version = "1", default-features = false, features = ["std", "frame"] }
 
 # Zero-copy type casting
 bytemuck = { version = "1", features = ["derive"] }
