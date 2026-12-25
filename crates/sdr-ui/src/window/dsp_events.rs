@@ -103,6 +103,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
+        DspToUi::AirspyTuneAccepted { id } => on_airspy_tune_accepted(&ctx.state, id),
         DspToUi::AirspyTuneRejected {
             id,
             requested_hz,
@@ -634,6 +635,12 @@ fn on_bandwidth_changed(ctx: &DspEventCtx, bw: f64) {
     radio_panel.bandwidth_row.set_value(bw);
     state.suppress_bandwidth_notify.set(false);
     spectrum_handle.set_vfo_bandwidth(bw);
+}
+
+fn on_airspy_tune_accepted(state: &AppState, id: u64) {
+    if state.airspy_request.get().is_some_and(|r| r.id == id) {
+        state.airspy_request.set(None);
+    }
 }
 
 fn on_airspy_tune_rejected(

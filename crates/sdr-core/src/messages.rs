@@ -94,6 +94,9 @@ pub enum DspToUi {
     LrptPassFinalized(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
     SatelliteTuneResult(Result<(), SatelliteTuneError>),
+    /// The controller committed this Airspy center. GTK can now use it
+    /// as a return frequency even if a scan request is still in flight.
+    AirspyTuneAccepted { id: u64 },
     /// Roll back an optimistic manual tune only if it is still displayed.
     AirspyTuneRejected {
         id: u64,

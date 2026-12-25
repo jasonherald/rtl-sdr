@@ -1044,6 +1044,15 @@ fn stop_if_airspy_lost(
     }
 }
 
+fn reject_airspy_tune(state: &DspState, tx: &mpsc::Sender<DspToUi>, id: u64, freq: f64) {
+    let _ = tx.send(DspToUi::AirspyTuneRejected {
+        id,
+        requested_hz: freq,
+        center_hz: state.center_freq,
+        vfo_hz: state.vfo_offset,
+    });
+}
+
 /// Handler for `UiToDsp::Tune`, extracted from `handle_command`
 /// (#816 PR B).
 pub(super) fn handle_tune(
@@ -1053,6 +1062,9 @@ pub(super) fn handle_tune(
     freq: f64,
 ) {
     if acars_lock_rejects_geometry_change(state, dsp_tx, "Tune") {
+        if state.source_type == SourceType::Airspy {
+            reject_airspy_tune(state, dsp_tx, id, freq);
+        }
         return;
     }
     // INFO-level so silent-fail demod regressions can be diagnosed
@@ -1065,12 +1077,7 @@ pub(super) fn handle_tune(
         if state.source_type == SourceType::Airspy {
             // The adapter rolls back on failure. Do not relabel subsequent
             // samples with the rejected frequency or reset the previous VFO.
-            let _ = dsp_tx.send(DspToUi::AirspyTuneRejected {
-                id,
-                requested_hz: freq,
-                center_hz: state.center_freq,
-                vfo_hz: state.vfo_offset,
-            });
+            reject_airspy_tune(state, dsp_tx, id, freq);
             stop_if_airspy_lost(state, dsp_tx, &e);
         } else if state.wefax_decoder.is_none() {
             commit_tune(state, dsp_tx, freq);
@@ -1081,6 +1088,9 @@ pub(super) fn handle_tune(
         // A centre tune also zeros the VFO in commit_tune.
         super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
         commit_tune(state, dsp_tx, freq);
+        if state.source_type == SourceType::Airspy {
+            let _ = dsp_tx.send(DspToUi::AirspyTuneAccepted { id });
+        }
         tracing::info!(
             target: "tune",
             applied_hz = state.center_freq,

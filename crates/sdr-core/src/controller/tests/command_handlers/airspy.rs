@@ -44,6 +44,67 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
 }
 
 #[test]
+fn airspy_manual_confirmation_precedes_the_scan_reply() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource::default()));
+    handle_command(&mut state, &tx, tune_request(107_000_000.0));
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::TryWefaxTune {
+            id: 1,
+            freq_hz: 4_235_000,
+        },
+    );
+    let replies: Vec<_> = rx
+        .try_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                DspToUi::AirspyTuneAccepted { .. }
+                    | DspToUi::AirspyTuneRejected { .. }
+                    | DspToUi::WefaxTuneResult { .. }
+            )
+        })
+        .collect();
+    assert!(
+        matches!(
+            replies.as_slice(),
+            [
+                DspToUi::AirspyTuneAccepted { id: 42 },
+                DspToUi::WefaxTuneResult {
+                    id: 1,
+                    result: Ok(())
+                }
+            ]
+        ),
+        "{replies:?}"
+    );
+}
+
+#[test]
+fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    state.center_freq = 130_000_000.0;
+    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    handle_command(&mut state, &tx, tune_request(107_000_000.0));
+    assert!(rx.try_iter().any(|event| matches!(
+        event,
+        DspToUi::AirspyTuneRejected {
+            id: 42,
+            center_hz: 130_000_000.0,
+            ..
+        }
+    )));
+    assert_eq!(state.center_freq, 130_000_000.0);
+}
+
+#[test]
 fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();

@@ -24,7 +24,7 @@ pub(in crate::window) fn finish_tune(
     result: Result<(), String>,
 ) -> Result<(), String> {
     let state = &ctx.state;
-    let Some((freq_hz, first)) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
+    let Some(tune) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
         return Ok(());
     };
     if state.satellite_owns_receiver() {
@@ -37,16 +37,20 @@ pub(in crate::window) fn finish_tune(
         // On a first rejection we never moved. In particular, do not
         // enqueue a restore on a disconnected or listen-only session.
         if let Some(saved) = handoff::disable(state)
-            && !first
+            && !tune.first
         {
             handoff::restore_tune(ctx, &saved);
         }
         return Err(format!("WEFAX scan stopped. {reason}"));
     }
+    if tune.cancelled {
+        super::cancel_scan(ctx);
+        return Ok(());
+    }
     handoff::forget_signal(state);
     super::super::apply_tune_target(
         ctx,
-        freq_hz,
+        tune.freq_hz,
         DemodMode::Wefax,
         WEFAX_TUNE_BANDWIDTH_HZ,
         "WEFAX scan",

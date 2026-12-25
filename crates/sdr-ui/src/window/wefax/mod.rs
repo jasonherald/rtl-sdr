@@ -244,7 +244,13 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
         return;
     }
     if state.wefax_catcher.borrow().is_single_pass() {
-        cancel_scan(deps);
+        if let Some(request) = state.airspy_request.get()
+            && state.wefax_catcher.borrow_mut().defer_cancel(request.id)
+        {
+            refresh_status_label(state);
+        } else {
+            cancel_scan(&deps.tune);
+        }
         return;
     }
     let blocked = if state.wefax_enabled.get() {
@@ -285,10 +291,11 @@ pub(super) fn supersede_single_pass(state: &AppState) {
     }
 }
 
-fn cancel_scan(deps: &WefaxDeps) {
-    if let Some(saved) = handoff::disable(&deps.tune.state) {
-        interpret_wefax_action(deps, Action::ResetDecoder);
-        handoff::restore_tune(&deps.tune, &saved);
+fn cancel_scan(ctx: &TuneCtx) {
+    if let Some(saved) = handoff::disable(&ctx.state) {
+        ctx.state
+            .send_dsp(crate::messages::UiToDsp::ResetWefaxDecoder);
+        handoff::restore_tune(ctx, &saved);
     }
 }
 
@@ -304,7 +311,7 @@ fn on_enable_toggled(
         return;
     }
     if !sw.is_active() {
-        cancel_scan(deps);
+        cancel_scan(&deps.tune);
         return;
     }
     if let Err(reason) = handoff::enable(
@@ -434,12 +441,17 @@ fn refresh_status_label(state: &AppState) {
     };
     let recording = state.satellite_owns_receiver();
     let single = state.wefax_catcher.borrow().is_single_pass();
+    let cancelling = state.wefax_catcher.borrow().is_cancelling();
+    handles.scan_now.set_label(if cancelling {
+        "Cancelling…"
+    } else if single {
+        "Cancel scan"
+    } else {
+        "Scan now"
+    });
     handles
         .scan_now
-        .set_label(if single { "Cancel scan" } else { "Scan now" });
-    handles
-        .scan_now
-        .set_sensitive(!recording && (single || !state.wefax_enabled.get()));
+        .set_sensitive(!recording && !cancelling && (single || !state.wefax_enabled.get()));
     handles.station_row.set_sensitive(!single);
     handles.stations_group.set_sensitive(!recording);
     // A paused scan can still be cancelled during the pass.
