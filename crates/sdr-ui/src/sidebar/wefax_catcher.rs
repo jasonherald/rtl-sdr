@@ -225,10 +225,11 @@ enum ScanMode {
     Cancelling {
         original_id: u64,
     },
-    /// The scan moved the receiver, but the user's replacement tune
-    /// still has to succeed before we can discard the return channel.
+    /// The replacement can still change the satellite return channel
+    /// even when the first scan request never moved the receiver.
     AwaitingManual {
         original_id: u64,
+        moved: bool,
     },
     /// Wait until the satellite request settles. An accepted pass takes
     /// the snapshot, a rejected pass leaves it here for the next tick.
@@ -286,18 +287,22 @@ impl WefaxCatcher {
         )
     }
 
-    pub(crate) fn await_manual_tune(&mut self, original_id: u64) {
-        self.mode = ScanMode::AwaitingManual { original_id };
+    pub(crate) fn await_manual_tune(&mut self, original_id: u64, moved: bool) {
+        self.mode = ScanMode::AwaitingManual { original_id, moved };
     }
 
-    pub(crate) fn awaiting_manual_tune(&self) -> bool {
-        matches!(self.mode, ScanMode::AwaitingManual { .. })
+    /// If a manual replacement is pending, did the scan move the receiver?
+    pub(crate) fn pending_manual_restore(&self) -> Option<bool> {
+        match self.mode {
+            ScanMode::AwaitingManual { moved, .. } => Some(moved),
+            _ => None,
+        }
     }
 
     /// Any accepted replacement retires the fallback, even when a later
     /// request is still pending. Match the wrapping IDs from `dispatch_tune`.
     pub(crate) fn accepts_override(&self, id: u64, latest: u64) -> bool {
-        let ScanMode::AwaitingManual { original_id } = self.mode else {
+        let ScanMode::AwaitingManual { original_id, .. } = self.mode else {
             return false;
         };
         (1..=latest.wrapping_sub(original_id)).contains(&id.wrapping_sub(original_id))

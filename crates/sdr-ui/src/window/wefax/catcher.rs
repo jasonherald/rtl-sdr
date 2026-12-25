@@ -30,7 +30,6 @@ pub(in crate::window) fn finish_tune(
     // The pre-scan Airspy reply was delivered before this one. Any
     // outstanding manual request now belongs to the user's next tune.
     if let Some(original_id) = tune.cancelled_from
-        && result.is_ok()
         && state
             .airspy_request
             .get()
@@ -39,8 +38,8 @@ pub(in crate::window) fn finish_tune(
         state
             .wefax_catcher
             .borrow_mut()
-            .await_manual_tune(original_id);
-        return Ok(());
+            .await_manual_tune(original_id, result.is_ok() || !tune.first);
+        return result.map_err(|reason| format!("WEFAX scan stopped. {reason}"));
     }
     if state.satellite_owns_receiver() {
         // No competing tune or mode change while the satellite request is

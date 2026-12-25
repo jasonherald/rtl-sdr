@@ -226,39 +226,42 @@ fn request_pass_at_last_tick(ctx: &TuneCtx, rx: &mpsc::Receiver<UiToDsp>) {
 fn satellite_takes_over_on_time_and_keeps_only_an_accepted_airspy_override() {
     use crate::sidebar::satellites_recorder::State;
     adw::init().expect("GTK display");
-    for accepted in [true, false] {
+    for (scan_ok, accepted) in [(true, true), (true, false), (false, true), (false, false)] {
         let (ctx, rx) = receiver();
         let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
         button.emit_clicked();
         let replacement = override_tune(&ctx, 108_000_000.0);
         ctx.state.note_vfo_request(-250.0);
-        on_airspy_tune_accepted(&ctx, manual);
-        wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
         assert_eq!(take_tunes(&rx), [108_000_000.0]);
 
-        request_pass_at_last_tick(&ctx, &rx);
+        if scan_ok {
+            on_airspy_tune_accepted(&ctx, manual);
+            wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
+            request_pass_at_last_tick(&ctx, &rx);
+        } else {
+            // The pass already owns a snapshot when both replies arrive.
+            request_pass_at_last_tick(&ctx, &rx);
+            on_airspy_tune_accepted(&ctx, manual);
+            assert!(wefax::finish_tune(&ctx, scan, Err("busy".into())).is_err());
+        }
         if accepted {
             on_airspy_tune_accepted(&ctx, replacement);
         } else {
-            on_airspy_tune_rejected(&ctx, replacement, 108_000_000.0, 4_235_000.0, 0.0);
+            let held = if scan_ok { 4_235_000.0 } else { 107_000_000.0 };
+            on_airspy_tune_rejected(&ctx, replacement, 108_000_000.0, held, 0.0);
+            assert_eq!(ctx.state.wefax_enabled.get(), scan_ok);
         }
         assert!(rx.try_recv().is_err(), "no competing restore");
         let recorder = ctx.state.auto_recorder.borrow();
         let State::BeforePass { saved_tune, .. } = recorder.state() else {
             unreachable!("recorder must already be armed");
         };
-        assert_eq!(
-            saved_tune.freq_hz,
-            if accepted {
-                108_000_000.0
-            } else {
-                107_000_000.0
-            }
-        );
-        assert_eq!(
-            saved_tune.vfo_offset_hz,
-            if accepted { -250.0 } else { 0.0 }
-        );
+        let expected = if accepted {
+            (108_000_000.0, -250.0)
+        } else {
+            (107_000_000.0, 0.0)
+        };
+        assert_eq!((saved_tune.freq_hz, saved_tune.vfo_offset_hz), expected);
     }
 }
 

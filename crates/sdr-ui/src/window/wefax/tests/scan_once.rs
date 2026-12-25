@@ -5,7 +5,7 @@ fn only_overrides_between_cancel_and_the_latest_request_retire_the_fallback() {
     let mut catcher = crate::sidebar::wefax_catcher::WefaxCatcher::new();
     let original = u64::MAX - 1;
     assert!(!catcher.accepts_override(0, 1));
-    catcher.await_manual_tune(original);
+    catcher.await_manual_tune(original, true);
     assert!(!catcher.accepts_override(original, 1));
     assert!(!catcher.accepts_override(original - 1, 1));
     assert!(catcher.accepts_override(u64::MAX, 1));

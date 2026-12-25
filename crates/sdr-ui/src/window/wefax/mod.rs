@@ -322,7 +322,13 @@ pub(super) fn manual_tune_accepted(ctx: &TuneCtx, id: u64, latest: crate::state:
 
 pub(super) fn restore_after_manual_rejection(ctx: &TuneCtx) -> bool {
     let state = &ctx.state;
-    if !state.wefax_catcher.borrow().awaiting_manual_tune() {
+    let Some(moved) = state.wefax_catcher.borrow().pending_manual_restore() else {
+        return false;
+    };
+    if !moved {
+        // Both requests failed. The DSP reply already describes the
+        // original channel, so let the normal rejection handler mirror it.
+        handoff::disable(state);
         return false;
     }
     if state.satellite_owns_receiver() {
