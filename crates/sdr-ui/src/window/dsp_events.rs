@@ -103,7 +103,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
         DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
-        DspToUi::AirspyTuneAccepted { id } => on_airspy_tune_accepted(&ctx.state, id),
+        DspToUi::AirspyTuneAccepted { id } => on_airspy_tune_accepted(&ctx.tune_ctx, id),
         DspToUi::AirspyTuneRejected {
             id,
             requested_hz,
@@ -637,14 +637,14 @@ fn on_bandwidth_changed(ctx: &DspEventCtx, bw: f64) {
     spectrum_handle.set_vfo_bandwidth(bw);
 }
 
-fn on_airspy_tune_accepted(state: &AppState, id: u64) {
-    let Some(request) = state.airspy_request.get() else {
+fn on_airspy_tune_accepted(ctx: &super::TuneCtx, id: u64) {
+    let Some(request) = ctx.state.airspy_request.get() else {
         return;
     };
-    super::wefax::manual_tune_accepted(state, id, request.id);
     if request.id == id {
-        state.airspy_request.set(None);
+        ctx.state.airspy_request.set(None);
     }
+    super::wefax::manual_tune_accepted(ctx, id, request);
 }
 
 fn on_airspy_tune_rejected(

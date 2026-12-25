@@ -443,6 +443,15 @@ impl AutoRecorder {
         &self.state
     }
 
+    /// Only the pre-pass snapshot can inherit a manual override that
+    /// committed while the recorder's receiver request was in flight.
+    pub(crate) fn pending_return_tune_mut(&mut self) -> Option<&mut SavedTune> {
+        match &mut self.state {
+            State::BeforePass { saved_tune, .. } => Some(saved_tune),
+            _ => None,
+        }
+    }
+
     /// A pass may already own the return tune when the DSP rejects it.
     pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
         let saved = match &mut self.state {

@@ -625,13 +625,12 @@ impl AppState {
         !matches!(*self.satellite_handoff.borrow(), SatelliteHandoff::Idle)
     }
 
-    /// Keep countdown notifications running, but take the recorder's return
-    /// snapshot only after a pending scan cancellation has settled.
+    /// A scan cancellation must not delay an eligible pass. The recorder
+    /// can still correct its return tune while waiting for the handoff.
     pub(crate) fn recorder_waiting(&self) -> bool {
         self.stop_pending()
             || self.satellite_tune_pending()
             || self.pending_aos_actions.borrow().is_some()
-            || self.wefax_catcher.borrow().is_cancelling()
     }
 
     pub(crate) fn satellite_tune_pending(&self) -> bool {

@@ -295,9 +295,28 @@ pub(super) fn supersede_single_pass(state: &AppState) {
     }
 }
 
-pub(super) fn manual_tune_accepted(state: &AppState, id: u64, latest: u64) {
-    if state.wefax_catcher.borrow().accepts_override(id, latest) {
-        handoff::disable(state);
+pub(super) fn manual_tune_accepted(ctx: &TuneCtx, id: u64, latest: crate::state::AirspyRequest) {
+    let state = &ctx.state;
+    if !state.wefax_catcher.borrow().accepts_override(id, latest.id) {
+        return;
+    }
+    handoff::disable(state);
+    // The recorder can already have queued its takeover behind this manual
+    // request. Keep the pass on schedule and change only its return channel.
+    // A still newer request carries its own ID for a possible rejection.
+    if let Some(saved) = state.auto_recorder.borrow_mut().pending_return_tune_mut() {
+        saved.airspy_request = state.airspy_request.get();
+        saved.freq_hz = state.center_frequency.get();
+        saved.vfo_offset_hz = latest.later_vfo_hz.unwrap_or(0.0);
+        saved.mode = state.demod_mode.get();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "bandwidth is a nonnegative, bounded spin row in Hz"
+        )]
+        {
+            saved.bandwidth_hz = ctx.bandwidth_row.value().round() as u32;
+        }
     }
 }
 
