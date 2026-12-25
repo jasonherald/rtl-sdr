@@ -74,6 +74,18 @@ fn push_line_caps_at_max_lines() {
 }
 
 #[test]
+fn full_preview_still_accepts_export_rows() {
+    let mut r = AptImageRenderer::try_new().unwrap();
+    // Leave room in the export image so its limit cannot mask the preview guard.
+    r.n_lines = MAX_LINES - 1;
+    r.push_line(&synth_line(1));
+    assert_eq!(r.n_lines(), MAX_LINES);
+    r.push_line(&synth_line(2));
+    assert_eq!(r.n_lines(), MAX_LINES);
+    assert_eq!(r.apt_image.len(), 2);
+}
+
+#[test]
 fn clear_resets_lines_and_zeroes_surface_pixels() {
     let mut r = AptImageRenderer::try_new().unwrap();
     for _ in 0..TEST_LINE_COUNT {

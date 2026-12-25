@@ -279,6 +279,22 @@ mod tests {
     }
 
     #[test]
+    fn lz4_decodes_frame_from_legacy_server() {
+        // lz4_flex 0.14.2 FrameEncoder flushed after each 64-byte write.
+        // Keep the wire bytes independent of the current encoder.
+        const FRAME: &[u8] = &[
+            0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82, 0x0c, 0x00, 0x00, 0x00, 0x1f, 0x7f, 0x01,
+            0x00, 0x26, 0x60, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x0c, 0x00, 0x00, 0x00, 0x1f,
+            0x80, 0x01, 0x00, 0x26, 0x60, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00,
+            0x00,
+        ];
+        let mut decoder = Decoder::new(Codec::Lz4, FRAME);
+        let mut recovered = Vec::new();
+        decoder.read_to_end(&mut recovered).unwrap();
+        assert_eq!(recovered, [[0x7f; 64], [0x80; 64]].concat());
+    }
+
+    #[test]
     fn lz4_round_trip_preserves_bytes_exactly() {
         // End-to-end: encode a chunk with the Lz4 encoder, decode
         // with the matching decoder, assert byte-exact recovery.

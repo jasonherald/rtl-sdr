@@ -68,6 +68,7 @@ fn check_tray_on_private_bus() {
         .join()
         .expect("tray startup")
         .expect("registered tray");
+    assert!(format!("{handle:?}").contains("running: true"));
     let item = bus.with_proxy(&name, "/StatusNotifierItem", TIMEOUT);
     let icons: Vec<(i32, i32, Vec<u8>)> = item.get(ITEM, "IconPixmap").expect("tray icons");
     let sizes: Vec<_> = icons.iter().map(|(w, h, _)| (*w, *h)).collect();
@@ -80,6 +81,7 @@ fn check_tray_on_private_bus() {
     ));
 
     handle.shutdown();
+    assert!(format!("{handle:?}").contains("running: false"));
     handle.shutdown();
     drop(handle);
     assert!(matches!(
