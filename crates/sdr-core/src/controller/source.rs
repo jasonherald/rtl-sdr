@@ -1303,9 +1303,14 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     }
     tracing::debug!(sample_rate = rate, "set sample rate");
     let airspy = state.source_type == SourceType::Airspy;
-    if airspy && (!rate.is_finite() || rate <= 0.0) {
-        let _ = dsp_tx.send(DspToUi::Error("Invalid Airspy sample rate".into()));
+    if !rate.is_finite() || rate <= 0.0 {
+        let _ = dsp_tx.send(DspToUi::Error("Invalid sample rate".into()));
         return false;
+    }
+    // Preserve the existing RTL retry on Stop/Play after a driver failure.
+    // A recording or geometry refusal above must leave this value alone.
+    if !airspy {
+        state.configured_sample_rate = rate;
     }
     let applied = if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
@@ -1326,8 +1331,6 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
         if state.source.is_some() && applied.to_bits() == state.sample_rate.to_bits() {
             return true;
         }
-    } else {
-        state.configured_sample_rate = rate;
     }
     state.sample_rate = applied;
     apply_rate_to_frontend(state, dsp_tx);

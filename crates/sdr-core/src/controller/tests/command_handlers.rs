@@ -539,6 +539,39 @@ fn handle_command_routes_set_airspy_device_serial() {
 }
 
 #[test]
+fn rtl_sdr_failed_live_rate_write_retries_the_selection_on_next_play() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::RtlSdr;
+    state.configured_sample_rate = 2_400_000.0;
+    state.sample_rate = state.configured_sample_rate;
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource {
+        rate_error: Some("USB stalled"),
+        ..Default::default()
+    }));
+    state.source_factory = Some(|_| {
+        Box::new(recording_acars::MiniLikeSource {
+            rate: 2_400_000.0,
+            rates: &[1_024_000.0, 2_400_000.0],
+        })
+    });
+    state.audio_sink = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
+    handle_command(&mut state, &tx, rate_request(0, 1_024_000.0));
+    assert!(
+        rx.try_iter()
+            .any(|m| matches!(m, DspToUi::Error(message) if message.contains("USB stalled")))
+    );
+    assert!(state.running);
+    assert_eq!(state.sample_rate, 2_400_000.0);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert!(state.running);
+    assert_eq!(state.sample_rate, 1_024_000.0);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+#[test]
 fn start_epilogue_reports_device_sample_rates() {
     // The post-start epilogue must surface the opened device's
     // firmware rate table so the UI can swap its static model for
