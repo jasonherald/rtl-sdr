@@ -170,8 +170,7 @@ fn change_gain(state: &AppState, gain: &adw::SpinRow, agc: &adw::ComboRow) {
         }
         return;
     }
-    // Bookmarks can carry fractional RTL values. Normalize the actual
-    // adjustment as well as the displayed digits before dispatch.
+    // Normalize the actual adjustment as well as the displayed digits.
     if !value.is_finite() {
         return;
     }
@@ -187,6 +186,10 @@ fn change_gain(state: &AppState, gain: &adw::SpinRow, agc: &adw::ComboRow) {
     )]
     let step = step as u8;
     request(state, agc, GainEdit::Step(step));
+}
+
+pub(in crate::window) fn recall(state: &AppState, agc: &adw::ComboRow, profile: AirspyGain) {
+    request(state, agc, GainEdit::Profile(profile));
 }
 
 fn request(state: &AppState, agc: &adw::ComboRow, edit: GainEdit) {

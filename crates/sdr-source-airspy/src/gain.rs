@@ -1,6 +1,7 @@
 //! A preset is several USB writes. Any prefix can have reached the board
 //! when the driver returns an error, including a failed mode change.
 
+use super::bias::{BiasDevice, Session};
 use super::{Device, FIRST_TIME_LINEARITY_STEP, SourceError};
 
 pub(super) trait GainDevice {
@@ -41,7 +42,29 @@ impl Default for Profile {
 }
 
 impl Profile {
-    pub fn program(self, device: &impl GainDevice) -> Result<(), String> {
+    /// Only a fully configured and streaming session may be committed
+    /// by the source. Session owns power and RX cleanup on every error.
+    pub fn start_session<D: GainDevice + BiasDevice, R>(
+        self,
+        session: Session<D>,
+        bias: bool,
+        configure: impl FnOnce(&mut D) -> Result<u32, SourceError>,
+        start_rx: impl FnOnce(&mut D, u32) -> Result<R, SourceError>,
+    ) -> Result<(Session<D>, R), SourceError> {
+        session.start(
+            bias,
+            |device| {
+                let rate = configure(device)?;
+                self.program(device).map_err(|error| {
+                    SourceError::OpenFailed(format!("Airspy gain setup failed: {error}"))
+                })?;
+                Ok(rate)
+            },
+            start_rx,
+        )
+    }
+
+    fn program(self, device: &impl GainDevice) -> Result<(), String> {
         // Even in automatic mode the VGA is manual. Rebuild its baseline
         // along with both stage gains before enabling the two AGCs.
         device.linearity(self.step)?;

@@ -119,3 +119,64 @@ fn airspy_failed_restore_invalidates_the_session_until_reopen() {
         }
     }
 }
+
+impl BiasDevice for Mock {
+    fn bias(&self, enabled: bool) -> Result<(), String> {
+        assert!(!enabled, "unexpected bias-T enable");
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn streaming(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn airspy_start_programs_all_stages_before_rx_and_aborts_on_any_stall() {
+    for manual in [true, false] {
+        let profile = Profile { step: 21, manual };
+        for fail in 0..=writes(profile) {
+            let device = Mock {
+                stalls: vec![fail],
+                ..Default::default()
+            };
+            let mut started = false;
+            let result = profile.start_session(
+                Session::new(device, None),
+                false,
+                |device| {
+                    assert_eq!(device.writes.get(), 0);
+                    Ok(2_500_000)
+                },
+                |device, rate| {
+                    started = true;
+                    assert_eq!(rate, 2_500_000);
+                    assert_eq!(device.writes.get(), writes(profile));
+                    assert_eq!(
+                        *device.stages.borrow(),
+                        Stages {
+                            lna_agc: !manual,
+                            mixer_agc: !manual,
+                            vga: 21,
+                            mixer: 21,
+                            lna: 21,
+                        }
+                    );
+                    Ok(())
+                },
+            );
+            if fail == 0 {
+                assert!(started);
+                assert!(result.is_ok());
+            } else {
+                assert!(!started);
+                assert!(matches!(result, Err(SourceError::OpenFailed(e))
+                    if e.contains("gain setup failed") && e.contains("USB stalled")));
+            }
+        }
+    }
+}

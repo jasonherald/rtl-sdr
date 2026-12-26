@@ -259,9 +259,6 @@ impl AirspySource {
             SourceError::TuneFailed(format!("{:.3} MHz: {e}", self.frequency / HERTZ_PER_MHZ))
         })?;
 
-        self.gain.preference.program(device).map_err(|error| {
-            SourceError::OpenFailed(format!("Airspy gain setup failed: {error}"))
-        })?;
         Ok(applied)
     }
 
@@ -401,7 +398,8 @@ impl Source for AirspySource {
         }
         let session = self.open_selected()?;
 
-        let (session, stream) = session.start(
+        let (session, stream) = self.gain.preference.start_session(
+            session,
             self.bias_tee,
             |device| self.configure(device),
             Stream::start,

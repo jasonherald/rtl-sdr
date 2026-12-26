@@ -615,3 +615,47 @@ fn in_memory_read_write_works() {
     mgr.write(|v| v["volume"] = json!(0.8));
     mgr.read(|v| assert_eq!(v["volume"], 0.8));
 }
+
+#[test]
+fn quit_waits_for_an_in_flight_autosave_and_reports_a_failed_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mgr = ConfigManager::in_memory(&json!({}));
+    // Renaming a file onto a directory fails even when running as root.
+    mgr.path = Some(dir.path().to_owned());
+    mgr.write(|v| v["src_airspy_linearity_step"] = json!(21));
+    std::thread::scope(|scope| {
+        // Keep autosave between consuming the dirty flag and writing.
+        let data = mgr.data.write().unwrap();
+        let saving = scope
+            .spawn(|| flush_if_modified(&mgr.modified, &mgr.data, &mgr.write_lock, mgr.path()));
+        let start = std::time::Instant::now();
+        while mgr.modified.load(Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let manager = &mgr;
+        let quitting = scope.spawn(move || {
+            tx.send(()).unwrap();
+            let result = manager.flush();
+            tx.send(()).unwrap();
+            result
+        });
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(data);
+        assert!(saving.join().unwrap().is_err());
+        assert!(quitting.join().unwrap().is_err());
+    });
+    assert!(mgr.modified.load(Ordering::Acquire));
+    mgr.path = Some(dir.path().join("config.json"));
+    mgr.flush().unwrap();
+    let restored = ConfigManager::load(mgr.path(), &json!({})).unwrap();
+    assert_eq!(
+        restored.read(|v| v["src_airspy_linearity_step"].as_u64()),
+        Some(21)
+    );
+}

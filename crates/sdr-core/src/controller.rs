@@ -193,7 +193,7 @@ fn run_controller(
     if let Some(reply) = state.shutdown_reply.take() {
         let mut report = state.bias.take_shutdown_report();
         report.airspy_rate_hz = state.airspy_rate_hz;
-        report.airspy_gain = state.gain.edited.then_some(state.gain.airspy);
+        report.airspy_gain = state.gain.last_accepted;
         let _ = reply.send(report);
     }
 }
@@ -1055,7 +1055,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::SetAirspyGain { id, edit } => gain::edit(state, dsp_tx, Some(id), edit),
         UiToDsp::SetGain(gain_db) => source::handle_set_gain(state, dsp_tx, gain_db),
         UiToDsp::SetAgc(enabled) => gain::set_hardware_agc(state, dsp_tx, enabled),
-        UiToDsp::SetSoftwareAgc(enabled) => gain::set_software_agc(state, dsp_tx, enabled),
+        UiToDsp::SetSoftwareAgc(enabled) => gain::set_software_agc(state, enabled),
 
         UiToDsp::SetIqCorrection(enabled) => {
             // Adaptive I/Q-imbalance (image) correction — its own

@@ -58,7 +58,9 @@ different rates on your receiver. Check **Sample Rate** after the first
 The first setting is 14. Choose **Off** for AGC to adjust it. SDR-RS
 remembers an explicit zero and keeps RTL-SDR gain in dB separately.
 On upgrade, both receivers start with your previous AGC choice. After
-that, changing AGC on one leaves the other alone.
+that, changing AGC on one leaves the other alone. Older bookmarks still
+tune Airspy but leave its gain and AGC alone. Save a bookmark with Airspy
+selected to include its step and AGC choice.
 
 If a live gain change fails, SDR-RS restores the previous step and AGC
 mode. If the receiver cannot confirm that restore, playback stops.

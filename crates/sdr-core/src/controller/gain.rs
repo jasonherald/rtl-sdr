@@ -9,19 +9,32 @@ use sdr_types::SourceError;
 #[derive(Default)]
 pub(super) struct Preferences {
     pub airspy: AirspyGain,
-    pub edited: bool,
+    /// Latest GTK acceptance, including replies still queued at shutdown.
+    pub last_accepted: Option<AirspyGain>,
     // A queued edit after a failed rollback must not replace the profile
     // we need to restore at the next successful open.
     pub reopen_required: bool,
     rtl_software: bool,
+    // The two headless AGC commands allow a fourth combination the
+    // three-way GTK selector cannot express.
+    software_with_hardware: bool,
 }
 
+impl Preferences {
+    fn airspy_software(&self) -> bool {
+        self.airspy.agc == AgcType::Software || self.software_with_hardware
+    }
+}
+
+/// Startup seed only. A source retained during a stop or restart still
+/// owns its settings. Changing the cache alone would bypass confirmation.
 pub(super) fn restore(state: &mut DspState, rtl_db: f64, rtl_agc: AgcType, airspy: AirspyGain) {
-    if state.running || state.source.is_some() {
+    if state.running || state.source.is_some() || state.gain.reopen_required {
         return;
     }
     if airspy.step < LINEARITY_GAIN_STEPS {
         state.gain.airspy = airspy;
+        state.gain.software_with_hardware = false;
     }
     if rtl_db.is_finite() {
         #[allow(
@@ -39,7 +52,7 @@ pub(super) fn restore(state: &mut DspState, rtl_db: f64, rtl_agc: AgcType, airsp
 
 pub(super) fn select_software_agc(state: &mut DspState) {
     let enabled = if state.source_type == SourceType::Airspy {
-        state.gain.airspy.agc == AgcType::Software
+        state.gain.airspy_software()
     } else {
         state.gain.rtl_software
     };
@@ -56,12 +69,11 @@ pub(super) fn edit(
     id: Option<GainEditId>,
     change: GainEdit,
 ) {
-    let outcome = if state.gain.reopen_required {
-        GainOutcome::ReopenRequired
-    } else {
-        apply_edit(state, tx, change)
-    };
+    let outcome = apply_edit(state, tx, Update::Profile(change));
     if let Some(id) = id {
+        if outcome == GainOutcome::Accepted {
+            state.gain.last_accepted = Some(state.gain.airspy);
+        }
         let _ = tx.send(DspToUi::AirspyGainResult {
             id,
             gain: state.gain.airspy,
@@ -70,7 +82,16 @@ pub(super) fn edit(
     }
 }
 
-fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: GainEdit) -> GainOutcome {
+#[derive(Clone, Copy)]
+enum Update {
+    Profile(GainEdit),
+    Hardware(bool),
+}
+
+fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: Update) -> GainOutcome {
+    if state.gain.reopen_required {
+        return GainOutcome::ReopenRequired;
+    }
     match try_edit(state, change) {
         Ok(()) => GainOutcome::Accepted,
         Err(error @ (SourceError::GainRestoreFailed { .. } | SourceError::NotRunning)) => {
@@ -90,27 +111,52 @@ fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: GainEdit
     }
 }
 
-fn try_edit(state: &mut DspState, change: GainEdit) -> Result<(), SourceError> {
+fn try_edit(state: &mut DspState, change: Update) -> Result<(), SourceError> {
     if state.source_type != SourceType::Airspy {
         return Err(SourceError::InvalidParameter(
             "Airspy is not selected".into(),
         ));
     }
+    // Idle edits with no source set the preference for Play. Never
+    // treat a retained, stopped handle as confirmation of a live write.
+    if state.running != state.source.is_some() {
+        return Err(SourceError::InvalidParameter(
+            "Airspy is changing state".into(),
+        ));
+    }
     let mut request = state.gain.airspy;
+    let mut dual = state.gain.software_with_hardware;
     match change {
-        GainEdit::Step(step) if step < LINEARITY_GAIN_STEPS => request.step = step,
-        GainEdit::Step(step) => {
-            return Err(SourceError::InvalidParameter(format!(
-                "invalid linearity step {step}"
-            )));
+        Update::Profile(GainEdit::Step(step)) => request.step = step,
+        Update::Profile(GainEdit::Profile(profile)) => {
+            request = profile;
+            dual = false;
         }
-        GainEdit::Agc(mode) => request.agc = mode,
+        Update::Profile(GainEdit::Agc(mode)) => {
+            request.agc = mode;
+            dual = false;
+        }
+        Update::Hardware(enabled) => {
+            let software = state.gain.airspy_software();
+            dual = enabled && software;
+            request.agc = if enabled {
+                AgcType::Hardware
+            } else {
+                manual_mode(software)
+            };
+        }
+    }
+    if request.step >= LINEARITY_GAIN_STEPS {
+        return Err(SourceError::InvalidParameter(format!(
+            "invalid linearity step {}",
+            request.step
+        )));
     }
     if let Some(source) = &mut state.source {
         apply(source.as_mut(), request)?;
     }
     state.gain.airspy = request;
-    state.gain.edited = true;
+    state.gain.software_with_hardware = dual;
     select_software_agc(state);
     Ok(())
 }
@@ -130,7 +176,7 @@ pub(super) fn set_legacy_step(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, 
 
 pub(super) fn set_hardware_agc(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
     if state.source_type == SourceType::Airspy {
-        set_agc_flag(state, tx, enabled, AgcType::Hardware);
+        apply_edit(state, tx, Update::Hardware(enabled));
         return;
     }
     state.tuner_agc_auto = enabled;
@@ -141,22 +187,24 @@ pub(super) fn set_hardware_agc(state: &mut DspState, tx: &mpsc::Sender<DspToUi>,
     }
 }
 
-pub(super) fn set_software_agc(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
-    if state.source_type == SourceType::Airspy {
-        set_agc_flag(state, tx, enabled, AgcType::Software);
-        return;
+/// Headless software-only commands never reprogram the tuner.
+pub(super) fn set_software_agc(state: &mut DspState, enabled: bool) {
+    if state.source_type != SourceType::Airspy {
+        state.gain.rtl_software = enabled;
+    } else if !state.gain.reopen_required {
+        if state.gain.airspy.agc == AgcType::Hardware {
+            state.gain.software_with_hardware = enabled;
+        } else {
+            state.gain.airspy.agc = manual_mode(enabled);
+        }
     }
-    state.gain.rtl_software = enabled;
     select_software_agc(state);
 }
 
-fn set_agc_flag(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool, mode: AgcType) {
-    if enabled || state.gain.airspy.agc == mode {
-        edit(
-            state,
-            tx,
-            None,
-            GainEdit::Agc(if enabled { mode } else { AgcType::Off }),
-        );
+fn manual_mode(software: bool) -> AgcType {
+    if software {
+        AgcType::Software
+    } else {
+        AgcType::Off
     }
 }

@@ -425,7 +425,7 @@ impl AgcType {
 }
 
 /// Airspy stores an integer linearity step even in automatic mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AirspyGain {
     pub step: u8,
     pub agc: AgcType,
@@ -446,6 +446,8 @@ impl Default for AirspyGain {
 pub enum GainEdit {
     Step(u8),
     Agc(AgcType),
+    /// Recall the step and mode from one Airspy bookmark together.
+    Profile(AirspyGain),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -614,16 +616,11 @@ pub enum UiToDsp {
         id: GainEditId,
         edit: GainEdit,
     },
-    /// Set the RTL-SDR tuner gain (dB). Converted to tenths internally.
+    /// Set RTL gain in dB or an Airspy integer step. GTK uses `SetAirspyGain` for acknowledgement.
     SetGain(f64),
-    /// Enable or disable the RTL-SDR **hardware** tuner AGC
-    /// (tuner's internal VGA switches to AGC mode). Mutually
-    /// exclusive with the software AGC path via the UI selector
-    /// shipping in #356 / #357 — not at the DSP layer, though,
-    /// since in principle both could run simultaneously (the
-    /// tuner-side AGC would normalize the RF level and the
-    /// software AGC would further refine on the IQ side). The
-    /// UI mutex is the policy layer.
+    /// Enable or disable hardware AGC independently of software AGC.
+    /// The GTK selector offers one mode at a time. Headless callers can
+    /// combine tuner AGC and software processing of the IQ stream.
     SetAgc(bool),
     /// Enable or disable the **software** IF AGC — a pure-DSP
     /// envelope follower on the IQ stream inside `IfChain`. Well-

@@ -189,3 +189,56 @@ fn airspy_gain_rapid_edits_reconcile_to_the_latest_reply_and_keep_rtl_agc() {
     assert!(!ctx.gain_row.is_sensitive());
     no_gain_writes(&rx);
 }
+
+fn recall_bookmark(ctx: &DspEventCtx, bookmark: &sidebar::navigation_panel::Bookmark) {
+    crate::window::navigation::restore_bookmark_profile(
+        bookmark,
+        &ctx.state,
+        &ctx.radio_panel,
+        &ctx.gain_row,
+        &ctx.agc_row,
+        &ctx.volume_button,
+    );
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn airspy_bookmarks_preserve_units_and_recall_only_the_accepted_profile() {
+    let (ctx, panels, rx) = setup(Some(AgcType::Software));
+    let mut bookmark = sidebar::navigation_panel::Bookmark::new(
+        "Local",
+        100_000_000,
+        sdr_types::DemodMode::Wfm,
+        200_000.0,
+    );
+    bookmark.gain = Some(14.9);
+    bookmark.agc = Some(false);
+    bookmark.agc_type = Some(AgcType::Hardware);
+    recall_bookmark(&ctx, &bookmark);
+    assert_eq!(ctx.gain_row.value(), 14.0);
+    assert_eq!(ctx.agc_row.selected(), panel::AGC_TYPE_SOFTWARE_IDX);
+    no_gain_writes(&rx);
+    ctx.agc_row.set_selected(panel::AGC_TYPE_OFF_IDX);
+    let _ = rx.try_iter().count();
+    crate::window::navigation::capture_receiver_gain(&mut bookmark, &ctx.state);
+    let encoded = serde_json::to_string(&bookmark).unwrap();
+    let bookmark: sidebar::navigation_panel::Bookmark = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(bookmark.airspy_gain, Some(AirspyGain::default()));
+    assert_eq!(
+        (bookmark.gain, bookmark.agc, bookmark.agc_type),
+        (None, None, None)
+    );
+    reply(&ctx, 1, 14, AgcType::Off, GainOutcome::Accepted);
+    recall_bookmark(&ctx, &bookmark);
+    assert!(matches!(rx.try_recv(),Ok(UiToDsp::SetAirspyGain{
+        id:GainEditId(2),edit:GainEdit::Profile(profile)
+    }) if profile==AirspyGain::default()));
+    reply(&ctx, 2, 14, AgcType::Software, GainOutcome::Accepted);
+    panels.source.device_row.set_selected(DEVICE_RTLSDR);
+    recall_bookmark(&ctx, &bookmark);
+    assert_eq!(ctx.gain_row.value(), 14.9);
+    no_gain_writes(&rx);
+}
