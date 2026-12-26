@@ -32,19 +32,14 @@ impl Pair {
 #[derive(Default)]
 pub(super) struct Counters {
     sequence: AtomicU64,
-    total: Pair,
+    live: Pair,
     queued: Pair,
-    run_active: AtomicBool,
+    accepted: AtomicBool,
+    unplaced_driver: AtomicU64,
     reported: AtomicU64,
 }
 
 impl Counters {
-    /// Only a successful start replaces the previous driver report. A
-    /// failed restart can be followed by another stop of the same run.
-    pub fn started(&self) {
-        self.run_active.store(true, SeqCst);
-    }
-
     /// Called on the single producer before the settling gate. Count even
     /// deltas intentionally filtered out so join cannot reintroduce them.
     pub fn reported(&self, delta: u64) {
@@ -58,20 +53,22 @@ impl Counters {
     /// losses for which no callback arrived. Never advance the queue marker.
     pub fn joined(&self, dropped: Option<u64>) {
         let seen = self.reported.swap(0, SeqCst);
-        if !self.run_active.swap(false, SeqCst) {
+        // Require a delivery past the gate. A run stopped while settling
+        // has no accepted samples, and failed starts retain the old report.
+        if !self.accepted.swap(false, SeqCst) {
             return;
         }
         let missing = dropped.unwrap_or_default().saturating_sub(seen);
         if missing > 0 {
-            let mut total = self.total.load();
-            total.driver = total.driver.saturating_add(missing);
-            self.publish(total, false);
+            let previous = self.unplaced_driver.load(SeqCst);
+            self.unplaced_driver
+                .store(previous.saturating_add(missing), SeqCst);
         }
     }
 
     fn publish(&self, total: IqLoss, queued: bool) {
         self.sequence.fetch_add(1, SeqCst);
-        self.total.store(total);
+        self.live.store(total);
         if queued {
             self.queued.store(total);
         }
@@ -81,11 +78,12 @@ impl Counters {
     pub fn snapshot(&self) -> IqLossSnapshot {
         loop {
             let before = self.sequence.load(SeqCst);
-            let total = self.total.load();
+            let total = self.live.load();
             let queued = self.queued.load();
             if before.is_multiple_of(2) && before == self.sequence.load(SeqCst) {
                 return IqLossSnapshot {
-                    total,
+                    live: total,
+                    unplaced_driver: self.unplaced_driver.load(SeqCst),
                     queued,
                     read: IqLoss::default(),
                 };
@@ -106,7 +104,7 @@ pub(super) fn bridge_transfer(
     let Samples::Float32(block) = samples else {
         return false;
     };
-    let mut lost = counts.total.load();
+    let mut lost = counts.live.load();
     lost.driver = lost.driver.saturating_add(driver);
     let pending = PendingBlock {
         samples: block.to_vec(),
@@ -121,6 +119,7 @@ pub(super) fn bridge_transfer(
         }
         Err(TrySendError::Disconnected(_)) => return false,
     }
+    counts.accepted.store(true, SeqCst);
     true
 }
 
@@ -144,7 +143,7 @@ mod tests {
         send(2, 0);
         send(5, 9);
         assert_eq!(
-            counts.snapshot().total,
+            counts.snapshot().total(),
             IqLoss {
                 driver: 132,
                 bridge: 7
@@ -160,13 +159,13 @@ mod tests {
         );
         assert_eq!(counts.snapshot().queued, first.lost);
         send(3, 0);
-        let baseline = counts.snapshot().total;
+        let baseline = counts.snapshot().total();
         send(11, 1);
         drop(tx);
         assert_eq!(rx.try_recv().expect("queued block").lost, baseline);
         assert_eq!(counts.snapshot().queued, baseline);
         assert_eq!(
-            counts.snapshot().total.since(baseline),
+            counts.snapshot().total().since(baseline),
             IqLoss {
                 driver: 1,
                 bridge: 11

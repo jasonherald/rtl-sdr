@@ -120,7 +120,6 @@ impl Stream {
             }
             keep
         })?;
-        losses.started();
         Ok(Self {
             rate,
             blocks,

@@ -480,7 +480,7 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     Stream::change(&mut slot, &mut device, previous, next).expect("retune");
     // Mock::stop also simulates one final callback racing the join.
     assert_eq!(
-        totals.snapshot().total,
+        totals.snapshot().total(),
         IqLoss {
             driver: 123,
             bridge: 6
@@ -491,7 +491,7 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     let send = device.callbacks.last_mut().expect("new consumer");
     assert!(send(&Samples::Float32(&[0.0; 2]), 7));
     assert_eq!(
-        totals.snapshot().total,
+        totals.snapshot().total(),
         IqLoss {
             driver: 130,
             bridge: 6
@@ -499,5 +499,5 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     );
     device.stop().expect("stop");
     let fresh = Stream::start(&mut device, 2_500_000).expect("fresh");
-    assert_eq!(fresh.losses.snapshot().total, IqLoss::default());
+    assert_eq!(fresh.losses.snapshot().total(), IqLoss::default());
 }

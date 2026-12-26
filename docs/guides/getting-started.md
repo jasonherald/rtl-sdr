@@ -77,9 +77,10 @@ even when the samples were already queued at the start. It also includes
 a final queue overrun during recording if no later block reached the queue.
 SDR-RS leaves missing samples out of the WAV.
 
-Check the session totals after **Stop**. The driver cannot tell which WAV
-was open when an overrun occurred if it first reports the loss at shutdown.
-These late reports update the session total only.
+Check the session totals after **Stop**. A loss first reported when the
+receiver retunes or stops has no exact position in a WAV. These late
+reports update the session total only. If a run ends before the first
+usable block gets through, SDR-RS excludes that run's settling losses.
 
 If reception ends unexpectedly, check the message for a disconnected USB
 device, a stalled endpoint or a worker failure. A separate shutdown warning

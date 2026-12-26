@@ -11,6 +11,7 @@ struct Receiver {
     lost: Arc<Mutex<IqLossSnapshot>>,
     blocks: VecDeque<IqLoss>,
     tail: IqLoss,
+    at_retune: u64,
     read_error: bool,
     off_error: bool,
 }
@@ -24,14 +25,15 @@ impl Source for Receiver {
     }
     fn stop(&mut self) -> Result<(), SourceError> {
         let mut snapshot = self.lost.lock().unwrap();
-        snapshot.total.driver += self.tail.driver;
-        snapshot.total.bridge += self.tail.bridge;
+        snapshot.unplaced_driver += self.tail.driver;
+        snapshot.live.bridge += self.tail.bridge;
         if self.off_error {
             return Err(SourceError::ReadFailed("receiver OFF unconfirmed".into()));
         }
         Ok(())
     }
     fn tune(&mut self, _: f64) -> Result<(), SourceError> {
+        self.lost.lock().unwrap().unplaced_driver += std::mem::take(&mut self.at_retune);
         Ok(())
     }
     fn sample_rate(&self) -> f64 {
@@ -87,10 +89,10 @@ fn airspy_new_wav_excludes_old_losses_and_counts_a_final_overrun_without_a_read(
     let receiver = Receiver::default();
     let lost = receiver.lost.clone();
     let (mut state, tx, rx) = setup(receiver);
-    lost.lock().unwrap().total = loss(8, 12);
+    lost.lock().unwrap().live = loss(8, 12);
     let path = recording_acars::temp_wav("first-airspy");
     handle_command(&mut state, &tx, UiToDsp::StartIqRecording(path.clone()));
-    lost.lock().unwrap().total = loss(131, 17);
+    lost.lock().unwrap().live = loss(131, 17);
     handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
     // GTK resetting the toggle after completion can echo a second Stop.
     handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
@@ -152,7 +154,7 @@ fn airspy_status_reports_first_and_last_totals_without_per_block_events() {
     let (mut state, tx, rx) = setup(receiver);
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
     for count in 1..=5 {
-        lost.lock().unwrap().total.driver = count;
+        lost.lock().unwrap().live.driver = count;
         process_iq_block(&mut state, &tx, &fft);
     }
     handle_command(&mut state, &tx, UiToDsp::Stop);
@@ -183,7 +185,7 @@ fn airspy_wav_follows_written_samples_across_a_prequeued_gap_and_a_final_overrun
     };
     let lost = receiver.lost.clone();
     *lost.lock().unwrap() = IqLossSnapshot {
-        total: after,
+        live: after,
         queued: after,
         ..Default::default()
     };
@@ -197,9 +199,10 @@ fn airspy_wav_follows_written_samples_across_a_prequeued_gap_and_a_final_overrun
     // A later gap is on unwritten data. Only the trailing full-queue loss
     // (2 driver, 4 queue) adds to the gap in the WAV (10 driver, 7 queue).
     *lost.lock().unwrap() = IqLossSnapshot {
-        total: loss(38, 25),
+        live: loss(38, 25),
         queued: loss(36, 21),
         read: after,
+        unplaced_driver: 0,
     };
     handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
     assert_eq!(
@@ -226,7 +229,7 @@ fn airspy_gap_before_first_written_sample_and_after_last_are_session_only() {
     handle_command(&mut state, &tx, UiToDsp::StartIqRecording(path));
     let later = loss(90, 95);
     *lost.lock().unwrap() = IqLossSnapshot {
-        total: later,
+        live: later,
         queued: later,
         ..Default::default()
     };
@@ -234,4 +237,48 @@ fn airspy_gap_before_first_written_sample_and_after_last_are_session_only() {
     process_iq_block(&mut state, &tx, &fft);
     handle_command(&mut state, &tx, UiToDsp::Stop);
     assert_eq!(summaries(&rx), [IqRecordingSummary::default()]);
+}
+
+#[test]
+fn airspy_retune_reports_older_loss_only_in_session_and_preserves_wav_gaps() {
+    let receiver = Receiver {
+        blocks: [loss(0, 0), loss(9, 2)].into(),
+        at_retune: 65_536,
+        ..Default::default()
+    };
+    let lost = receiver.lost.clone();
+    let (mut state, tx, rx) = setup(receiver);
+    let fft = SharedFftBuffer::new(state.frontend.fft_size());
+    let path = recording_acars::temp_wav("late-driver-loss");
+    handle_command(&mut state, &tx, UiToDsp::StartIqRecording(path));
+    // A drop from before Record becomes visible only on the old run's join.
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::Tune {
+            id: 1,
+            freq_hz: 107_000_000.0,
+        },
+    );
+    assert_eq!(lost.lock().unwrap().unplaced_driver, 65_536);
+    process_iq_block(&mut state, &tx, &fft);
+    // A gap within the WAV and a final callback dropped at the bridge.
+    {
+        let mut current = lost.lock().unwrap();
+        current.queued = loss(9, 2);
+        current.live = loss(12, 6);
+    }
+    process_iq_block(&mut state, &tx, &fft);
+    handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
+    let mut session = None;
+    let mut wav = vec![];
+    for event in drain(&rx) {
+        match event {
+            DspToUi::IqLossChanged { lost, .. } => session = Some(lost),
+            DspToUi::IqRecordingStopped(summary) => wav.push(summary.lost),
+            _ => {}
+        }
+    }
+    assert_eq!(session, Some(loss(65_536 + 12, 6)));
+    assert_eq!(wav, [loss(12, 6)]);
 }
