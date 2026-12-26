@@ -16,11 +16,8 @@ use super::{
 
 /// Hz → MHz conversion factor for the downlink formatter.
 const HZ_PER_MHZ: f64 = 1_000_000.0;
-/// Decimal-place ceiling for the formatted MHz string. Pinned to
-/// 4 to preserve NOAA 18's 137.9125 MHz off-channel offset; any
-/// catalog entry with finer-than-100-Hz precision would lose
-/// digits past this.
-const DOWNLINK_MAX_DECIMALS: usize = 4;
+/// Include individual Hz in user-specified downlinks.
+const DOWNLINK_MAX_DECIMALS: usize = 6;
 /// Decimal-place floor for the formatted MHz string. Padded out
 /// to 3 even for round numbers so every panel row lines up
 /// visually ("137.100" not "137.1").
@@ -98,7 +95,21 @@ pub fn tune_target_for_pass(
     Option<sdr_sat::ImagingProtocol>,
     u32,
 )> {
+    tune_target_in_catalog(pass, &sdr_sat::SatelliteCatalog::default())
+}
+
+pub(crate) fn tune_target_in_catalog(
+    pass: &Pass,
+    catalog: &sdr_sat::SatelliteCatalog,
+) -> Option<(
+    u64,
+    sdr_types::DemodMode,
+    u32,
+    Option<sdr_sat::ImagingProtocol>,
+    u32,
+)> {
     known_satellite_for_pass(pass).map(|s| {
+        let s = catalog.resolve(s);
         (
             s.downlink_hz,
             s.demod_mode,
@@ -122,7 +133,7 @@ pub fn tune_target_for_pass(
 )]
 pub fn format_downlink_mhz(hz: u64) -> String {
     let mhz = hz as f64 / HZ_PER_MHZ;
-    // Up to MAX decimals (4 → 137.9125), then trim trailing zeros
+    // Use up to six decimals, then trim trailing zeros
     // so 137.100 reads as "137.100" and 145.800 as "145.800" but
     // 137.9125 keeps its 4th digit.
     let raw = format!("{mhz:.DOWNLINK_MAX_DECIMALS$}");
@@ -147,14 +158,28 @@ pub fn format_downlink_mhz(hz: u64) -> String {
 /// isn't in [`KNOWN_SATELLITES`] (no downlink to display).
 #[must_use]
 pub fn format_pass_subtitle(pass: &Pass) -> String {
+    pass_subtitle_in_catalog(pass, &sdr_sat::SatelliteCatalog::default())
+}
+
+pub(crate) fn pass_subtitle_in_catalog(pass: &Pass, catalog: &sdr_sat::SatelliteCatalog) -> String {
     let quality = pass_quality_label(pass.max_elevation_deg);
     let geometry = format!(
         "max el {:.0}°  ·  AOS {:.0}° → LOS {:.0}°",
         pass.max_elevation_deg, pass.start_az_deg, pass.end_az_deg,
     );
-    let subtitle = match downlink_hz_for_pass(pass) {
-        Some(hz) => format!("{quality}  ·  {}  ·  {geometry}", format_downlink_mhz(hz)),
-        None => format!("{quality}  ·  {geometry}"),
+    let subtitle = if let Some(known) = known_satellite_for_pass(pass) {
+        let sat = catalog.resolve(known);
+        let downlink = format_downlink_mhz(sat.downlink_hz);
+        if catalog.is_overridden(sat.norad_id) {
+            format!(
+                "⚠ Override active · {downlink} · {} Hz BW\n{quality}  ·  {geometry}",
+                sat.bandwidth_hz
+            )
+        } else {
+            format!("{quality}  ·  {downlink}  ·  {geometry}")
+        }
+    } else {
+        format!("{quality}  ·  {geometry}")
     };
     // Stale elements still predict, but the user must see that the
     // AOS may be minutes off and a refresh is due (#718).

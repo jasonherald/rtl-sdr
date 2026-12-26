@@ -45,6 +45,9 @@ pub(super) fn build_recompute(
         let tune_for_recompute = Rc::clone(tune_to_satellite);
         let watched_for_recompute = Rc::clone(watched);
         let config_for_recompute = std::sync::Arc::clone(config);
+        // Resolve this immutable startup setting once for the whole
+        // panel. Rebuilding pass rows never reads or parses the map.
+        let catalog = sdr_sat::SatelliteCatalog::new(&config.satellite_overrides());
         Rc::new(move || {
             let Some(panel) = panel_weak_recompute.upgrade() else {
                 return;
@@ -56,6 +59,7 @@ pub(super) fn build_recompute(
                 &tune_for_recompute,
                 &watched_for_recompute,
                 &config_for_recompute,
+                &catalog,
             );
         })
     } else {
@@ -468,11 +472,10 @@ fn rebuild_pass_rows(
     tune: &Rc<TuneFn>,
     watched: &Rc<RefCell<std::collections::HashSet<u32>>>,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
+    catalog: &sdr_sat::SatelliteCatalog,
 ) {
     use sdr_sat::GroundStation;
-    use sidebar::satellites_panel::{
-        enumerate_upcoming_passes, format_pass_subtitle, format_pass_title,
-    };
+    use sidebar::satellites_panel::enumerate_upcoming_passes;
 
     // Drop the previous pass rows — these are throwaway,
     // built fresh per recompute.
@@ -504,22 +507,7 @@ fn rebuild_pass_rows(
     let filters = sidebar::satellites_panel::filters::RecordingFilters::load(config);
     let mut new_rows = Vec::with_capacity(passes.len());
     for pass in passes {
-        let row = adw::ActionRow::builder()
-            .title(format_pass_title(&pass, now))
-            .subtitle(format_pass_subtitle(&pass))
-            .build();
-        // Per-row play button — one-click tune to the
-        // satellite's downlink with the right demod / BW.
-        // Skipped when the satellite isn't in the catalog
-        // (impossible in practice but the lookup type is
-        // `Option`, so we fail closed — no button rather
-        // than a button that does nothing).
-        // Per-row play button: ignore the 4th element
-        // (`Option<ImagingProtocol>`) — manual tune is a
-        // user-initiated action and works on any catalog
-        // entry. Only the auto-record path filters on
-        // `Some(protocol)`.
-        attach_pass_play_button(&row, &pass, tune);
+        let row = build_pass_row(&pass, now, tune, catalog);
         // 🔔 watch-toggle (#510) — per-satellite, NOT
         // per-pass. Toggling on row N flips the user's
         // subscription for THIS satellite. Mirrored across
@@ -659,6 +647,22 @@ fn on_pass_bell_toggled(
     }
 }
 
+fn build_pass_row(
+    pass: &sdr_sat::Pass,
+    now: jiff::Timestamp,
+    tune: &Rc<TuneFn>,
+    catalog: &sdr_sat::SatelliteCatalog,
+) -> adw::ActionRow {
+    use sidebar::satellites_panel::{format_pass_title, pass_subtitle_in_catalog};
+
+    let row = adw::ActionRow::builder()
+        .title(format_pass_title(pass, now))
+        .subtitle(pass_subtitle_in_catalog(pass, catalog))
+        .build();
+    attach_pass_play_button(&row, pass, tune, catalog);
+    row
+}
+
 /// Per-row play button — one-click tune to the satellite's downlink
 /// with the right demod / BW. Skipped when the satellite isn't in the
 /// catalog (impossible in practice but the lookup type is `Option`,
@@ -666,10 +670,16 @@ fn on_pass_bell_toggled(
 /// nothing). The 4th tuple element (`Option<ImagingProtocol>`) is
 /// ignored — manual tune is user-initiated and works on any catalog
 /// entry; only the auto-record path filters on `Some(protocol)`.
-fn attach_pass_play_button(row: &adw::ActionRow, pass: &sdr_sat::Pass, tune: &Rc<TuneFn>) {
-    use sidebar::satellites_panel::{format_downlink_mhz, tune_target_for_pass};
+fn attach_pass_play_button(
+    row: &adw::ActionRow,
+    pass: &sdr_sat::Pass,
+    tune: &Rc<TuneFn>,
+    catalog: &sdr_sat::SatelliteCatalog,
+) {
+    use sidebar::satellites_panel::{format_downlink_mhz, tune_target_in_catalog};
 
-    let Some((freq_hz, mode, bw_hz, _protocol, _norad_id)) = tune_target_for_pass(pass) else {
+    let Some((freq_hz, mode, bw_hz, _protocol, _norad_id)) = tune_target_in_catalog(pass, catalog)
+    else {
         return;
     };
     let play_btn = gtk4::Button::builder()
@@ -692,3 +702,7 @@ fn attach_pass_play_button(row: &adw::ActionRow, pass: &sdr_sat::Pass, tune: &Rc
     });
     row.add_suffix(&play_btn);
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

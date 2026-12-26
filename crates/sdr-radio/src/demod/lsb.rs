@@ -2,7 +2,7 @@
 
 use sdr_dsp::demod::{SsbDemod, SsbMode};
 use sdr_dsp::loops::Agc;
-use sdr_types::{Complex, DspError, Stereo};
+use sdr_types::{Complex, DspError, LSB_MAX_BANDWIDTH, LSB_MIN_BANDWIDTH, Stereo};
 
 use super::{
     DemodConfig, Demodulator, SSB_AGC_ATTACK, SSB_AGC_DECAY, SSB_AGC_INIT_GAIN, SSB_AGC_MAX_GAIN,
@@ -17,12 +17,6 @@ const LSB_AF_SAMPLE_RATE: f64 = 24_000.0;
 
 /// Default channel bandwidth for LSB (Hz).
 const LSB_DEFAULT_BANDWIDTH: f64 = 2_800.0;
-
-/// Minimum bandwidth for LSB (Hz).
-const LSB_MIN_BANDWIDTH: f64 = 500.0;
-
-/// Maximum bandwidth for LSB (Hz).
-const LSB_MAX_BANDWIDTH: f64 = 12_000.0;
 
 /// Default frequency snap interval for LSB (Hz).
 const LSB_SNAP_INTERVAL: f64 = 100.0;

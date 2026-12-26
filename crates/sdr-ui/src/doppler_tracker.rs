@@ -17,7 +17,7 @@ pub const FREQ_MATCH_TOLERANCE_HZ: f64 = 20_000.0;
 /// and fed into [`pick_active_satellite`].
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate {
-    pub satellite: &'static KnownSatellite,
+    pub satellite: KnownSatellite,
     /// Elevation in degrees relative to the user's ground
     /// station, computed at the current evaluation time.
     /// Negative values mean below the horizon.
@@ -66,7 +66,7 @@ pub fn should_tick(master_enabled: bool, is_running: bool) -> bool {
 ///      and station math; this function only decides which
 ///      among the matches wins.
 ///
-/// Returns `Some(&KnownSatellite)` for the highest-elevation
+/// Returns `Some(KnownSatellite)` for the highest-elevation
 /// above-horizon match. Ties are broken by `candidates` order
 /// (caller passes them in `KNOWN_SATELLITES` order so the result
 /// is deterministic). Returns `None` if the master switch is
@@ -75,7 +75,7 @@ pub fn should_tick(master_enabled: bool, is_running: bool) -> bool {
 pub fn pick_active_satellite(
     master_enabled: bool,
     candidates: &[Candidate],
-) -> Option<&'static KnownSatellite> {
+) -> Option<KnownSatellite> {
     if !master_enabled {
         return None;
     }
@@ -152,7 +152,7 @@ pub fn compute_doppler_offset_hz(
 #[derive(Debug, Default)]
 pub struct DopplerTracker {
     master_enabled: bool,
-    active: Option<&'static KnownSatellite>,
+    active: Option<KnownSatellite>,
     user_reference_offset_hz: f64,
 }
 
@@ -233,10 +233,10 @@ impl DopplerTracker {
     /// if the active satellite changed (useful for the wiring
     /// layer to know it needs to dispatch a `SetVfoOffset` and/or
     /// update the status bar).
-    pub fn set_active(&mut self, satellite: Option<&'static KnownSatellite>) -> bool {
+    pub fn set_active(&mut self, satellite: Option<KnownSatellite>) -> bool {
         let changed = match (self.active, satellite) {
             (None, None) => false,
-            (Some(a), Some(b)) => !std::ptr::eq(a, b),
+            (Some(a), Some(b)) => a.norad_id != b.norad_id || a.downlink_hz != b.downlink_hz,
             _ => true,
         };
         if changed {
@@ -249,7 +249,7 @@ impl DopplerTracker {
 
     /// Currently-active satellite (if any).
     #[must_use]
-    pub fn active(&self) -> Option<&'static KnownSatellite> {
+    pub fn active(&self) -> Option<KnownSatellite> {
         self.active
     }
 
@@ -333,16 +333,16 @@ mod tests {
         lrpt_differential: false,
     };
 
-    fn noaa_15() -> &'static KnownSatellite {
-        &FIXTURE_A
+    fn noaa_15() -> KnownSatellite {
+        FIXTURE_A
     }
 
-    fn noaa_18() -> &'static KnownSatellite {
-        &FIXTURE_B
+    fn noaa_18() -> KnownSatellite {
+        FIXTURE_B
     }
 
-    fn noaa_19() -> &'static KnownSatellite {
-        &FIXTURE_C
+    fn noaa_19() -> KnownSatellite {
+        FIXTURE_C
     }
 
     #[test]
