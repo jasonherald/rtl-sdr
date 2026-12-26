@@ -140,6 +140,7 @@ fn lrpt_recorder() -> AutoRecorder {
 }
 
 mod arming;
+mod filters;
 mod lifecycle;
 mod lrpt;
 mod paths_audio;
