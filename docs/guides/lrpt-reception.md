@@ -26,6 +26,14 @@ transmitter is on or which channels it will send. The older METEOR-M 2
 
 ## Record automatically
 
+Under **Record protocols**, leave **LRPT** checked for both Meteor
+satellites. To skip one, open the eye menu on any of its upcoming
+passes and choose **Exclude satellite**. **Include satellite** lets
+you record just that satellite even with **LRPT** unchecked.
+**Use protocol setting** clears the override. The bell controls
+alerts independently. These choices apply when a pass starts and
+leave a recording already in progress alone.
+
 1. Enable **Auto-record satellite passes**. For colour images, also
    enable **Save false-colour composites — LRPT only**. The audio
    recording option does not apply to LRPT.

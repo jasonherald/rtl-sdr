@@ -49,6 +49,7 @@ pub fn build_satellites_panel() -> SatellitesPanel {
         refresh_spinner,
         notify_lead_row,
         auto_record_switch: recording.auto_record_switch,
+        record_protocols: recording.record_protocols,
         auto_record_audio_switch: recording.auto_record_audio_switch,
         auto_record_composites_switch: recording.auto_record_composites_switch,
         auto_record_quality_row: recording.auto_record_quality_row,
@@ -223,6 +224,7 @@ fn build_notify_group(page: &adw::PreferencesPage) -> adw::SpinRow {
 /// positionally. Split out per the 50-NLOC gate (#819).
 struct RecordingRows {
     auto_record_switch: adw::SwitchRow,
+    record_protocols: [gtk4::CheckButton; 3],
     auto_record_audio_switch: adw::SwitchRow,
     auto_record_composites_switch: adw::SwitchRow,
     auto_record_quality_row: adw::ComboRow,
@@ -245,6 +247,7 @@ fn build_recording_group(page: &adw::PreferencesPage) -> RecordingRows {
         .active(false)
         .build();
     recording_group.add(&auto_record_switch);
+    let record_protocols = build_protocol_row(&recording_group);
 
     let auto_record_quality_row = build_quality_row(&recording_group, &auto_record_switch);
 
@@ -308,11 +311,52 @@ fn build_recording_group(page: &adw::PreferencesPage) -> RecordingRows {
 
     RecordingRows {
         auto_record_switch,
+        record_protocols,
         auto_record_audio_switch,
         auto_record_composites_switch,
         auto_record_quality_row,
         doppler_switch,
     }
+}
+
+/// Stack the labels above the checkboxes to fit the narrow sidebar.
+fn build_protocol_row(group: &adw::PreferencesGroup) -> [gtk4::CheckButton; 3] {
+    let title = "Record protocols";
+    let column = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    column.append(&gtk4::Label::builder().label(title).xalign(0.0).build());
+    let choices = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let buttons = super::filters::PROTOCOLS.map(|(_, name)| {
+        let button = gtk4::CheckButton::with_label(&name.to_ascii_uppercase());
+        button.set_active(true);
+        choices.append(&button);
+        button
+    });
+    buttons[0].set_tooltip_text(Some(
+        "The catalog currently has no active APT transmitters.",
+    ));
+    column.append(&choices);
+    let hint = gtk4::Label::builder()
+        .label("Use the eye menu on a pass to override these choices for that satellite.")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    column.append(&hint);
+    group.add(
+        &adw::PreferencesRow::builder()
+            .title(title)
+            .child(&column)
+            .activatable(false)
+            .build(),
+    );
+    buttons
 }
 
 /// Quality-threshold combo for the Recording group, added to the

@@ -51,6 +51,16 @@ passes a narrow band around 137.5 MHz and strongly attenuates the
 connection. Bypass the 137 MHz filter and leave bias-T off for a
 directly connected passive antenna.
 
+## Choosing which passes to record
+
+To record ISS passes, enable **Auto-record satellite passes** and check
+**SSTV** under **Record protocols**. Outside an event window, uncheck
+**SSTV** to skip ISS passes while leaving Meteor LRPT enabled.
+
+The eye menu on any ISS pass lets you include or exclude that satellite
+regardless of the protocol checkbox. Select **Use protocol setting** to
+clear the override. The master switch and minimum elevation still apply.
+
 ## Your first pass
 
 ### 1. Set your ground station
