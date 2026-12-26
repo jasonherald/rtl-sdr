@@ -426,7 +426,7 @@ pub fn open_lrpt_viewer_window<W: gtk4::prelude::IsA<gtk4::Window>>(
 /// [`spawn_export_worker`]'s `gio::spawn_blocking` — same pattern
 /// as the LOS `SaveLrptPass` handler; before this, the manual
 /// Export PNG button froze the GTK main loop on any large channel
-/// (Cairo PNG encoding is O(width × `n_lines`), not negligible at
+/// (PNG encoding is O(width × `n_lines`), not negligible at
 /// the ≤8192-line cap; per `CodeRabbit` round 10 on PR #543).
 ///
 /// Composite-mode aware: `snapshot_for_export` returns an

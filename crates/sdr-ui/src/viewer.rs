@@ -1,24 +1,6 @@
-//! Shared error type for the live image viewers (NOAA APT
-//! [`crate::apt_viewer`] and Meteor-M LRPT [`crate::lrpt_viewer`]).
-//!
-//! Both viewers hit the same Cairo + filesystem error categories
-//! when rendering and writing PNGs — this module collects the
-//! discriminants in one place so callers can match on `Cairo` /
-//! `Io` / `EmptyChannel` etc. without parsing strings.
-//!
-//! ## Why one shared type instead of per-viewer
-//!
-//! Pre-existing `Result<_, String>` returns (closed by issue
-//! [#545](https://github.com/jasonherald/rtl-sdr/issues/545))
-//! erased source context — callers couldn't distinguish a
-//! transient Cairo failure from a missing-channel domain
-//! condition without substring matching. CR's PR #543 review
-//! flagged the project guideline that library crates use
-//! `thiserror`. The two viewers' error sets overlap completely
-//! (both use Cairo, both write PNGs, both have empty / missing
-//! domain conditions), so a single `ViewerError` keeps the
-//! conversion cheap and avoids duplication. New variants land
-//! here when either viewer needs them.
+//! Shared errors for the live image viewers and PNG export paths.
+//! Rendering and APT image processing use Cairo. Raw LRPT and SSTV
+//! buffers use the checked PNG encoder from `sdr_lrpt`.
 //!
 //! ## How to construct a Cairo error
 //!
@@ -35,13 +17,14 @@
 //! })?;
 //! ```
 
-use std::path::PathBuf;
+use sdr_lrpt::image::{PngExportError, PngImage};
+use std::path::{Path, PathBuf};
 
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 
-/// Errors returned by the APT and LRPT image viewers' renderer
+/// Errors returned by the image viewers' renderer
 /// and PNG-export paths. Constructed at the failing call site
 /// so the `Display` output identifies which step failed.
 ///
@@ -74,6 +57,10 @@ pub enum ViewerError {
     /// errors internally.
     #[error("PNG encoder failed: {0}")]
     PngEncode(#[from] cairo::IoError),
+
+    /// Raw image encoding failed, including writing the final PNG bytes.
+    #[error("PNG encoder failed: {0}")]
+    ImageEncode(#[source] PngExportError),
 
     /// Filesystem operation failed — `std::fs::File::create`
     /// or `std::fs::create_dir_all`. `op` identifies which.
@@ -154,7 +141,7 @@ pub enum ViewerError {
         recipe_name: &'static str,
     },
 
-    /// Export dimension exceeds Cairo's `i32` API limit.
+    /// Export dimension exceeds the PNG or Cairo limit.
     /// `dim` identifies which axis (`"width"`, `"height"`,
     /// `"width × height"` for the multiply-overflow case).
     #[error("export dimension {dim} = {value} exceeds i32::MAX")]
@@ -171,6 +158,44 @@ pub enum ViewerError {
     /// easy to match on for the "nothing to export yet" UX.
     #[error("export size is zero (width × height = 0)")]
     ZeroSized,
+}
+
+impl From<PngExportError> for ViewerError {
+    fn from(error: PngExportError) -> Self {
+        match error {
+            PngExportError::EmptyChannel => Self::EmptyChannel { apid: None },
+            PngExportError::ZeroSized => Self::ZeroSized,
+            PngExportError::DimensionTooLarge { dim, value } => {
+                Self::DimensionTooLarge { dim, value }
+            }
+            PngExportError::BufferSizeMismatch => Self::InvalidBuffer(error.to_string()),
+            PngExportError::Save(_) | PngExportError::CompositeUnavailable => {
+                Self::ImageEncode(error)
+            }
+        }
+    }
+}
+
+/// The input has passed shape checks before we can truncate a destination.
+pub(crate) fn save_png(path: &Path, image: &PngImage<'_>) -> Result<(), ViewerError> {
+    image.write_to(create_png(path)?)?;
+    Ok(())
+}
+
+/// Both raw pixel exports and cached Cairo surfaces support a fresh directory.
+pub(crate) fn create_png(path: &Path) -> Result<std::fs::File, ViewerError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|source| ViewerError::Io {
+            op: "create_dir_all",
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    std::fs::File::create(path).map_err(|source| ViewerError::Io {
+        op: "file create",
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 #[cfg(test)]
