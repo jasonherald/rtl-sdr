@@ -469,6 +469,7 @@ pub use passes::{
     downlink_hz_for_pass, enumerate_upcoming_passes, format_downlink_mhz, format_pass_subtitle,
     format_pass_title, norad_id_for_pass, pass_quality_label, tune_target_for_pass,
 };
+pub(crate) use passes::{pass_subtitle_in_catalog, tune_target_in_catalog};
 pub use persistence::{
     TleSweep, doppler_pref_to_keep, format_last_refresh, format_partial_refresh,
     load_auto_record_apt, load_auto_record_audio, load_auto_record_composites,

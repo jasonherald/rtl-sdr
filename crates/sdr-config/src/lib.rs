@@ -5,6 +5,8 @@
 
 pub mod keyring_store;
 pub use keyring_store::KeyringStore;
+mod satellite_overrides;
+pub use sdr_types::SatelliteOverrides;
 
 use sdr_types::ConfigError;
 use serde_json::Value;

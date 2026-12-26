@@ -552,6 +552,7 @@ pub struct AppState {
     /// to persist a learned `sat_id → name` table via
     /// `crate::sidebar::orbcomm_persistence::save_orbcomm_sat_names`.
     pub config: std::sync::Arc<sdr_config::ConfigManager>,
+    pub(crate) satellite_catalog: Rc<sdr_sat::SatelliteCatalog>,
     /// Stash for the **full batch** of `RecorderAction`s a
     /// recorder tick yielded when ACARS was engaged. The
     /// recorder tick site detects a `StartAutoRecord` in the
@@ -674,7 +675,10 @@ impl AppState {
         ui_tx: mpsc::Sender<UiToDsp>,
         config: std::sync::Arc<sdr_config::ConfigManager>,
     ) -> Rc<Self> {
-        Rc::new(Self {
+        let satellite_catalog = Rc::new(sdr_sat::SatelliteCatalog::new(
+            &config.satellite_overrides(),
+        ));
+        let state = Rc::new(Self {
             is_running: Cell::new(false),
             play_after_stop: Cell::new(None),
             source_id: Cell::default(),
@@ -761,10 +765,16 @@ impl AppState {
             orbcomm_sat_names: RefCell::new(std::collections::HashMap::new()),
             orbcomm_tles: RefCell::new(Vec::new()),
             orbcomm_tle_cache: RefCell::new(None),
+            satellite_catalog,
             config,
             pending_aos_actions: RefCell::new(None),
             recorder_action_interpreter: RefCell::new(None),
-        })
+        });
+        state
+            .auto_recorder
+            .borrow_mut()
+            .set_catalog(Rc::clone(&state.satellite_catalog));
+        state
     }
 
     pub(crate) fn dispatch_tune(&self, freq_hz: f64) {

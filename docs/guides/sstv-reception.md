@@ -322,6 +322,12 @@ shared image buffer regardless of viewer presence.
 
 ---
 
+## Changing the event frequency
+
+If the event uses a different downlink, you can
+[override the ISS preset](satellite-tuning.md) before starting the app.
+That also updates automatic tuning and Doppler tracking for the event.
+
 ## Manual SSTV mode
 
 Unlike APT and LRPT, **SSTV doesn't have a dedicated mode in the
