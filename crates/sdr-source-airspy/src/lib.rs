@@ -17,18 +17,19 @@
 //! [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step is needed.
 
 mod bias;
+mod bridge;
+mod diagnostics;
 mod gain;
 mod rx;
 
 use bias::Session;
+use bridge::{Counters, bridge_transfer};
 use rx::{Setting, Stream};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
-use libairspy_rs::conversion::Samples;
 use libairspy_rs::device::Device;
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, Source};
 use sdr_types::{Complex, SourceError};
 
 /// Composite linearity-gain step count (`airspy_set_linearity_gain`
@@ -126,6 +127,7 @@ fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
 
 /// One delivered block plus the DSP-side read offset into it.
 struct PendingBlock {
+    lost: IqLoss,
     samples: Vec<f32>,
     /// f32 values (not complex samples) already consumed.
     consumed: usize,
@@ -145,6 +147,8 @@ pub struct AirspySource {
     sample_rates: Vec<f64>,
     /// Fresh queue and partial block for this RX run only.
     stream: Option<Stream>,
+    // Retained through stop so even the last full queue is observable.
+    losses: Arc<Counters>,
     gain: gain::GainState,
     /// Desired power for a named unit. First available always opens
     /// unpowered and accepts an explicit live toggle for this session.
@@ -180,6 +184,7 @@ impl AirspySource {
             frequency: 100_000_000.0,
             sample_rates: DEFAULT_SAMPLE_RATES.to_vec(),
             stream: None,
+            losses: Arc::default(),
             gain: gain::GainState::default(),
             bias_tee: false,
             converter_offset_hz: 0.0,
@@ -202,6 +207,19 @@ impl AirspySource {
             self.bias_tee = false;
             self.device_serial = serial;
         }
+    }
+
+    fn finish_session(
+        &mut self,
+        session: Option<Session<impl bias::BiasDevice>>,
+    ) -> Result<(), SourceError> {
+        // Keep the channel connected until stop_rx has requested stop and
+        // joined. Otherwise a racing callback can turn Stop into a failure.
+        let report = self.stream.as_ref().is_some_and(|stream| !stream.reported);
+        let result = session.map_or(Ok(()), |session| session.finish(report));
+        self.stream = None;
+        self.gain.confirmed = None;
+        result
     }
 
     fn open_selected(&self) -> Result<Session<Device>, SourceError> {
@@ -317,43 +335,6 @@ impl AirspySource {
     }
 }
 
-/// Bridge one delivered transfer into the block channel. Runs on the
-/// driver's consumer thread; must never block, so a full channel
-/// drops the block and bumps the drop counter. Returns the
-/// keep-streaming flag.
-fn bridge_transfer(
-    tx: &SyncSender<Vec<f32>>,
-    samples: &Samples<'_>,
-    driver_dropped: u64,
-    bridge_dropped: &AtomicU64,
-) -> bool {
-    let Samples::Float32(block) = samples else {
-        // Unreachable: the sample type is latched to Float32Iq before
-        // start_rx. Stop the stream rather than feed garbage.
-        tracing::error!("AirspySource: non-Float32 block despite Float32Iq latch");
-        return false;
-    };
-    if driver_dropped > 0 {
-        tracing::warn!(driver_dropped, "Airspy driver ring dropped samples");
-    }
-    match tx.try_send(block.to_vec()) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) => {
-            let total = bridge_dropped.fetch_add(1, Ordering::Relaxed) + 1;
-            if total.is_power_of_two() {
-                // Log at 1, 2, 4, 8, ... so a sustained stall is
-                // visible without flooding at ~16 blocks/s.
-                tracing::warn!(
-                    total_dropped_blocks = total,
-                    "AirspySource: DSP behind — dropping block at bridge"
-                );
-            }
-            true
-        }
-        Err(TrySendError::Disconnected(_)) => false,
-    }
-}
-
 /// Enumerate the serial numbers of every connected Airspy device.
 /// Thin wrapper over the driver so callers (the controller) don't
 /// need a direct `libairspy_rs` dependency. Per #848 phase 5.
@@ -405,6 +386,7 @@ impl Source for AirspySource {
             Stream::start,
         )?;
         stream.resume(self.bias_tee);
+        self.losses = Arc::clone(&stream.losses);
         self.stream = Some(stream);
         self.gain.confirmed = Some(self.gain.preference);
         self.device = Some(session);
@@ -412,9 +394,12 @@ impl Source for AirspySource {
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
-        self.stream = None;
-        self.gain.confirmed = None;
-        self.device.take().map_or(Ok(()), Session::shutdown)
+        #[cfg(test)]
+        if let Some(receiver) = self.test_receiver.take() {
+            return self.finish_session(Some(Session::new(receiver, self.device_serial)));
+        }
+        let session = self.device.take();
+        self.finish_session(session)
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
@@ -450,11 +435,22 @@ impl Source for AirspySource {
         Ok(())
     }
 
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
+        let mut snapshot = self.losses.snapshot();
+        if let Some(stream) = &self.stream {
+            snapshot.read = stream.read_loss;
+        }
+        Some(snapshot)
+    }
+
     fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
-        self.stream
-            .as_mut()
-            .ok_or(SourceError::NotRunning)?
-            .read(output)
+        let stream = self.stream.as_mut().ok_or(SourceError::NotRunning)?;
+        #[cfg(test)]
+        if let Some(receiver) = &self.test_receiver {
+            return stream.read_run(receiver, output);
+        }
+        let session = self.device.as_ref().ok_or(SourceError::NotRunning)?;
+        stream.read_run(&session.device, output)
     }
 
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), SourceError> {

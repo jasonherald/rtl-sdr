@@ -26,11 +26,7 @@ pub(super) fn stop_any_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<Dsp
         let _ = dsp_tx.send(DspToUi::AudioRecordingStopped);
         stopped = true;
     }
-    if state.iq_writer.take().is_some() {
-        let _ = dsp_tx.send(DspToUi::IqRecordingStopped);
-        stopped = true;
-    }
-    stopped
+    super::iq_loss::stop_recording(state, dsp_tx, None) || stopped
 }
 
 /// User-facing message for a failed recording write. The WAV size cap
@@ -328,6 +324,12 @@ pub(super) fn handle_start_iq_recording(
             // Recording ↔ transcription mutex — see
             // StartAudioRecording for rationale.
             stop_transcription(state);
+            super::iq_loss::stop_recording(state, dsp_tx, None);
+            // This start marker only bounds a final overrun. The first
+            // successful write establishes the baseline for gaps in the WAV.
+            state
+                .iq_loss
+                .begin(state.source.as_ref().and_then(|source| source.iq_loss()));
             state.iq_writer = Some(writer);
             let _ = dsp_tx.send(DspToUi::IqRecordingStarted(path));
         }

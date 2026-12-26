@@ -2,11 +2,11 @@
 //! changing a tune or rate, keeping the verified USB handle claimed.
 
 use super::{
-    BLOCK_CHANNEL_BOUND, PendingBlock, bias::BiasDevice, bridge_transfer, convert_samples,
+    BLOCK_CHANNEL_BOUND, Counters, PendingBlock, bias::BiasDevice, bridge_transfer, convert_samples,
 };
 use libairspy_rs::{Device, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
 use sdr_types::{Complex, SourceError};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// The firmware's 32 KiB ADC buffer fits in one unpacked transfer.
@@ -77,22 +77,33 @@ impl Settling {
 
 pub(super) struct Stream {
     rate: u32,
-    blocks: mpsc::Receiver<Vec<f32>>,
+    blocks: mpsc::Receiver<PendingBlock>,
+    pub read_loss: super::IqLoss,
     current: Option<PendingBlock>,
     gate: Arc<Mutex<Option<Settling>>>,
     dead: Arc<AtomicBool>,
+    pub losses: Arc<Counters>,
+    pub reported: bool,
 }
 
 impl Stream {
     /// Callbacks may run before `start_rx` returns. Remain closed until all
     /// setup, including any requested antenna power, has succeeded.
     pub fn start(device: &mut impl Receiver, rate: u32) -> Result<Self, SourceError> {
+        Self::start_run(device, rate, Arc::default())
+    }
+
+    fn start_run(
+        device: &mut impl Receiver,
+        rate: u32,
+        losses: Arc<Counters>,
+    ) -> Result<Self, SourceError> {
         let (tx, blocks) = mpsc::sync_channel(BLOCK_CHANNEL_BOUND);
         let gate = Arc::new(Mutex::new(None::<Settling>));
         let dead = Arc::new(AtomicBool::new(false));
         let callback_gate = Arc::clone(&gate);
         let callback_dead = Arc::clone(&dead);
-        let dropped = AtomicU64::new(0);
+        let dropped = Arc::clone(&losses);
         device.run(move |samples, lost| {
             // Never wait for the DSP thread. Holding the guard through the
             // nonblocking send prevents a late enqueue across a bias edit.
@@ -112,8 +123,11 @@ impl Stream {
             rate,
             blocks,
             current: None,
+            read_loss: super::IqLoss::default(),
             gate,
             dead,
+            losses,
+            reported: false,
         })
     }
 
@@ -143,45 +157,69 @@ impl Stream {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Settling { blocks, pairs });
     }
 
-    pub fn read(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    pub fn read_run(
+        &mut self,
+        device: &impl BiasDevice,
+        output: &mut [Complex],
+    ) -> Result<usize, SourceError> {
+        if let Some(count) = self.read(output)
+            && (count != 0 || device.streaming())
+        {
+            return Ok(count);
+        }
+        let why = device.end().cause().unwrap_or_else(|| {
+            if self.dead.load(Ordering::Acquire) {
+                "Airspy RX stopped after an unexpected sample format".to_owned()
+            } else {
+                "Airspy RX stopped without a termination report".to_owned()
+            }
+        });
+        self.reported = true;
+        Err(SourceError::ReadFailed(why))
+    }
+
+    /// Some(0) means temporarily empty. None means inspect the driver report.
+    fn read(&mut self, output: &mut [Complex]) -> Option<usize> {
         if self.dead.load(Ordering::Acquire) {
-            return Err(SourceError::ReadFailed("Airspy stream ended".into()));
+            return None;
         }
         if self.current.is_none() {
             match self.blocks.try_recv() {
-                Ok(samples) => {
-                    self.current = Some(PendingBlock {
-                        samples,
-                        consumed: 0,
-                    });
+                Ok(block) => {
+                    self.read_loss = block.lost;
+                    self.current = Some(block);
                 }
-                Err(mpsc::TryRecvError::Empty) => return Ok(0),
+                Err(mpsc::TryRecvError::Empty) => return Some(0),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err(SourceError::ReadFailed("Airspy stream ended".into()));
+                    return None;
                 }
             }
         }
         let Some(block) = self.current.as_mut() else {
-            return Ok(0);
+            return Some(0);
         };
         let count = convert_samples(&block.samples[block.consumed..], output);
         block.consumed += count * 2;
         if block.samples.len() - block.consumed < 2 {
             self.current = None;
         }
-        Ok(count)
+        Some(count)
     }
 
     fn restart(
         device: &mut impl Receiver,
         setting: Setting,
         rate: u32,
+        losses: &Arc<Counters>,
     ) -> Result<Self, SourceError> {
         let applied = device.apply(setting, rate)?;
-        let stream = Self::start(device, applied)?;
+        let stream = Self::start_run(device, applied, Arc::clone(losses))?;
         if !device.streaming() {
             return Err(SourceError::ReadFailed(
-                "Airspy RX ended during restart".into(),
+                device
+                    .end()
+                    .cause()
+                    .unwrap_or_else(|| "Airspy RX ended during restart".into()),
             ));
         }
         stream.resume(false);
@@ -202,18 +240,24 @@ impl Stream {
             // A queued command can beat read() to observing worker exit.
             if !device.streaming() || stream.dead.load(Ordering::Acquire) {
                 *slot = None;
-                return Err(SourceError::NotRunning);
+                return Err(device.end().cause().map_or(SourceError::NotRunning, |why| {
+                    SourceError::TuneRestoreFailed {
+                        tune: why,
+                        restore: "RX is no longer running".into(),
+                    }
+                }));
             }
             return Ok(rate);
         }
-        let stopped = device.stop();
+        let losses = Arc::clone(&stream.losses);
+        let stopped = super::diagnostics::pause(device);
         // Retire the partial block and every queued or racing callback.
         *slot = None;
         stopped.map_err(|restore| SourceError::TuneRestoreFailed {
             tune: "Could not pause Airspy RX".into(),
             restore,
         })?;
-        match Self::restart(device, requested, rate) {
+        match Self::restart(device, requested, rate, &losses) {
             Ok(stream) => {
                 let applied = stream.rate;
                 *slot = Some(stream);
@@ -221,10 +265,10 @@ impl Stream {
             }
             Err(error) => {
                 // start_rx may have failed after the control succeeded.
-                let restored = device
-                    .stop()
+                let restored = super::diagnostics::join(device)
+                    .1
                     .map_err(SourceError::ReadFailed)
-                    .and_then(|()| Self::restart(device, previous, rate))
+                    .and_then(|()| Self::restart(device, previous, rate, &losses))
                     .map_err(|restore| SourceError::TuneRestoreFailed {
                         tune: error.to_string(),
                         restore: restore.to_string(),

@@ -350,3 +350,50 @@ fn airspy_dispatcher_routes_discovery_and_live_rate_results() {
     assert_eq!(ctx.state.rates.pending_hz.get(), None);
     assert!(rx.try_recv().is_err());
 }
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn airspy_loss_belongs_to_the_active_selection_and_completion_clears_the_switch() {
+    use crate::messages::{IqLoss, IqRecordingSummary, SourceSelectionId};
+    adw::init().unwrap();
+    let (tune, _rx) = receiver();
+    let panels = sidebar::build_panels();
+    let ctx = rate_dispatcher(tune, &panels);
+    let source_id = SourceSelectionId(9);
+    ctx.state.source_id.set(source_id);
+    let lost = IqLoss {
+        driver: 123,
+        bridge: 7,
+    };
+    handle_dsp_message(DspToUi::IqLossChanged { source_id, lost }, &ctx);
+    assert!(
+        ctx.record_iq_row
+            .subtitle()
+            .unwrap()
+            .contains("driver 123, queue 7")
+    );
+    ctx.record_iq_row.set_active(true);
+    ctx.state.iq_recording_active.set(true);
+    handle_dsp_message(
+        DspToUi::IqRecordingStopped(IqRecordingSummary {
+            lost,
+            write_error: None,
+        }),
+        &ctx,
+    );
+    assert!(!ctx.record_iq_row.is_active());
+    assert!(!ctx.state.iq_recording_active.get());
+    ctx.state.source_id.set(SourceSelectionId(10));
+    handle_dsp_message(
+        DspToUi::IqLossChanged {
+            source_id: SourceSelectionId(10),
+            lost: IqLoss::default(),
+        },
+        &ctx,
+    );
+    handle_dsp_message(DspToUi::IqLossChanged { source_id, lost }, &ctx);
+    assert_eq!(
+        ctx.record_iq_row.subtitle().unwrap(),
+        "Raw IQ samples to WAV"
+    );
+}

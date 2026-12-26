@@ -6,6 +6,37 @@
 use sdr_types::{Complex, SourceError};
 use std::collections::HashMap;
 
+/// Cumulative lost IQ pairs since the receiver opened.
+/// Driver drops precede the delivered transfer. Bridge drops count only
+/// pairs in delivered transfers the application could not enqueue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IqLoss {
+    pub driver: u64,
+    pub bridge: u64,
+}
+
+impl IqLoss {
+    #[must_use]
+    pub fn since(self, baseline: Self) -> Self {
+        Self {
+            driver: self.driver.saturating_sub(baseline.driver),
+            bridge: self.bridge.saturating_sub(baseline.bridge),
+        }
+    }
+}
+
+/// Cumulative loss at three positions along a buffered IQ stream.
+/// Each nonempty read returns samples from one side of a gap only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IqLossSnapshot {
+    /// All losses reported by the producer, including a final overrun.
+    pub total: IqLoss,
+    /// Loss preceding the most recently enqueued block.
+    pub queued: IqLoss,
+    /// Loss preceding the samples in the last nonempty read.
+    pub read: IqLoss,
+}
+
 /// Trait for an IQ signal source.
 ///
 /// Implemented by each source module (RTL-SDR, network, file).
@@ -39,6 +70,11 @@ pub trait Source: Send {
 
     /// Read IQ samples into the output buffer. Returns number of Complex samples written.
     fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError>;
+
+    /// Optional session counters, retained through stop until the next start.
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
+        None
+    }
 
     /// Set tuner gain in tenths of dB (no-op default for non-tuner sources).
     fn set_gain(&mut self, _gain_tenths: i32) -> Result<(), SourceError> {

@@ -99,7 +99,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         // Legacy channel event. FFT data arrives via SharedFftBuffer.
         DspToUi::FftData(_) => {}
         DspToUi::SignalLevel(level) => on_signal_level(ctx, level),
-        DspToUi::Error(err_msg) => on_error(ctx, &err_msg),
+        DspToUi::Error(err_msg) | DspToUi::ReceiverFailed(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
         DspToUi::AirspyTuneAccepted { id } => on_airspy_tune_accepted(&ctx.tune_ctx, id),
         DspToUi::AirspyTuneRejected {
@@ -128,6 +128,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
         msg @ (DspToUi::DeviceInfo(_)
         | DspToUi::ConverterOffsetApplied { .. }
+        | DspToUi::IqLossChanged { .. }
         | DspToUi::GainList { .. }
         | DspToUi::AirspyGainResult { .. }
         | DspToUi::SampleRateList { .. }
@@ -138,7 +139,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::AudioRecordingStarted(path) => on_audio_recording_started(ctx, &path),
         DspToUi::AudioRecordingStopped => on_audio_recording_stopped(ctx),
         DspToUi::IqRecordingStarted(path) => on_iq_recording_started(ctx, &path),
-        DspToUi::IqRecordingStopped => on_iq_recording_stopped(ctx),
+        DspToUi::IqRecordingStopped(summary) => on_iq_recording_stopped(ctx, &summary),
         DspToUi::DemodModeChanged(new_mode) => on_demod_mode_changed(ctx, new_mode),
         DspToUi::BandwidthChanged(bw) => on_bandwidth_changed(ctx, bw),
         DspToUi::VfoOffsetChanged(offset) => on_vfo_offset_changed(&ctx.tune_ctx, offset),
@@ -303,6 +304,7 @@ fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::Lrp
 fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
     match msg {
         DspToUi::DeviceInfo(info) => on_device_info(ctx, &info),
+        DspToUi::IqLossChanged { source_id, lost } => on_iq_loss(ctx, source_id, lost),
         msg @ (DspToUi::GainList { .. } | DspToUi::AirspyGainResult { .. }) => {
             super::source::agc::handle_event(&ctx.state, &ctx.gain_row, &ctx.agc_row, msg);
         }
@@ -433,7 +435,7 @@ fn on_iq_recording_started(ctx: &DspEventCtx, path: &std::path::Path) {
 
 /// `DspToUi::IqRecordingStopped` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
-fn on_iq_recording_stopped(ctx: &DspEventCtx) {
+fn on_iq_recording_stopped(ctx: &DspEventCtx, summary: &crate::messages::IqRecordingSummary) {
     let DspEventCtx {
         state,
         toast_overlay_weak,
@@ -444,9 +446,28 @@ fn on_iq_recording_stopped(ctx: &DspEventCtx) {
     // Mirror into AppState. Per #512.
     state.iq_recording_active.set(false);
     record_iq_row.set_active(false);
-    if let Some(overlay) = toast_overlay_weak.upgrade() {
-        let toast = plain_toast("IQ recording saved");
-        overlay.add_toast(toast);
+    if let Some(warning) = summary.warning() {
+        on_release_failure(ctx, &warning);
+    } else if let Some(overlay) = toast_overlay_weak.upgrade() {
+        overlay.add_toast(plain_toast("IQ recording saved"));
+    }
+}
+
+fn on_iq_loss(
+    ctx: &DspEventCtx,
+    source_id: crate::messages::SourceSelectionId,
+    lost: crate::messages::IqLoss,
+) {
+    if ctx.state.source_id.get() != source_id {
+        return;
+    }
+    if lost == crate::messages::IqLoss::default() {
+        ctx.record_iq_row.set_subtitle("Raw IQ samples to WAV");
+    } else {
+        ctx.record_iq_row.set_subtitle(&format!(
+            "Reported IQ pair losses this session — driver {}, queue {}",
+            lost.driver, lost.bridge
+        ));
     }
 }
 

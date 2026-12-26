@@ -212,6 +212,7 @@ mod apt;
 mod audio;
 mod bias;
 mod gain;
+mod iq_loss;
 mod lrpt;
 mod orbcomm;
 mod radio;
@@ -405,6 +406,7 @@ struct DspState {
     // Recording state
     audio_writer: Option<WavWriter>,
     iq_writer: Option<WavWriter>,
+    iq_loss: iq_loss::Status,
 
     /// Transcription audio tap — when Some, audio is copied to this channel.
     transcription_tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,
@@ -877,6 +879,7 @@ impl DspState {
             audio_buf: Vec::new(),
             audio_writer: None,
             iq_writer: None,
+            iq_loss: iq_loss::Status::default(),
             transcription_tx: None,
             audio_tap_tx: None,
             audio_tap_phase: 0,
@@ -1178,6 +1181,9 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         UiToDsp::SetSourceType { id, source_type } => {
             state.source_id = id;
             source::handle_set_source_type(state, dsp_tx, source_type);
+            if state.source.is_none() {
+                state.iq_loss.open(id, dsp_tx);
+            }
         }
 
         UiToDsp::SetNetworkConfig {
@@ -1386,8 +1392,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::StopIqRecording => {
             tracing::info!("stop IQ recording");
-            state.iq_writer = None;
-            let _ = dsp_tx.send(DspToUi::IqRecordingStopped);
+            iq_loss::stop_recording(state, dsp_tx, None);
         }
 
         UiToDsp::EnableTranscription(tx) => {
@@ -1591,6 +1596,9 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     if let Some(source) = &mut state.source {
         bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
     }
+    // The final session total can include overruns after the WAV closed.
+    let final_loss = state.source.as_ref().and_then(|source| source.iq_loss());
+    state.iq_loss.observe(final_loss, dsp_tx, true);
 
     // Snapshot whether the network sink was active BEFORE we
     // stop it so the post-stop status emit reports the right
@@ -1763,7 +1771,10 @@ fn process_iq_block(
         return;
     };
 
-    let iq_count = match source.read_samples(&mut state.iq_buf) {
+    let read = source.read_samples(&mut state.iq_buf);
+    let loss = source.iq_loss();
+    state.iq_loss.observe(loss, dsp_tx, false);
+    let iq_count = match read {
         Ok(0) => {
             // File sources return Ok(0) at EOF — stop playback cleanly
             if state.source_type == SourceType::File {
@@ -1816,7 +1827,12 @@ fn process_iq_block(
                 sdr_types::SourceError::ReadFailed(_) | sdr_types::SourceError::NotRunning
             ) {
                 tracing::error!("fatal source error: {e}");
-                let _ = dsp_tx.send(DspToUi::Error(format!("Source error: {e}")));
+                let message = format!("Source error: {e}");
+                let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
+                    DspToUi::ReceiverFailed(message)
+                } else {
+                    DspToUi::Error(message)
+                });
                 stop_source(state, dsp_tx);
             } else {
                 tracing::warn!("source read error: {e}");
@@ -1826,13 +1842,18 @@ fn process_iq_block(
     };
 
     // Write raw IQ samples to recording file (before any processing).
-    if let Some(writer) = &mut state.iq_writer
-        && let Err(e) = writer.write_iq(&state.iq_buf[..iq_count])
-    {
-        tracing::warn!("IQ recording write error: {e}");
-        state.iq_writer = None;
-        let _ = dsp_tx.send(DspToUi::Error(recording_write_error_message("IQ", &e)));
-        let _ = dsp_tx.send(DspToUi::IqRecordingStopped);
+    if let Some(writer) = &mut state.iq_writer {
+        match writer.write_iq(&state.iq_buf[..iq_count]) {
+            Ok(()) => state.iq_loss.written(loss),
+            Err(e) => {
+                tracing::warn!("IQ recording write error: {e}");
+                iq_loss::stop_recording(
+                    state,
+                    dsp_tx,
+                    Some(recording_write_error_message("IQ", &e)),
+                );
+            }
+        }
     }
 
     // Process through IQ frontend (decimation, DC blocking, FFT).

@@ -244,7 +244,7 @@ fn cleanup_disengages_acars_even_while_iq_recording() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, DspToUi::IqRecordingStopped)),
+            .any(|e| matches!(e, DspToUi::IqRecordingStopped(_))),
         "cleanup must tell the UI the recording stopped, got {events:?}"
     );
     let _ = std::fs::remove_file(&path);
@@ -282,7 +282,7 @@ fn source_type_switch_while_iq_recording_defers_acars_teardown_to_cleanup() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, DspToUi::IqRecordingStopped)),
+            .any(|e| matches!(e, DspToUi::IqRecordingStopped(_))),
         "expected IqRecordingStopped, got {events:?}"
     );
     let _ = std::fs::remove_file(&path);

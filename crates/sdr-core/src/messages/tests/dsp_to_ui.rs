@@ -29,8 +29,8 @@ fn test_dsp_to_ui_variants() {
     let iq_rec = DspToUi::IqRecordingStarted(std::path::PathBuf::from("/tmp/iq.wav"));
     assert!(matches!(iq_rec, DspToUi::IqRecordingStarted(_)));
 
-    let iq_stop = DspToUi::IqRecordingStopped;
-    assert!(matches!(iq_stop, DspToUi::IqRecordingStopped));
+    let iq_stop = DspToUi::IqRecordingStopped(IqRecordingSummary::default());
+    assert!(matches!(iq_stop, DspToUi::IqRecordingStopped(_)));
 }
 
 #[test]
