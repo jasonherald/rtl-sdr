@@ -35,7 +35,7 @@ use gtk4::{cairo, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use sdr_radio::sstv_image::{SstvImageHandle, SstvSnapshot};
+use sdr_radio::sstv_image::{CompletedSstvImage, SstvImageHandle, SstvSnapshot};
 
 use crate::messages::UiToDsp;
 use crate::viewer::{ViewerError, plain_toast, show_toast_in};
@@ -127,25 +127,8 @@ impl SstvImageRenderer {
     /// should queue a redraw). Returns `false` on surface errors (logged,
     /// not propagated — a failed redraw shouldn't kill the UI).
     pub fn update_from_snapshot(&mut self, snap: SstvSnapshot) -> bool {
-        let mut old_lines = self.lines_written;
-
-        // Rebuild surface on dimension change (new image / new mode).
-        if snap.width != self.width || snap.height != self.height {
-            self.rebuild_surface(snap.width, snap.height);
-            old_lines = 0;
-        } else if snap.lines_written < old_lines {
-            // Same dimensions but the line counter rolled back — a
-            // new SSTV image started with the same mode (e.g.
-            // PD120 → PD120) OR a different PD-family mode (e.g.
-            // PD120 → PD240, all 640 × 496). Without this branch
-            // the delta logic below sees `new_lines < old_lines`
-            // → false → no blit, and stale pixels from the
-            // previous image leak through. Clear the surface and
-            // reset the cursor so the new image paints from row
-            // 0. Per CodeRabbit #7 on PR #599.
-            self.clear();
-            old_lines = 0;
-        }
+        self.prepare_surface(&snap);
+        let old_lines = self.lines_written;
         let Some(ref mut surface) = self.surface else {
             return false;
         };
@@ -195,6 +178,21 @@ impl SstvImageRenderer {
         // consume `snap` here. Per CR round 3 on PR #599.
         self.last_snapshot = Some(snap);
         changed
+    }
+
+    fn prepare_surface(&mut self, snap: &SstvSnapshot) {
+        if snap.width != self.width || snap.height != self.height {
+            self.rebuild_surface(snap.width, snap.height);
+        } else if snap.lines_written < self.lines_written
+            || self
+                .last_snapshot
+                .as_ref()
+                .is_some_and(|last| !snap.pixels.starts_with(&last.pixels))
+        {
+            // GTK can miss the line-counter rollback between two same-mode
+            // frames. Repaint from row zero if any previously drawn row changed.
+            self.clear();
+        }
     }
 
     /// Rebuild the Cairo surface for new image dimensions.
@@ -473,13 +471,23 @@ impl SstvImageView {
     /// lost while the user inspects the image.
     pub fn update_from_handle(&self, handle: &SstvImageHandle) {
         if let Some(snap) = handle.snapshot() {
-            // Move the snapshot into the renderer; it caches a single
-            // copy in `last_snapshot` for redraws and avoids cloning.
-            // Per CR round 3 on PR #599.
-            let changed = self.renderer.borrow_mut().update_from_snapshot(snap);
-            if changed && !self.paused.get() {
-                self.drawing_area.queue_draw();
-            }
+            self.show_snapshot(snap);
+        }
+    }
+
+    /// Finish a frame even when its final line notifications read an empty handle.
+    pub(crate) fn finish_image(&self, image: &CompletedSstvImage) {
+        if let Some(handle) = self.handle.borrow().as_ref()
+            && let Some(snap) = image.snapshot_for(handle)
+        {
+            self.show_snapshot(snap);
+        }
+    }
+
+    fn show_snapshot(&self, snap: SstvSnapshot) {
+        let changed = self.renderer.borrow_mut().update_from_snapshot(snap);
+        if changed && !self.paused.get() {
+            self.drawing_area.queue_draw();
         }
     }
 

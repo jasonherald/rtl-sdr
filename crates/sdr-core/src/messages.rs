@@ -338,20 +338,9 @@ pub enum DspToUi {
     SstvLineDecoded(u32),
     /// One complete SSTV image. Emitted from the DSP thread when
     /// `sstv_decode_tap` receives a `slowrx::SstvEvent::ImageComplete`.
-    /// The UI wiring layer accumulates these for LOS save —
-    /// `interpret_action::SaveSstvPass` drains them into per-image
-    /// PNG files named `img0.png`, `img1.png`, etc. Boxed so the
-    /// pixel `Vec` doesn't inflate the enum's stack footprint on
-    /// the drain path. Per epic #472.
-    SstvImageComplete {
-        /// Width in pixels (640 for the entire PD family —
-        /// PD120 / PD180 / PD240).
-        width: u32,
-        /// Height in scan lines.
-        height: u32,
-        /// Row-major RGB triples, length = `width * height`.
-        pixels: Vec<[u8; 3]>,
-    },
+    /// The viewer can recover any missed rows from the latest completion.
+    /// The pass-save queue keeps every image for PNG export at LOS.
+    SstvImageComplete(sdr_radio::sstv_image::CompletedSstvImage),
     /// One decoded ACARS frame. Boxed because `AcarsMessage`
     /// holds an inline `String` body and `arrayvec` fields,
     /// so the enum's stack footprint stays small.

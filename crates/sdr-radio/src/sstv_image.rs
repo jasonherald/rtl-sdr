@@ -22,7 +22,7 @@
 //! via [`SstvImageHandle::take_completed`]); the inner buffer automatically
 //! resets after each [`SstvEvent::ImageComplete`].
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tracing::warn;
 
@@ -48,6 +48,8 @@ struct Inner {
     pixels: Vec<[u8; 3]>,
     /// Number of lines written so far.
     lines_written: u32,
+    /// Changes on every drain or clear, even before the next VIS produces rows.
+    revision: u64,
 }
 
 impl Inner {
@@ -57,6 +59,7 @@ impl Inner {
             height: 0,
             pixels: Vec::new(),
             lines_written: 0,
+            revision: 0,
         }
     }
 
@@ -71,6 +74,7 @@ impl Inner {
         self.height = 0;
         self.pixels.clear();
         self.lines_written = 0;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Initialise buffer dimensions on the first line of a new image.
@@ -124,9 +128,50 @@ pub struct CompletedSstvImage {
     pub height: u32,
     /// Row-major RGB triples, length = `width * height`.
     pub pixels: Vec<[u8; 3]>,
+    source: Weak<Mutex<Inner>>,
+    revision: u64,
+    lines_written: u32,
 }
 
 impl CompletedSstvImage {
+    /// Decoder fallback when no live rows were available. Without a matching
+    /// handle this frame can be saved, but cannot repopulate a cleared viewer.
+    #[must_use]
+    pub fn for_save(width: u32, height: u32, pixels: Vec<[u8; 3]>) -> Self {
+        Self {
+            width,
+            height,
+            pixels,
+            source: Weak::new(),
+            revision: 0,
+            lines_written: height,
+        }
+    }
+
+    /// Recover the final rows only while this is the attached handle's latest
+    /// frame. Any new live rows, a later drain or an explicit clear supersede it.
+    #[must_use]
+    pub fn snapshot_for(&self, handle: &SstvImageHandle) -> Option<SstvSnapshot> {
+        if !self.source.ptr_eq(&Arc::downgrade(&handle.inner)) {
+            return None;
+        }
+        {
+            let g = lock_or_recover(&handle.inner);
+            if g.revision != self.revision || !g.is_empty() {
+                return None;
+            }
+        }
+        // Copy outside the DSP lock. A partial frame has padding for disk,
+        // while the live viewer tracks only the rows actually received.
+        let count = (self.width as usize).checked_mul(self.lines_written as usize)?;
+        Some(SstvSnapshot {
+            width: self.width,
+            height: self.height,
+            pixels: self.pixels.get(..count)?.to_vec(),
+            lines_written: self.lines_written,
+        })
+    }
+
     /// Flatten the pixels into a contiguous RGB byte slice suitable
     /// for PNG encoding. Each pixel is 3 bytes (R, G, B) in row-major
     /// order; the returned `Vec<u8>` has length `width * height * 3`.
@@ -242,13 +287,17 @@ impl SstvImageHandle {
         if g.is_empty() {
             return None;
         }
-        let completed = CompletedSstvImage {
-            width: g.width,
-            height: g.height,
-            pixels: std::mem::take(&mut g.pixels),
-        };
+        let (width, height, lines_written) = (g.width, g.height, g.lines_written);
+        let pixels = std::mem::take(&mut g.pixels);
         g.clear();
-        Some(completed)
+        Some(CompletedSstvImage {
+            width,
+            height,
+            pixels,
+            source: Arc::downgrade(&self.inner),
+            revision: g.revision,
+            lines_written,
+        })
     }
 
     /// Non-destructive snapshot of the in-flight image for the live
@@ -348,6 +397,35 @@ mod tests {
         // Buffer should be reset.
         assert!(h.snapshot().is_none());
         assert!(h.take_completed().is_none());
+    }
+
+    #[test]
+    fn only_the_latest_drain_of_the_attached_handle_can_refresh_the_viewer() {
+        let handle = SstvImage::new().handle();
+        let other = SstvImage::new().handle();
+        handle.write_line(0, 1, 2, &[[1; 3]]);
+        let first = handle.take_completed().unwrap();
+        other.clear(); // Same revision, different receiver.
+        assert!(first.snapshot_for(&other).is_none());
+        let snap = first.snapshot_for(&handle.clone()).unwrap();
+        assert_eq!((snap.lines_written, snap.pixels), (1, vec![[1; 3]]));
+        assert_eq!(first.pixels, [[1; 3], [0; 3]], "pass save keeps padding");
+
+        handle.write_line(0, 1, 2, &[[2; 3]]);
+        assert!(first.snapshot_for(&handle).is_none());
+        let second = handle.take_completed().unwrap();
+        assert!(first.snapshot_for(&handle).is_none());
+        assert!(second.snapshot_for(&handle).is_some());
+        handle.clear(); // Manual clear or a new VIS before its first row.
+        assert!(second.snapshot_for(&handle).is_none());
+    }
+
+    #[test]
+    fn decoder_fallback_is_save_only() {
+        let handle = SstvImage::new().handle();
+        let image = CompletedSstvImage::for_save(1, 1, vec![[7; 3]]);
+        assert!(image.snapshot_for(&handle).is_none());
+        assert_eq!(image.to_flat_rgb(), [7; 3]);
     }
 
     #[test]

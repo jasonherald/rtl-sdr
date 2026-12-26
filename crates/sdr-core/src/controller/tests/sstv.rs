@@ -307,7 +307,7 @@ fn sstv_image_that_looks_like_noise_is_not_saved() {
     assert!(
         !drain(&dsp_rx)
             .iter()
-            .any(|e| matches!(e, DspToUi::SstvImageComplete { .. })),
+            .any(|e| matches!(e, DspToUi::SstvImageComplete(_))),
         "a noise image must not be queued for saving"
     );
     assert_eq!(state.sstv_pass_stats.noise_images_dropped, 1);
@@ -317,7 +317,7 @@ fn sstv_image_that_looks_like_noise_is_not_saved() {
     assert!(
         drain(&dsp_rx)
             .iter()
-            .any(|e| matches!(e, DspToUi::SstvImageComplete { .. })),
+            .any(|e| matches!(e, DspToUi::SstvImageComplete(_))),
         "a weak but real image is still saved"
     );
     assert_eq!(state.sstv_pass_stats.noise_images_dropped, 1);
@@ -410,19 +410,18 @@ fn a_double_height_image_is_saved_at_display_height() {
         };
         handle_sstv_event(&mut state, &dsp_tx, complete);
         let saved = drain(&dsp_rx).into_iter().find_map(|e| match e {
-            DspToUi::SstvImageComplete {
-                width,
-                height,
-                pixels,
-            } => Some((width, height, pixels)),
+            DspToUi::SstvImageComplete(image) => Some(image),
             _ => None,
         });
-        let (width, height, pixels) = saved.expect("image queued for saving");
+        let image = saved.expect("image queued for saving");
         assert_eq!(
-            (width, height, pixels.len()),
+            (image.width, image.height, image.pixels.len()),
             (320, 240, 320 * 240),
             "wired={wired}"
         );
-        assert_eq!(pixels[239 * 320], [119; 3], "wired={wired}");
+        if let Some(handle) = state.sstv_image.as_ref() {
+            assert_eq!(image.snapshot_for(handle).unwrap().pixels, image.pixels);
+        }
+        assert_eq!(image.pixels[239 * 320], [119; 3], "wired={wired}");
     }
 }

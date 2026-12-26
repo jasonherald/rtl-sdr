@@ -348,12 +348,6 @@ fn handle_sstv_image_complete(
         .sstv_image
         .as_ref()
         .and_then(sdr_radio::sstv_image::SstvImageHandle::take_completed);
-    // Both arms are owned moves. The handle's buffer is already at
-    // display height; slowrx's own image gets its rows repeated.
-    let (width, height, pixels) = match completed {
-        Some(c) => (c.width, c.height, c.pixels),
-        None => at_display_height(image),
-    };
     if sync_quality.looks_like_noise() {
         tracing::info!(
             sync_quality = sync_quality.value(),
@@ -362,11 +356,13 @@ fn handle_sstv_image_complete(
         state.sstv_pass_stats.noise_images_dropped += 1;
         return;
     }
-    let _ = dsp_tx.send(DspToUi::SstvImageComplete {
-        width,
-        height,
-        pixels,
+    // Keep the handle's frame identity through GTK delivery. The slowrx
+    // fallback still supplies display-height pixels for automatic pass saves.
+    let completed = completed.unwrap_or_else(|| {
+        let (width, height, pixels) = at_display_height(image);
+        sdr_radio::sstv_image::CompletedSstvImage::for_save(width, height, pixels)
     });
+    let _ = dsp_tx.send(DspToUi::SstvImageComplete(completed));
 }
 
 /// `image` as `(width, height, pixels)` at the height slowrx shows it:

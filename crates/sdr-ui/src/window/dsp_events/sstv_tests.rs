@@ -1,0 +1,134 @@
+use super::*;
+use crate::sstv_viewer::SstvImageView;
+use crate::viewer::ViewerError;
+use std::time::{Duration, Instant};
+
+fn viewer() -> (Rc<AppState>, SstvImageView) {
+    adw::init().expect("GTK display");
+    let (tx, _) = std::sync::mpsc::channel();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let state = AppState::new_shared(tx, std::sync::Arc::new(config));
+    let view = SstvImageView::new();
+    view.set_handle(state.sstv_image.handle());
+    *state.sstv_viewer.borrow_mut() = Some(view.clone());
+    (state, view)
+}
+
+fn export_pixels(view: &SstvImageView) -> Result<Vec<u32>, ViewerError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("manual.png");
+    let result = Rc::new(RefCell::new(None));
+    let done = result.clone();
+    view.export_png_async(path.clone(), move |r| *done.borrow_mut() = Some(r));
+    let context = glib::MainContext::ref_thread_default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while result.borrow().is_none() {
+        assert!(Instant::now() < deadline, "timed out exporting SSTV PNG");
+        if !context.iteration(false) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    result.take().unwrap()?;
+    let mut png =
+        gtk4::cairo::ImageSurface::create_from_png(&mut std::fs::File::open(path).unwrap())
+            .unwrap();
+    Ok(png
+        .data()
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_ne_bytes)
+        .collect())
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_sstv_manual_png_includes_final_row_after_decoder_drains_handle() {
+    let (state, view) = viewer();
+    let handle = state.sstv_image.handle();
+    handle.write_line(0, 2, 2, &[[255, 0, 0]; 2]);
+    view.update_from_handle(&handle);
+    handle.write_line(1, 2, 2, &[[0, 255, 0]; 2]);
+    let image = handle.take_completed().unwrap();
+    // GTK processes the last line notification after the DSP drained the frame.
+    view.update_from_handle(&handle);
+    on_sstv_image_complete(&state, image);
+    assert_eq!(
+        export_pixels(&view).unwrap(),
+        [0xffff_0000, 0xffff_0000, 0xff00_ff00, 0xff00_ff00]
+    );
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_sstv_queued_completions_preserve_newer_rows_and_pass_save_order() {
+    let (state, view) = viewer();
+    let handle = state.sstv_image.handle();
+    handle.write_line(0, 1, 1, &[[1; 3]]);
+    let first = handle.take_completed().unwrap();
+    handle.write_line(0, 1, 1, &[[2; 3]]);
+    let second = handle.take_completed().unwrap();
+    handle.write_line(0, 1, 1, &[[3; 3]]);
+    view.update_from_handle(&handle);
+    on_sstv_image_complete(&state, first);
+    assert_eq!(export_pixels(&view).unwrap(), [0xff03_0303]);
+    let third = handle.take_completed().unwrap();
+    on_sstv_image_complete(&state, second);
+    assert_eq!(export_pixels(&view).unwrap(), [0xff03_0303]);
+    on_sstv_image_complete(&state, third);
+    let saved = state.sstv_completed_images.borrow();
+    let rows: Vec<_> = saved.iter().map(|image| image.pixels[0]).collect();
+    assert_eq!(rows, [[1; 3], [2; 3], [3; 3]]);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_sstv_clear_and_close_keep_completed_images_for_pass_saving() {
+    let (state, view) = viewer();
+    let handle = state.sstv_image.handle();
+    handle.write_line(0, 1, 1, &[[42; 3]]);
+    view.update_from_handle(&handle);
+    let image = handle.take_completed().unwrap();
+    view.clear();
+    on_sstv_image_complete(&state, image);
+    assert!(matches!(
+        export_pixels(&view),
+        Err(ViewerError::EmptyChannel { .. })
+    ));
+
+    state.sstv_viewer.borrow_mut().take();
+    handle.write_line(0, 1, 1, &[[43; 3]]);
+    on_sstv_image_complete(&state, handle.take_completed().unwrap());
+    let saved = state.sstv_completed_images.borrow();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].pixels, [[42; 3]]);
+    assert_eq!(saved[1].pixels, [[43; 3]]);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_sstv_paused_viewer_buffers_a_whole_frame_without_line_refreshes() {
+    let (state, view) = viewer();
+    let handle = state.sstv_image.handle();
+    view.set_paused(true);
+    handle.write_line(0, 1, 1, &[[0, 0, 255]]);
+    on_sstv_image_complete(&state, handle.take_completed().unwrap());
+    assert!(view.is_paused());
+    assert_eq!(export_pixels(&view).unwrap(), [0xff00_00ff]);
+    view.set_paused(false);
+    assert_eq!(export_pixels(&view).unwrap(), [0xff00_00ff]);
+}

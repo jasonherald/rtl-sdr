@@ -225,18 +225,16 @@ fn sstv_dsp_to_ui_variants_construct() {
         DspToUi::SstvLineDecoded(idx) if idx == 42
     ));
 
-    let image_complete = DspToUi::SstvImageComplete {
-        width: 640,
-        height: 496,
-        pixels: vec![[255_u8, 0, 0]; 640 * 496],
-    };
+    let image_complete =
+        DspToUi::SstvImageComplete(sdr_radio::sstv_image::CompletedSstvImage::for_save(
+            640,
+            496,
+            vec![[255_u8, 0, 0]; 640 * 496],
+        ));
     assert!(matches!(
         image_complete,
-        DspToUi::SstvImageComplete {
-            width: 640,
-            height: 496,
-            ref pixels,
-        } if pixels.len() == 640 * 496
+        DspToUi::SstvImageComplete(image)
+            if (image.width, image.height, image.pixels.len()) == (640, 496, 640 * 496)
     ));
 }
 
