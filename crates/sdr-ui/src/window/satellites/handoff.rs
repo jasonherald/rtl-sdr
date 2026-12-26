@@ -8,13 +8,31 @@ use crate::state::{AppState, SatelliteHandoff};
 use crate::window::wefax;
 use sdr_types::DemodMode;
 
+const HANDOFF_CANCELLED: &str = "receiver handoff cancelled";
+const FILTERED_OUT: &str = "excluded by recording filters";
+
+// A start batch begins with the image action and may also start a WAV.
+// Recheck the entire batch after either asynchronous handoff. A filter
+// change must never suppress finalization of a recording already underway.
+fn excluded_start(state: &AppState, actions: &[Action]) -> bool {
+    matches!(
+        actions.first(),
+        Some(Action::StartAutoRecord { norad_id, protocol, .. })
+            if !state.auto_recorder.borrow().filters.allows(*norad_id, *protocol)
+    )
+}
+
 pub(in crate::window) fn dispatch_start(
     state: &AppState,
     actions: Vec<Action>,
     interpret: &dyn Fn(Action),
 ) {
     if state.stop_pending() && matches!(actions.first(), Some(Action::StartAutoRecord { .. })) {
-        cancel_attempt(state);
+        cancel_attempt(state, HANDOFF_CANCELLED);
+        return;
+    }
+    if excluded_start(state, &actions) {
+        cancel_attempt(state, FILTERED_OUT);
         return;
     }
     if let Some(Action::StartAutoRecord { freq_hz, .. }) = actions.first()
@@ -34,7 +52,7 @@ pub(in crate::window) fn dispatch_start(
             .replace(SatelliteHandoff::Waiting(actions));
         wefax::on_decoder_state_changed(state);
         if state.ui_tx.send(UiToDsp::TrySatelliteTune(target)).is_err() {
-            cancel_attempt(state);
+            cancel_attempt(state, HANDOFF_CANCELLED);
         }
         return;
     }
@@ -53,9 +71,9 @@ pub(in crate::window) fn reject_attempt(state: &AppState, reason: &str) {
         .interrupt(Interruption::Rejected);
 }
 
-fn cancel_attempt(state: &AppState) {
+fn cancel_attempt(state: &AppState, reason: &str) {
     state.satellite_handoff.replace(SatelliteHandoff::Idle);
-    reject_attempt(state, "receiver handoff cancelled");
+    reject_attempt(state, reason);
     if state.acars_was_engaged_pre_pass.replace(false) && state.is_running.get() {
         state.send_dsp(UiToDsp::SetAcarsEnabled(true));
     }
@@ -76,7 +94,7 @@ pub(in crate::window) fn finish_wefax_handoff(
         if error.stops_playback() {
             state.is_running.set(false);
         }
-        cancel_attempt(state);
+        cancel_attempt(state, HANDOFF_CANCELLED);
         return Err(error.to_string());
     }
     let Some(interpret) = state
@@ -88,7 +106,7 @@ pub(in crate::window) fn finish_wefax_handoff(
         // The DSP has already accepted the pass. Without an interpreter
         // there is no way to finish it or safely resume WEFAX.
         state.request_playback(false);
-        cancel_attempt(state);
+        cancel_attempt(state, HANDOFF_CANCELLED);
         return Err("Satellite recorder is unavailable".into());
     };
     let SatelliteHandoff::Waiting(actions) =
@@ -96,13 +114,9 @@ pub(in crate::window) fn finish_wefax_handoff(
     else {
         return Ok(());
     };
-    if state.stop_pending() || !state.is_running.get() {
-        // Stop was pressed after the DSP retuned but before GTK consumed
-        // the reply. Restore the recorder's snapshot even for manual WEFAX,
-        // without starting a recording or saving an empty pass.
-        wefax::begin_satellite_pass(state);
-        state.satellite_handoff.replace(SatelliteHandoff::Active);
-        finish_interruption(state, Interruption::Tuned);
+    let stopping = state.stop_pending() || !state.is_running.get();
+    if stopping || excluded_start(state, &actions) {
+        cancel_after_tune(state, stopping);
         return Ok(());
     }
     for action in actions {
@@ -111,6 +125,20 @@ pub(in crate::window) fn finish_wefax_handoff(
     state.satellite_handoff.replace(SatelliteHandoff::FromWefax);
     wefax::on_decoder_state_changed(state);
     Ok(())
+}
+
+fn cancel_after_tune(state: &AppState, stopping: bool) {
+    // The DSP has retuned. A live receiver needs an acknowledged
+    // return tune. A stopping source only needs its saved settings.
+    wefax::begin_satellite_pass(state);
+    let phase = if stopping {
+        SatelliteHandoff::Active
+    } else {
+        state.pass_log.abort(FILTERED_OUT);
+        SatelliteHandoff::FromWefax
+    };
+    state.satellite_handoff.replace(phase);
+    finish_interruption(state, Interruption::Tuned);
 }
 
 /// An interrupted pass can never restore twice. The receiver remains
@@ -188,7 +216,7 @@ pub(in crate::window) fn interrupt_on_stop(
     ) {
         finish_restore(state);
     } else if state.satellite_tune_pending() || state.pending_aos_actions.take().is_some() {
-        cancel_attempt(state);
+        cancel_attempt(state, HANDOFF_CANCELLED);
     } else if state.satellite_owns_receiver() {
         finish_interruption(state, Interruption::Recording(image));
     }

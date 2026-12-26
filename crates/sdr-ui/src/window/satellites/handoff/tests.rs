@@ -105,6 +105,69 @@ fn recording_interpreter(
 }
 
 #[test]
+fn recording_filters_restore_an_accepted_wefax_tune_without_starting_lrpt() {
+    let (state, rx) = imaging_receiver();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let restore = recording_interpreter(&state, &log);
+    let interpret: Rc<dyn Fn(Action)> = Rc::new(move |action| {
+        assert!(matches!(action, Action::RestoreTune(_)));
+        restore(action);
+    });
+    state
+        .recorder_action_interpreter
+        .replace(Some(Rc::downgrade(&interpret)));
+    request_transfer(&state, &rx);
+    state.auto_recorder.borrow_mut().filters.protocols.clear();
+    finish_wefax_handoff(&state, Ok(())).expect("accepted tune");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::RestoreSatelliteTune(14_230_000.0))
+    ));
+    assert!(state.satellite_tune_pending() && state.satellite_blocks_tuning());
+    assert!(log.borrow().is_empty());
+    finish_restore(&state);
+    assert!(state.wefax_enabled.get() && !state.satellite_owns_receiver());
+    for elapsed in [1, 600, 601] {
+        assert!(advance(&state, elapsed).is_empty());
+    }
+    assert!(matches!(log.borrow().as_slice(), [Action::RestoreTune(_)]));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn recording_filters_honor_an_include_and_finish_capture_after_it_is_removed() {
+    let (state, rx) = imaging_receiver();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let interpret = recording_interpreter(&state, &log);
+    request_transfer(&state, &rx);
+    {
+        let mut recorder = state.auto_recorder.borrow_mut();
+        recorder.filters.protocols.clear();
+        recorder
+            .filters
+            .overrides
+            .insert(sdr_sat::METEOR_M2_3_NORAD_ID, true);
+    }
+    finish_wefax_handoff(&state, Ok(())).expect("included pass");
+    assert!(!state.satellite_tune_pending());
+    assert!(advance(&state, 30).is_empty());
+    state.auto_recorder.borrow_mut().filters.overrides.clear();
+    for elapsed in [600, 601] {
+        dispatch_start(&state, advance(&state, elapsed), &*interpret);
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::RestoreSatelliteTune(14_230_000.0))
+    ));
+    finish_restore(&state);
+    assert!(matches!(
+        log.borrow().as_slice(),
+        [Action::SaveLrptPass { .. }, Action::RestoreTune(_)]
+    ));
+    assert!(!state.satellite_owns_receiver());
+}
+
+#[test]
 fn wefax_return_holds_the_receiver_until_confirmation_or_source_loss() {
     for stopped in [false, true] {
         let (state, rx) = imaging_receiver();
