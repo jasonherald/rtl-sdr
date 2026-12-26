@@ -5,6 +5,7 @@ mod constants;
 mod enums;
 mod error;
 mod rtl_tcp_connection_state;
+mod satellite_overrides;
 mod stereo;
 
 pub use complex::Complex;
@@ -12,4 +13,5 @@ pub use constants::*;
 pub use enums::{DemodMode, Protocol, SampleFormat};
 pub use error::{ConfigError, DspError, PipelineError, RtlsdrError, SinkError, SourceError};
 pub use rtl_tcp_connection_state::RtlTcpConnectionState;
+pub use satellite_overrides::SatelliteOverrides;
 pub use stereo::Stereo;

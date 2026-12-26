@@ -3280,6 +3280,7 @@ name = "sdr-types"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "serde",
  "thiserror 2.0.24",
 ]
 

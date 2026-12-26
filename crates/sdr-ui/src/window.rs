@@ -1458,7 +1458,12 @@ fn build_tune_to_satellite(tune_ctx: &TuneCtx) -> Rc<TuneFn> {
 // target is the satellite's NORAD id (`u32`); the handler
 // looks the entry up in `KNOWN_SATELLITES` for downlink /
 // demod / bandwidth.
-fn register_tune_satellite_action(app: &adw::Application, tune_to_satellite: &Rc<TuneFn>) {
+fn register_tune_satellite_action(
+    app: &adw::Application,
+    tune_to_satellite: &Rc<TuneFn>,
+    catalog: &Rc<sdr_sat::SatelliteCatalog>,
+) {
+    let catalog = Rc::clone(catalog);
     let tune_for_action = Rc::clone(tune_to_satellite);
     let action = gio::SimpleAction::new(
         crate::notify::TUNE_SATELLITE_ACTION,
@@ -1479,6 +1484,7 @@ fn register_tune_satellite_action(app: &adw::Application, tune_to_satellite: &Rc
             );
             return;
         };
+        let known = catalog.resolve(known);
         tune_for_action(known.downlink_hz, known.demod_mode, known.bandwidth_hz);
     });
     app.add_action(&action);
@@ -1635,7 +1641,7 @@ fn connect_sidebar_panels(
     connect_distance_estimator_persistence(panels, config);
     connect_scanner_panel(panels, state, config, spectrum_handle, toast_overlay);
     let tune_to_satellite = build_tune_to_satellite(tune_ctx);
-    register_tune_satellite_action(app, &tune_to_satellite);
+    register_tune_satellite_action(app, &tune_to_satellite, &state.satellite_catalog);
 
     let orbcomm_tle_cache = connect_satellites_panel(
         panels,

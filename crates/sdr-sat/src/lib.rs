@@ -49,6 +49,8 @@ pub use wefax_stations::{
 };
 
 mod catalog;
+mod overrides;
+pub use overrides::SatelliteCatalog;
 mod types;
 
 pub use catalog::{

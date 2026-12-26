@@ -3,7 +3,7 @@
 use sdr_dsp::demod::FmDemod;
 use sdr_dsp::filter::FirFilter;
 use sdr_dsp::taps;
-use sdr_types::{Complex, DspError, Stereo};
+use sdr_types::{Complex, DspError, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH, Stereo};
 
 use super::{DemodConfig, Demodulator, VfoReference};
 
@@ -15,12 +15,6 @@ const NFM_AF_SAMPLE_RATE: f64 = 50_000.0;
 
 /// Default channel bandwidth for NFM (Hz).
 const NFM_DEFAULT_BANDWIDTH: f64 = 12_500.0;
-
-/// Minimum bandwidth for NFM (Hz).
-const NFM_MIN_BANDWIDTH: f64 = 1_000.0;
-
-/// Maximum bandwidth for NFM (Hz) — matches IF sample rate (C++ SDR++).
-const NFM_MAX_BANDWIDTH: f64 = 50_000.0;
 
 /// Default frequency snap interval for NFM (Hz) — C++ uses 2500 Hz.
 const NFM_SNAP_INTERVAL: f64 = 2_500.0;

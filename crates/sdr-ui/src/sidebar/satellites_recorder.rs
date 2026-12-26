@@ -24,6 +24,7 @@
 //! a second `GLib` source.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::sidebar::satellites_panel::filters::RecordingFilters;
 use jiff::Timestamp;
@@ -31,7 +32,7 @@ use sdr_radio::{af_chain::CtcssMode, lrpt_image::LrptImage};
 use sdr_sat::Pass;
 use sdr_types::DemodMode;
 
-use crate::sidebar::satellites_panel::tune_target_for_pass;
+use crate::sidebar::satellites_panel::tune_target_in_catalog;
 
 /// Lead-in before AOS at which the recorder enters `BeforePass` and
 /// fires the auto-tune. Gives the channel filter, demod, and
@@ -386,6 +387,7 @@ pub(crate) enum Interruption {
 /// during the pass and `SavePng` would post a confusing
 /// "viewer was closed" toast. Per CR round 2 on PR #541.
 pub struct AutoRecorder {
+    catalog: Rc<sdr_sat::SatelliteCatalog>,
     state: State,
     supported_protocols: Vec<sdr_sat::ImagingProtocol>,
     pub(crate) filters: RecordingFilters,
@@ -411,6 +413,11 @@ impl AutoRecorder {
         ])
     }
 
+    /// Share the immutable startup catalog with Doppler and desktop notifications.
+    pub(crate) fn set_catalog(&mut self, catalog: Rc<sdr_sat::SatelliteCatalog>) {
+        self.catalog = catalog;
+    }
+
     /// Build a recorder that arms only on the given imaging
     /// protocols. The slice is the set of protocols the wiring
     /// layer has fully wired in `interpret_action` (decoder
@@ -433,6 +440,7 @@ impl AutoRecorder {
     #[must_use]
     fn with_supported_protocols(supported: &[sdr_sat::ImagingProtocol]) -> Self {
         Self {
+            catalog: Rc::default(),
             state: State::Idle,
             supported_protocols: supported.to_vec(),
             filters: RecordingFilters::default(),
@@ -592,7 +600,7 @@ impl AutoRecorder {
         // timing so an excluded pass cannot block an overlapping one.
         for pass in passes {
             let Some((freq_hz, mode, bandwidth_hz, Some(protocol), norad_id)) =
-                tune_target_for_pass(pass)
+                tune_target_in_catalog(pass, &self.catalog)
             else {
                 continue;
             };

@@ -161,6 +161,12 @@ confirmed header still selects its own mode. See the
 [Series 32 replay results](../research/sstv-series-32-replay.md)
 for a comparison.
 
+## Changing the event frequency
+
+If the event uses a different downlink, you can
+[override the ISS preset](satellite-tuning.md) before starting the app.
+That also updates automatic tuning and Doppler tracking for the event.
+
 ## Manual SSTV mode
 
 You can listen without arming auto-record. Open the viewer before the
