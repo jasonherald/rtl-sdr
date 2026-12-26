@@ -1701,7 +1701,7 @@ fn reset_imaging_decoders(state: &mut DspState) {
     // across passes if the user keeps the source running);
     // only the in-flight buffer is wiped.
     if let Some(handle) = state.sstv_image.as_ref() {
-        handle.clear();
+        handle.discard_in_flight();
     }
     state.sstv_decoder = None;
     state.sstv_mono_buf.clear();

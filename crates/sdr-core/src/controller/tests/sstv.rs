@@ -153,6 +153,28 @@ fn sstv_pass_stats_counts_a_realistic_ariss_pass() {
 /// reset so a different-geometry mode after an incomplete image is
 /// not silently dropped row by row (and the old rows saved as it).
 #[test]
+fn sstv_queued_frame_survives_a_header_without_rows_and_source_stop() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let handle = sdr_radio::sstv_image::SstvImage::new().handle();
+    state.sstv_image = Some(handle.clone());
+    handle.write_line(0, 1, 1, &[[11, 22, 33]]);
+    handle_sstv_event(&mut state, &tx, fake_image_complete_event());
+    handle_sstv_event(&mut state, &tx, fake_vis_event());
+    reset_imaging_decoders(&mut state);
+
+    let mut events = drain(&rx).into_iter();
+    let frame = events
+        .find_map(|event| match event {
+            DspToUi::SstvImageComplete(frame) => Some(frame),
+            _ => None,
+        })
+        .expect("queued completion");
+    assert!(events.any(|event| matches!(event, DspToUi::SstvVisDetected { .. })));
+    assert_eq!(frame.snapshot_for(&handle).unwrap().pixels, [[11, 22, 33]]);
+}
+
+#[test]
 fn sstv_vis_detected_resets_the_in_flight_image() {
     const STALE_W: u32 = 320;
     const STALE_H: u32 = 256;
@@ -307,7 +329,7 @@ fn sstv_image_that_looks_like_noise_is_not_saved() {
     assert!(
         !drain(&dsp_rx)
             .iter()
-            .any(|e| matches!(e, DspToUi::SstvImageComplete { .. })),
+            .any(|e| matches!(e, DspToUi::SstvImageComplete(_))),
         "a noise image must not be queued for saving"
     );
     assert_eq!(state.sstv_pass_stats.noise_images_dropped, 1);
@@ -317,7 +339,7 @@ fn sstv_image_that_looks_like_noise_is_not_saved() {
     assert!(
         drain(&dsp_rx)
             .iter()
-            .any(|e| matches!(e, DspToUi::SstvImageComplete { .. })),
+            .any(|e| matches!(e, DspToUi::SstvImageComplete(_))),
         "a weak but real image is still saved"
     );
     assert_eq!(state.sstv_pass_stats.noise_images_dropped, 1);
@@ -386,7 +408,7 @@ fn a_double_height_line_fills_two_rows_of_the_image() {
 /// from the shared handle and from slowrx's own buffer when no viewer
 /// handle is wired.
 #[test]
-fn a_double_height_image_is_saved_at_display_height() {
+fn sstv_robot12_repeats_each_row_at_display_height_with_and_without_a_handle() {
     for wired in [true, false] {
         let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
         let mut state = DspState::new(dsp_tx.clone()).unwrap();
@@ -410,19 +432,24 @@ fn a_double_height_image_is_saved_at_display_height() {
         };
         handle_sstv_event(&mut state, &dsp_tx, complete);
         let saved = drain(&dsp_rx).into_iter().find_map(|e| match e {
-            DspToUi::SstvImageComplete {
-                width,
-                height,
-                pixels,
-            } => Some((width, height, pixels)),
+            DspToUi::SstvImageComplete(image) => Some(image),
             _ => None,
         });
-        let (width, height, pixels) = saved.expect("image queued for saving");
+        let image = saved.expect("image queued for saving");
         assert_eq!(
-            (width, height, pixels.len()),
+            (image.width, image.height, image.pixels.len()),
             (320, 240, 320 * 240),
             "wired={wired}"
         );
-        assert_eq!(pixels[239 * 320], [119; 3], "wired={wired}");
+        if let Some(handle) = state.sstv_image.as_ref() {
+            assert_eq!(image.snapshot_for(handle).unwrap().pixels, image.pixels);
+        }
+        for (row, pixels) in image.pixels.as_chunks::<320>().0.iter().enumerate() {
+            let expected = [u8::try_from(row / 2).unwrap(); 3];
+            assert!(
+                pixels.iter().all(|&p| p == expected),
+                "row={row} wired={wired}"
+            );
+        }
     }
 }

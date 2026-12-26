@@ -13,6 +13,11 @@ mod airspy_tests;
 mod apt_tests;
 mod orbcomm_events;
 mod scanner_events;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod sstv_tests;
+#[cfg(test)]
+mod test_support;
 mod wefax_save;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -169,11 +174,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
             on_sstv_vis_detected(ctx, mode_label, start);
         }
         DspToUi::SstvLineDecoded(line_index) => on_sstv_line_decoded(ctx, line_index),
-        DspToUi::SstvImageComplete {
-            width,
-            height,
-            pixels,
-        } => on_sstv_image_complete(ctx, width, height, pixels),
+        DspToUi::SstvImageComplete(image) => on_sstv_image_complete(&ctx.state, image),
         DspToUi::ScannerMutexStopped(reason) => on_scanner_mutex_stopped(ctx, reason),
         DspToUi::AcarsMessage(msg) => on_acars_message(ctx, &msg),
         DspToUi::AcarsChannelStats(ch_stats) => on_acars_channel_stats(ctx, ch_stats),
@@ -815,29 +816,14 @@ fn on_sstv_line_decoded(ctx: &DspEventCtx, _line_index: u32) {
 
 /// `DspToUi::SstvImageComplete` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
-fn on_sstv_image_complete(ctx: &DspEventCtx, width: u32, height: u32, pixels: Vec<[u8; 3]>) {
-    let DspEventCtx { state, .. } = ctx;
-    // The SSTV decoder has closed out a full image frame.
-    // Accumulate it into the pass buffer so the
-    // `SaveSstvPass` interpreter can write every image that
-    // arrived during the pass to disk.
-    //
-    // We deliberately do NOT call `view.update_from_handle`
-    // here: by the time this message arrives the controller's
-    // tap has already called `SstvImageHandle::take_completed`,
-    // which clears the in-flight pixel buffer for the next
-    // VIS detection. Reading from the now-empty handle would
-    // either no-op (snapshot returns None) or actively wipe
-    // the displayed frame. The final row was already rendered
-    // by the previous `SstvLineDecoded` refresh, so the
-    // viewer already shows the correct end state.
-    // Per CR round 3 on PR #599.
-    let completed = sdr_radio::sstv_image::CompletedSstvImage {
-        width,
-        height,
-        pixels,
-    };
-    state.sstv_completed_images.borrow_mut().push(completed);
+fn on_sstv_image_complete(state: &AppState, image: sdr_radio::sstv_image::CompletedSstvImage) {
+    // The last line notification can arrive after the DSP drained the handle.
+    if let Some(view) = state.sstv_viewer.borrow().as_ref() {
+        view.finish_image(&image);
+    }
+    // Even frames superseded in the viewer belong in the automatic pass save.
+    let (width, height) = (image.width, image.height);
+    state.sstv_completed_images.borrow_mut().push(image);
     tracing::info!(
         width,
         height,

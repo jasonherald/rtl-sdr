@@ -4,7 +4,7 @@ use super::*;
 /// (so writes are deterministic). PD-family modes (PD120 / PD180
 /// / PD240) all use width 640.
 fn snap(width: u32, height: u32, lines_written: u32) -> SstvSnapshot {
-    let n = (width as usize) * (height as usize);
+    let n = (width as usize) * (lines_written as usize);
     SstvSnapshot {
         width,
         height,
@@ -79,6 +79,20 @@ fn renderer_same_dimension_rollover_clears_for_new_image() {
     let changed = r.update_from_snapshot(snap(640, 496, 1));
     assert!(changed, "rollover with one new line should report changed");
     assert_eq!(r.lines_written, 1, "counter reset to new image's progress");
+}
+
+#[test]
+fn renderer_repaints_when_a_same_size_frame_replaces_every_row_at_once() {
+    let mut renderer = SstvImageRenderer::new();
+    assert!(renderer.update_from_snapshot(snap(2, 2, 2)));
+    let mut next = snap(2, 2, 2);
+    next.pixels[0] = [255, 0, 0];
+    next.pixels[3] = [0, 255, 0];
+    assert!(renderer.update_from_snapshot(next.clone()));
+    assert_eq!(renderer.snapshot_for_export().unwrap().pixels, next.pixels);
+    let data = renderer.surface.as_mut().unwrap().data().unwrap();
+    assert_eq!(&data[..4], &[0, 0, 255, 255]);
+    assert_eq!(&data[12..], &[0, 255, 0, 255]);
 }
 
 #[test]
