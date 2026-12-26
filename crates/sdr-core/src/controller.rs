@@ -24,7 +24,6 @@ use sdr_dsp::wefax::{WefaxDecoder, WefaxLine, WefaxPresenceDetector, WefaxState}
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_pipeline::source_manager::Source;
 use sdr_radio::lrpt_decoder::{LrptDecoder, LrptDownlink};
-use slowrx::SstvDecoder;
 
 use crate::sink_slot::{
     AudioSinkSlot, AudioSinkType, DEFAULT_NETWORK_SINK_HOST, DEFAULT_NETWORK_SINK_PORT,

@@ -3086,12 +3086,15 @@ name = "sdr-radio"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "image",
  "sdr-dsp",
  "sdr-lrpt",
  "sdr-pipeline",
  "sdr-types",
  "serde",
  "serde_json",
+ "slowrx",
+ "tempfile",
  "thiserror 2.0.24",
  "tracing",
 ]
