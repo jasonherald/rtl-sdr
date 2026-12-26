@@ -4,6 +4,7 @@ use sdr_pipeline::source_manager::Source;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+mod loss;
 mod termination;
 
 type Callback = Box<dyn FnMut(&Samples<'_>, u64) -> bool + Send>;
@@ -385,7 +386,7 @@ fn airspy_transfer_failure_survives_a_clean_join_and_restart_gets_a_fresh_report
             .expect_err("receive failure");
         assert!(err.to_string().contains(detail));
         assert!(stream.reported);
-        let (reason, cleanup) = crate::diagnostics::join(&mut device);
+        let (reason, cleanup) = crate::diagnostics::join(&mut device, Some(&stream.losses));
         assert!(reason.expect("first stop cause").contains(detail));
         assert!(cleanup.is_ok());
         let mut fresh = Stream::start(&mut device, 2_500_000).expect("restart RX");
@@ -397,7 +398,9 @@ fn airspy_transfer_failure_survives_a_clean_join_and_restart_gets_a_fresh_report
                 .expect("read after restart"),
             0
         );
-        Session::new(device, None).finish(true).expect("clean stop");
+        Session::new(device, None)
+            .finish(true, None)
+            .expect("clean stop");
     }
 }
 
@@ -409,6 +412,7 @@ fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
         worker_panicked: true,
         off_error: Some("automatic OFF failed".into()),
         drain_timed_out: true,
+        ..Default::default()
     };
     let device = Mock {
         after_join: Some(report),
@@ -416,7 +420,7 @@ fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
         ..Mock::default()
     };
     let error = Session::new(device, None)
-        .finish(true)
+        .finish(true, None)
         .expect_err("unconfirmed stop")
         .to_string();
     for detail in [
@@ -443,11 +447,11 @@ fn airspy_user_stop_preserves_unread_failure_and_successful_off_retry_is_quiet()
                 reason: Some(reason),
                 worker_panicked: reason != RxStopReason::Requested,
                 off_error: Some("recovered".into()),
-                drain_timed_out: false,
+                ..Default::default()
             }),
             ..Mock::default()
         };
-        let result = Session::new(device, None).finish(true);
+        let result = Session::new(device, None).finish(true, None);
         if reason == RxStopReason::Requested {
             result.expect("successful OFF retry");
         } else {

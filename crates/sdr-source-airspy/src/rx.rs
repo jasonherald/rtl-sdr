@@ -105,6 +105,7 @@ impl Stream {
         let callback_dead = Arc::clone(&dead);
         let dropped = Arc::clone(&losses);
         device.run(move |samples, lost| {
+            dropped.reported(lost);
             // Never wait for the DSP thread. Holding the guard through the
             // nonblocking send prevents a late enqueue across a bias edit.
             let Ok(mut guard) = callback_gate.try_lock() else {
@@ -119,6 +120,7 @@ impl Stream {
             }
             keep
         })?;
+        losses.started();
         Ok(Self {
             rate,
             blocks,
@@ -250,7 +252,7 @@ impl Stream {
             return Ok(rate);
         }
         let losses = Arc::clone(&stream.losses);
-        let stopped = super::diagnostics::pause(device);
+        let stopped = super::diagnostics::pause(device, &losses);
         // Retire the partial block and every queued or racing callback.
         *slot = None;
         stopped.map_err(|restore| SourceError::TuneRestoreFailed {
@@ -265,7 +267,7 @@ impl Stream {
             }
             Err(error) => {
                 // start_rx may have failed after the control succeeded.
-                let restored = super::diagnostics::join(device)
+                let restored = super::diagnostics::join(device, Some(&losses))
                     .1
                     .map_err(SourceError::ReadFailed)
                     .and_then(|()| Self::restart(device, previous, rate, &losses))

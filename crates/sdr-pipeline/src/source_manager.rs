@@ -7,8 +7,8 @@ use sdr_types::{Complex, SourceError};
 use std::collections::HashMap;
 
 /// Cumulative lost IQ pairs since the receiver opened.
-/// Driver drops precede the delivered transfer. Bridge drops count only
-/// pairs in delivered transfers the application could not enqueue.
+/// Driver loss includes overruns reported at shutdown without a following
+/// transfer. Bridge loss counts delivered pairs the app could not enqueue.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IqLoss {
     pub driver: u64,

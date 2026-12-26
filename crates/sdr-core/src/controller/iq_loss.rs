@@ -88,8 +88,8 @@ impl Recording {
         // A gap between two written blocks belongs to this WAV even if both
         // were queued before it opened. A gap before its first sample does not.
         let gaps = self.last.since(self.first.unwrap_or_default());
-        // Only a full queue with no subsequent successful send can leave
-        // losses beyond the final queued marker. Include those since open.
+        // A queue overrun or a driver run ending during a retune can
+        // leave losses beyond the final queued marker. Count those since open.
         // A reader can see a block just before its marker is published.
         let tail = end.total.since(IqLoss {
             driver: end

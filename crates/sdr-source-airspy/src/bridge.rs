@@ -3,7 +3,7 @@
 
 use super::{IqLoss, IqLossSnapshot, PendingBlock};
 use libairspy_rs::conversion::Samples;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{SyncSender, TrySendError};
 
 #[derive(Default)]
@@ -26,17 +26,49 @@ impl Pair {
     }
 }
 
-/// A single callback writes these counters. Stream changes join it before
-/// starting the next worker. The sequence keeps a snapshot of the queue
-/// boundary consistent with both loss totals.
+/// One callback writes while RX runs. After join the owner reconciles the
+/// driver total before starting another worker. The sequence keeps each
+/// queue boundary consistent with both loss totals.
 #[derive(Default)]
 pub(super) struct Counters {
     sequence: AtomicU64,
     total: Pair,
     queued: Pair,
+    run_active: AtomicBool,
+    reported: AtomicU64,
 }
 
 impl Counters {
+    /// Only a successful start replaces the previous driver report. A
+    /// failed restart can be followed by another stop of the same run.
+    pub fn started(&self) {
+        self.run_active.store(true, SeqCst);
+    }
+
+    /// Called on the single producer before the settling gate. Count even
+    /// deltas intentionally filtered out so join cannot reintroduce them.
+    pub fn reported(&self, delta: u64) {
+        if delta != 0 {
+            self.reported
+                .store(self.reported.load(SeqCst).saturating_add(delta), SeqCst);
+        }
+    }
+
+    /// The final driver count includes all callback deltas. Only publish
+    /// losses for which no callback arrived. Never advance the queue marker.
+    pub fn joined(&self, dropped: Option<u64>) {
+        let seen = self.reported.swap(0, SeqCst);
+        if !self.run_active.swap(false, SeqCst) {
+            return;
+        }
+        let missing = dropped.unwrap_or_default().saturating_sub(seen);
+        if missing > 0 {
+            let mut total = self.total.load();
+            total.driver = total.driver.saturating_add(missing);
+            self.publish(total, false);
+        }
+    }
+
     fn publish(&self, total: IqLoss, queued: bool) {
         self.sequence.fetch_add(1, SeqCst);
         self.total.store(total);

@@ -1,7 +1,7 @@
 //! RX termination describes the first failure. Only the result of `stop_rx`
 //! can confirm receiver OFF, and worker diagnostics can arrive during join.
 
-use super::bias::BiasDevice;
+use super::{Counters, bias::BiasDevice};
 use libairspy_rs::{RxRetryCause, RxStopReason, RxTermination, TransferError};
 
 #[derive(Clone, Default)]
@@ -10,6 +10,7 @@ pub(super) struct End {
     pub worker_panicked: bool,
     pub off_error: Option<String>,
     pub drain_timed_out: bool,
+    pub dropped_samples: Option<u64>,
 }
 
 impl From<RxTermination> for End {
@@ -19,6 +20,7 @@ impl From<RxTermination> for End {
             worker_panicked: end.worker_panicked,
             off_error: end.receiver_off_error.map(|e| e.to_string()),
             drain_timed_out: end.drain_timed_out,
+            dropped_samples: end.dropped_samples,
         }
     }
 }
@@ -93,15 +95,21 @@ fn retry(cause: RxRetryCause) -> String {
 }
 
 /// Keep the two outcomes separate. A clean join can follow a failed transfer.
-pub(super) fn join(device: &mut impl BiasDevice) -> (Option<String>, Result<(), String>) {
+pub(super) fn join(
+    device: &mut impl BiasDevice,
+    losses: Option<&Counters>,
+) -> (Option<String>, Result<(), String>) {
     let stop = device.stop();
     let end = device.end();
+    if let Some(losses) = losses {
+        losses.joined(end.dropped_samples);
+    }
     (end.cause(), end.cleanup(stop))
 }
 
 /// Never overwrite the final report with the next start on a retune.
-pub(super) fn pause(device: &mut impl BiasDevice) -> Result<(), String> {
-    match join(device) {
+pub(super) fn pause(device: &mut impl BiasDevice, losses: &Counters) -> Result<(), String> {
+    match join(device, Some(losses)) {
         (Some(cause), Err(cleanup)) => Err(format!("{cause}. {cleanup}")),
         (Some(cause), Ok(())) => Err(cause),
         (None, result) => result,
@@ -152,6 +160,7 @@ mod tests {
             worker_panicked: true,
             drain_timed_out: true,
             off_error: Some("USB failure".into()),
+            ..Default::default()
         };
         assert!(end.cause().is_none());
         let error = end

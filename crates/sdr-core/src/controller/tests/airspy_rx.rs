@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 struct Receiver {
     lost: Arc<Mutex<IqLossSnapshot>>,
     blocks: VecDeque<IqLoss>,
-    tail: u64,
+    tail: IqLoss,
     read_error: bool,
     off_error: bool,
 }
@@ -23,7 +23,9 @@ impl Source for Receiver {
         Ok(())
     }
     fn stop(&mut self) -> Result<(), SourceError> {
-        self.lost.lock().unwrap().total.bridge += self.tail;
+        let mut snapshot = self.lost.lock().unwrap();
+        snapshot.total.driver += self.tail.driver;
+        snapshot.total.bridge += self.tail.bridge;
         if self.off_error {
             return Err(SourceError::ReadFailed("receiver OFF unconfirmed".into()));
         }
@@ -109,7 +111,7 @@ fn airspy_new_wav_excludes_old_losses_and_counts_a_final_overrun_without_a_read(
 #[test]
 fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
     let receiver = Receiver {
-        tail: 11,
+        tail: loss(65_536, 11),
         read_error: true,
         off_error: true,
         ..Default::default()
@@ -130,7 +132,7 @@ fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
             | DspToUi::ReceiverReleaseFailed(reason)
             | DspToUi::Error(reason) => alerts.push(reason),
             DspToUi::SourceStopped(_) => stopped += 1,
-            DspToUi::IqLossChanged { lost, .. } => session.push(lost.bridge),
+            DspToUi::IqLossChanged { lost, .. } => session.push(lost),
             DspToUi::IqRecordingStopped(summary) => summaries.push(summary.lost),
             _ => {}
         }
@@ -140,7 +142,7 @@ fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
     assert!(alerts[1].contains("OFF unconfirmed"));
     assert_eq!(stopped, 1);
     assert_eq!(summaries, [IqLoss::default()]);
-    assert_eq!(session, [11]);
+    assert_eq!(session, [loss(65_536, 11)]);
 }
 
 #[test]

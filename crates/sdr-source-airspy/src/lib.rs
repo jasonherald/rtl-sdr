@@ -8,7 +8,8 @@
 //! thread. When the DSP falls behind, blocks are
 //! dropped at the bridge (counted and logged) rather than stalling
 //! the driver's consumer thread — the driver additionally reports its
-//! own ring drops per transfer via `dropped_samples`.
+//! own ring drops per transfer via `dropped_samples`. After each join,
+//! the final driver total accounts for any losses without a delivery.
 //!
 //! The device streams `Float32Iq`, so a delivered block is already
 //! interleaved `[i0, q0, i1, q1, ..]` f32 — [`convert_samples`] pairs
@@ -216,7 +217,7 @@ impl AirspySource {
         // Keep the channel connected until stop_rx has requested stop and
         // joined. Otherwise a racing callback can turn Stop into a failure.
         let report = self.stream.as_ref().is_some_and(|stream| !stream.reported);
-        let result = session.map_or(Ok(()), |session| session.finish(report));
+        let result = session.map_or(Ok(()), |session| session.finish(report, Some(&self.losses)));
         self.stream = None;
         self.gain.confirmed = None;
         result

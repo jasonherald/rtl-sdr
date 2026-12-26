@@ -142,13 +142,17 @@ impl<D: BiasDevice> Session<D> {
     }
 
     pub fn shutdown(self) -> Result<(), SourceError> {
-        self.finish(false)
+        self.finish(false, None)
     }
 
-    pub fn finish(mut self, report_cause: bool) -> Result<(), SourceError> {
+    pub fn finish(
+        mut self,
+        report_cause: bool,
+        losses: Option<&super::Counters>,
+    ) -> Result<(), SourceError> {
         let power = self.power_off();
         // Always join, even when the GPIO request stalled or USB disappeared.
-        let (cause, rx) = diagnostics::join(&mut self.device);
+        let (cause, rx) = diagnostics::join(&mut self.device, losses);
         let cause = cause.filter(|_| report_cause);
         let mut issues = Vec::new();
         if let Err(error) = power {
