@@ -1336,6 +1336,7 @@ pub fn build_window(
         toast_overlay_weak: toast_overlay_weak.clone(),
         status_bar: status_bar_demod.clone(),
         gain_row: gain_row_for_dsp.clone(),
+        agc_row: panels.source.agc_row.clone(),
         record_audio_row: record_audio_for_dsp.clone(),
         record_iq_row: record_iq_for_dsp.clone(),
         radio_panel: radio_panel_for_dsp.clone(),

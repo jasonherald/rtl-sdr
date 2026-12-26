@@ -109,13 +109,22 @@ impl AirspyRequest {
 /// The menu model and its asynchronous source and edit replies.
 #[derive(Default)]
 pub(crate) struct RateSelector {
-    pub source_id: Cell<crate::messages::SourceSelectionId>,
     pub table: RefCell<Vec<f64>>,
     pub refreshing: Cell<bool>,
     pub airspy_placeholder: Cell<bool>,
     pub edit_id: Cell<crate::messages::RateEditId>,
     pub pending_hz: Cell<Option<f64>>,
     pub last_reply: Cell<crate::messages::RateEditId>,
+}
+
+/// Only Airspy gain edits need a controller acknowledgement.
+#[derive(Default)]
+pub(crate) struct GainSelector {
+    pub airspy: Cell<bool>,
+    pub reopen_required: Cell<bool>,
+    pub refreshing: Cell<bool>,
+    pub edit_id: Cell<crate::messages::GainEditId>,
+    pub last_reply: Cell<crate::messages::GainEditId>,
 }
 
 /// Shared application state, designed for single-threaded GTK main loop access.
@@ -138,6 +147,8 @@ pub struct AppState {
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
     /// Current demodulation mode.
     pub demod_mode: Cell<DemodMode>,
+    pub(crate) source_id: Cell<crate::messages::SourceSelectionId>,
+    pub(crate) gain: GainSelector,
     pub(crate) rates: RateSelector,
     /// Sender for dispatching commands to the DSP thread.
     pub ui_tx: mpsc::Sender<UiToDsp>,
@@ -666,6 +677,8 @@ impl AppState {
         Rc::new(Self {
             is_running: Cell::new(false),
             play_after_stop: Cell::new(None),
+            source_id: Cell::default(),
+            gain: GainSelector::default(),
             rates: RateSelector::default(),
             quitting: Cell::new(false),
             bias_status: Cell::new(None),

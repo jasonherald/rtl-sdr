@@ -48,6 +48,7 @@ fn assert_display(ctx: &TuneCtx, center: f64, offset: f64, dial: u64) {
     assert_eq!(ctx.freq_selector.frequency(), dial);
 }
 
+mod gain;
 mod scan_cancel;
 
 #[gtk4::test]
@@ -258,6 +259,7 @@ fn rate_dispatcher(tune: TuneCtx, panels: &sidebar::SidebarPanels) -> DspEventCt
         toast_overlay_weak: glib::WeakRef::new(),
         status_bar: tune.status_bar.clone(),
         gain_row: panels.source.gain_row.clone(),
+        agc_row: panels.source.agc_row.clone(),
         record_audio_row: panels.audio.record_audio_row.clone(),
         record_iq_row: panels.source.record_iq_row.clone(),
         radio_panel: panels.radio.clone(),
@@ -315,7 +317,7 @@ fn airspy_dispatcher_routes_discovery_and_live_rate_results() {
         &Rc::default(),
     );
     let ctx = rate_dispatcher(tune, &panels);
-    let source_id = ctx.state.rates.source_id.get();
+    let source_id = ctx.state.source_id.get();
     let _ = rx.try_iter().count();
     handle_dsp_message(
         DspToUi::SampleRateList {

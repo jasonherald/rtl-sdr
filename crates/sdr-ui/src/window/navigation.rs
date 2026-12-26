@@ -329,7 +329,7 @@ fn restore_bookmark_gain_volume(
     // have the legacy `agc: Option<bool>` field, which we map to
     // `Hardware` (true) or `Off` (false). The new field wins
     // when both are present. The notify handler on `agc_row`
-    // dispatches the right `SetAgc` / `SetSoftwareAgc` pair and
+    // dispatches the receiver's AGC command(s) and
     // applies the mutexes, so we only need to flip the combo
     // selector — no explicit dispatch here.
     let restored_agc_type: Option<sidebar::source_panel::AgcType> =
@@ -346,17 +346,8 @@ fn restore_bookmark_gain_volume(
         agc_row.set_selected(sidebar::source_panel::selected_from_agc_type(agc_type));
     }
     if let Some(gain) = bookmark.gain {
-        // `set_value` fires the gain row's `connect_value_notify`
-        // handler, which dispatches `SetGain` to the DSP — but
-        // only when AGC is currently Off (the handler checks the
-        // combo state and short-circuits otherwise). So a single
-        // `set_value` call here handles both the "AGC is Off,
-        // update the DSP too" path and the "AGC is active, just
-        // display the bookmarked value in the locked row" path.
-        // No explicit `state.send_dsp(SetGain(...))` needed — it
-        // would either duplicate the handler's dispatch (AGC Off
-        // case) or be a wasted write the DSP silently ignores
-        // (AGC active case).
+        // The gain row handles units and dispatch. Airspy also needs
+        // its baseline step while hardware or software AGC is active.
         gain_row.set_value(gain);
     }
     if let Some(vol) = bookmark.volume {

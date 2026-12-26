@@ -54,6 +54,16 @@ old startup order (2.5 then 10 MS/s). The same positions could mean
 different rates on your receiver. Check **Sample Rate** after the first
 **Play** and select your preferred rate if needed.
 
+**Gain** uses whole linearity steps from 0 to 21 on Airspy.
+The first setting is 14. Choose **Off** for AGC to adjust it. SDR-RS
+remembers an explicit zero and keeps RTL-SDR gain in dB separately.
+On upgrade, both receivers start with your previous AGC choice. After
+that, changing AGC on one leaves the other alone.
+
+If a live gain change fails, SDR-RS restores the previous step and AGC
+mode. If the receiver cannot confirm that restore, playback stops.
+Press **Play** to reopen the receiver with the last accepted settings.
+
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
 offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the

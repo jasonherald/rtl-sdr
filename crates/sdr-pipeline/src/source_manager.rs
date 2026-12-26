@@ -50,6 +50,13 @@ pub trait Source: Send {
         Ok(())
     }
 
+    /// Stage a complete manual gain and mode. Sources whose gain setter
+    /// changes the mode must override this to commit both together.
+    fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
+        self.set_gain_mode(manual)?;
+        self.set_gain(gain_tenths)
+    }
+
     /// Get available gain values in tenths of dB (empty for non-tuner sources).
     fn gains(&self) -> &[i32] {
         &[]

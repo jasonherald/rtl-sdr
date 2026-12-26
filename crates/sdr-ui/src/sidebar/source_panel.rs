@@ -273,30 +273,7 @@ pub fn repopulate_sample_rate_model(sample_rate_row: &adw::ComboRow, device: u32
     model.splice(0, model.n_items(), labels);
 }
 
-/// AGC type for the source panel's three-way selector. Users pick
-/// between the tuner's hardware AGC (overshoots on strong signals,
-/// see #332), the pure-DSP software AGC on the IQ stream (well-
-/// behaved, see #354), or Off (manual gain). Fresh installs
-/// default to `Software` — hardware AGC is the documented-problem
-/// path, so new users get the well-behaved option out of the box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgcType {
-    /// No AGC — manual gain is the user's sole control.
-    Off,
-    /// RTL-SDR hardware tuner AGC (VGA auto-mode via
-    /// `rtlsdr_set_tuner_gain_mode(false)`).
-    Hardware,
-    /// Pure-DSP envelope follower on IQ inside `IfChain`.
-    Software,
-}
-
-impl AgcType {
-    /// Default AGC type for fresh installs. Software-first rule
-    /// described on the enum docstring — hardware AGC is the
-    /// documented-problem path, software is the smooth default.
-    pub const DEFAULT: Self = Self::Software;
-}
+pub use crate::messages::AgcType;
 
 /// Combo row index for `AgcType::Off`. Load-bearing — must match
 /// the order of the `StringList` entries built in
@@ -688,17 +665,18 @@ pub use favorites::{
     now_unix_seconds, save_favorites, save_last_connected,
 };
 pub use persistence::{
-    clear_legacy_bias, load_agc_type, load_airspy_rate_hz, load_airspy_unit, load_bias_preferences,
-    load_source_converter_offset_hz, load_source_dc_blocking, load_source_decimation_index,
-    load_source_device_index, load_source_file_path, load_source_iq_correction,
-    load_source_iq_inversion, load_source_network_hostname, load_source_network_port,
-    load_source_network_protocol_index, load_source_rtl_direct_sampling_mode,
-    load_source_rtl_gain_db, load_source_rtl_offset_tuning, load_source_rtl_ppm,
-    load_source_sample_rate_index, migrate_airspy_rate, save_agc_type, save_airspy_rate_hz,
-    save_airspy_serial, save_bias_preferences, save_source_converter_offset_hz,
-    save_source_dc_blocking, save_source_decimation_index, save_source_device_index,
-    save_source_file_path, save_source_iq_correction, save_source_iq_inversion,
-    save_source_network_hostname, save_source_network_port, save_source_network_protocol_index,
+    clear_legacy_bias, load_agc_type, load_airspy_gain, load_airspy_rate_hz, load_airspy_unit,
+    load_bias_preferences, load_source_converter_offset_hz, load_source_dc_blocking,
+    load_source_decimation_index, load_source_device_index, load_source_file_path,
+    load_source_iq_correction, load_source_iq_inversion, load_source_network_hostname,
+    load_source_network_port, load_source_network_protocol_index,
+    load_source_rtl_direct_sampling_mode, load_source_rtl_gain_db, load_source_rtl_offset_tuning,
+    load_source_rtl_ppm, load_source_sample_rate_index, migrate_airspy_agc, migrate_airspy_rate,
+    save_agc_type, save_airspy_gain, save_airspy_rate_hz, save_airspy_serial,
+    save_bias_preferences, save_source_converter_offset_hz, save_source_dc_blocking,
+    save_source_decimation_index, save_source_device_index, save_source_file_path,
+    save_source_iq_correction, save_source_iq_inversion, save_source_network_hostname,
+    save_source_network_port, save_source_network_protocol_index,
     save_source_rtl_direct_sampling_mode, save_source_rtl_gain_db, save_source_rtl_offset_tuning,
     save_source_rtl_ppm, save_source_sample_rate_index,
 };

@@ -3018,6 +3018,7 @@ dependencies = [
  "sdr-source-rtlsdr",
  "sdr-transcription",
  "sdr-types",
+ "serde",
  "serde_json",
  "slowrx",
  "tempfile",

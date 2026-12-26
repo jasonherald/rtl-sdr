@@ -17,6 +17,7 @@
 //! [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step is needed.
 
 mod bias;
+mod gain;
 mod rx;
 
 use bias::Session;
@@ -48,11 +49,7 @@ pub const LINEARITY_GAIN_TENTHS: [i32; LINEARITY_GAIN_STEPS as usize] = [
     210,
 ];
 
-/// First-time-user fallback linearity step. Mid-ladder — enough gain
-/// to hear broadcast FM on a bare whip without saturating an
-/// LNA-equipped chain; the UI's persisted `SetGain` dispatch replaces
-/// it within one controller tick (same contract as the RTL source's
-/// first-time 29.7 dB default).
+/// Default only for an unset Airspy preference. Step zero is a valid choice.
 pub const FIRST_TIME_LINEARITY_STEP: u8 = 14;
 
 /// R2 defaults before a device has been opened. Replaced by the
@@ -148,15 +145,7 @@ pub struct AirspySource {
     sample_rates: Vec<f64>,
     /// Fresh queue and partial block for this RX run only.
     stream: Option<Stream>,
-    /// Most-recent linearity step dispatched via `set_gain` /
-    /// `set_gain_by_index`; `None` until the first dispatch so
-    /// `start()` can fall back to [`FIRST_TIME_LINEARITY_STEP`].
-    /// Remembered across stop/start like the RTL source's
-    /// `last_tuner_gain_tenths_db` (#626 regression contract).
-    last_linearity_step: Option<u8>,
-    /// Most-recent gain mode (`Some(true)` = manual). Manual is the
-    /// default: composite linearity gain applied, per-stage AGCs off.
-    last_gain_manual: Option<bool>,
+    gain: gain::GainState,
     /// Desired power for a named unit. First available always opens
     /// unpowered and accepts an explicit live toggle for this session.
     bias_tee: bool,
@@ -191,8 +180,7 @@ impl AirspySource {
             frequency: 100_000_000.0,
             sample_rates: DEFAULT_SAMPLE_RATES.to_vec(),
             stream: None,
-            last_linearity_step: None,
-            last_gain_manual: None,
+            gain: gain::GainState::default(),
             bias_tee: false,
             converter_offset_hz: 0.0,
         }
@@ -271,14 +259,9 @@ impl AirspySource {
             SourceError::TuneFailed(format!("{:.3} MHz: {e}", self.frequency / HERTZ_PER_MHZ))
         })?;
 
-        self.apply_gain_state(device)?;
-        // Remember the effective state so later mode flips replay the
-        // same values (mirrors the RTL source's start() contract).
-        self.last_gain_manual = Some(self.last_gain_manual.unwrap_or(true));
-        if self.last_linearity_step.is_none() {
-            self.last_linearity_step = Some(FIRST_TIME_LINEARITY_STEP);
-        }
-
+        self.gain.preference.program(device).map_err(|error| {
+            SourceError::OpenFailed(format!("Airspy gain setup failed: {error}"))
+        })?;
         Ok(applied)
     }
 
@@ -333,28 +316,6 @@ impl AirspySource {
         self.change_if_open(Setting::Frequency(previous), Setting::Frequency(target))?;
         self.frequency = display_hz;
         self.converter_offset_hz = offset_hz;
-        Ok(())
-    }
-
-    /// Apply the remembered gain state to an open device: manual mode
-    /// programs the composite linearity gain (which itself disables
-    /// both per-stage AGCs); auto mode enables LNA + mixer AGC.
-    fn apply_gain_state(&self, device: &Device) -> Result<(), SourceError> {
-        let manual = self.last_gain_manual.unwrap_or(true);
-        let step = self
-            .last_linearity_step
-            .unwrap_or(FIRST_TIME_LINEARITY_STEP);
-        if manual {
-            device
-                .set_linearity_gain(step)
-                .map_err(|e| SourceError::OpenFailed(format!("set_linearity_gain: {e}")))?;
-        } else {
-            device
-                .set_lna_agc(true)
-                .and_then(|()| device.set_mixer_agc(true))
-                .map_err(|e| SourceError::OpenFailed(format!("enable AGC: {e}")))?;
-        }
-        tracing::info!(manual, step, "AirspySource: gain state applied");
         Ok(())
     }
 }
@@ -431,7 +392,7 @@ impl Source for AirspySource {
         tracing::info!(
             sample_rate = self.sample_rate,
             frequency_hz = self.frequency,
-            last_step = ?self.last_linearity_step,
+            gain = ?self.gain.preference,
             bias_tee = self.bias_tee,
             "AirspySource::start: opening device"
         );
@@ -447,12 +408,14 @@ impl Source for AirspySource {
         )?;
         stream.resume(self.bias_tee);
         self.stream = Some(stream);
+        self.gain.confirmed = Some(self.gain.preference);
         self.device = Some(session);
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
         self.stream = None;
+        self.gain.confirmed = None;
         self.device.take().map_or(Ok(()), Session::shutdown)
     }
 
@@ -497,46 +460,20 @@ impl Source for AirspySource {
     }
 
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), SourceError> {
-        let step = linearity_step_from_tenths(gain_tenths);
-        let device_open = self.device.is_some();
-        tracing::info!(
-            gain_tenths,
-            step,
-            device_open,
-            "AirspySource::set_gain dispatch (linearity step)"
-        );
-        // Remember even when closed so `start()` replays the user's
-        // choice instead of the first-time default (#626 contract).
-        self.last_linearity_step = Some(step);
-        if let Some(Session { device, .. }) = &self.device {
-            device
-                .set_linearity_gain(step)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
-        }
-        Ok(())
+        self.set_gain_profile(self.gain.preference.manual, gain_tenths)
     }
 
     fn set_gain_mode(&mut self, manual: bool) -> Result<(), SourceError> {
-        let device_open = self.device.is_some();
-        tracing::info!(manual, device_open, "AirspySource::set_gain_mode dispatch");
-        self.last_gain_manual = Some(manual);
-        if let Some(Session { device, .. }) = &self.device {
-            if manual {
-                // Composite gain write disables both AGCs itself.
-                let step = self
-                    .last_linearity_step
-                    .unwrap_or(FIRST_TIME_LINEARITY_STEP);
-                device
-                    .set_linearity_gain(step)
-                    .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
-            } else {
-                device
-                    .set_lna_agc(true)
-                    .and_then(|()| device.set_mixer_agc(true))
-                    .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
-            }
-        }
-        Ok(())
+        self.set_gain_profile(manual, i32::from(self.gain.preference.step) * 10)
+    }
+
+    fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
+        let request = gain::Profile {
+            manual,
+            step: linearity_step_from_tenths(gain_tenths),
+        };
+        self.gain
+            .update(self.device.as_ref().map(|s| &s.device), request)
     }
 
     fn set_gain_by_index(&mut self, index: u32) -> Result<(), SourceError> {
