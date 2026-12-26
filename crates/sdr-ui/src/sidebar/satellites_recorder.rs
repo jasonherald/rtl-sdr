@@ -25,12 +25,12 @@
 
 use std::path::PathBuf;
 
+use crate::sidebar::satellites_panel::filters::RecordingFilters;
 use jiff::Timestamp;
 use sdr_radio::{af_chain::CtcssMode, lrpt_image::LrptImage};
 use sdr_sat::Pass;
 use sdr_types::DemodMode;
 
-use crate::sidebar::satellites_panel::filters::RecordingFilters;
 use crate::sidebar::satellites_panel::tune_target_for_pass;
 
 /// Lead-in before AOS at which the recorder enters `BeforePass` and
