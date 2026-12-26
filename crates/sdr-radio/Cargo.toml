@@ -10,14 +10,23 @@ repository.workspace = true
 sdr-types.workspace = true
 sdr-dsp.workspace = true
 sdr-lrpt.workspace = true
+slowrx.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 sdr-pipeline.workspace = true
 serde_json.workspace = true
 hound.workspace = true
+image.workspace = true
+tempfile.workspace = true
+
+# Run the offline WAV regression tests in the normal workspace suite.
+[[example]]
+name = "sstv_decode_wav"
+test = true
 
 [lints]
 workspace = true

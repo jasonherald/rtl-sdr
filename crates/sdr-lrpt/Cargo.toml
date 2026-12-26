@@ -15,10 +15,8 @@ tracing.workspace = true
 # Replay binary only — gate behind `[[bin]]` if this gets
 # heavyweight, but the env-filter feature keeps it lean.
 tracing-subscriber.workspace = true
-# PNG export for the per-channel + composite outputs. Local dep
-# rather than workspace because no other crate uses it yet; hoist
-# to workspace.dependencies if a second consumer arrives.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# PNG export for the per-channel + composite outputs.
+image.workspace = true
 
 [dev-dependencies]
 proptest = "1"
