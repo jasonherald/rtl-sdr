@@ -157,7 +157,7 @@ fn bridge_delivers_float32_blocks_in_order() {
     let block = [0.1_f32, 0.2, 0.3, 0.4];
     assert!(bridge_transfer(&tx, &Samples::Float32(&block), 0, &dropped));
     assert_eq!(rx.recv().expect("block delivered").samples, block.to_vec());
-    assert_eq!(dropped.snapshot().total.bridge, 0);
+    assert_eq!(dropped.snapshot().total().bridge, 0);
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn bridge_drops_block_and_counts_when_channel_full() {
         0,
         &dropped
     ));
-    assert_eq!(dropped.snapshot().total.bridge, 1);
+    assert_eq!(dropped.snapshot().total().bridge, 1);
     // The first block survived; the second was dropped.
     assert_eq!(rx.recv().expect("first block").samples, vec![1.0, 2.0]);
     assert!(rx.try_recv().is_err());
@@ -227,8 +227,8 @@ fn bridge_driver_drop_report_does_not_stop_stream() {
         &dropped
     ));
     assert_eq!(rx.recv().expect("delivered").samples, vec![5.0, 6.0]);
-    assert_eq!(dropped.snapshot().total.driver, 123);
-    assert_eq!(dropped.snapshot().total.bridge, 0);
+    assert_eq!(dropped.snapshot().total().driver, 123);
+    assert_eq!(dropped.snapshot().total().bridge, 0);
 }
 
 // ── Upconverter offset (#848 phase 4) ─────────────────────────────

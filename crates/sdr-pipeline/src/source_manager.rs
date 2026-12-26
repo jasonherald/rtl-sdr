@@ -7,8 +7,8 @@ use sdr_types::{Complex, SourceError};
 use std::collections::HashMap;
 
 /// Cumulative lost IQ pairs since the receiver opened.
-/// Driver drops precede the delivered transfer. Bridge drops count only
-/// pairs in delivered transfers the application could not enqueue.
+/// Driver loss includes overruns reported at shutdown without a following
+/// transfer. Bridge loss counts delivered pairs the app could not enqueue.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IqLoss {
     pub driver: u64,
@@ -29,12 +29,26 @@ impl IqLoss {
 /// Each nonempty read returns samples from one side of a gap only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IqLossSnapshot {
-    /// All losses reported by the producer, including a final overrun.
-    pub total: IqLoss,
+    /// Loss observed at delivery time, including a final application overrun.
+    pub live: IqLoss,
+    /// Additional driver loss known only after join, with no sample position.
+    pub unplaced_driver: u64,
     /// Loss preceding the most recently enqueued block.
     pub queued: IqLoss,
     /// Loss preceding the samples in the last nonempty read.
     pub read: IqLoss,
+}
+
+impl IqLossSnapshot {
+    /// Session status includes late reports. WAV boundaries use only live
+    /// counters because a late report can predate the start of a recording.
+    #[must_use]
+    pub fn total(self) -> IqLoss {
+        IqLoss {
+            driver: self.live.driver.saturating_add(self.unplaced_driver),
+            bridge: self.live.bridge,
+        }
+    }
 }
 
 /// Trait for an IQ signal source.

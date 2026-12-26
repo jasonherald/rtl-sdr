@@ -93,7 +93,7 @@ fn airspy_stop_keeps_final_queue_loss_and_clears_gain_even_on_failed_finish() {
         for _ in 1..BLOCK_CHANNEL_BOUND {
             deliver(receiver, 2, 0.25);
         }
-        assert_eq!(source.iq_loss().expect("loss totals").total.bridge, 0);
+        assert_eq!(source.iq_loss().expect("loss totals").total().bridge, 0);
         let result = source.stop();
         if failed_stop {
             assert!(
@@ -108,7 +108,7 @@ fn airspy_stop_keeps_final_queue_loss_and_clears_gain_even_on_failed_finish() {
             Err(SourceError::NotRunning)
         ));
         source.stop().expect("idempotent");
-        assert_eq!(source.iq_loss().expect("loss totals").total.bridge, 1);
+        assert_eq!(source.iq_loss().expect("loss totals").total().bridge, 1);
     }
 }
 

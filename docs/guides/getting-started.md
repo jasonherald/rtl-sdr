@@ -67,14 +67,20 @@ mode. If the receiver cannot confirm that restore, playback stops.
 Press **Play** to reopen the receiver with the last accepted settings.
 
 **Record IQ** shows lost IQ pairs for the current Airspy session. The
-driver count comes from the receiver's delivery reports. The queue count
-covers samples the app could not pass to the DSP thread. The recording
-warning counts gaps between samples written to that WAV, even when the
-samples were already queued at the start. It also includes a final queue
-overrun during recording if no later block reached the queue. Losses during
-receiver shutdown after the WAV closes affect only the session totals.
-Missing samples are not padded in the WAV. Driver 0.4.3 needs another
-delivered block to report its own losses, so it can miss a final overrun.
+driver count updates as samples arrive. At each retune, rate change or
+stop, SDR-RS also checks the driver's final count for overruns that had
+no later delivery. The queue count covers samples the app could not pass
+to the DSP thread.
+
+The recording warning counts gaps between samples written to that WAV,
+even when the samples were already queued at the start. It also includes
+a final queue overrun during recording if no later block reached the queue.
+SDR-RS leaves missing samples out of the WAV.
+
+Check the session totals after **Stop**. A loss first reported when the
+receiver retunes or stops has no exact position in a WAV. These late
+reports update the session total only. If a run ends before the first
+usable block gets through, SDR-RS excludes that run's settling losses.
 
 If reception ends unexpectedly, check the message for a disconnected USB
 device, a stalled endpoint or a worker failure. A separate shutdown warning

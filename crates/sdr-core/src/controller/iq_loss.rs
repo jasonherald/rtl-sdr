@@ -28,7 +28,7 @@ impl Status {
 
     pub fn begin(&mut self, current: Option<IqLossSnapshot>) {
         self.recording = Recording {
-            opened: current.unwrap_or_default().total,
+            opened: current.unwrap_or_default().live,
             ..Default::default()
         };
     }
@@ -49,7 +49,7 @@ impl Status {
         let Some(snapshot) = current else {
             return;
         };
-        let lost = snapshot.total;
+        let lost = snapshot.total();
         if lost == self.last {
             return;
         }
@@ -88,10 +88,10 @@ impl Recording {
         // A gap between two written blocks belongs to this WAV even if both
         // were queued before it opened. A gap before its first sample does not.
         let gaps = self.last.since(self.first.unwrap_or_default());
-        // Only a full queue with no subsequent successful send can leave
-        // losses beyond the final queued marker. Include those since open.
+        // Include a final queue overrun since open. A driver total first
+        // reported during a retune has no reliable position in this WAV.
         // A reader can see a block just before its marker is published.
-        let tail = end.total.since(IqLoss {
+        let tail = end.live.since(IqLoss {
             driver: end
                 .queued
                 .driver
