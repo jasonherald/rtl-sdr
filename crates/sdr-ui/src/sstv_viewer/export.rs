@@ -63,3 +63,43 @@ pub fn write_sstv_rgb_png(
     tracing::info!(?path, width, height, "SSTV image exported to PNG");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk4::cairo::{Format, ImageSurface};
+
+    #[test]
+    fn partial_snapshot_preserves_received_rgb_and_leaves_unwritten_rows_transparent() {
+        let (_dir, path) = crate::test_util::test_output_path("partial.png");
+        let snapshot = SstvSnapshot {
+            width: 2,
+            height: 4,
+            lines_written: 2,
+            pixels: vec![[12, 34, 56], [0, 0, 0], [211, 123, 77], [7, 189, 255]],
+        };
+        write_snapshot(&path, &snapshot).expect("export partial SSTV image");
+
+        let mut file = std::fs::File::open(path).expect("open exported PNG");
+        let mut png = ImageSurface::create_from_png(&mut file).expect("decode exported PNG");
+        assert_eq!((png.width(), png.height()), (2, 4));
+        assert_eq!(png.format(), Format::ARgb32);
+        let stride = usize::try_from(png.stride()).expect("positive stride");
+        let data = png.data().expect("decoded pixels");
+        for (y, row) in data.chunks_exact(stride).enumerate() {
+            for x in 0..2 {
+                // Cairo stores ARGB32 as native-endian words. Even a received
+                // black pixel must be opaque, unlike the missing rows.
+                let expected = snapshot
+                    .pixels
+                    .get(y * 2 + x)
+                    .map_or(0, |&[r, g, b]| u32::from_be_bytes([255, r, g, b]));
+                assert_eq!(
+                    &row[x * 4..x * 4 + 4],
+                    &expected.to_ne_bytes(),
+                    "pixel ({x}, {y})"
+                );
+            }
+        }
+    }
+}
