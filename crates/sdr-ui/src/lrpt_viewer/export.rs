@@ -1,255 +1,46 @@
-//! PNG export surface for the LRPT viewer (issue #819): the
-//! standalone tightly-sized greyscale/RGB PNG writers shared with
-//! the recorder's LOS save path, the [`ExportSnapshot`] contract
-//! the Export button hands its worker thread, and the default
-//! on-disk path builders. Split out of `lrpt_viewer.rs` per the
-//! file-size pass.
+//! The LRPT viewer hands an owned [`ExportSnapshot`] to its PNG worker.
+//! Manual exports and staged pass saves share the checked [`PngImage`]
+//! encoder. The viewer chooses the path for each manual export.
 
 use std::path::{Path, PathBuf};
 
-use gtk4::{cairo, glib};
+use gtk4::glib;
 
-use super::BYTES_PER_PIXEL;
 use super::composite::CompositeRecipe;
-use crate::viewer::ViewerError;
+use crate::viewer::{ViewerError, save_png};
+use sdr_lrpt::image::PngImage;
 
 // ─── Standalone PNG writer ─────────────────────────────────────────────
 
-/// Shared up-front validation for the standalone PNG writers:
-/// dimensions must fit Cairo's `i32` API, the zero-size guard
-/// runs BEFORE buffer-shape validation (so a zero dimension
-/// reports the dedicated `ZeroSized` discriminant instead of
-/// masking as `InvalidBuffer` — per CR on PR #550), and the byte
-/// buffer must be exactly `width * height * bytes_per_pixel`
-/// long. `mul_dim` / `kind` / `suffix` thread through so every
-/// error message stays byte-identical to the pre-split writers.
-/// Split out of [`write_greyscale_png`] / [`write_rgb_png`] per
-/// the 50-NLOC gate (#819, PR #880 Codacy precedent).
-fn validated_png_dims(
-    buf_len: usize,
-    width: usize,
-    height: usize,
-    bytes_per_pixel: usize,
-    mul_dim: &'static str,
-    kind: &str,
-    suffix: &str,
-) -> Result<(i32, i32), ViewerError> {
-    let width_i32 = i32::try_from(width).map_err(|_| ViewerError::DimensionTooLarge {
-        dim: "width",
-        value: width,
-    })?;
-    let height_i32 = i32::try_from(height).map_err(|_| ViewerError::DimensionTooLarge {
-        dim: "height",
-        value: height,
-    })?;
-    if width == 0 || height == 0 {
-        return Err(ViewerError::ZeroSized);
-    }
-    let expected = width
-        .checked_mul(height)
-        .and_then(|n| n.checked_mul(bytes_per_pixel))
-        .ok_or(ViewerError::DimensionTooLarge {
-            dim: mul_dim,
-            value: usize::MAX,
-        })?;
-    if buf_len != expected {
-        return Err(ViewerError::InvalidBuffer(format!(
-            "{kind} PNG pixel buffer length {buf_len} doesn't match width*height{suffix} ({width}*{height}{suffix} = {expected})",
-        )));
-    }
-    Ok((width_i32, height_i32))
-}
-
-/// Create `path`'s parent directory if needed. Split out of the
-/// PNG writers per the 50-NLOC gate (#819).
-pub(super) fn ensure_parent_dir(path: &Path) -> Result<(), ViewerError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| ViewerError::Io {
-            op: "create_dir_all",
-            path: parent.to_path_buf(),
-            source: e,
-        })?;
-    }
-    Ok(())
-}
-
-/// Create the output file and encode `surface` into it as PNG.
-/// Split out of the PNG writers per the 50-NLOC gate (#819).
-pub(super) fn save_surface_png(
-    surface: &cairo::ImageSurface,
-    path: &Path,
-) -> Result<(), ViewerError> {
-    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
-        op: "file create",
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    surface.write_to_png(&mut file)?;
-    Ok(())
-}
-
-/// Write a tightly-sized PNG of greyscale `pixels` (one byte per
-/// pixel, row-major, length `width * height`) to `path`.
-///
-/// Builds a one-shot ARGB32 surface — same Cairo path
-/// `LrptImageRenderer::export_png` uses, but reading from a raw
-/// pixel slice rather than a cached per-channel surface. Pulled
-/// out as a free function so the LOS `SaveLrptPass` handler in
-/// `window.rs` can write per-channel PNGs straight from
-/// `state.lrpt_image` without going through a viewer renderer
-/// — the recorder needs to save imagery whether or not the user
-/// has the live viewer open. Per `CodeRabbit` round 7 on PR #543.
+/// Write one intensity byte per pixel in row-major order.
 ///
 /// # Errors
-///
-/// Returns a [`ViewerError`] variant identifying the failing
-/// step: `DimensionTooLarge` if `width` or `height` exceeds
-/// `i32::MAX` (Cairo's API limit), `InvalidBuffer` if
-/// `pixels.len()` doesn't match `width * height`, `ZeroSized`
-/// if either dimension is 0, and `Io` / `Cairo` /
-/// `SurfaceDataLock` / `InvalidStride` / `PngEncode` for the
-/// downstream Cairo and filesystem failures. Per issue #545
-/// (was `Result<(), String>` before).
+/// Returns [`ViewerError`] if the geometry or byte count is invalid,
+/// the destination cannot be created or the PNG cannot be encoded.
 pub fn write_greyscale_png(
     path: &Path,
     pixels: &[u8],
     width: usize,
     height: usize,
 ) -> Result<(), ViewerError> {
-    let surface = render_greyscale(pixels, width, height)?;
-    ensure_parent_dir(path)?;
-    save_surface_png(&surface, path)
+    save_png(path, &PngImage::greyscale(width, height, pixels)?)
 }
 
-pub(super) fn render_greyscale(
-    pixels: &[u8],
-    width: usize,
-    height: usize,
-) -> Result<cairo::ImageSurface, ViewerError> {
-    // Validate dimensions fit Cairo's `i32` API up front. The
-    // earlier draft `as i32`-cast both, which silently wraps for
-    // any usize > i32::MAX (2.1 G) into a negative or bogus
-    // surface request. Practically unreachable for LRPT
-    // (IMAGE_WIDTH = 1568, MAX_LINES = 8192) but
-    // `write_greyscale_png` is a `pub` library function and the
-    // `#[allow(cast_possible_wrap)]` would have hidden the
-    // wrap, not prevented it. Per `CodeRabbit` round 9 on PR
-    // #543.
-    let (width_i32, height_i32) = validated_png_dims(
-        pixels.len(),
-        width,
-        height,
-        1,
-        "width × height",
-        "greyscale",
-        "",
-    )?;
-
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width_i32, height_i32)
-        .map_err(|e| ViewerError::Cairo {
-            op: "export surface",
-            source: e,
-        })?;
-    {
-        let stride = usize::try_from(surface.stride())?;
-        let mut data = surface.data()?;
-        for row in 0..height {
-            let row_offset = row * stride;
-            let pixel_row_offset = row * width;
-            for col in 0..width {
-                let g = pixels[pixel_row_offset + col];
-                let pixel_offset = row_offset + col * BYTES_PER_PIXEL;
-                data[pixel_offset] = g;
-                data[pixel_offset + 1] = g;
-                data[pixel_offset + 2] = g;
-                data[pixel_offset + 3] = 0xFF;
-            }
-        }
-    }
-    Ok(surface)
-}
-
-/// Write a tightly-sized PNG of interleaved RGB `pixels` (3 bytes
-/// per pixel — R, G, B — row-major, length `width * height * 3`)
-/// to `path`. Mirror of [`write_greyscale_png`] for the LRPT
-/// composite LOS-save path: the recorder snapshots
-/// `ImageAssembler::composite_rgb` output (which already returns
-/// interleaved RGB) and hands it straight here. Same Cairo
-/// `write_to_png` pipeline as the greyscale path so error
-/// semantics line up across both writers. Per #547.
-///
-/// Cairo's PNG encoder emits the surface as RGBA when the format
-/// is `ARgb32`; alpha is unconditionally `0xFF` in this writer
-/// (no transparency in LRPT imagery), so consumers that only
-/// understand RGB read the same pixels as if alpha were absent.
+/// Write interleaved RGB pixels in row-major order.
 ///
 /// # Errors
-///
-/// Returns the same [`ViewerError`] variants as
-/// [`write_greyscale_png`]: `DimensionTooLarge`, `ZeroSized`,
-/// `InvalidBuffer`, `Io`, `Cairo`, `SurfaceDataLock`,
-/// `InvalidStride`, `PngEncode`.
+/// Returns [`ViewerError`] if the geometry or byte count is invalid,
+/// the destination cannot be created or the PNG cannot be encoded.
 pub fn write_rgb_png(
     path: &Path,
     pixels: &[u8],
     width: usize,
     height: usize,
 ) -> Result<(), ViewerError> {
-    let surface = render_rgb(pixels, width, height)?;
-    ensure_parent_dir(path)?;
-    save_surface_png(&surface, path)
+    save_png(path, &PngImage::rgb(width, height, pixels)?)
 }
 
-pub(super) fn render_rgb(
-    pixels: &[u8],
-    width: usize,
-    height: usize,
-) -> Result<cairo::ImageSurface, ViewerError> {
-    // Validate dimensions fit Cairo's `i32` API up front, same
-    // shape as `write_greyscale_png`. Practically unreachable
-    // for LRPT (IMAGE_WIDTH = 1568, MAX_LINES = 8192) but the
-    // defensive try_from keeps `write_rgb_png` honest as a `pub`
-    // library function — same rationale as the greyscale
-    // writer's round-9 fix on PR #543.
-    let (width_i32, height_i32) = validated_png_dims(
-        pixels.len(),
-        width,
-        height,
-        3,
-        "width × height × 3",
-        "RGB",
-        "*3",
-    )?;
-
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width_i32, height_i32)
-        .map_err(|e| ViewerError::Cairo {
-            op: "export surface",
-            source: e,
-        })?;
-    {
-        let stride = usize::try_from(surface.stride())?;
-        let mut data = surface.data()?;
-        for row in 0..height {
-            let row_offset = row * stride;
-            let pixel_row_offset = row * width * 3;
-            for col in 0..width {
-                let r = pixels[pixel_row_offset + col * 3];
-                let g = pixels[pixel_row_offset + col * 3 + 1];
-                let b = pixels[pixel_row_offset + col * 3 + 2];
-                let pixel_offset = row_offset + col * BYTES_PER_PIXEL;
-                // Cairo ARGB32 little-endian byte order:
-                //   data[0] = B, data[1] = G, data[2] = R, data[3] = A.
-                data[pixel_offset] = b;
-                data[pixel_offset + 1] = g;
-                data[pixel_offset + 2] = r;
-                data[pixel_offset + 3] = 0xFF;
-            }
-        }
-    }
-    Ok(surface)
-}
-
-/// Tagged snapshot returned by [`LrptImageView::snapshot_for_export`]
+/// Tagged snapshot returned by [`super::LrptImageView::snapshot_for_export`]
 /// — what the worker thread needs to write the PNG that matches
 /// the viewer's current on-screen state.
 ///
@@ -274,7 +65,7 @@ pub enum ExportSnapshot {
     /// to interleave R/G/B bytes, then [`write_rgb_png`] to write
     /// the file. Both calls run inside `gio::spawn_blocking` so
     /// the GTK main loop isn't blocked on either the per-pixel
-    /// walk or the Cairo PNG encode.
+    /// walk or the PNG encode.
     Composite {
         /// Recipe identifying which AVHRR channels are R/G/B.
         recipe: CompositeRecipe,

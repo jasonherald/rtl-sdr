@@ -15,4 +15,4 @@ pub use composite::{
     assemble_rgb_composite,
 };
 pub use jpeg::{Block8x8, Dqt, JpegDecoder, JpegError, MCU_SAMPLES, MCU_SIDE, fill_dqt};
-pub use png_export::{PngExportError, save_channel, save_composite};
+pub use png_export::{PngExportError, PngImage, save_channel, save_composite};
