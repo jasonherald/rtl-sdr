@@ -128,4 +128,7 @@ fn gtk_satellite_overrides_pass_badge_and_both_manual_tune_actions() {
         row.subtitle().unwrap(),
         sidebar::satellites_panel::format_pass_subtitle(&other)
     );
+    let (hz, mode, bw, _, _) = sidebar::satellites_panel::tune_target_for_pass(&other).unwrap();
+    play_button(row.upcast_ref()).unwrap().emit_clicked();
+    assert_eq!(tunes.borrow().last(), Some(&(hz, mode, bw)));
 }

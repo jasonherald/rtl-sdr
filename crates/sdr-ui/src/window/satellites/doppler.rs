@@ -148,7 +148,14 @@ pub(super) fn connect_doppler_tracker(
             let Some(panel) = panel_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            doppler_trigger_tick(&panel, &tracker, &cache, &state, &status_bar)
+            doppler_trigger_tick(
+                &panel,
+                &tracker,
+                &cache,
+                &state,
+                &status_bar,
+                jiff::Timestamp::now(),
+            )
         });
     }
 
@@ -168,7 +175,14 @@ pub(super) fn connect_doppler_tracker(
             let Some(panel) = panel_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            doppler_recompute_tick(&panel, &tracker, &cache, &state, &status_bar)
+            doppler_recompute_tick(
+                &panel,
+                &tracker,
+                &cache,
+                &state,
+                &status_bar,
+                jiff::Timestamp::now(),
+            )
         });
     }
 }
@@ -219,6 +233,7 @@ fn doppler_recompute_tick(
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     state: &Rc<AppState>,
     status_bar: &Rc<StatusBar>,
+    now: jiff::Timestamp,
 ) -> glib::ControlFlow {
     use crate::doppler_tracker::{FREQ_MATCH_TOLERANCE_HZ, should_tick};
 
@@ -252,7 +267,7 @@ fn doppler_recompute_tick(
         abandon_doppler_tracking(tracker, state, status_bar);
         return glib::ControlFlow::Continue;
     }
-    let Some(doppler) = predicted_doppler_hz(panel, cache, &sat) else {
+    let Some(doppler) = predicted_doppler_hz(panel, cache, &sat, now) else {
         return glib::ControlFlow::Continue;
     };
     let live = tracker.borrow().live_offset_hz(doppler);
@@ -299,6 +314,7 @@ fn predicted_doppler_hz(
     panel: &sidebar::satellites_panel::SatellitesPanel,
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     sat: &sdr_sat::KnownSatellite,
+    now: jiff::Timestamp,
 ) -> Option<f64> {
     use crate::doppler_tracker::compute_doppler_offset_hz;
     use sdr_sat::{GroundStation, Satellite};
@@ -310,7 +326,6 @@ fn predicted_doppler_hz(
     );
     let (line1, line2) = cache.cached_tle_for(sat.norad_id).ok()?;
     let parsed = Satellite::from_tle(sat.name, &line1, &line2).ok()?;
-    let now = jiff::Timestamp::now();
     #[allow(
         clippy::cast_precision_loss,
         reason = "catalog downlinks sit in the 100s of MHz, well \
@@ -337,6 +352,7 @@ fn doppler_trigger_tick(
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     state: &Rc<AppState>,
     status_bar: &Rc<StatusBar>,
+    now: jiff::Timestamp,
 ) -> glib::ControlFlow {
     use crate::doppler_tracker::{pick_active_satellite, should_tick};
     use sdr_sat::GroundStation;
@@ -360,7 +376,6 @@ fn doppler_trigger_tick(
         panel.lon_row.value(),
         panel.alt_row.value(),
     );
-    let now = jiff::Timestamp::now();
     let current_freq = state.center_frequency.get();
 
     // Build the candidate list: every catalog entry
@@ -498,36 +513,6 @@ fn overhead_candidates(
     candidates
 }
 
-#[test]
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
-fn satellite_overrides_doppler_candidate_uses_effective_carrier() {
-    use sdr_sat::{GroundStation, ISS_NORAD_ID, ISS_SSTV_DOWNLINK_HZ, SatelliteCatalog, TleCache};
-    use std::sync::Arc;
-    let dir = tempfile::tempdir().unwrap();
-    let cache = Arc::new(TleCache::with_dir(dir.path().to_owned()));
-    // ISS fixture from the satellite crate's TLE cache tests, near epoch.
-    std::fs::write(
-        cache.cache_path(ISS_NORAD_ID),
-        concat!(
-            "1 25544U 98067A   20194.88670927  .00002728  00000-0  61021-4 0  9996\n",
-            "2 25544  51.6442 211.4001 0001234  92.7501 270.5089 15.49538275234275\n",
-        ),
-    )
-    .unwrap();
-    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({
-        "satellite_overrides":{"25544":{"downlink_hz":145_800_000}}
-    }));
-    let catalog = SatelliteCatalog::new(&config.satellite_overrides());
-    let station = GroundStation::new(37.77, -122.42, 10.0);
-    let when = "2020-07-12T21:19:00Z".parse().unwrap();
-    let candidates = |hz| overhead_candidates(&station, when, hz, &cache, &catalog);
-    let matches = candidates(145_800_000.0);
-    assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0].satellite.downlink_hz, 145_800_000);
-    let old = f64::from(u32::try_from(ISS_SSTV_DOWNLINK_HZ).unwrap());
-    assert!(candidates(old).is_empty());
-    let mut tracker = crate::doppler_tracker::DopplerTracker::default();
-    assert!(tracker.set_active(Some(matches[0].satellite)));
-    assert!(!tracker.set_active(Some(candidates(145_800_000.0)[0].satellite)));
-    assert_eq!(tracker.active().unwrap().downlink_hz, 145_800_000);
-}
+mod tests;
