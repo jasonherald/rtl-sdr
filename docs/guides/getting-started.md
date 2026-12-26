@@ -69,9 +69,12 @@ Press **Play** to reopen the receiver with the last accepted settings.
 **Record IQ** shows lost IQ pairs for the current Airspy session. The
 driver count comes from the receiver's delivery reports. The queue count
 covers samples the app could not pass to the DSP thread. The recording
-warning counts only losses reported during that recording. Missing samples
-are not padded in the WAV. Driver 0.4.3 needs another delivered block to
-report its own losses, so its count can miss a final overrun.
+warning counts gaps between samples written to that WAV, even when the
+samples were already queued at the start. It also includes a final queue
+overrun during recording if no later block reached the queue. Losses during
+receiver shutdown after the WAV closes affect only the session totals.
+Missing samples are not padded in the WAV. Driver 0.4.3 needs another
+delivered block to report its own losses, so it can miss a final overrun.
 
 If reception ends unexpectedly, check the message for a disconnected USB
 device, a stalled endpoint or a worker failure. A separate shutdown warning

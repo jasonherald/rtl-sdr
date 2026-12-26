@@ -25,6 +25,18 @@ impl IqLoss {
     }
 }
 
+/// Cumulative loss at three positions along a buffered IQ stream.
+/// Each nonempty read returns samples from one side of a gap only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IqLossSnapshot {
+    /// All losses reported by the producer, including a final overrun.
+    pub total: IqLoss,
+    /// Loss preceding the most recently enqueued block.
+    pub queued: IqLoss,
+    /// Loss preceding the samples in the last nonempty read.
+    pub read: IqLoss,
+}
+
 /// Trait for an IQ signal source.
 ///
 /// Implemented by each source module (RTL-SDR, network, file).
@@ -60,7 +72,7 @@ pub trait Source: Send {
     fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError>;
 
     /// Optional session counters, retained through stop until the next start.
-    fn iq_loss(&self) -> Option<IqLoss> {
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
         None
     }
 

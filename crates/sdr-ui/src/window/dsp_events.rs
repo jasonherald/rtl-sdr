@@ -465,7 +465,7 @@ fn on_iq_loss(
         ctx.record_iq_row.set_subtitle("Raw IQ samples to WAV");
     } else {
         ctx.record_iq_row.set_subtitle(&format!(
-            "Lost IQ pairs this session — driver {}, queue {}",
+            "Reported IQ pair losses this session — driver {}, queue {}",
             lost.driver, lost.bridge
         ));
     }

@@ -4,6 +4,8 @@ use sdr_pipeline::source_manager::Source;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+mod termination;
+
 type Callback = Box<dyn FnMut(&Samples<'_>, u64) -> bool + Send>;
 
 /// Keep retired callbacks callable to inject completions even later
@@ -276,6 +278,7 @@ fn live_bias_edit_drops_partial_queued_and_in_flight_samples() {
 fn live_adapter() -> AirspySource {
     let (receiver, stream) = pending();
     AirspySource {
+        losses: Arc::clone(&stream.as_ref().expect("started").losses),
         test_receiver: Some(receiver),
         stream,
         sample_rates: vec![10_000_000.0, 2_500_000.0],
@@ -473,7 +476,7 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     Stream::change(&mut slot, &mut device, previous, next).expect("retune");
     // Mock::stop also simulates one final callback racing the join.
     assert_eq!(
-        totals.snapshot(),
+        totals.snapshot().total,
         IqLoss {
             driver: 123,
             bridge: 6
@@ -484,7 +487,7 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     let send = device.callbacks.last_mut().expect("new consumer");
     assert!(send(&Samples::Float32(&[0.0; 2]), 7));
     assert_eq!(
-        totals.snapshot(),
+        totals.snapshot().total,
         IqLoss {
             driver: 130,
             bridge: 6
@@ -492,5 +495,5 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     );
     device.stop().expect("stop");
     let fresh = Stream::start(&mut device, 2_500_000).expect("fresh");
-    assert_eq!(fresh.losses.snapshot(), IqLoss::default());
+    assert_eq!(fresh.losses.snapshot().total, IqLoss::default());
 }

@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
 use libairspy_rs::device::Device;
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, Source};
 use sdr_types::{Complex, SourceError};
 
 /// Composite linearity-gain step count (`airspy_set_linearity_gain`
@@ -127,6 +127,7 @@ fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
 
 /// One delivered block plus the DSP-side read offset into it.
 struct PendingBlock {
+    lost: IqLoss,
     samples: Vec<f32>,
     /// f32 values (not complex samples) already consumed.
     consumed: usize,
@@ -206,6 +207,19 @@ impl AirspySource {
             self.bias_tee = false;
             self.device_serial = serial;
         }
+    }
+
+    fn finish_session(
+        &mut self,
+        session: Option<Session<impl bias::BiasDevice>>,
+    ) -> Result<(), SourceError> {
+        // Keep the channel connected until stop_rx has requested stop and
+        // joined. Otherwise a racing callback can turn Stop into a failure.
+        let report = self.stream.as_ref().is_some_and(|stream| !stream.reported);
+        let result = session.map_or(Ok(()), |session| session.finish(report));
+        self.stream = None;
+        self.gain.confirmed = None;
+        result
     }
 
     fn open_selected(&self) -> Result<Session<Device>, SourceError> {
@@ -380,16 +394,12 @@ impl Source for AirspySource {
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
-        // Keep the channel connected until stop_rx has requested stop and
-        // joined. Otherwise a racing callback can turn Stop into a failure.
-        let report = self.stream.as_ref().is_some_and(|stream| !stream.reported);
-        let result = self
-            .device
-            .take()
-            .map_or(Ok(()), |session| session.finish(report));
-        self.stream = None;
-        self.gain.confirmed = None;
-        result
+        #[cfg(test)]
+        if let Some(receiver) = self.test_receiver.take() {
+            return self.finish_session(Some(Session::new(receiver, self.device_serial)));
+        }
+        let session = self.device.take();
+        self.finish_session(session)
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
@@ -425,8 +435,12 @@ impl Source for AirspySource {
         Ok(())
     }
 
-    fn iq_loss(&self) -> Option<sdr_pipeline::source_manager::IqLoss> {
-        Some(self.losses.snapshot())
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
+        let mut snapshot = self.losses.snapshot();
+        if let Some(stream) = &self.stream {
+            snapshot.read = stream.read_loss;
+        }
+        Some(snapshot)
     }
 
     fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {

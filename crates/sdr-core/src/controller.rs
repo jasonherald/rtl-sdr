@@ -1525,9 +1525,7 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // The ACARS disengage below refuses to change geometry while an IQ
     // writer is open (#695), and cleanup is the one path that must
     // always get through — the recording is ending anyway.
-    // Close the file now, then report losses after the RX worker joins.
-    let finishing_iq = state.iq_writer.take().is_some();
-    if stop_any_recording(state, dsp_tx) || finishing_iq {
+    if stop_any_recording(state, dsp_tx) {
         tracing::info!("recording finalized on cleanup");
     }
 
@@ -1598,7 +1596,9 @@ fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     if let Some(source) = &mut state.source {
         bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
     }
-    iq_loss::closed(state, dsp_tx, finishing_iq);
+    // The final session total can include overruns after the WAV closed.
+    let final_loss = state.source.as_ref().and_then(|source| source.iq_loss());
+    state.iq_loss.observe(final_loss, dsp_tx, true);
 
     // Snapshot whether the network sink was active BEFORE we
     // stop it so the post-stop status emit reports the right
@@ -1772,7 +1772,8 @@ fn process_iq_block(
     };
 
     let read = source.read_samples(&mut state.iq_buf);
-    state.iq_loss.observe(source.iq_loss(), dsp_tx, false);
+    let loss = source.iq_loss();
+    state.iq_loss.observe(loss, dsp_tx, false);
     let iq_count = match read {
         Ok(0) => {
             // File sources return Ok(0) at EOF — stop playback cleanly
@@ -1841,11 +1842,18 @@ fn process_iq_block(
     };
 
     // Write raw IQ samples to recording file (before any processing).
-    if let Some(writer) = &mut state.iq_writer
-        && let Err(e) = writer.write_iq(&state.iq_buf[..iq_count])
-    {
-        tracing::warn!("IQ recording write error: {e}");
-        iq_loss::stop_recording(state, dsp_tx, Some(recording_write_error_message("IQ", &e)));
+    if let Some(writer) = &mut state.iq_writer {
+        match writer.write_iq(&state.iq_buf[..iq_count]) {
+            Ok(()) => state.iq_loss.written(loss),
+            Err(e) => {
+                tracing::warn!("IQ recording write error: {e}");
+                iq_loss::stop_recording(
+                    state,
+                    dsp_tx,
+                    Some(recording_write_error_message("IQ", &e)),
+                );
+            }
+        }
     }
 
     // Process through IQ frontend (decimation, DC blocking, FFT).

@@ -325,6 +325,8 @@ pub(super) fn handle_start_iq_recording(
             // StartAudioRecording for rationale.
             stop_transcription(state);
             super::iq_loss::stop_recording(state, dsp_tx, None);
+            // This start marker only bounds a final overrun. The first
+            // successful write establishes the baseline for gaps in the WAV.
             state
                 .iq_loss
                 .begin(state.source.as_ref().and_then(|source| source.iq_loss()));

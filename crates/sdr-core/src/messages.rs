@@ -12,7 +12,7 @@ pub use sdr_pipeline::source_manager::IqLoss;
 use sdr_radio::{DeemphasisMode, af_chain::CtcssMode};
 use sdr_types::{DemodMode, Protocol, RtlTcpConnectionState};
 
-/// One completion per IQ writer. Counters cover its recording interval.
+/// One completion per WAV. Count gaps between writes and a final overrun.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IqRecordingSummary {
     pub lost: IqLoss,
@@ -30,7 +30,7 @@ impl IqRecordingSummary {
             .as_deref()
             .unwrap_or("IQ recording has gaps");
         Some(format!(
-            "{action}. Lost IQ pairs — driver {}, queue {}",
+            "{action}. Reported IQ pair losses — driver {}, queue {}",
             self.lost.driver, self.lost.bridge
         ))
     }

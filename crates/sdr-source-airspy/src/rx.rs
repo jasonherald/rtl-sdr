@@ -77,7 +77,8 @@ impl Settling {
 
 pub(super) struct Stream {
     rate: u32,
-    blocks: mpsc::Receiver<Vec<f32>>,
+    blocks: mpsc::Receiver<PendingBlock>,
+    pub read_loss: super::IqLoss,
     current: Option<PendingBlock>,
     gate: Arc<Mutex<Option<Settling>>>,
     dead: Arc<AtomicBool>,
@@ -122,6 +123,7 @@ impl Stream {
             rate,
             blocks,
             current: None,
+            read_loss: super::IqLoss::default(),
             gate,
             dead,
             losses,
@@ -183,11 +185,9 @@ impl Stream {
         }
         if self.current.is_none() {
             match self.blocks.try_recv() {
-                Ok(samples) => {
-                    self.current = Some(PendingBlock {
-                        samples,
-                        consumed: 0,
-                    });
+                Ok(block) => {
+                    self.read_loss = block.lost;
+                    self.current = Some(block);
                 }
                 Err(mpsc::TryRecvError::Empty) => return Some(0),
                 Err(mpsc::TryRecvError::Disconnected) => {

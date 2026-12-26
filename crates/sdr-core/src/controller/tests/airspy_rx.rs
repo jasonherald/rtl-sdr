@@ -1,12 +1,15 @@
 //! Use real controller commands and WAV output without claiming a USB device.
 use super::*;
 use crate::messages::{IqLoss, IqRecordingSummary, SourceSelectionId};
+use sdr_pipeline::source_manager::IqLossSnapshot;
 use sdr_types::SourceError;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Receiver {
-    lost: Arc<Mutex<IqLoss>>,
+    lost: Arc<Mutex<IqLossSnapshot>>,
+    blocks: VecDeque<IqLoss>,
     tail: u64,
     read_error: bool,
     off_error: bool,
@@ -20,7 +23,7 @@ impl Source for Receiver {
         Ok(())
     }
     fn stop(&mut self) -> Result<(), SourceError> {
-        self.lost.lock().unwrap().bridge += self.tail;
+        self.lost.lock().unwrap().total.bridge += self.tail;
         if self.off_error {
             return Err(SourceError::ReadFailed("receiver OFF unconfirmed".into()));
         }
@@ -38,14 +41,18 @@ impl Source for Receiver {
     fn set_sample_rate(&mut self, _: f64) -> Result<(), SourceError> {
         Ok(())
     }
-    fn iq_loss(&self) -> Option<IqLoss> {
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
         Some(*self.lost.lock().unwrap())
     }
-    fn read_samples(&mut self, _: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(&mut self, out: &mut [Complex]) -> Result<usize, SourceError> {
         if self.read_error {
             Err(SourceError::ReadFailed(
                 "Airspy RX ended. USB device disconnected".into(),
             ))
+        } else if let Some(marker) = self.blocks.pop_front() {
+            self.lost.lock().unwrap().read = marker;
+            out[0] = Complex::new(0.25, -0.25);
+            Ok(1)
         } else {
             Ok(0)
         }
@@ -78,24 +85,15 @@ fn airspy_new_wav_excludes_old_losses_and_counts_a_final_overrun_without_a_read(
     let receiver = Receiver::default();
     let lost = receiver.lost.clone();
     let (mut state, tx, rx) = setup(receiver);
-    *lost.lock().unwrap() = IqLoss {
-        driver: 8,
-        bridge: 12,
-    };
+    lost.lock().unwrap().total = loss(8, 12);
     let path = recording_acars::temp_wav("first-airspy");
     handle_command(&mut state, &tx, UiToDsp::StartIqRecording(path.clone()));
-    *lost.lock().unwrap() = IqLoss {
-        driver: 131,
-        bridge: 17,
-    };
+    lost.lock().unwrap().total = loss(131, 17);
     handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
     // GTK resetting the toggle after completion can echo a second Stop.
     handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
     let expected = IqRecordingSummary {
-        lost: IqLoss {
-            driver: 123,
-            bridge: 5,
-        },
+        lost: loss(123, 5),
         write_error: None,
     };
     assert!(expected.warning().unwrap().contains("driver 123, queue 5"));
@@ -109,7 +107,7 @@ fn airspy_new_wav_excludes_old_losses_and_counts_a_final_overrun_without_a_read(
 }
 
 #[test]
-fn airspy_fatal_read_and_failed_stop_complete_the_wav_once_after_join() {
+fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
     let receiver = Receiver {
         tail: 11,
         read_error: true,
@@ -125,12 +123,14 @@ fn airspy_fatal_read_and_failed_stop_complete_the_wav_once_after_join() {
     let mut alerts = vec![];
     let mut summaries = vec![];
     let mut stopped = 0;
+    let mut session = vec![];
     for event in drain(&rx) {
         match event {
             DspToUi::ReceiverFailed(reason)
             | DspToUi::ReceiverReleaseFailed(reason)
             | DspToUi::Error(reason) => alerts.push(reason),
             DspToUi::SourceStopped(_) => stopped += 1,
+            DspToUi::IqLossChanged { lost, .. } => session.push(lost.bridge),
             DspToUi::IqRecordingStopped(summary) => summaries.push(summary.lost),
             _ => {}
         }
@@ -139,13 +139,8 @@ fn airspy_fatal_read_and_failed_stop_complete_the_wav_once_after_join() {
     assert!(alerts[0].contains("disconnected"));
     assert!(alerts[1].contains("OFF unconfirmed"));
     assert_eq!(stopped, 1);
-    assert_eq!(
-        summaries,
-        [IqLoss {
-            driver: 0,
-            bridge: 11
-        }]
-    );
+    assert_eq!(summaries, [IqLoss::default()]);
+    assert_eq!(session, [11]);
 }
 
 #[test]
@@ -155,7 +150,7 @@ fn airspy_status_reports_first_and_last_totals_without_per_block_events() {
     let (mut state, tx, rx) = setup(receiver);
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
     for count in 1..=5 {
-        lost.lock().unwrap().driver = count;
+        lost.lock().unwrap().total.driver = count;
         process_iq_block(&mut state, &tx, &fft);
     }
     handle_command(&mut state, &tx, UiToDsp::Stop);
@@ -170,4 +165,71 @@ fn airspy_status_reports_first_and_last_totals_without_per_block_events() {
         })
         .collect();
     assert_eq!(counts, [1, 5]);
+}
+
+fn loss(driver: u64, bridge: u64) -> IqLoss {
+    IqLoss { driver, bridge }
+}
+
+#[test]
+fn airspy_wav_follows_written_samples_across_a_prequeued_gap_and_a_final_overrun() {
+    let before = loss(15, 10);
+    let after = loss(25, 17);
+    let receiver = Receiver {
+        blocks: [before, before, after, after].into(),
+        ..Default::default()
+    };
+    let lost = receiver.lost.clone();
+    *lost.lock().unwrap() = IqLossSnapshot {
+        total: after,
+        queued: after,
+        ..Default::default()
+    };
+    let (mut state, tx, rx) = setup(receiver);
+    let fft = SharedFftBuffer::new(state.frontend.fft_size());
+    let path = recording_acars::temp_wav("queued-airspy");
+    handle_command(&mut state, &tx, UiToDsp::StartIqRecording(path.clone()));
+    for _ in 0..4 {
+        process_iq_block(&mut state, &tx, &fft);
+    }
+    // A later gap is on unwritten data. Only the trailing full-queue loss
+    // (2 driver, 4 queue) adds to the gap in the WAV (10 driver, 7 queue).
+    *lost.lock().unwrap() = IqLossSnapshot {
+        total: loss(38, 25),
+        queued: loss(36, 21),
+        read: after,
+    };
+    handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
+    assert_eq!(
+        summaries(&rx),
+        [IqRecordingSummary {
+            lost: loss(12, 11),
+            write_error: None
+        }]
+    );
+    assert!(path.metadata().unwrap().len() > 44);
+}
+
+#[test]
+fn airspy_gap_before_first_written_sample_and_after_last_are_session_only() {
+    let first = loss(12, 23);
+    let receiver = Receiver {
+        blocks: [first, first].into(),
+        ..Default::default()
+    };
+    let lost = receiver.lost.clone();
+    let (mut state, tx, rx) = setup(receiver);
+    let fft = SharedFftBuffer::new(state.frontend.fft_size());
+    let path = recording_acars::temp_wav("clean-airspy");
+    handle_command(&mut state, &tx, UiToDsp::StartIqRecording(path));
+    let later = loss(90, 95);
+    *lost.lock().unwrap() = IqLossSnapshot {
+        total: later,
+        queued: later,
+        ..Default::default()
+    };
+    process_iq_block(&mut state, &tx, &fft);
+    process_iq_block(&mut state, &tx, &fft);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    assert_eq!(summaries(&rx), [IqRecordingSummary::default()]);
 }

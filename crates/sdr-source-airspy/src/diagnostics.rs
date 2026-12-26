@@ -107,3 +107,82 @@ pub(super) fn pause(device: &mut impl BiasDevice) -> Result<(), String> {
         (None, result) => result,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn airspy_reasons_preserve_callback_transfer_and_retry_details() {
+        use RxStopReason::{Callback, RetryLimit, Transfer};
+        for (reason, detail) in [
+            (Callback, "callback stopped"),
+            (Transfer(TransferError::Fault), "USB transfer failed"),
+            (RetryLimit(RxRetryCause::Timeout), "timed out"),
+            (
+                RetryLimit(RxRetryCause::ShortTransfer {
+                    expected: 4096,
+                    actual: 17,
+                }),
+                "17 of 4096 bytes",
+            ),
+            (
+                RetryLimit(RxRetryCause::Transfer(TransferError::Stall)),
+                "stalled",
+            ),
+        ] {
+            let end = End {
+                reason: Some(reason),
+                ..Default::default()
+            };
+            let message = end.cause().expect("RX failed");
+            assert_eq!(message.matches(detail).count(), 1);
+            assert_eq!(
+                message.contains("retry limit"),
+                matches!(reason, RetryLimit(_))
+            );
+            end.cleanup(Ok(())).expect("clean teardown");
+        }
+    }
+
+    #[test]
+    fn airspy_requested_stop_is_quiet_but_independent_cleanup_failures_survive() {
+        let end = End {
+            reason: Some(RxStopReason::Requested),
+            worker_panicked: true,
+            drain_timed_out: true,
+            off_error: Some("USB failure".into()),
+        };
+        assert!(end.cause().is_none());
+        let error = end
+            .cleanup(Err("USB failure".into()))
+            .expect_err("OFF failed");
+        for detail in ["worker panicked", "cancellation timed out", "USB failure"] {
+            assert_eq!(error.matches(detail).count(), 1);
+        }
+        let recovered = End {
+            off_error: Some("retry succeeded".into()),
+            ..Default::default()
+        };
+        assert!(recovered.cause().is_none());
+        recovered.cleanup(Ok(())).expect("clean teardown");
+    }
+
+    #[test]
+    fn airspy_primary_worker_panic_is_not_repeated_as_a_cleanup_error() {
+        for reason in [RxStopReason::ReaderPanicked, RxStopReason::ConsumerPanicked] {
+            let end = End {
+                reason: Some(reason),
+                worker_panicked: true,
+                ..Default::default()
+            };
+            assert!(end.cause().expect("RX failed").contains("panicked"));
+            end.cleanup(Ok(())).expect("clean teardown");
+            let error = end
+                .cleanup(Err("USB failure".into()))
+                .expect_err("OFF failed");
+            assert!(!error.contains("panicked"));
+            assert_eq!(error.matches("USB failure").count(), 1);
+        }
+    }
+}
