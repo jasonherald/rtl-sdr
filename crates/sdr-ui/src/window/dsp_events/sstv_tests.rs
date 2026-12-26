@@ -34,18 +34,21 @@ fn export_pixels(view: &SstvImageView) -> Result<Vec<u32>, ViewerError> {
         }
     }
     result.take().unwrap()?;
+    Ok(read_png(&path))
+}
+
+fn read_png(path: &std::path::Path) -> Vec<u32> {
     let mut png =
         gtk4::cairo::ImageSurface::create_from_png(&mut std::fs::File::open(path).unwrap())
             .unwrap();
-    Ok(png
-        .data()
+    png.data()
         .unwrap()
         .as_chunks::<4>()
         .0
         .iter()
         .copied()
         .map(u32::from_ne_bytes)
-        .collect())
+        .collect()
 }
 
 #[gtk4::test]
@@ -154,4 +157,31 @@ fn gtk_sstv_paused_viewer_buffers_a_whole_frame_without_line_refreshes() {
     assert_eq!(export_pixels(&view).unwrap(), [0xff00_00ff]);
     view.set_paused(false);
     assert_eq!(export_pixels(&view).unwrap(), [0xff00_00ff]);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_sstv_manual_png_preserves_transparency_and_pass_png_keeps_black_padding() {
+    let (state, view) = viewer();
+    let handle = state.sstv_image.handle();
+    handle.write_line(0, 2, 2, &[[10, 11, 12], [253, 254, 255]]);
+    view.update_from_handle(&handle);
+    assert_eq!(
+        export_pixels(&view).unwrap(),
+        [0xff0a_0b0c, 0xfffd_feff, 0, 0]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let pass = dir.path().join("pass");
+    let image = handle.take_completed().unwrap();
+    assert_eq!(
+        crate::window::satellites::save_sstv_batch(&pass, &[image], 0),
+        (1, vec![])
+    );
+    assert_eq!(
+        read_png(&pass.join("img0.png")),
+        [0xff0a_0b0c, 0xfffd_feff, 0xff00_0000, 0xff00_0000]
+    );
 }
