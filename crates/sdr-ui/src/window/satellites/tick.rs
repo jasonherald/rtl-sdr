@@ -124,16 +124,26 @@ fn dispatch_recorder_actions(deps: &TickDeps, actions: Vec<sidebar::satellites_r
             .arm(deps.state.auto_recorder.borrow().state());
     }
     if starting && deps.state.acars_enabled.get() {
-        tracing::info!(
-            "auto-record AOS: gating {} action(s) on ACARS disengage ack",
-            actions.len()
-        );
-        deps.state.acars_was_engaged_pre_pass.set(true);
-        *deps.state.pending_aos_actions.borrow_mut() = Some(actions);
-        deps.state.send_dsp(UiToDsp::SetAcarsEnabled(false));
+        defer_for_acars(&deps.state, actions);
     } else {
         super::dispatch_start(&deps.state, actions, &*deps.interpret);
     }
+}
+
+fn defer_for_acars(state: &AppState, actions: Vec<sidebar::satellites_recorder::Action>) {
+    tracing::info!(
+        "auto-record AOS: gating {} action(s) on ACARS disengage ack",
+        actions.len()
+    );
+    // Only defer after a successful send. A disconnected DSP cannot
+    // acknowledge the request, so a pending batch would block every tick.
+    if state.ui_tx.send(UiToDsp::SetAcarsEnabled(false)).is_err() {
+        tracing::warn!("AOS aborted: could not send ACARS disengage request");
+        super::reject_attempt(state, "ACARS disengage request failed");
+        return;
+    }
+    state.acars_was_engaged_pre_pass.set(true);
+    state.pending_aos_actions.replace(Some(actions));
 }
 
 /// #510 — pre-pass desktop alerts. Walk the displayed pass list, map
@@ -342,3 +352,6 @@ pub(super) fn wire_recorder(
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

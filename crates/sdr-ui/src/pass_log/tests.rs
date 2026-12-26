@@ -50,15 +50,17 @@ fn pass_log_separates_overlapping_saves_and_unconfirmed_audio() {
         fs::write(&audio, [0; 256]).unwrap();
         let output = PassOutput::SstvDir(root.join("pass"));
         arm(&log, output.clone(), Some(audio.clone()));
-        log.audio_started(&audio);
+        log.audio_requested(&audio);
         let earlier = log.take().unwrap();
         assert!(log.in_progress(), "PNG export still pending");
-        arm(&log, output, Some(audio));
+        arm(&log, output, Some(root.join("next.wav")));
+        log.audio_requested(&root.join("next.wav"));
         log.audio_started(&root.join("wrong.wav"));
         log.interrupt();
         log.take().unwrap().finish(2, 1, true);
         assert!(log.in_progress());
         earlier.finish(0, 0, false);
+        log.audio_started(&audio);
         assert!(log.take().is_none());
         let text = read(&log, root, 2);
         assert!(text.contains("2024-06-15 18:00:00Z ISS (ZARYA) 44° SSTV"));
@@ -76,6 +78,9 @@ fn pass_log_creates_parent_appends_single_lines_and_rejects_symlinks() {
     let alias = tmp.path().join("link");
     std::os::unix::fs::symlink(&path, &alias).unwrap();
     assert!(append(&alias, "wrong destination").is_err());
+    assert!(append(tmp.path(), "directory").is_err());
+    assert!(append(&path.join("nested"), "invalid parent").is_err());
+    assert!(tmp.path().is_dir());
     assert_eq!(fs::read_to_string(path).unwrap(), "one line\nsecond\n");
 }
 
@@ -97,4 +102,8 @@ fn pass_log_write_error_releases_the_quit_guard() {
             assert_eq!(fs::read_to_string(file).unwrap(), "keep");
         })
         .unwrap();
+}
+
+pub(crate) fn redirect(log: &PassLog, root: &Path) {
+    log.active.borrow_mut().as_mut().expect("armed pass").log = root.join("pass-log.txt");
 }

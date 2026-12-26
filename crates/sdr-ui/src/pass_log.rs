@@ -2,17 +2,22 @@
 //! after LOS, so late results and manual retries cannot update a newer pass.
 
 use crate::sidebar::satellites_recorder::{PassOutput, State};
+use futures_channel::oneshot;
 use gtk4::{gio, glib};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct PassLog {
     active: RefCell<Option<Attempt>>,
+    // An acknowledgment can arrive after the attempt moved to its PNG worker.
+    audio_requests: RefCell<BTreeMap<PathBuf, oneshot::Sender<()>>>,
     pending: Rc<()>,
 }
 
@@ -23,7 +28,7 @@ pub(crate) struct Attempt {
     header: String,
     unit: &'static str,
     audio: Option<PathBuf>,
-    audio_started: bool,
+    audio_start: Option<oneshot::Receiver<()>>,
     interrupted: bool,
     pending: Rc<()>,
 }
@@ -63,17 +68,27 @@ impl PassLog {
             header,
             unit,
             audio: audio_path.clone(),
-            audio_started: false,
+            audio_start: None,
             interrupted: false,
             pending: Rc::clone(&self.pending),
         }));
     }
 
-    pub(crate) fn audio_started(&self, path: &Path) {
+    pub(crate) fn audio_requested(&self, path: &Path) {
         if let Some(attempt) = self.active.borrow_mut().as_mut()
             && attempt.audio.as_deref() == Some(path)
         {
-            attempt.audio_started = true;
+            let (tx, rx) = oneshot::channel();
+            let mut requests = self.audio_requests.borrow_mut();
+            requests.retain(|_, tx| !tx.is_canceled());
+            requests.insert(path.to_owned(), tx);
+            attempt.audio_start = Some(rx);
+        }
+    }
+
+    pub(crate) fn audio_started(&self, path: &Path) {
+        if let Some(tx) = self.audio_requests.borrow_mut().remove(path) {
+            let _ = tx.send(());
         }
     }
 
@@ -122,11 +137,20 @@ impl Attempt {
             log,
             header,
             audio,
-            audio_started,
+            audio_start,
             pending,
             ..
         } = self;
         glib::spawn_future_local(async move {
+            // Failed starts have no path-specific reply. Bound the wait so a
+            // missing acknowledgment can never block quitting indefinitely.
+            let audio_started = match audio_start {
+                Some(rx) => matches!(
+                    glib::future_with_timeout(Duration::from_secs(2), rx).await,
+                    Ok(Ok(()))
+                ),
+                None => false,
+            };
             let result = gio::spawn_blocking(move || {
                 let audio = audio_summary(audio.as_deref(), audio_started);
                 append(&log, &format!("{header} — {outcome}{audio}"))

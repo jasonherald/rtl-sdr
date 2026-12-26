@@ -12,6 +12,8 @@ mod airspy_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod apt_tests;
 mod orbcomm_events;
+#[cfg(test)]
+mod pass_log_tests;
 mod scanner_events;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -824,12 +826,13 @@ fn on_sstv_image_complete(state: &AppState, image: sdr_radio::sstv_image::Comple
     }
     // Even frames superseded in the viewer belong in the automatic pass save.
     let (width, height) = (image.width, image.height);
-    state.sstv_completed_images.borrow_mut().push(image);
+    let frames = state.sstv_completed_images.borrow();
+    frames.borrow_mut().push(image);
     tracing::info!(
         width,
         height,
         "SSTV image complete; {} in buffer",
-        state.sstv_completed_images.borrow().len()
+        frames.borrow().len()
     );
 }
 

@@ -46,6 +46,10 @@ pub fn rtl_tcp_state_discriminant(state: &sdr_types::RtlTcpConnectionState) -> u
     }
 }
 
+/// Each pass gets a distinct queue. Late callbacks retain the old queue
+/// without ever draining images from the next pass.
+pub(crate) type SstvFrames = Rc<RefCell<Vec<sdr_radio::sstv_image::CompletedSstvImage>>>;
+
 /// A retry batch of SSTV images that failed to fully export at LOS,
 /// keyed by the pass directory they were originally destined for so
 /// the next save attempt writes them back to the correct
@@ -336,7 +340,7 @@ pub struct AppState {
     /// appends images here as they arrive so the LOS save can write
     /// them all in arrival order (`img0.png`, `img1.png`, …).
     /// Per epic #472.
-    pub sstv_completed_images: RefCell<Vec<sdr_radio::sstv_image::CompletedSstvImage>>,
+    pub(crate) sstv_completed_images: RefCell<SstvFrames>,
     /// Dir-tagged retry buffer for SSTV images whose LOS save
     /// failed. Each entry is a [`PendingSstvExport`] keyed by the
     /// pass's original `sstv-iss-{ts}` directory so retries write
@@ -721,7 +725,7 @@ impl AppState {
             sstv_viewer: RefCell::new(None),
             sstv_viewer_window: RefCell::new(None),
             sstv_image: sdr_radio::sstv_image::SstvImage::new(),
-            sstv_completed_images: RefCell::new(Vec::new()),
+            sstv_completed_images: RefCell::default(),
             sstv_pending_export: RefCell::new(Vec::new()),
             sstv_recording_pass: RefCell::new(None),
             wefax_viewer: RefCell::new(None),

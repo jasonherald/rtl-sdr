@@ -124,6 +124,7 @@ pub(super) fn interpret_recorder_action(
         }
         RecorderAction::StartAutoAudioRecord(path) => {
             tracing::info!("auto-record AOS: requesting WAV writer at {path:?}");
+            deps.state.pass_log.audio_requested(&path);
             let command = if matches!(
                 *deps.state.satellite_handoff.borrow(),
                 crate::state::SatelliteHandoff::Confirmed
@@ -412,14 +413,9 @@ fn aos_sstv(
     // CR round 8 on PR #543.
     crate::sstv_viewer::open_sstv_viewer_if_needed(&deps.parent_provider, &deps.state);
     deps.state.sstv_image.clear();
-    // Failed-pass images now live in
-    // `sstv_pending_export` keyed by their
-    // original pass directory (moved there at
-    // `SaveSstvPass` time, not here at AOS).
-    // The current-pass buffer is the round-4
-    // simple clear. Per CR round 6 #21 on
-    // PR #599 (refines round 5 #20).
-    deps.state.sstv_completed_images.borrow_mut().clear();
+    // An older pass may still be exporting. Its worker owns the previous
+    // queue until it has accounted for any frames delivered during export.
+    deps.state.sstv_completed_images.replace(Rc::default());
     if let Some(view) = deps.state.sstv_viewer.borrow().as_ref() {
         view.clear();
     }

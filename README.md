@@ -130,7 +130,8 @@ Check `~/sdr-recordings/pass-log.txt` after an unattended run. Each
 auto-record attempt adds a line with the predicted start in UTC, satellite,
 peak elevation, protocol, decoded count and the initial PNG save result.
 LRPT counts rows across all channels. If you requested audio, the entry
-also reports the WAV size observed at export or an unconfirmed start.
+also reports the WAV size observed during logging. If a recording start
+is still unconfirmed two seconds after export, the entry says so.
 A zero count means the recorder ran without decoding an image. Aborted
 handoffs and interrupted recordings are marked separately. Retrying a
 save leaves the original entry intact.
