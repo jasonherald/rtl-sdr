@@ -162,3 +162,75 @@ fn gtk_recording_filters_skip_non_imaging_and_unknown_passes() {
         );
     }
 }
+
+/// The production pass list uses the current clock and rejects stale TLEs.
+/// Refresh just the epoch and checksum of the ISS fixture in sdr-sat.
+fn cached_iss(dir: &std::path::Path) -> Arc<sdr_sat::TleCache> {
+    let cache = sdr_sat::TleCache::with_dir(dir.to_path_buf());
+    let now = jiff::Timestamp::now();
+    let epoch = now.strftime("%y%j");
+    let first = format!("1 25544U 98067A   {epoch}.00000000  .00002728  00000-0  61021-4 0  999");
+    let checksum = first
+        .chars()
+        .map(|c| match c {
+            '-' => 1,
+            _ => c.to_digit(10).unwrap_or_default(),
+        })
+        .sum::<u32>()
+        % 10;
+    let second = "2 25544  51.6442 211.4001 0001234  92.7501 270.5089 15.49538275234275";
+    std::fs::write(
+        cache.cache_path(sdr_sat::ISS_NORAD_ID),
+        format!("{first}{checksum}\n{second}\n"),
+    )
+    .expect("seed private TLE cache");
+    Arc::new(cache)
+}
+
+fn check_recomputed_iss(controls: &Controls, recompute: &dyn Fn(), included: bool) {
+    let old = controls.rows.borrow()[0].row.clone();
+    recompute();
+    assert!(old.parent().is_none(), "old pass row was removed");
+    let rows = controls.rows.borrow();
+    assert!(!rows.is_empty(), "expected predicted ISS passes");
+    for entry in rows.iter() {
+        let menu = entry.recording.as_ref().expect("recording menu");
+        assert_eq!(menu.id, sdr_sat::ISS_NORAD_ID);
+        let icon = if included {
+            "view-reveal-symbolic"
+        } else {
+            "view-conceal-symbolic"
+        };
+        assert_eq!(menu.button.icon_name().as_deref(), Some(icon));
+        let subtitle = entry.row.subtitle().expect("predicted geometry");
+        assert!(subtitle.contains("max el"));
+        assert_eq!(subtitle.contains("Excluded from auto-record"), !included);
+    }
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn gtk_recording_filters_rebuild_predicted_rows_with_active_menus() {
+    use crate::window::{TuneFn, satellites::passes::build_recompute};
+
+    adw::init().expect("GTK");
+    let dir = tempfile::tempdir().expect("private TLE cache");
+    let config = Arc::new(ConfigManager::in_memory(&serde_json::json!({})));
+    let controls = Controls::new(&config);
+    let tune: Rc<TuneFn> = Rc::new(|_, _, _| unreachable!("filters must not tune"));
+    let recompute = build_recompute(
+        Some(&cached_iss(dir.path())),
+        &controls.panel.downgrade(),
+        &controls.rows,
+        &tune,
+        &Rc::default(),
+        &config,
+    );
+
+    controls.panel.record_protocols[2].set_active(false);
+    check_recomputed_iss(&controls, &*recompute, false);
+    controls.choose(1);
+    check_recomputed_iss(&controls, &*recompute, true);
+    controls.choose(0);
+    check_recomputed_iss(&controls, &*recompute, false);
+}
