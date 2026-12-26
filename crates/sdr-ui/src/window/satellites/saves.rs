@@ -8,7 +8,6 @@ use gtk4::prelude::*;
 
 use super::super::{AppState, PendingSstvExport, Rc, adw, gio, glib};
 use super::post_toast;
-use super::recorder::RecorderDeps;
 
 /// Outcome of `save_sstv_batches` reported back to the GTK main
 /// thread. Used by the `RecorderAction::SaveSstvPass` arm. Per CR
@@ -21,6 +20,8 @@ pub(in crate::window) struct SstvSaveOutcome {
     /// cleanly. Drives the compare-and-clear of
     /// `state.sstv_completed_images` and viewer auto-close.
     current_ok: bool,
+    /// Exclude any successful retries from earlier passes.
+    current_saved: usize,
     /// Batches that still need to be saved on a future attempt:
     /// any prior pending batch where at least one image failed,
     /// plus the current batch if it had any failures (re-keyed
@@ -93,6 +94,7 @@ pub(in crate::window) fn save_sstv_batches(
     SstvSaveOutcome {
         message,
         current_ok,
+        current_saved: cur_saved,
         retained,
     }
 }
@@ -179,6 +181,7 @@ pub(in crate::window) fn on_save_apt_png(
     path: std::path::PathBuf,
 ) {
     let Some(export) = state.apt_recording.finish(path) else {
+        state.pass_log.abort("no APT recording");
         tracing::warn!("Ignoring APT save without a receiving pass");
         return;
     };
@@ -188,7 +191,15 @@ pub(in crate::window) fn on_save_apt_png(
     let window = state.apt_viewer_window.borrow().clone();
     let overlay = overlay.clone();
     let owner = Rc::clone(state);
+    let attempt = state.pass_log.take();
     export.write(state, move |outcome| {
+        if let Some(attempt) = attempt {
+            attempt.finish(
+                outcome.lines,
+                usize::from(outcome.saved),
+                !outcome.saved && outcome.lines > 0,
+            );
+        }
         // A different pass can reuse the same viewer. A user can also
         // close the original window and reopen one during the write.
         let finished_preview = owner
@@ -242,6 +253,7 @@ fn sstv_panic_outcome(
             dir.display()
         ),
         current_ok: false,
+        current_saved: 0,
         retained,
     }
 }
@@ -318,6 +330,7 @@ fn on_sstv_save_complete(
         message,
         current_ok,
         retained,
+        ..
     } = outcome;
     post_toast(toast_overlay, &message);
     // Restore retained batches (pending that still
@@ -383,7 +396,11 @@ fn on_sstv_save_complete(
 /// prior batches) into per-pass directories.
 /// Split out of [`interpret_recorder_action`] per the 50-NLOC gate
 /// (#817).
-pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::PathBuf) {
+pub(in crate::window) fn on_save_sstv_pass(
+    state: &Rc<AppState>,
+    toast_overlay: &glib::WeakRef<adw::ToastOverlay>,
+    dir: std::path::PathBuf,
+) {
     // Per-pass auto-record save. Each pass's images are
     // written into their own `sstv-iss-{ts}` directory.
     // Failed-pass batches are kept in
@@ -405,32 +422,26 @@ pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::
     // doesn't freeze the UI right when the auto-record
     // toast is landing. Per CodeRabbit #9 on PR #599.
     let pending_batches: Vec<PendingSstvExport> =
-        std::mem::take(&mut *deps.state.sstv_pending_export.borrow_mut());
-    let current_images: Vec<sdr_radio::sstv_image::CompletedSstvImage> = deps
-        .state
-        .sstv_completed_images
-        .borrow()
-        .iter()
-        .cloned()
-        .collect();
+        std::mem::take(&mut *state.sstv_pending_export.borrow_mut());
+    let current_images = state.sstv_completed_images.borrow().clone();
     // Snapshot count of the *current* pass so the
     // success path can drain only those — late frames
     // pushed by `DspToUi::SstvImageComplete` while we
     // were awaiting the worker stay buffered for the
     // next save cycle. Per CR round 4 on PR #599.
     let exported_image_count = current_images.len();
-    let toast_overlay_weak_for_save = deps.toast_overlay.clone();
-    let state_sstv_close = Rc::clone(&deps.state);
+    let toast_overlay_weak_for_save = toast_overlay.clone();
+    let state_sstv_close = Rc::clone(state);
     // Snapshot the WeakRef BEFORE spawning so a
     // viewer reopen during the async save can't
     // trick us into closing the wrong window.
     // Mirrors the LRPT pattern from CR round 2 on
     // PR #575.
-    let exported_sstv_window_weak = deps.state.sstv_viewer_window.borrow().as_ref().cloned();
+    let exported_sstv_window_weak = state.sstv_viewer_window.borrow().as_ref().cloned();
     // Snapshot the recording-pass tuple for
     // compare-and-clear on completion — mirrors the
     // LRPT and APT patterns from PR #571 / #575.
-    let exported_sstv_pass = *deps.state.sstv_recording_pass.borrow();
+    let exported_sstv_pass = *state.sstv_recording_pass.borrow();
     // Clone the worker inputs so a `spawn_blocking`
     // panic doesn't lose the imagery we already drained
     // from `sstv_pending_export`. The originals move
@@ -440,16 +451,13 @@ pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::
     let pending_batches_backup = pending_batches.clone();
     let current_images_backup = current_images.clone();
     let dir_backup = dir.clone();
+    let attempt = state.pass_log.take();
     glib::spawn_future_local(async move {
         let dir_for_msg = dir_backup.clone();
         let join =
             gio::spawn_blocking(move || save_sstv_batches(pending_batches, current_images, dir))
                 .await;
-        let SstvSaveOutcome {
-            message,
-            current_ok,
-            retained,
-        } = join.unwrap_or_else(|e| {
+        let outcome = join.unwrap_or_else(|e| {
             sstv_panic_outcome(
                 &*e,
                 pending_batches_backup,
@@ -457,14 +465,17 @@ pub(in crate::window) fn on_save_sstv_pass(deps: &RecorderDeps, dir: std::path::
                 &dir_backup,
             )
         });
+        if let Some(attempt) = attempt {
+            attempt.finish(
+                exported_image_count,
+                outcome.current_saved,
+                !outcome.current_ok,
+            );
+        }
         on_sstv_save_complete(
             &state_sstv_close,
             &toast_overlay_weak_for_save,
-            SstvSaveOutcome {
-                message,
-                current_ok,
-                retained,
-            },
+            outcome,
             exported_image_count,
             exported_sstv_pass,
             exported_sstv_window_weak.as_ref(),
@@ -532,4 +543,51 @@ fn apt_pass_is_ascending(
             );
         })
         .ok()
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn pass_log_sstv_counts_current_images_only_and_excludes_retry_batches() {
+    use crate::pass_log::tests::{arm, read};
+    use crate::sidebar::satellites_recorder::PassOutput;
+    use sdr_radio::sstv_image::CompletedSstvImage;
+
+    glib::MainContext::new()
+        .with_thread_default(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+            let state = AppState::new_shared(tx, std::sync::Arc::new(config));
+            let run = |dir: &std::path::Path, count| {
+                arm(&state.pass_log, PassOutput::SstvDir(dir.to_owned()), None);
+                state
+                    .sstv_recording_pass
+                    .replace(Some((25_544, jiff::Timestamp::now())));
+                on_save_sstv_pass(&state, &glib::WeakRef::new(), dir.to_owned());
+                read(&state.pass_log, root.path(), count)
+            };
+            let blocked = root.path().join("blocked");
+            std::fs::write(&blocked, [0]).unwrap();
+            state
+                .sstv_completed_images
+                .borrow_mut()
+                .push(CompletedSstvImage::for_save(1, 1, vec![[55; 3]]));
+            let first = run(&blocked, 1);
+            assert!(first.contains("SSTV — armed, 1 frame decoded, PNG save failed"));
+            assert_eq!(state.sstv_pending_export.borrow().len(), 1);
+            std::fs::remove_file(&blocked).unwrap();
+            let silent = root.path().join("silent");
+            let second = run(&silent, 2);
+            assert!(second.ends_with("SSTV — armed, 0 frames decoded, no PNGs saved\n"));
+            assert!(!silent.exists());
+            assert!(blocked.join("img0.png").is_file());
+            assert!(!state.is_recording());
+            state
+                .sstv_completed_images
+                .borrow_mut()
+                .push(CompletedSstvImage::for_save(1, 1, vec![[77; 3]]));
+            let third = run(&root.path().join("received"), 3);
+            assert!(third.ends_with("SSTV — armed, 1 frame decoded, 1 PNG saved\n"));
+        })
+        .unwrap();
 }

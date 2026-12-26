@@ -126,6 +126,15 @@ Open **Satellites** (`Ctrl+7`) and set your ground station by coordinates or US 
 
 Enable **Doppler tracking** to follow the frequency shift during a pass. An ISS pass prediction tells you when the station is in range. SSTV transmissions depend on the event schedule.
 
+Check `~/sdr-recordings/pass-log.txt` after an unattended run. Each
+auto-record attempt adds a line with the predicted start in UTC, satellite,
+peak elevation, protocol, decoded count and the initial PNG save result.
+LRPT counts rows across all channels. If you requested audio, the entry
+also reports the WAV size observed at export or an unconfirmed start.
+A zero count means the recorder ran without decoding an image. Aborted
+handoffs and interrupted recordings are marked separately. Retrying a
+save leaves the original entry intact.
+
 If a Meteor pass fails to save, check disk space and permissions. Open the
 LRPT viewer (`Ctrl+Shift+L`) and select **Retry PNG**. The app retries the missing
 files. If the folder or a saved image has disappeared or changed, the

@@ -2,10 +2,11 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::lrpt_viewer::recording::handle_pass_event;
+use crate::pass_log::tests::{arm, read};
 use sdr_core::messages::DspToUi;
 use sdr_lrpt::image::IMAGE_WIDTH;
 use sdr_radio::lrpt_image::LrptImage;
-use sidebar::satellites_recorder::Action;
+use sidebar::satellites_recorder::{Action, PassOutput};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,7 @@ fn gtk_lrpt_recorder_waits_for_finalization_reply() {
     let (deps, rx) = recorder();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("pass");
+    arm(&deps.state.pass_log, PassOutput::LrptDir(dir.clone()), None);
     interpret_recorder_action(
         &deps,
         Action::SaveLrptPass {
@@ -77,6 +79,8 @@ fn gtk_lrpt_recorder_waits_for_finalization_reply() {
         |_| unreachable!(),
     );
     wait_saved(&deps.state, &dir);
+    let text = read(&deps.state.pass_log, root.path(), 1);
+    assert!(text.contains("LRPT — armed, 1 channel line decoded, 1 PNG saved"));
 }
 
 #[gtk4::test]
@@ -150,6 +154,7 @@ fn gtk_lrpt_empty_recording_keeps_the_previous_manual_image_out_of_the_save() {
     assert_eq!(view.known_apids(), [] as [u16; 0]);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("empty");
+    arm(&deps.state.pass_log, PassOutput::LrptDir(dir.clone()), None);
     interpret_recorder_action(
         &deps,
         Action::SaveLrptPass {
@@ -163,6 +168,8 @@ fn gtk_lrpt_empty_recording_keeps_the_previous_manual_image_out_of_the_save() {
         DspToUi::LrptPassFinalized(live.take_for_export()),
         |_| unreachable!(),
     );
+    let text = read(&deps.state.pass_log, root.path(), 1);
+    assert!(text.contains("LRPT — armed, 0 channel lines decoded, no PNGs saved"));
     assert!(!deps.state.is_recording());
     assert!(!dir.exists());
     view.drain_new_lines();
@@ -193,4 +200,46 @@ fn start_scheduled_pass(deps: &RecorderDeps, rx: &mpsc::Receiver<UiToDsp>) {
         }
     }
     assert!(reset);
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_pass_log_empty_lrpt_stop_during_lead_in_releases_quit_guard() {
+    use sidebar::satellites_recorder::{default_tune, synthetic_meteor_m2_3, test_time};
+
+    adw::init().unwrap();
+    let (mut deps, _rx) = recorder();
+    deps.tune = Rc::new(|_, _, _| {});
+    deps.set_playing = Rc::new(|_| {});
+    let state = &deps.state;
+    state.lrpt_recording_pass.take();
+    let now = test_time();
+    let pass = synthetic_meteor_m2_3(now, 5, 600, 44.0);
+    let actions = state.auto_recorder.borrow_mut().tick(
+        now,
+        std::slice::from_ref(&pass),
+        true,
+        false,
+        25.0,
+        default_tune(),
+    );
+    let root = tempfile::tempdir().unwrap();
+    arm(
+        &state.pass_log,
+        PassOutput::LrptDir(root.path().join("pass")),
+        None,
+    );
+    for action in actions {
+        interpret_recorder_action(&deps, action);
+    }
+    assert_eq!(
+        *state.lrpt_recording_pass.borrow(),
+        Some((sdr_sat::METEOR_M2_3_NORAD_ID, pass.start))
+    );
+    crate::window::satellites::interrupt_on_stop(state, None);
+    assert!(read(&state.pass_log, root.path(), 1).contains("LRPT — interrupted"));
+    assert!(!state.is_recording());
 }

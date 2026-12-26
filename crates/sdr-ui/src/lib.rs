@@ -22,6 +22,7 @@ pub mod lrpt_viewer;
 pub mod notify;
 pub mod orbcomm_render;
 pub mod orbcomm_tally;
+mod pass_log;
 pub mod preferences;
 pub mod radioreference;
 pub mod shortcuts;

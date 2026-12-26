@@ -376,6 +376,7 @@ pub struct AppState {
     pub wefax_enabled: Cell<bool>,
     /// Shared so source stop can finalize an interrupted pass immediately.
     pub(crate) auto_recorder: RefCell<crate::sidebar::satellites_recorder::AutoRecorder>,
+    pub(crate) pass_log: crate::pass_log::PassLog,
     pub(crate) satellite_handoff: RefCell<SatelliteHandoff>,
     /// Guards against spawning a second `glib::timeout_add_local` tick
     /// loop if the enable switch is flipped off and back on before the
@@ -730,6 +731,7 @@ impl AppState {
             wefax_catcher: RefCell::new(crate::sidebar::wefax_catcher::WefaxCatcher::new()),
             wefax_enabled: Cell::new(false),
             auto_recorder: RefCell::default(),
+            pass_log: crate::pass_log::PassLog::default(),
             satellite_handoff: RefCell::new(SatelliteHandoff::Idle),
             wefax_tick_armed: Cell::new(false),
             wefax_last_state: Cell::new(sdr_core::messages::WefaxState::Idle),
@@ -808,7 +810,8 @@ impl AppState {
     /// `true` if the app is actively writing pass artifacts to disk
     /// OR holds in-memory imagery that hasn't been flushed yet — any
     /// APT pass, LRPT pass, SSTV pass, audio recording, IQ recording,
-    /// queued [`PendingSstvExport`] retry batches, a live or queued WEFAX
+    /// scheduled attempts or pending log writes, queued [`PendingSstvExport`]
+    /// retry batches, a live or queued WEFAX
     /// chart, a pending save or a chart imaging under auto-catch.
     /// Used to gate the tray-Quit confirmation modal.
     ///
@@ -822,7 +825,8 @@ impl AppState {
     /// imagery only in memory and the user could quit without warning.
     #[must_use]
     pub fn is_recording(&self) -> bool {
-        self.apt_recording.in_progress()
+        self.pass_log.in_progress()
+            || self.apt_recording.in_progress()
             || self.lrpt_recording_pass.borrow().is_some()
             || self.lrpt_saves.in_progress()
             || self.sstv_recording_pass.borrow().is_some()

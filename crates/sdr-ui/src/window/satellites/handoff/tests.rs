@@ -342,3 +342,56 @@ fn wefax_second_stop_cancels_a_queued_restart_and_deferred_acars_pass() {
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::Stop)));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn pass_log_empty_interrupted_lrpt_retires_only_matching_recording_marker_once() {
+    use crate::pass_log::tests::{arm, read};
+    use crate::sidebar::satellites_recorder::PassOutput;
+    gtk4::glib::MainContext::new()
+        .with_thread_default(|| {
+            for matching in [true, false] {
+                let (state, _rx) = imaging_receiver();
+                let tmp = tempfile::tempdir().unwrap();
+                let dir = tmp.path().join("pass");
+                assert!(!advance(&state, 0).is_empty());
+                arm(&state.pass_log, PassOutput::LrptDir(dir.clone()), None);
+                wefax::begin_satellite_pass(&state);
+                let mut key = scheduled_lrpt_pass(&state).unwrap();
+                assert_eq!(key, (sdr_sat::METEOR_M2_3_NORAD_ID, test_time()));
+                if !matching {
+                    key.1 += jiff::SignedDuration::from_secs(600);
+                }
+                state.lrpt_recording_pass.replace(Some(key));
+                assert!(advance(&state, 30).is_empty());
+                state.is_running.set(false);
+                interrupt_on_stop(&state, None);
+                interrupt_on_stop(&state, None);
+                let text = read(&state.pass_log, tmp.path(), 1);
+                assert!(
+                    text.contains("LRPT — interrupted, 0 channel lines decoded, no PNGs saved")
+                );
+                assert!(!dir.exists());
+                assert_eq!(
+                    *state.lrpt_recording_pass.borrow(),
+                    (!matching).then_some(key)
+                );
+                assert_eq!(state.is_recording(), !matching);
+                assert!(advance(&state, 600).is_empty());
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn stop_during_finalization_leaves_lrpt_marker_for_pending_save() {
+    let (state, _rx) = imaging_receiver();
+    assert!(!advance(&state, 0).is_empty());
+    wefax::begin_satellite_pass(&state);
+    let pass = scheduled_lrpt_pass(&state);
+    state.lrpt_recording_pass.replace(pass);
+    assert!(!advance(&state, 600).is_empty());
+    interrupt_on_stop(&state, None);
+    assert!(pass.is_some());
+    assert_eq!(*state.lrpt_recording_pass.borrow(), pass);
+}

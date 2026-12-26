@@ -162,7 +162,9 @@ pub(super) fn interpret_recorder_action(
         RecorderAction::SaveLrptPass { dir, stopped_image } => {
             on_save_lrpt_pass(deps, dir, stopped_image);
         }
-        RecorderAction::SaveSstvPass(dir) => on_save_sstv_pass(deps, dir),
+        RecorderAction::SaveSstvPass(dir) => {
+            on_save_sstv_pass(&deps.state, &deps.toast_overlay, dir);
+        }
         RecorderAction::RestoreTune(saved) => {
             super::handoff::restore_pass(&deps.state, saved, |tune| on_restore_tune(deps, tune));
         }
@@ -385,8 +387,10 @@ fn aos_lrpt(
     // fires. Mirrors the APT
     // APT pass pattern from PR #571
     // round 4. Per CR round 2 on PR #575.
-    let aos = jiff::Timestamp::now();
-    *deps.state.lrpt_recording_pass.borrow_mut() = Some((norad_id, aos));
+    let pass = super::handoff::scheduled_lrpt_pass(&deps.state)
+        .filter(|(id, _)| *id == norad_id)
+        .unwrap_or_else(|| (norad_id, jiff::Timestamp::now()));
+    *deps.state.lrpt_recording_pass.borrow_mut() = Some(pass);
 }
 
 /// SSTV AOS wiring. Split out of [`on_recorder_aos`] per the 50-NLOC

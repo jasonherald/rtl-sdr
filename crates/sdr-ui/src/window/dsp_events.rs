@@ -381,6 +381,7 @@ fn on_audio_recording_started(ctx: &DspEventCtx, path: &std::path::Path) {
     // Mirror into AppState so is_recording() (used by the
     // close-to-tray Quit confirmation modal) reflects reality.
     // Per #512.
+    state.pass_log.audio_started(path);
     state.audio_recording_active.set(true);
     resync_transcription_switch_for_recording(ctx);
     if let Some(overlay) = toast_overlay_weak.upgrade() {

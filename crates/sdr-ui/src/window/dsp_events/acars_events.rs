@@ -278,6 +278,8 @@ fn drain_deferred_aos_actions(ctx: &DspEventCtx) {
             // run. Log the drop instead of vanishing silently.
             // Per CR round 1 on PR #844.
             state.pending_aos_actions.take();
+            state.acars_was_engaged_pre_pass.set(false);
+            super::super::satellites::reject_attempt(state, "recorder unavailable");
             tracing::warn!("AOS replay: recorder interpreter unavailable");
             return;
         };
@@ -331,6 +333,7 @@ fn on_acars_enable_error(ctx: &DspEventCtx, err: &sdr_core::acars_airband_lock::
     // batch's `StartAutoRecord` entry).
     let aborted = state.pending_aos_actions.borrow_mut().take();
     if let Some(actions) = aborted {
+        super::super::satellites::reject_attempt(state, "ACARS disengage failed");
         let satellite = actions.iter().find_map(|a| match a {
             crate::sidebar::satellites_recorder::Action::StartAutoRecord { satellite, .. } => {
                 Some(satellite.clone())
@@ -460,4 +463,49 @@ pub(super) fn on_acars_output_error(ctx: &DspEventCtx, kind: &'static str, messa
             "ACARS {kind} output error: {message}"
         )));
     }
+}
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+#[allow(clippy::unwrap_used)]
+fn gtk_failed_acars_disengage_aborts_pass_log_without_a_phantom_save() {
+    use super::{adw, sidebar, test_support};
+    use crate::pass_log::tests::{arm, read};
+    use sidebar::satellites_recorder::{
+        PassOutput, State, default_tune, synthetic_meteor_m2_3, test_time,
+    };
+
+    adw::init().unwrap();
+    let (tune, _rx) = test_support::receiver();
+    let ctx = test_support::dispatcher(tune, &sidebar::build_panels());
+    let state = &ctx.state;
+    let now = test_time();
+    let tmp = tempfile::tempdir().unwrap();
+    let pass = synthetic_meteor_m2_3(now, 0, 60, 44.0);
+    let actions =
+        state
+            .auto_recorder
+            .borrow_mut()
+            .tick(now, &[pass], true, false, 25.0, default_tune());
+    state.pending_aos_actions.replace(Some(actions));
+    state.acars_was_engaged_pre_pass.set(true);
+    arm(
+        &state.pass_log,
+        PassOutput::LrptDir(tmp.path().join("pass")),
+        None,
+    );
+    let err = sdr_core::acars_airband_lock::AcarsEnableError::SourceRetuneFailed("test".into());
+    on_acars_enabled_changed(&ctx, Err(err));
+    assert!(matches!(
+        state.auto_recorder.borrow().state(),
+        State::Interrupted { .. }
+    ));
+    assert!(state.pending_aos_actions.borrow().is_none());
+    assert!(!state.acars_was_engaged_pre_pass.get());
+    let text = read(&state.pass_log, tmp.path(), 1);
+    assert!(text.contains("aborted, ACARS disengage failed"));
+    assert!(!state.is_recording());
 }

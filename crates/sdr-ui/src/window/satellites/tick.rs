@@ -115,11 +115,15 @@ fn dispatch_recorder_actions(deps: &TickDeps, actions: Vec<sidebar::satellites_r
     // still on airband geometry, capturing audio from
     // the wrong frequency until the disengage lands.
     // CR round 1 on PR #591.
-    let needs_acars_gate = deps.state.acars_enabled.get()
-        && actions
-            .iter()
-            .any(|a| matches!(a, RecorderAction::StartAutoRecord { .. }));
-    if needs_acars_gate {
+    let starting = actions
+        .iter()
+        .any(|a| matches!(a, RecorderAction::StartAutoRecord { .. }));
+    if starting {
+        deps.state
+            .pass_log
+            .arm(deps.state.auto_recorder.borrow().state());
+    }
+    if starting && deps.state.acars_enabled.get() {
         tracing::info!(
             "auto-record AOS: gating {} action(s) on ACARS disengage ack",
             actions.len()
