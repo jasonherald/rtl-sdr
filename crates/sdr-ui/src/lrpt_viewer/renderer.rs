@@ -274,7 +274,7 @@ impl LrptImageRenderer {
     /// little-endian layout, alpha = `0xFF`).
     ///
     /// Returns a [`PushOutcome`] that callers (specifically
-    /// [`LrptImageView::drain_new_lines`]) inspect to decide
+    /// [`super::LrptImageView::drain_new_lines`]) inspect to decide
     /// whether to advance their per-APID watermark. Pushed and
     /// permanently-dropped rows (cap reached, malformed input)
     /// advance the watermark; transient renderer failures
@@ -432,7 +432,7 @@ impl LrptImageRenderer {
     /// fallback for callers that need the bool return value
     /// to know "did the build succeed end-to-end". Production
     /// code (the dropdown handler + 1 Hz tick) should use
-    /// [`LrptImageView::set_composite`] instead, which does
+    /// [`super::LrptImageView::set_composite`] instead, which does
     /// the same work but off the GTK thread via
     /// `gio::spawn_blocking`. Per CR rounds 1 + 5 on PR #575.
     ///
@@ -510,7 +510,7 @@ impl LrptImageRenderer {
 
     /// The currently-active composite recipe, if any. Used by
     /// the drain tick to re-issue
-    /// [`LrptImageView::set_composite`] on every refresh tick
+    /// [`super::LrptImageView::set_composite`] on every refresh tick
     /// so new lines accrue in near-real-time.
     #[must_use]
     pub fn active_composite(&self) -> Option<CompositeRecipe> {
@@ -662,11 +662,6 @@ impl LrptImageRenderer {
         n_lines: usize,
         apid: Option<u16>,
     ) -> Result<(), ViewerError> {
-        // Shared with the standalone writers in `export.rs` so the
-        // error `op` identifiers stay defined in one place. Per
-        // `CodeRabbit` round 1 on PR #883.
-        super::export::ensure_parent_dir(path)?;
-
         let export_surface =
             cairo::ImageSurface::create(cairo::Format::ARgb32, IMAGE_WIDTH as i32, n_lines as i32)
                 .map_err(|e| ViewerError::Cairo {
@@ -692,7 +687,7 @@ impl LrptImageRenderer {
         })?;
         drop(cr);
 
-        super::export::save_surface_png(&export_surface, path)?;
+        export_surface.write_to_png(&mut crate::viewer::create_png(path)?)?;
         tracing::info!(?path, ?apid, lines = n_lines, "LRPT image exported to PNG",);
         Ok(())
     }

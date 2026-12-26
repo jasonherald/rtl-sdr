@@ -12,6 +12,8 @@ use passes::{
 };
 mod saves;
 mod saves_lrpt;
+#[cfg(test)]
+pub(super) use saves::save_sstv_batch;
 pub(super) use saves::{compute_apt_rotate_180_for_pass, on_save_apt_png, on_save_sstv_pass};
 pub(super) use saves_lrpt::on_save_lrpt_pass;
 mod handoff;

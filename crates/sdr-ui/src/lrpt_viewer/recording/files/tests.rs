@@ -228,11 +228,7 @@ fn lrpt_unsupported_rename_keeps_unique_pass_and_publishes_png_without_clobberin
     assert_eq!(dir.path.parent(), Some(root.path()));
     let mut stage = StagedPng::create(&dir.handle, &name).unwrap();
     let image = full_pass(previous.clone()).image;
-    channel
-        .render(&image)
-        .unwrap()
-        .write_to_png(&mut stage.file)
-        .unwrap();
+    channel.encode(&image, &mut stage.file).unwrap();
     stage.finish_publish(&name, Err(Errno::INVAL)).unwrap();
     let metadata = stage.file.metadata().unwrap();
     drop(stage);
