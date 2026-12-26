@@ -573,6 +573,7 @@ pub(super) fn open_source(
         state.configured_sample_rate = state.sample_rate;
         state.gain.reopen_required = false;
     }
+    state.iq_loss.open(state.source_id, dsp_tx);
     state.source = Some(source);
     bias::opened(state, dsp_tx);
 

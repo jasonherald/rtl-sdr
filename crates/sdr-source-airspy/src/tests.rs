@@ -6,8 +6,6 @@
 //! Hardware-free unit tests: sample conversion, gain-ladder mapping,
 //! rate clamping, and the bridge / drain bookkeeping.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use libairspy_rs::conversion::Samples;
 
 use super::*;
@@ -155,11 +153,11 @@ fn set_sample_rate_accepts_any_value_when_closed() {
 #[test]
 fn bridge_delivers_float32_blocks_in_order() {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(4);
-    let dropped = AtomicU64::new(0);
+    let dropped = Counters::default();
     let block = [0.1_f32, 0.2, 0.3, 0.4];
     assert!(bridge_transfer(&tx, &Samples::Float32(&block), 0, &dropped));
     assert_eq!(rx.recv().expect("block delivered"), block.to_vec());
-    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(dropped.snapshot().bridge, 0);
 }
 
 #[test]
@@ -168,7 +166,7 @@ fn bridge_drops_block_and_counts_when_channel_full() {
     // drop (keep streaming = true) and count, never block the
     // driver's consumer thread.
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(1);
-    let dropped = AtomicU64::new(0);
+    let dropped = Counters::default();
     assert!(bridge_transfer(
         &tx,
         &Samples::Float32(&[1.0, 2.0]),
@@ -181,7 +179,7 @@ fn bridge_drops_block_and_counts_when_channel_full() {
         0,
         &dropped
     ));
-    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    assert_eq!(dropped.snapshot().bridge, 1);
     // The first block survived; the second was dropped.
     assert_eq!(rx.recv().expect("first block"), vec![1.0, 2.0]);
     assert!(rx.try_recv().is_err());
@@ -191,7 +189,7 @@ fn bridge_drops_block_and_counts_when_channel_full() {
 fn bridge_stops_stream_when_receiver_gone() {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(4);
     drop(rx);
-    let dropped = AtomicU64::new(0);
+    let dropped = Counters::default();
     assert!(!bridge_transfer(
         &tx,
         &Samples::Float32(&[1.0, 2.0]),
@@ -206,7 +204,7 @@ fn bridge_rejects_non_float32_blocks() {
     // other variant is a driver contract violation and must stop the
     // stream rather than feed garbage samples to the DSP.
     let (tx, _rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(4);
-    let dropped = AtomicU64::new(0);
+    let dropped = Counters::default();
     let int_block = [1_i16, 2, 3, 4];
     assert!(!bridge_transfer(
         &tx,
@@ -218,10 +216,10 @@ fn bridge_rejects_non_float32_blocks() {
 
 #[test]
 fn bridge_driver_drop_report_does_not_stop_stream() {
-    // Driver-side ring drops are informational (logged); the stream
+    // Driver-side ring drops are counted separately. The stream
     // must continue and the block still delivers.
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(4);
-    let dropped = AtomicU64::new(0);
+    let dropped = Counters::default();
     assert!(bridge_transfer(
         &tx,
         &Samples::Float32(&[5.0, 6.0]),
@@ -229,7 +227,8 @@ fn bridge_driver_drop_report_does_not_stop_stream() {
         &dropped
     ));
     assert_eq!(rx.recv().expect("delivered"), vec![5.0, 6.0]);
-    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(dropped.snapshot().driver, 123);
+    assert_eq!(dropped.snapshot().bridge, 0);
 }
 
 // ── Upconverter offset (#848 phase 4) ─────────────────────────────

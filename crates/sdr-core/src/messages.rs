@@ -8,8 +8,33 @@ pub use sdr_dsp::apt::AptLine;
 // Re-export so downstream crates that match on `DspToUi::WefaxState`
 // can reach the status enum without taking a direct `sdr-dsp` dep.
 pub use sdr_dsp::wefax::WefaxState;
+pub use sdr_pipeline::source_manager::IqLoss;
 use sdr_radio::{DeemphasisMode, af_chain::CtcssMode};
 use sdr_types::{DemodMode, Protocol, RtlTcpConnectionState};
+
+/// One completion per IQ writer. Counters cover its recording interval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IqRecordingSummary {
+    pub lost: IqLoss,
+    pub write_error: Option<String>,
+}
+
+impl IqRecordingSummary {
+    #[must_use]
+    pub fn warning(&self) -> Option<String> {
+        if self.lost == IqLoss::default() {
+            return self.write_error.clone();
+        }
+        let action = self
+            .write_error
+            .as_deref()
+            .unwrap_or("IQ recording has gaps");
+        Some(format!(
+            "{action}. Lost IQ pairs — driver {}, queue {}",
+            self.lost.driver, self.lost.bridge
+        ))
+    }
+}
 
 use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
 
@@ -82,6 +107,8 @@ pub enum DspToUi {
     Error(String),
     /// A released receiver needs attention even after another source opens.
     ReceiverReleaseFailed(String),
+    /// Fatal RX failure. The outcome of releasing the device is separate.
+    ReceiverFailed(String),
     /// Echo the effective value even if the tuner rejected an edit.
     ConverterOffsetApplied { requested_hz: f64, active_hz: f64 },
     /// Only a live tune can start a one-pass WEFAX dwell.
@@ -158,8 +185,13 @@ pub enum DspToUi {
     AudioRecordingStopped,
     /// IQ recording started (contains the file path for display).
     IqRecordingStarted(std::path::PathBuf),
-    /// IQ recording stopped.
-    IqRecordingStopped,
+    /// Final IQ loss is reported even when no more callbacks arrive.
+    IqRecordingStopped(IqRecordingSummary),
+    /// Receiver totals are independent of the current recording.
+    IqLossChanged {
+        source_id: SourceSelectionId,
+        lost: IqLoss,
+    },
     /// Demodulator mode changed. Emitted when `UiToDsp::SetDemodMode`
     /// actually changes the active demod mode (edge detection — not
     /// emitted if the requested mode matches the current mode). The

@@ -66,6 +66,18 @@ If a live gain change fails, SDR-RS restores the previous step and AGC
 mode. If the receiver cannot confirm that restore, playback stops.
 Press **Play** to reopen the receiver with the last accepted settings.
 
+**Record IQ** shows lost IQ pairs for the current Airspy session. The
+driver count comes from the receiver's delivery reports. The queue count
+covers samples the app could not pass to the DSP thread. The recording
+warning counts only losses reported during that recording. Missing samples
+are not padded in the WAV. Driver 0.4.3 needs another delivered block to
+report its own losses, so its count can miss a final overrun.
+
+If reception ends unexpectedly, check the message for a disconnected USB
+device, a stalled endpoint or a worker failure. A separate shutdown warning
+means cleanup also encountered a problem. Receiver OFF and Bias-T OFF are
+separate operations.
+
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
 offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the

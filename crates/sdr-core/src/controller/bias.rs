@@ -306,7 +306,11 @@ pub(super) fn stop(
     tx: &mpsc::Sender<DspToUi>,
     receiver: &str,
 ) {
-    if let Err(error) = source.stop() {
-        power.report_release_failure(tx, receiver, &error.to_string());
+    match source.stop() {
+        Ok(()) => {}
+        Err(sdr_types::SourceError::RxTerminated(reason)) => {
+            let _ = tx.send(DspToUi::ReceiverFailed(reason));
+        }
+        Err(error) => power.report_release_failure(tx, receiver, &error.to_string()),
     }
 }

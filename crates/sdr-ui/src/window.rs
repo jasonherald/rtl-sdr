@@ -368,6 +368,7 @@ pub fn build_window(
         app.quit();
         return None;
     };
+    let dsp_rx = Rc::new(dsp_rx);
     let fft_shared = engine.fft_buffer();
 
     // Shared application state with DSP sender.
@@ -788,6 +789,7 @@ pub fn build_window(
     // rather than "tune via stale state". Per CR round 1 on PR #568.
     let app_for_close = app.clone();
     let state_for_close = std::rc::Rc::clone(&state);
+    let events_for_close = Rc::clone(&dsp_rx);
     let engine_for_close = Rc::clone(&engine);
     let config_for_close = std::sync::Arc::clone(config);
     let toast_overlay_close = toast_overlay.downgrade();
@@ -844,7 +846,7 @@ pub fn build_window(
         app_for_close.remove_action(crate::notify::TUNE_SATELLITE_ACTION);
         transcription_engine_close.borrow_mut().shutdown_nonblocking();
         // Same synchronous persist as the tray quit path (#762).
-        if let Some(message) = quit::shutdown_and_flush(&engine_for_close, &config_for_close) {
+        if let Some(message) = quit::shutdown_and_flush(&engine_for_close, &config_for_close, &events_for_close) {
             quit::warn_before_close(w, &message);
             return glib::Propagation::Stop;
         }
@@ -907,6 +909,7 @@ pub fn build_window(
     let state_for_quit = Rc::clone(&state);
     let window_for_quit = window.clone();
     let transcription_for_quit = Rc::clone(&transcription_engine);
+    let events_for_quit = Rc::clone(&dsp_rx);
     let engine_for_quit = Rc::clone(&engine);
     let config_for_quit = std::sync::Arc::clone(config);
     let tray_quit = quit::tray_quit_action(&state, &window, move || {
@@ -916,6 +919,7 @@ pub fn build_window(
             &window_for_quit,
             &transcription_for_quit,
             &engine_for_quit,
+            &events_for_quit,
             &config_for_quit,
         );
     });
@@ -1765,13 +1769,14 @@ fn perform_real_quit(
     window: &adw::ApplicationWindow,
     transcription_engine: &Rc<RefCell<sdr_transcription::TranscriptionEngine>>,
     engine: &Engine,
+    events: &mpsc::Receiver<DspToUi>,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     tracing::info!("tray-quit: shutting down");
     if state.quitting.replace(true) {
         return;
     }
-    let warning = quit::shutdown_and_flush(engine, config);
+    let warning = quit::shutdown_and_flush(engine, config, events);
     // Join the tray worker thread first so its callbacks can't fire
     // against torn-down state during the rest of this teardown.
     if let Some(mut handle) = state.tray_handle.borrow_mut().take() {

@@ -1,4 +1,5 @@
 use super::*;
+mod airspy_rx;
 
 fn rate_request(id: u64, rate_hz: f64) -> UiToDsp {
     UiToDsp::SetSampleRate {

@@ -30,6 +30,9 @@ pub enum PipelineError {
 /// Errors from source modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
+    /// RX failed before a requested stop, but release was confirmed.
+    #[error("{0}")]
+    RxTerminated(String),
     #[error("device not found: {0}")]
     DeviceNotFound(String),
     #[error("device open failed: {0}")]
