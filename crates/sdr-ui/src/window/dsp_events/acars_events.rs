@@ -278,6 +278,8 @@ fn drain_deferred_aos_actions(ctx: &DspEventCtx) {
             // run. Log the drop instead of vanishing silently.
             // Per CR round 1 on PR #844.
             state.pending_aos_actions.take();
+            state.acars_was_engaged_pre_pass.set(false);
+            super::super::satellites::reject_attempt(state, "recorder unavailable");
             tracing::warn!("AOS replay: recorder interpreter unavailable");
             return;
         };
@@ -331,6 +333,7 @@ fn on_acars_enable_error(ctx: &DspEventCtx, err: &sdr_core::acars_airband_lock::
     // batch's `StartAutoRecord` entry).
     let aborted = state.pending_aos_actions.borrow_mut().take();
     if let Some(actions) = aborted {
+        super::super::satellites::reject_attempt(state, "ACARS disengage failed");
         let satellite = actions.iter().find_map(|a| match a {
             crate::sidebar::satellites_recorder::Action::StartAutoRecord { satellite, .. } => {
                 Some(satellite.clone())

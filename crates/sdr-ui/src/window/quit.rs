@@ -108,7 +108,8 @@ pub(super) fn warn_before_close(window: &impl IsA<gtk4::Window>, message: &str) 
 /// Use the same confirmation for an actual main-window close as for Quit.
 /// The confirmed action destroys the window directly.
 pub(super) fn confirm_image_close(state: &AppState, actions: &impl IsA<gio::ActionGroup>) -> bool {
-    if !state.apt_recording.in_progress()
+    if !state.pass_log.in_progress()
+        && !state.apt_recording.in_progress()
         && !state.lrpt_saves.in_progress()
         && state.lrpt_recording_pass.borrow().is_none()
     {
