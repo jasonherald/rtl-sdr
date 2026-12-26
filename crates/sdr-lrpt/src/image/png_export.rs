@@ -1,10 +1,11 @@
-//! PNG export for assembled LRPT imagery.
-//!
-//! Thin layer over the [`image`] crate. Two entry points:
-//! per-channel grayscale PNG via [`save_channel`], and
-//! multi-channel false-color RGB composite via [`save_composite`].
+//! Checked PNG encoding for LRPT channels, composites and SSTV images.
+//! Validate before opening the destination, then write to a file or an
+//! existing staging handle owned by the recorder.
 
+use std::io::{self, Write};
 use std::path::Path;
+
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
 use super::composite::{ChannelBuffer, IMAGE_WIDTH, ImageAssembler};
 
@@ -26,16 +27,148 @@ pub enum PngExportError {
     #[error("composite unavailable: missing or empty channels")]
     CompositeUnavailable,
     /// The pixel buffer's length doesn't match the requested
-    /// `width × height` (or `width × height × 3` for RGB).
+    /// `width × height × channels`.
     /// Indicates an internal bug — should never surface to a
     /// user.
     #[error("buffer size mismatch")]
     BufferSizeMismatch,
+    /// PNG dimensions must both be nonzero.
+    #[error("PNG width and height must be nonzero")]
+    ZeroSized,
+    /// PNG dimensions are at most 31 bits. The byte count must fit in memory.
+    #[error("PNG dimension {dim} = {value} is too large")]
+    DimensionTooLarge { dim: &'static str, value: usize },
     /// The underlying [`image::ImageError`] from the encoder /
     /// filesystem write. Source preserved so callers can dig
     /// into the wrapped I/O or format error.
     #[error("png save: {0}")]
     Save(#[from] image::ImageError),
+}
+
+// The PNG backend writes the final IEND chunk in Drop, where a write
+// error can be discarded. Remember failures so a short file cannot be
+// published as a successful pass, even when the subsequent flush succeeds.
+struct CheckedWriter<W> {
+    inner: W,
+    failure: Option<io::ErrorKind>,
+}
+
+impl<W: Write> Write for CheckedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let result = self.inner.write(buf);
+        match &result {
+            Err(e) if e.kind() != io::ErrorKind::Interrupted => self.failure = Some(e.kind()),
+            Ok(0) if !buf.is_empty() => self.failure = Some(io::ErrorKind::WriteZero),
+            _ => {}
+        }
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(kind) = self.failure {
+            return Err(kind.into());
+        }
+        self.inner.flush()
+    }
+}
+
+/// A validated, tightly packed 8-bit image. The pixel slice stays borrowed
+/// through encoding, including when the destination is a staged pass file.
+#[derive(Debug)]
+pub struct PngImage<'a> {
+    pixels: &'a [u8],
+    width: u32,
+    height: u32,
+    color: ExtendedColorType,
+}
+
+impl<'a> PngImage<'a> {
+    /// Interleaved red, green and blue samples in row-major order.
+    ///
+    /// # Errors
+    /// Rejects zero or excessive dimensions and incomplete or extra pixels.
+    pub fn rgb(width: usize, height: usize, pixels: &'a [u8]) -> Result<Self, PngExportError> {
+        Self::new(width, height, pixels, ExtendedColorType::Rgb8)
+    }
+
+    /// RGB with straight alpha, including transparent unwritten SSTV rows.
+    ///
+    /// # Errors
+    /// Rejects zero or excessive dimensions and incomplete or extra pixels.
+    pub fn rgba(width: usize, height: usize, pixels: &'a [u8]) -> Result<Self, PngExportError> {
+        Self::new(width, height, pixels, ExtendedColorType::Rgba8)
+    }
+
+    /// One intensity byte per pixel.
+    ///
+    /// # Errors
+    /// Rejects zero or excessive dimensions and incomplete or extra pixels.
+    pub fn greyscale(
+        width: usize,
+        height: usize,
+        pixels: &'a [u8],
+    ) -> Result<Self, PngExportError> {
+        Self::new(width, height, pixels, ExtendedColorType::L8)
+    }
+
+    fn new(
+        width: usize,
+        height: usize,
+        pixels: &'a [u8],
+        color: ExtendedColorType,
+    ) -> Result<Self, PngExportError> {
+        if width == 0 || height == 0 {
+            return Err(PngExportError::ZeroSized);
+        }
+        let dimension = |dim, value| {
+            u32::try_from(value)
+                .ok()
+                .filter(|&n| i32::try_from(n).is_ok())
+                .ok_or(PngExportError::DimensionTooLarge { dim, value })
+        };
+        let w = dimension("width", width)?;
+        let h = dimension("height", height)?;
+        let expected = width
+            .checked_mul(height)
+            .and_then(|count| count.checked_mul(usize::from(color.channel_count())))
+            .ok_or(PngExportError::DimensionTooLarge {
+                dim: "byte count",
+                value: usize::MAX,
+            })?;
+        if expected != pixels.len() {
+            return Err(PngExportError::BufferSizeMismatch);
+        }
+        Ok(Self {
+            width: w,
+            height: h,
+            pixels,
+            color,
+        })
+    }
+
+    /// Encode and flush before a caller publishes the destination.
+    ///
+    /// # Errors
+    /// Returns [`PngExportError::Save`] on an encoder or write failure.
+    pub fn write_to(&self, writer: impl Write) -> Result<(), PngExportError> {
+        let mut output = CheckedWriter {
+            inner: writer,
+            failure: None,
+        };
+        PngEncoder::new(&mut output).write_image(
+            self.pixels,
+            self.width,
+            self.height,
+            self.color,
+        )?;
+        output.flush().map_err(image::ImageError::IoError)?;
+        Ok(())
+    }
+
+    fn save(&self, path: &Path) -> Result<(), PngExportError> {
+        let file = std::fs::File::create(path).map_err(image::ImageError::IoError)?;
+        self.write_to(file)
+    }
 }
 
 /// Save one channel's accumulated image to a grayscale PNG.
@@ -53,20 +186,7 @@ pub fn save_channel(path: &Path, channel: &ChannelBuffer) -> Result<(), PngExpor
     if channel.lines == 0 {
         return Err(PngExportError::EmptyChannel);
     }
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "image dimensions are bounded by Meteor's 1568 px width and pass-length lines"
-    )]
-    let width_u32 = IMAGE_WIDTH as u32;
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "ditto — pass-length lines fit in u32"
-    )]
-    let height_u32 = channel.lines as u32;
-    let img = image::GrayImage::from_raw(width_u32, height_u32, channel.pixels.clone())
-        .ok_or(PngExportError::BufferSizeMismatch)?;
-    img.save(path)?;
-    Ok(())
+    PngImage::greyscale(IMAGE_WIDTH, channel.lines, &channel.pixels)?.save(path)
 }
 
 /// Save the RGB composite to a PNG.
@@ -91,14 +211,7 @@ pub fn save_composite(
     let (w, h, rgb) = assembler
         .composite_rgb(r_apid, g_apid, b_apid)
         .ok_or(PngExportError::CompositeUnavailable)?;
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "image dimensions are bounded by Meteor's 1568 px width and pass-length lines"
-    )]
-    let img = image::RgbImage::from_raw(w as u32, h as u32, rgb)
-        .ok_or(PngExportError::BufferSizeMismatch)?;
-    img.save(path)?;
-    Ok(())
+    PngImage::rgb(w, h, &rgb)?.save(path)
 }
 
 #[cfg(test)]
@@ -125,17 +238,16 @@ mod tests {
     const FILL_B: u8 = 200;
 
     #[test]
-    fn save_channel_writes_png_signature() {
+    fn save_channel_round_trips_grayscale() {
         let mut cb = ChannelBuffer::new();
         for _ in 0..TEST_N_LINES {
             cb.push_line(&vec![128_u8; IMAGE_WIDTH]);
         }
-        let tmp = std::env::temp_dir().join("test_lrpt_save_channel.png");
+        let dir = tempfile::tempdir().expect("test directory");
+        let tmp = dir.path().join("channel.png");
         save_channel(&tmp, &cb).expect("save");
-        let bytes = std::fs::read(&tmp).expect("read back");
-        // PNG file signature: 89 50 4E 47 ('\x89PNG').
-        assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G']);
-        let _ = std::fs::remove_file(&tmp);
+        let decoded = image::open(&tmp).expect("read back").into_luma8();
+        assert_eq!(decoded.into_raw(), cb.pixels);
     }
 
     #[test]
@@ -150,18 +262,18 @@ mod tests {
     }
 
     #[test]
-    fn save_composite_writes_png_signature() {
+    fn save_composite_round_trips_rgb_in_channel_order() {
         let mut a = ImageAssembler::new();
         for _ in 0..TEST_N_LINES {
             a.push_line(APID_R, &vec![FILL_R; IMAGE_WIDTH]);
             a.push_line(APID_G, &vec![FILL_G; IMAGE_WIDTH]);
             a.push_line(APID_B, &vec![FILL_B; IMAGE_WIDTH]);
         }
-        let tmp = std::env::temp_dir().join("test_lrpt_save_composite.png");
+        let dir = tempfile::tempdir().expect("test directory");
+        let tmp = dir.path().join("composite.png");
         save_composite(&tmp, &a, APID_R, APID_G, APID_B).expect("save");
-        let bytes = std::fs::read(&tmp).expect("read back");
-        assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G']);
-        let _ = std::fs::remove_file(&tmp);
+        let decoded = image::open(&tmp).expect("read back").into_rgb8();
+        assert!(decoded.pixels().all(|p| p.0 == [FILL_R, FILL_G, FILL_B]));
     }
 
     #[test]
@@ -199,6 +311,73 @@ mod tests {
             matches!(result, Err(PngExportError::Save(_))),
             "io failure must land in Save variant, got {result:?}"
         );
+    }
+
+    #[test]
+    fn png_rejects_bad_geometry_before_encoding() {
+        for (w, h) in [(0, 1), (1, 0)] {
+            assert!(matches!(
+                PngImage::rgb(w, h, &[1]),
+                Err(PngExportError::ZeroSized)
+            ));
+        }
+        for (w, h) in [(usize::MAX, 2), (2, usize::MAX)] {
+            assert!(matches!(
+                PngImage::rgb(w, h, &[]),
+                Err(PngExportError::DimensionTooLarge { .. })
+            ));
+        }
+        for len in [5, 7] {
+            assert!(matches!(
+                PngImage::rgb(2, 1, &[0; 7][..len]),
+                Err(PngExportError::BufferSizeMismatch)
+            ));
+        }
+    }
+
+    #[test]
+    fn png_writes_to_an_existing_stream_and_reports_flush_errors() {
+        struct FailedFlush;
+        impl Write for FailedFlush {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("flush failed"))
+            }
+        }
+        let pixels = [1, 2, 3, 4, 5, 6];
+        let frame = PngImage::rgb(1, 2, &pixels).expect("valid geometry");
+        let mut bytes = Vec::new();
+        frame.write_to(&mut bytes).expect("memory writer");
+        let png = image::load_from_memory(&bytes).expect("decode").into_rgb8();
+        assert_eq!(png.dimensions(), (1, 2));
+        assert_eq!(png.into_raw(), pixels);
+        // A bounded writer that runs out of space on the last byte of IEND.
+        let mut short = vec![0; bytes.len() - 1];
+        assert!(matches!(
+            frame.write_to(short.as_mut_slice()),
+            Err(PngExportError::Save(_))
+        ));
+        assert!(matches!(
+            frame.write_to(FailedFlush),
+            Err(PngExportError::Save(_))
+        ));
+    }
+
+    #[test]
+    fn malformed_grayscale_does_not_truncate_an_existing_file() {
+        let dir = tempfile::tempdir().expect("test directory");
+        let path = dir.path().join("original.png");
+        std::fs::write(&path, b"existing").expect("sentinel");
+        let mut channel = ChannelBuffer::new();
+        channel.push_line(&[1; IMAGE_WIDTH]);
+        channel.pixels.push(2);
+        assert!(matches!(
+            save_channel(&path, &channel),
+            Err(PngExportError::BufferSizeMismatch)
+        ));
+        assert_eq!(std::fs::read(path).expect("sentinel"), b"existing");
     }
 
     #[test]

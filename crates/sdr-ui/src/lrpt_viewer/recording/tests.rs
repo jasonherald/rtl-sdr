@@ -342,3 +342,52 @@ fn lrpt_save_requested_after_event_drain_uses_live_canvas_immediately() {
         })
         .unwrap();
 }
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_lrpt_manual_and_staged_pngs_match_the_received_channels() {
+    adw::init().unwrap();
+    let (state, _rx) = state();
+    let _window = open(&state);
+    let view = state.lrpt_viewer.borrow().clone().unwrap();
+    let recipe = crate::lrpt_viewer::COMPOSITE_CATALOG[0];
+    for (id, grey) in [
+        (recipe.r_apid, 11),
+        (recipe.g_apid, 22),
+        (recipe.b_apid, 33),
+    ] {
+        state.lrpt_image.push_line(id, &[grey; IMAGE_WIDTH]);
+    }
+    view.drain_new_lines();
+    let dir = tempfile::tempdir().unwrap();
+    let manual = dir.path().join("new/manual.png");
+    assert!(view.set_composite(recipe));
+    view.export_png(&manual).unwrap();
+    let pass = dir.path().join("pass");
+    let image = state.lrpt_image.take_for_export().unwrap();
+    finish(&state, pass.clone(), true, &Overlay::new(), Some(image));
+    wait(&state);
+    let composite = pass.join("composite-Natural-colour-(123).png");
+    let channel = pass.join(format!("apid{}.png", recipe.b_apid));
+    for (path, rgb) in [
+        (manual, 0x000b_1621),
+        (composite, 0x000b_1621),
+        (channel, 0x0021_2121),
+    ] {
+        let mut file = std::fs::File::open(path).unwrap();
+        let mut png = gtk4::cairo::ImageSurface::create_from_png(&mut file).unwrap();
+        assert_eq!(usize::try_from(png.width()).unwrap(), IMAGE_WIDTH);
+        assert_eq!(png.height(), 1);
+        assert!(
+            png.data()
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| u32::from_ne_bytes(*p) & 0x00ff_ffff == rgb)
+        );
+    }
+}

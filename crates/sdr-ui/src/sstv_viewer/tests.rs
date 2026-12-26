@@ -132,3 +132,30 @@ fn mode_subtitle_says_how_the_image_started() {
         "Robot 36 (no VIS, from sync)"
     );
 }
+
+#[test]
+fn sstv_invalid_geometry_never_truncates_an_existing_export() {
+    let (_dir, path) = crate::test_util::test_output_path("sstv.png");
+    std::fs::write(&path, b"existing").unwrap();
+    for count in [1, 3, 5] {
+        assert!(matches!(
+            write_sstv_rgb_png(&path, &vec![[7; 3]; count], 2, 2),
+            Err(ViewerError::InvalidBuffer(_))
+        ));
+    }
+    assert!(matches!(
+        write_sstv_rgb_png(&path, &[[7; 3]], 1, 0),
+        Err(ViewerError::EmptyChannel { .. })
+    ));
+    assert!(matches!(
+        write_sstv_rgb_png(&path, &[[7; 3]], u32::MAX, 1),
+        Err(ViewerError::DimensionTooLarge { .. })
+    ));
+    let mut incomplete = snap(2, 2, 1);
+    incomplete.pixels.pop();
+    assert!(matches!(
+        export::write_snapshot(&path, &incomplete),
+        Err(ViewerError::InvalidBuffer(_))
+    ));
+    assert_eq!(std::fs::read(path).unwrap(), b"existing");
+}

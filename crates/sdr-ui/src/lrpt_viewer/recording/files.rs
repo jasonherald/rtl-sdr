@@ -1,12 +1,12 @@
 //! Only the detached pass crosses into the worker. Build composites one
 //! at a time and keep only the missing output names for a retry.
 
-use super::super::{COMPOSITE_CATALOG, CompositeRecipe, export};
+use super::super::{COMPOSITE_CATALOG, CompositeRecipe};
 use crate::viewer::ViewerError;
 use rustix::fs::{
     AtFlags, CWD, Mode, OFlags, RenameFlags, linkat, openat, renameat_with, unlinkat,
 };
-use sdr_lrpt::image::IMAGE_WIDTH;
+use sdr_lrpt::image::{IMAGE_WIDTH, PngImage};
 use sdr_radio::lrpt_image::LrptImage;
 use std::fs::{self, File, Metadata};
 use std::io;
@@ -30,24 +30,28 @@ impl Output {
         }
     }
 
-    fn render(self, image: &LrptImage) -> Result<gtk4::cairo::ImageSurface, ViewerError> {
-        // The worker owns a detached image. No live DSP writer uses this lock.
-        image.with_assembler(|a| match self {
+    fn encode(self, image: &LrptImage, file: &mut File) -> Result<(), ViewerError> {
+        // Keep disk I/O outside the assembler lock. A stage is published
+        // only after the encoder has written and flushed the whole file.
+        match self {
             Self::Channel(id) => {
-                let channel = a
-                    .channel(id)
+                let channel = image
+                    .with_assembler(|a| a.channel(id).cloned())
                     .ok_or_else(|| ViewerError::InvalidBuffer(format!("Missing APID {id}")))?;
-                export::render_greyscale(&channel.pixels, IMAGE_WIDTH, channel.lines)
+                PngImage::greyscale(IMAGE_WIDTH, channel.lines, &channel.pixels)?.write_to(file)?;
             }
             Self::Composite(recipe) => {
-                let (width, height, rgb) = a
-                    .composite_rgb(recipe.r_apid, recipe.g_apid, recipe.b_apid)
+                let (width, height, rgb) = image
+                    .with_assembler(|a| {
+                        a.composite_rgb(recipe.r_apid, recipe.g_apid, recipe.b_apid)
+                    })
                     .ok_or_else(|| {
                         ViewerError::InvalidBuffer(format!("Missing channels for {}", recipe.name))
                     })?;
-                export::render_rgb(&rgb, width, height)
+                PngImage::rgb(width, height, &rgb)?.write_to(file)?;
             }
-        })
+        }
+        Ok(())
     }
 
     fn write(self, image: &LrptImage, dir: &Destination) -> Result<Option<Metadata>, ViewerError> {
@@ -61,7 +65,7 @@ impl Output {
                 path: path.clone(),
                 source,
             })?;
-        self.render(image)?.write_to_png(&mut stage.file)?;
+        self.encode(image, &mut stage.file)?;
         stage.publish(&name).map_err(|source| ViewerError::Io {
             op: "publish LRPT PNG",
             path: path.clone(),
