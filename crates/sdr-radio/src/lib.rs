@@ -11,6 +11,7 @@ pub mod demod;
 pub mod if_chain;
 pub mod lrpt_decoder;
 pub mod lrpt_image;
+pub mod sstv_decoder;
 pub mod sstv_image;
 pub mod wefax_image;
 
