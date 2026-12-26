@@ -539,6 +539,39 @@ fn handle_command_routes_set_airspy_device_serial() {
 }
 
 #[test]
+fn rtl_sdr_failed_live_rate_write_retries_the_selection_on_next_play() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::RtlSdr;
+    state.configured_sample_rate = 2_400_000.0;
+    state.sample_rate = state.configured_sample_rate;
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource {
+        rate_error: Some("USB stalled"),
+        ..Default::default()
+    }));
+    state.source_factory = Some(|_| {
+        Box::new(recording_acars::MiniLikeSource {
+            rate: 2_400_000.0,
+            rates: &[1_024_000.0, 2_400_000.0],
+        })
+    });
+    state.audio_sink = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
+    handle_command(&mut state, &tx, rate_request(0, 1_024_000.0));
+    assert!(
+        rx.try_iter()
+            .any(|m| matches!(m, DspToUi::Error(message) if message.contains("USB stalled")))
+    );
+    assert!(state.running);
+    assert_eq!(state.sample_rate, 2_400_000.0);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert!(state.running);
+    assert_eq!(state.sample_rate, 1_024_000.0);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+#[test]
 fn start_epilogue_reports_device_sample_rates() {
     // The post-start epilogue must surface the opened device's
     // firmware rate table so the UI can swap its static model for
@@ -550,7 +583,9 @@ fn start_epilogue_reports_device_sample_rates() {
     let (rates, current_hz) = rx
         .try_iter()
         .find_map(|m| match m {
-            DspToUi::SampleRateList { rates, current_hz } => Some((rates, current_hz)),
+            DspToUi::SampleRateList {
+                rates, current_hz, ..
+            } => Some((rates, current_hz)),
             _ => None,
         })
         .expect("SampleRateList emitted");
@@ -620,7 +655,7 @@ fn airspy_wefax_live_rate_change_decimates_the_selected_rate() {
     state.source_type = SourceType::Airspy;
     // The source only offers 2.5 MHz. Decimating for a 4 MHz request
     // would leave just 39,062.5 Hz for the 48 kHz WEFAX demodulator.
-    handle_command(&mut state, &tx, UiToDsp::SetSampleRate(4_000_000.0));
+    handle_command(&mut state, &tx, rate_request(1, 4_000_000.0));
     let errors = error_messages(&rx);
     assert!(errors.is_empty(), "{errors:?}");
     assert!((state.frontend.sample_rate() - 2_500_000.0).abs() < f64::EPSILON);

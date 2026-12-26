@@ -1,5 +1,19 @@
 use super::*;
 
+fn rate_request(id: u64, rate_hz: f64) -> UiToDsp {
+    UiToDsp::SetSampleRate {
+        id: crate::messages::RateEditId(id),
+        rate_hz,
+    }
+}
+
+fn select_source(id: u64, source_type: SourceType) -> UiToDsp {
+    UiToDsp::SetSourceType {
+        id: crate::messages::SourceSelectionId(id),
+        source_type,
+    }
+}
+
 fn tune_request(freq_hz: f64) -> UiToDsp {
     UiToDsp::Tune { id: 42, freq_hz }
 }
@@ -46,6 +60,7 @@ mod frontend_vfo;
 mod lifecycle;
 mod lrpt;
 mod orbcomm;
+mod rates;
 mod recording_acars;
 mod sstv;
 mod wefax;

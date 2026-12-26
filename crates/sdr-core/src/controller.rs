@@ -191,7 +191,9 @@ fn run_controller(
         cleanup(state, dsp_tx);
     }
     if let Some(reply) = state.shutdown_reply.take() {
-        let _ = reply.send(state.bias.take_shutdown_report());
+        let mut report = state.bias.take_shutdown_report();
+        report.airspy_rate_hz = state.airspy_rate_hz;
+        let _ = reply.send(report);
     }
 }
 
@@ -330,8 +332,15 @@ struct DspState {
     vfo_offset: f64,
 
     // Source type and configuration
-    /// User-configured sample rate (persisted across source switches).
+    /// Rate used on the next open, including any temporary geometry lock.
     configured_sample_rate: f64,
+    /// Keep preferences on the controller thread so a quick switch away
+    /// and back observes the last accepted edit even before GTK handles it.
+    airspy_rate_hz: Option<f64>,
+    rtl_rate_hz: f64,
+    source_id: crate::messages::SourceSelectionId,
+    #[cfg(test)]
+    source_factory: Option<fn(SourceType) -> Box<dyn Source>>,
     source_type: SourceType,
     network_host: String,
     network_port: u16,
@@ -820,6 +829,11 @@ impl DspState {
             center_freq: DEFAULT_CENTER_FREQ,
             sample_rate: DEFAULT_SAMPLE_RATE,
             configured_sample_rate: DEFAULT_SAMPLE_RATE,
+            airspy_rate_hz: None,
+            rtl_rate_hz: DEFAULT_SAMPLE_RATE,
+            source_id: crate::messages::SourceSelectionId::default(),
+            #[cfg(test)]
+            source_factory: None,
             volume: 1.0,
             dc_blocking: true,
             iq_correction: false,
@@ -985,8 +999,14 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             }
         }
 
-        UiToDsp::SetSampleRate(rate) => {
-            source::handle_set_sample_rate(state, dsp_tx, rate);
+        UiToDsp::RestoreSampleRates { rtl_hz, airspy_hz } => {
+            if !state.running && rtl_hz.is_finite() && rtl_hz > 0.0 && airspy_hz > 0 {
+                state.rtl_rate_hz = rtl_hz;
+                state.airspy_rate_hz = Some(f64::from(airspy_hz));
+            }
+        }
+        UiToDsp::SetSampleRate { id, rate_hz } => {
+            source::handle_set_sample_rate(state, dsp_tx, id, rate_hz);
         }
 
         UiToDsp::SetDecimation(ratio) => {
@@ -1165,7 +1185,8 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             audio::handle_set_network_sink_config(state, dsp_tx, &hostname, port, protocol);
         }
 
-        UiToDsp::SetSourceType(source_type) => {
+        UiToDsp::SetSourceType { id, source_type } => {
+            state.source_id = id;
             source::handle_set_source_type(state, dsp_tx, source_type);
         }
 

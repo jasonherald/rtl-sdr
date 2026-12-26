@@ -586,7 +586,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
     let configured_before = state.configured_sample_rate;
     let _ = drain(&dsp_rx);
 
-    handle_command(&mut state, &dsp_tx, UiToDsp::SetSampleRate(NEW_RATE_HZ));
+    handle_command(&mut state, &dsp_tx, rate_request(1, NEW_RATE_HZ));
 
     assert_eq!(
         state.frontend.decim_ratio(),
@@ -606,7 +606,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
     // Succeeds again after disable.
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, false);
     let _ = drain(&dsp_rx);
-    handle_command(&mut state, &dsp_tx, UiToDsp::SetSampleRate(NEW_RATE_HZ));
+    handle_command(&mut state, &dsp_tx, rate_request(1, NEW_RATE_HZ));
     let events = drain(&dsp_rx);
     assert!(
         !has_orbcomm_refusal(&events),

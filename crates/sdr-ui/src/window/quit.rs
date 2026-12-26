@@ -19,6 +19,9 @@ fn persist_shutdown(
 ) -> Option<String> {
     let mut warnings = match result {
         Ok(report) => {
+            if let Some(hz) = report.airspy_rate_hz {
+                crate::sidebar::source_panel::save_airspy_rate_hz(config, hz);
+            }
             crate::sidebar::source_panel::save_bias_preferences(config, &report.preferences);
             report.release_failures.into_iter().collect::<Vec<_>>()
         }
@@ -119,9 +122,62 @@ pub(super) fn tray_quit_action(
 mod tests {
     use super::*;
 
+    fn wait_for_enabled(
+        events: &std::sync::mpsc::Receiver<crate::messages::DspToUi>,
+    ) -> crate::messages::BiasTeeStatus {
+        use crate::messages::DspToUi;
+        loop {
+            let msg = events
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .expect("status");
+            if let DspToUi::BiasTeeStatus(status) = msg
+                && status.enabled == Some(true)
+            {
+                break status;
+            }
+        }
+    }
+
+    #[test]
+    fn airspy_quit_persists_only_accepted_edits_without_a_gtk_poll() {
+        use crate::messages::{SourceType, UiToDsp};
+        use sdr_config::ConfigManager;
+        use std::sync::Arc;
+
+        let (_dir, path) = crate::test_util::test_output_path("quit-rate.json");
+        let defaults = serde_json::json!({});
+        let config = Arc::new(ConfigManager::load(&path, &defaults).expect("config"));
+        let engine = sdr_core::Engine::new(path.clone()).expect("DSP");
+        let sender = engine.command_sender();
+        sender
+            .send(UiToDsp::SetSourceType {
+                source_type: SourceType::Airspy,
+                id: crate::messages::SourceSelectionId(1),
+            })
+            .expect("source");
+        sender
+            .send(UiToDsp::SetSampleRate {
+                id: crate::messages::RateEditId(1),
+                rate_hz: 6_000_000.0,
+            })
+            .expect("edit");
+        sender
+            .send(UiToDsp::SetSampleRate {
+                id: crate::messages::RateEditId(2),
+                rate_hz: f64::NAN,
+            })
+            .expect("invalid edit");
+        assert!(shutdown_and_flush(&engine, &config).is_none());
+        let reopened = ConfigManager::load(&path, &defaults).expect("reload");
+        assert_eq!(
+            crate::sidebar::source_panel::load_airspy_rate_hz(&reopened),
+            6_000_000
+        );
+    }
+
     #[test]
     fn real_quit_saves_queued_off_even_if_gtk_never_reads_the_update() {
-        use crate::messages::{AirspyUnit, BiasPreferences, DspToUi, SourceType, UiToDsp};
+        use crate::messages::{AirspyUnit, BiasPreferences, SourceType, UiToDsp};
         use crate::sidebar::source_panel::{load_bias_preferences, save_bias_preferences};
         use sdr_config::ConfigManager;
         use std::sync::Arc;
@@ -139,7 +195,10 @@ mod tests {
         let events = engine.subscribe().expect("GTK receiver");
         let sender = engine.command_sender();
         sender
-            .send(UiToDsp::SetSourceType(SourceType::Airspy))
+            .send(UiToDsp::SetSourceType {
+                source_type: SourceType::Airspy,
+                id: crate::messages::SourceSelectionId(1),
+            })
             .expect("source");
         sender
             .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(42)))
@@ -147,16 +206,7 @@ mod tests {
         sender
             .send(UiToDsp::RestoreBiasPreferences(prefs.clone()))
             .expect("restore");
-        let receiver = loop {
-            let msg = events
-                .recv_timeout(std::time::Duration::from_secs(3))
-                .expect("status");
-            if let DspToUi::BiasTeeStatus(status) = msg
-                && status.enabled == Some(true)
-            {
-                break status;
-            }
-        };
+        let receiver = wait_for_enabled(&events);
         // Invalidate the displayed generation before the OFF reaches the DSP.
         sender
             .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(43)))

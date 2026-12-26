@@ -1,0 +1,234 @@
+//! Exercise the normal open and live restart paths without receiver hardware.
+use super::recording_acars::{MiniLikeSource, temp_wav};
+use super::*;
+
+const MINI_LOW: f64 = 3_000_000.0;
+const MINI_HIGH: f64 = 6_000_000.0;
+
+fn setup() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_factory = Some(|source| match source {
+        SourceType::Airspy => Box::new(MiniLikeSource {
+            rate: MINI_LOW,
+            rates: &[MINI_LOW, MINI_HIGH],
+        }),
+        SourceType::RtlTcp => Box::new(MiniLikeSource {
+            rate: 2_400_000.0,
+            rates: &[1_024_000.0, 2_400_000.0],
+        }),
+        _ => Box::new(recording_acars::RecordingSource::default()),
+    });
+    state.audio_sink = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::RestoreSampleRates {
+            rtl_hz: 2_400_000.0,
+            airspy_hz: 10_000_000,
+        },
+    );
+    (state, tx, rx)
+}
+
+#[test]
+fn airspy_rapid_live_switches_report_the_same_capabilities_as_start() {
+    let (mut state, tx, rx) = setup();
+    for command in [
+        select_source(1, SourceType::Network),
+        UiToDsp::Start,
+        select_source(2, SourceType::Airspy),
+        select_source(3, SourceType::Network),
+        select_source(4, SourceType::Airspy),
+        UiToDsp::Stop,
+        UiToDsp::Start,
+    ] {
+        handle_command(&mut state, &tx, command);
+    }
+    assert_capabilities(&rx);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+fn assert_capabilities(rx: &mpsc::Receiver<DspToUi>) {
+    let mut lists = vec![];
+    let mut devices = vec![];
+    let mut errors = vec![];
+    for message in drain(rx) {
+        match message {
+            DspToUi::SampleRateList {
+                source_id,
+                rates,
+                current_hz,
+            } => lists.push((source_id.0, rates, current_hz)),
+            DspToUi::DeviceInfo(name) => devices.push(name),
+            DspToUi::Error(message) => errors.push(message),
+            _ => {}
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    let mini = vec![MINI_LOW, MINI_HIGH];
+    let other = vec![2_400_000.0];
+    assert_eq!(
+        devices,
+        [
+            "recording",
+            "mini-like",
+            "recording",
+            "mini-like",
+            "mini-like"
+        ]
+    );
+    assert_eq!(
+        lists,
+        [
+            (1, other.clone(), 2_400_000.0),
+            (2, mini.clone(), MINI_HIGH),
+            (3, other, 2_400_000.0),
+            (4, mini.clone(), MINI_HIGH),
+            (4, mini, MINI_HIGH),
+        ]
+    );
+}
+
+#[test]
+fn airspy_clamped_edit_survives_recording_refusal_reopen_and_switch() {
+    let (mut state, tx, rx) = setup();
+    handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    handle_command(&mut state, &tx, rate_request(4, 2_500_000.0));
+    let path = temp_wav("airspy-rate-lock");
+    state.iq_writer = Some(WavWriter::new(&path, 3_000_000, IQ_CHANNELS).unwrap());
+    handle_command(&mut state, &tx, rate_request(5, MINI_HIGH));
+    let replies = rx
+        .try_iter()
+        .filter_map(|m| match m {
+            DspToUi::AirspyRateResult {
+                source_id,
+                id,
+                current_hz,
+                accepted,
+            } => Some((source_id.0, id.0, current_hz, accepted)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replies, [(1, 4, MINI_LOW, true), (1, 5, MINI_LOW, false)]);
+    for command in [
+        UiToDsp::Stop,
+        UiToDsp::Start,
+        select_source(2, SourceType::Network),
+        select_source(3, SourceType::Airspy),
+    ] {
+        handle_command(&mut state, &tx, command);
+        if state.source_type == SourceType::Airspy {
+            assert_eq!(state.configured_sample_rate, MINI_LOW);
+            assert_eq!(state.sample_rate, MINI_LOW);
+        } else {
+            assert_eq!(state.configured_sample_rate, 2_400_000.0);
+        }
+    }
+    assert!(state.running);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn airspy_first_available_maps_the_original_preference_for_each_open() {
+    let (mut state, tx, _) = setup();
+    handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    // The previous 6 MS/s is nearer 2.5 on the R2. The actual preference is 10.
+    state.source_factory = Some(|_| {
+        Box::new(MiniLikeSource {
+            rate: 2_500_000.0,
+            rates: &[10_000_000.0, 2_500_000.0],
+        })
+    });
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert!(state.running);
+    assert_eq!(state.sample_rate, 10_000_000.0);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+#[test]
+fn airspy_restore_requires_two_valid_rates_and_a_stopped_receiver() {
+    let (mut state, tx, _) = setup();
+    let restore = |rtl_hz, airspy_hz| UiToDsp::RestoreSampleRates { rtl_hz, airspy_hz };
+    let rates = |s: &DspState| (s.rtl_rate_hz, s.airspy_rate_hz);
+    let original = (2_400_000.0, Some(10_000_000.0));
+    assert_eq!(rates(&state), original);
+    for invalid in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        handle_command(&mut state, &tx, restore(invalid, 3_000_000));
+        assert_eq!(rates(&state), original);
+    }
+    handle_command(&mut state, &tx, restore(1_024_000.0, 0));
+    assert_eq!(rates(&state), original);
+    state.running = true;
+    handle_command(&mut state, &tx, restore(1_024_000.0, 3_000_000));
+    assert_eq!(rates(&state), original);
+    state.running = false;
+    handle_command(&mut state, &tx, restore(1_024_000.0, 3_000_000));
+    assert_eq!(rates(&state), (1_024_000.0, Some(MINI_LOW)));
+}
+
+#[test]
+fn airspy_source_switch_releases_orbcomm_before_applying_the_new_rate() {
+    for running in [false, true] {
+        let (mut state, tx, rx) = setup();
+        handle_command(&mut state, &tx, select_source(1, SourceType::Network));
+        if running {
+            handle_command(&mut state, &tx, UiToDsp::Start);
+        }
+        handle_set_orbcomm_enabled(&mut state, &tx, true);
+        assert!(state.orbcomm_enabled);
+        let _ = drain(&rx);
+        if !running {
+            handle_command(&mut state, &tx, select_source(2, SourceType::Network));
+            assert_eq!(state.configured_sample_rate, 2_400_000.0);
+            assert_eq!(state.frontend.decim_ratio(), 1);
+            assert!(state.orbcomm_enabled);
+        }
+        handle_command(&mut state, &tx, select_source(3, SourceType::Airspy));
+        let events = drain(&rx);
+        let released = events
+            .iter()
+            .position(|m| matches!(m, DspToUi::OrbcommEnabledChanged(false)))
+            .unwrap();
+        let changed = events
+            .iter()
+            .position(|m| matches!(m, DspToUi::SampleRateChanged(_)))
+            .unwrap();
+        assert!(released < changed);
+        assert!(!state.orbcomm_enabled);
+        assert_eq!(
+            state.configured_sample_rate,
+            if running { MINI_HIGH } else { 10_000_000.0 }
+        );
+        handle_command(&mut state, &tx, UiToDsp::Stop);
+    }
+}
+
+#[test]
+fn rtl_tcp_recording_refusal_keeps_the_stream_but_honors_the_saved_index_on_switch() {
+    let (mut state, tx, rx) = setup();
+    handle_command(&mut state, &tx, select_source(1, SourceType::RtlTcp));
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    let path = temp_wav("rtl-tcp-rate-lock");
+    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    handle_command(&mut state, &tx, rate_request(0, 1_024_000.0));
+    assert_eq!(state.sample_rate, 2_400_000.0);
+    assert_eq!(state.configured_sample_rate, 2_400_000.0);
+    assert!(
+        rx.try_iter()
+            .any(|e| matches!(e, DspToUi::Error(m) if m.contains("recording")))
+    );
+    handle_command(&mut state, &tx, select_source(2, SourceType::Airspy));
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    handle_command(&mut state, &tx, select_source(3, SourceType::RtlTcp));
+    assert_eq!(state.configured_sample_rate, 1_024_000.0);
+    assert_eq!(state.sample_rate, 1_024_000.0);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    std::fs::remove_file(path).unwrap();
+}

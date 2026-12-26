@@ -270,6 +270,59 @@ pub fn save_source_device_index(config: &Arc<ConfigManager>, index: u32) {
     });
 }
 
+const DEFAULT_AIRSPY_HZ: u32 = 2_500_000;
+
+/// The old key can hold either a startup index or a live firmware index.
+/// For instance, 1 meant 10 MS/s at startup and 2.5 MS/s on a reversed
+/// R2. No firmware order was stored. Preserve the old startup behavior
+/// and tell the user to verify the choice once, before the first edit.
+#[must_use]
+pub fn migrate_airspy_rate(config: &ConfigManager) -> bool {
+    const LEGACY_HIGH_HZ: u32 = 10_000_000;
+    let (has_hz, legacy) = config.read(|v| {
+        let airspy = v[KEY_SOURCE_DEVICE_INDEX].as_u64() == Some(u64::from(DEVICE_AIRSPY));
+        let index = v[KEY_SOURCE_SAMPLE_RATE_INDEX].as_u64().filter(|_| airspy);
+        (v.get(super::KEY_AIRSPY_RATE_HZ).is_some(), index)
+    });
+    if has_hz {
+        return false;
+    }
+    let hz = if legacy == Some(1) {
+        LEGACY_HIGH_HZ
+    } else {
+        DEFAULT_AIRSPY_HZ
+    };
+    save_airspy_rate_hz(config, f64::from(hz));
+    legacy.is_some()
+}
+
+#[must_use]
+pub fn load_airspy_rate_hz(config: &ConfigManager) -> u32 {
+    config.read(|v| {
+        v[super::KEY_AIRSPY_RATE_HZ]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&hz| hz > 0)
+            .unwrap_or(DEFAULT_AIRSPY_HZ)
+    })
+}
+
+pub fn save_airspy_rate_hz(config: &ConfigManager, hz: f64) {
+    // The adapter converts whole-Hz firmware entries to the Source API's f64.
+    if !(1.0..=f64::from(u32::MAX)).contains(&hz) || hz.fract() != 0.0 {
+        return;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked whole u32 Hz above"
+    )]
+    let hz = hz as u32;
+    if config.read(|v| v[super::KEY_AIRSPY_RATE_HZ].as_u64() != Some(u64::from(hz))) {
+        config.write(|v| v[super::KEY_AIRSPY_RATE_HZ] = serde_json::json!(hz));
+    }
+}
+
 /// Load the persisted sample-rate combo index. Falls back to
 /// [`DEFAULT_SAMPLE_RATE_INDEX`] (matches the widget's initial
 /// selection at panel build time) when the key is missing, the

@@ -188,7 +188,7 @@ pub(super) fn apply_rtl_tcp_connect(
         config,
     );
     if already_rtl_tcp {
-        state.send_dsp(UiToDsp::SetSourceType(SourceType::RtlTcp));
+        super::rates::select_source(state, SourceType::RtlTcp);
     }
 }
 

@@ -160,18 +160,23 @@ pub(super) fn wire_sample_rate_and_device_rows(
             advisory.set_visible(is_network_path && is_high_rate);
         }
     };
-    // Seed the advisory visibility once at wire-up. Without this,
-    // the caption stays hidden until the user nudges one of the
-    // two rows — which hides it even when the restored config
-    // already has RTL-TCP + a high sample rate selected.
-    apply_source_bandwidth_advisory();
-
-    wire_sample_rate_selector(
+    wire_device_selector(
         panels,
         state,
         config,
         apply_source_bandwidth_advisory.clone(),
     );
+    let state = Rc::clone(state);
+    let device = panels.source.device_row.downgrade();
+    panels
+        .source
+        .sample_rate_row
+        .connect_selected_notify(move |row| {
+            if let Some(device) = device.upgrade() {
+                super::rates::edited(&state, row.selected(), device.selected());
+                apply_source_bandwidth_advisory();
+            }
+        });
 }
 
 /// DC blocking / bias-T / direct sampling / offset tuning / IQ inversion / decimation rows (restore-then-wire).
@@ -330,7 +335,6 @@ pub(super) fn wire_source_type_guard(
     state: &Rc<AppState>,
     toast_overlay: &adw::ToastOverlay,
     server_running: Rc<std::cell::Cell<bool>>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
     // Source type selector — guard against transient out-of-range
     // indices AND enforce mutual exclusivity with the rtl_tcp server
@@ -354,7 +358,6 @@ pub(super) fn wire_source_type_guard(
         gain: panels.source.gain_row.downgrade(),
         bias: panels.source.bias_tee_row.downgrade(),
     };
-    let config_for_device_rates = std::sync::Arc::clone(config);
     panels
         .source
         .device_row
@@ -378,12 +381,7 @@ pub(super) fn wire_source_type_guard(
                 return; // ignore transient indices
             };
             last_legal_selection.set(selected);
-            controls.change_source(
-                selected,
-                source_type,
-                &state_source,
-                &config_for_device_rates,
-            );
+            controls.change_source(selected, source_type, &state_source);
         });
 }
 
@@ -396,35 +394,19 @@ struct ReceiverControls {
 impl ReceiverControls {
     /// Invalidate the old power permission before switching. Restore
     /// gain bounds and rate choices for the new source afterwards.
-    fn change_source(
-        &self,
-        selected: u32,
-        source_type: SourceType,
-        state_source: &Rc<AppState>,
-        config_for_device_rates: &std::sync::Arc<sdr_config::ConfigManager>,
-    ) {
+    fn change_source(&self, selected: u32, source_type: SourceType, state_source: &Rc<AppState>) {
         if let Some(row) = self.bias.upgrade() {
             super::receiver::invalidate(state_source, &row);
         }
-        state_source.send_dsp(UiToDsp::SetSourceType(source_type));
-        reset_device_scoped_state(selected, state_source);
+        super::rates::select_source(state_source, source_type);
         if let Some(gain_row) = self.gain.upgrade() {
             sidebar::source_panel::apply_device_gain_row(&gain_row, selected);
         }
         if let Some(rate_row) = self.sample_rate.upgrade() {
-            sidebar::source_panel::repopulate_sample_rate_model(&rate_row, selected);
-            let rates = sidebar::source_panel::sample_rates_for_device(selected);
-            let persisted =
-                sidebar::source_panel::load_source_sample_rate_index(config_for_device_rates);
-            let idx = if (persisted as usize) < rates.len() {
-                persisted
-            } else {
-                0
-            };
-            rate_row.set_selected(idx);
-            if let Some(&rate) = rates.get(idx as usize) {
-                state_source.send_dsp(UiToDsp::SetSampleRate(rate));
-            }
+            super::rates::seed(state_source, &rate_row, selected);
+        }
+        if source_type == SourceType::Airspy {
+            state_source.send_dsp(UiToDsp::RefreshAirspyDevices);
         }
     }
 }
@@ -567,46 +549,14 @@ fn wire_device_selector(
     config: &std::sync::Arc<sdr_config::ConfigManager>,
     apply_source_bandwidth_advisory: impl Fn() + 'static,
 ) {
-    // Source-type (device) selector. Restore-then-wire (#552).
-    // The restore SETs the row's selected index, which fires
-    // `connect_selected_notify` and thus re-applies the bandwidth
-    // advisory; that's intentional (it wires up the correct
-    // visibility for the persisted source type at startup). The
-    // source-type swap itself is handled by an UPSTREAM
-    // `connect_selected_notify` (around the per-source-type
-    // visibility block); this handler only wires the persistence
-    // save + bandwidth-advisory refresh. The dedicated swap
-    // dispatch lives at the end of `connect_source_panel`.
-    {
-        let persisted_idx = sidebar::source_panel::load_source_device_index(config);
-        // Bound check via `DEVICE_AIRSPY` (the highest valid
-        // index) — fails closed if a stale config carries an
-        // out-of-range value (e.g. a future build added more
-        // source types and the user rolled back).
-        if persisted_idx <= sidebar::source_panel::DEVICE_AIRSPY {
-            panels.source.device_row.set_selected(persisted_idx);
-            // Dispatch the restored source type to the DSP so a
-            // saved Network / File / RTL-TCP selection takes
-            // effect at startup. The change-notify handler that
-            // dispatches `SetSourceType` from user clicks is
-            // wired AFTER this restore block runs, and even if it
-            // were wired first, programmatic `set_selected` to a
-            // value that already matches the row's default (0 =
-            // RTL-SDR) wouldn't fire it. Explicit dispatch closes
-            // both gaps. Per CodeRabbit round 1 on PR #558.
-            let source_type = match persisted_idx {
-                sidebar::source_panel::DEVICE_RTLSDR => Some(SourceType::RtlSdr),
-                sidebar::source_panel::DEVICE_NETWORK => Some(SourceType::Network),
-                sidebar::source_panel::DEVICE_FILE => Some(SourceType::File),
-                sidebar::source_panel::DEVICE_RTLTCP => Some(SourceType::RtlTcp),
-                sidebar::source_panel::DEVICE_AIRSPY => Some(SourceType::Airspy),
-                _ => None,
-            };
-            if let Some(source_type) = source_type {
-                state.send_dsp(UiToDsp::SetSourceType(source_type));
-            }
-        }
+    let device = sidebar::source_panel::load_source_device_index(config);
+    panels.source.device_row.set_selected(device);
+    sidebar::source_panel::apply_device_gain_row(&panels.source.gain_row, device);
+    super::rates::restore(state, &panels.source.sample_rate_row, device);
+    if let Some(source_type) = source_type_for_device_index(device) {
+        super::rates::select_source(state, source_type);
     }
+    apply_source_bandwidth_advisory();
     let config_device = std::sync::Arc::clone(config);
     let state_device = Rc::clone(state);
     let apply_on_device = apply_source_bandwidth_advisory;
@@ -681,110 +631,6 @@ fn wire_offset_tuning_toggle(
             sidebar::source_panel::save_source_rtl_offset_tuning(&config_offset, enabled);
             state_offset.send_dsp(UiToDsp::SetOffsetTuning(enabled));
         });
-}
-
-/// Sample-rate selector, restore-then-wire (#552), advisory re-render on change.
-/// Split out per the 50-NLOC gate (#817).
-/// The rate combo's live index→Hz mapping: the device-reported list
-/// (`SampleRateList` event) when one is active, else the static
-/// per-device table. Per #848 phase 5.
-fn current_rate_table(state: &Rc<AppState>, device: u32) -> Vec<f64> {
-    state
-        .live_source_rates
-        .borrow()
-        .clone()
-        .unwrap_or_else(|| sidebar::source_panel::sample_rates_for_device(device).to_vec())
-}
-
-/// Per-device state reset on a source-type switch: the
-/// device-reported rate list belonged to the previous source (back
-/// to the static table until the next start reports the new
-/// device's), and a switch to Airspy kicks off unit enumeration so
-/// the serial combo fills without a manual nudge. Per #848 phase 5.
-fn reset_device_scoped_state(selected: u32, state: &Rc<AppState>) {
-    *state.live_source_rates.borrow_mut() = None;
-    if selected == sidebar::source_panel::DEVICE_AIRSPY {
-        state.send_dsp(UiToDsp::RefreshAirspyDevices);
-    }
-}
-
-/// Restore-then-wire seed for the sample-rate selector: resolve the
-/// persisted device (fail-closed to RTL-SDR), apply its gain-row
-/// bounds, repopulate the rate combo's model, and dispatch the
-/// persisted rate index when it's still in range. Split out of
-/// `wire_sample_rate_selector` per the 50-NLOC gate (#846).
-fn restore_sample_rate_selection(
-    panels: &SidebarPanels,
-    state: &Rc<AppState>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
-) {
-    // The rate table (and the combo's label model) depend on the
-    // persisted DEVICE selection. Read it from config rather than
-    // the widget: this block runs before `wire_device_selector`
-    // restores the row, so `device_row.selected()` would still be
-    // the construction default and a persisted Airspy selection
-    // would start with the RTL rate model + an RTL rate dispatch.
-    // Same fail-closed bound rule as the device restore itself.
-    // Per CR round 1 on PR #850.
-    let persisted_device = sidebar::source_panel::load_source_device_index(config);
-    let device = if persisted_device <= sidebar::source_panel::DEVICE_AIRSPY {
-        persisted_device
-    } else {
-        sidebar::source_panel::DEVICE_RTLSDR
-    };
-    sidebar::source_panel::apply_device_gain_row(&panels.source.gain_row, device);
-    sidebar::source_panel::repopulate_sample_rate_model(&panels.source.sample_rate_row, device);
-    let rates = sidebar::source_panel::sample_rates_for_device(device);
-    let persisted_idx = sidebar::source_panel::load_source_sample_rate_index(config);
-    if (persisted_idx as usize) < rates.len() {
-        panels.source.sample_rate_row.set_selected(persisted_idx);
-        if let Some(&rate) = rates.get(persisted_idx as usize) {
-            state.send_dsp(UiToDsp::SetSampleRate(rate));
-        }
-    }
-}
-
-fn wire_sample_rate_selector(
-    panels: &SidebarPanels,
-    state: &Rc<AppState>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
-    apply_source_bandwidth_advisory: impl Fn() + Clone + 'static,
-) {
-    // Sample rate selector. Restore-then-wire (#552).
-    restore_sample_rate_selection(panels, state, config);
-    let state_sr = Rc::clone(state);
-    let config_sr = std::sync::Arc::clone(config);
-    let device_row_for_rates = panels.source.device_row.downgrade();
-    let apply_on_sr = apply_source_bandwidth_advisory.clone();
-    panels
-        .source
-        .sample_rate_row
-        .connect_selected_notify(move |row| {
-            let idx = row.selected();
-            // Validate before persisting. GTK can briefly emit
-            // out-of-range values during widget-model churn (e.g.
-            // teardown / rebuild on style changes); persisting
-            // those would corrupt the config file across restart.
-            // Mirror the protocol_row pattern further down: bail
-            // when the index doesn't map to a real sample rate.
-            // Per CodeRabbit round 1 on PR #558.
-            let device = device_row_for_rates
-                .upgrade()
-                .map_or(DEVICE_RTLSDR, |d| d.selected());
-            let rates = current_rate_table(&state_sr, device);
-            let Some(&rate) = rates.get(idx as usize) else {
-                return;
-            };
-            sidebar::source_panel::save_source_sample_rate_index(&config_sr, idx);
-            state_sr.send_dsp(UiToDsp::SetSampleRate(rate));
-            apply_on_sr();
-        });
-    wire_device_selector(
-        panels,
-        state,
-        config,
-        apply_source_bandwidth_advisory.clone(),
-    );
 }
 
 #[cfg(test)]

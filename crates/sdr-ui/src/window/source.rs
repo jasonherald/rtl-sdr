@@ -33,6 +33,7 @@ fn source_switch_blocked(state: &AppState) -> Option<&'static str> {
 mod connect;
 mod discovery;
 mod favorites;
+pub(super) mod rates;
 pub(super) mod receiver;
 mod rows;
 
@@ -52,6 +53,11 @@ pub(super) fn connect_source_panel(
     config: &std::sync::Arc<sdr_config::ConfigManager>,
     favorites: &FavoritesMap,
 ) {
+    if sidebar::source_panel::migrate_airspy_rate(config) {
+        toast_overlay.add_toast(crate::viewer::plain_toast(
+            "Older Airspy settings saved only the menu position. Check Sample Rate after pressing Play.",
+        ));
+    }
     rows::wire_sample_rate_and_device_rows(panels, state, config);
 
     rows::wire_rtl_frontend_toggles(panels, state, toast_overlay, config);
@@ -83,7 +89,7 @@ pub(super) fn connect_source_panel(
 
     rows::wire_iq_ppm_and_restart_rows(panels, state, config);
 
-    rows::wire_source_type_guard(panels, state, toast_overlay, server_running, config);
+    rows::wire_source_type_guard(panels, state, toast_overlay, server_running);
 
     receiver::wire(panels, state, toast_overlay);
     rows::wire_network_source_rows(panels, state, config);

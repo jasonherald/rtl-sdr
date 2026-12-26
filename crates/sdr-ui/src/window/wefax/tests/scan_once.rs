@@ -200,11 +200,15 @@ fn gtk_airspy_cancel_keeps_the_restore_ahead_of_a_source_switch() {
     );
     assert!(
         !rx.try_iter()
-            .any(|cmd| matches!(cmd, UiToDsp::SetSourceType(_)))
+            .any(|cmd| matches!(cmd, UiToDsp::SetSourceType { .. }))
     );
     state.airspy_request.set(None);
     finish_tune(&deps.tune, scan, Ok(())).expect("first scan channel");
     row.set_selected(settings::DEVICE_RTLSDR);
+    assert_restore_before_source_switch(&rx);
+}
+
+fn assert_restore_before_source_switch(rx: &std::sync::mpsc::Receiver<UiToDsp>) {
     let mut commands = rx.try_iter();
     assert!(commands.any(|cmd| matches!(
         cmd,
@@ -215,7 +219,10 @@ fn gtk_airspy_cancel_keeps_the_restore_ahead_of_a_source_switch() {
     )));
     assert!(commands.any(|cmd| matches!(
         cmd,
-        UiToDsp::SetSourceType(crate::messages::SourceType::RtlSdr)
+        UiToDsp::SetSourceType {
+            source_type: crate::messages::SourceType::RtlSdr,
+            ..
+        }
     )));
 }
 

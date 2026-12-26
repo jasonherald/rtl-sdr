@@ -41,9 +41,6 @@ fn test_ui_to_dsp_variants_1() {
         UiToDsp::SetDeemphasis(DeemphasisMode::Eu50)
     ));
 
-    let sr = UiToDsp::SetSampleRate(2_400_000.0);
-    assert!(matches!(sr, UiToDsp::SetSampleRate(r) if (r - 2_400_000.0).abs() < f64::EPSILON));
-
     let dec = UiToDsp::SetDecimation(4);
     assert!(matches!(dec, UiToDsp::SetDecimation(4)));
 
@@ -124,7 +121,7 @@ fn test_ui_to_dsp_variants_2() {
     assert!(matches!(ctcss_off, UiToDsp::SetCtcssMode(CtcssMode::Off)));
 }
 
-/// Part 3 of 7 of the variant-construction sweep (`SetCtcssMode` … `SetSourceType`).
+/// Part 3 of 7 of the variant-construction sweep (`SetCtcssMode` … `SetAudioDevice`).
 #[test]
 fn test_ui_to_dsp_variants_3() {
     let ctcss_tone = UiToDsp::SetCtcssMode(CtcssMode::Tone(100.0));
@@ -165,26 +162,11 @@ fn test_ui_to_dsp_variants_3() {
 
     let device = UiToDsp::SetAudioDevice("default".to_string());
     assert!(matches!(device, UiToDsp::SetAudioDevice(ref s) if s == "default"));
-
-    let src_type = UiToDsp::SetSourceType(SourceType::RtlSdr);
-    assert!(matches!(
-        src_type,
-        UiToDsp::SetSourceType(SourceType::RtlSdr)
-    ));
 }
 
-/// Part 4 of 7 of the variant-construction sweep (`SetSourceType` … `StopIqRecording`).
+/// Part 4 of 7 of the variant-construction sweep (`SetNetworkConfig` … `StopIqRecording`).
 #[test]
 fn test_ui_to_dsp_variants_4() {
-    let src_net = UiToDsp::SetSourceType(SourceType::Network);
-    assert!(matches!(
-        src_net,
-        UiToDsp::SetSourceType(SourceType::Network)
-    ));
-
-    let src_file = UiToDsp::SetSourceType(SourceType::File);
-    assert!(matches!(src_file, UiToDsp::SetSourceType(SourceType::File)));
-
     let net_cfg = UiToDsp::SetNetworkConfig {
         hostname: "192.168.1.1".to_string(),
         port: 4321,
@@ -336,7 +318,7 @@ fn test_ui_to_dsp_variants_7() {
 
 #[test]
 fn test_source_type_variants() {
-    // Equality + discrimination across all four variants. RtlTcp
+    // Equality + discrimination across all five variants. RtlTcp
     // is the rtl_tcp-protocol network client added alongside the
     // existing raw Network variant; keep them distinct at the
     // type level.
@@ -351,18 +333,36 @@ fn test_source_type_variants() {
         SourceType::Network,
         SourceType::File,
         SourceType::RtlTcp,
+        SourceType::Airspy,
     ];
-    assert_eq!(types.len(), 4);
+    assert_eq!(types.len(), 5);
 }
 
 #[test]
-fn test_set_source_type_rtl_tcp_message() {
-    // Regression coverage for the new variant — make sure the
-    // message wraps it and pattern-matches cleanly, same shape as
-    // the existing RtlSdr / Network / File branches elsewhere in
-    // this test suite.
-    let msg = UiToDsp::SetSourceType(SourceType::RtlTcp);
-    assert!(matches!(msg, UiToDsp::SetSourceType(SourceType::RtlTcp)));
+fn test_source_selection_and_rate_messages() {
+    let sr = UiToDsp::SetSampleRate {
+        rate_hz: 2_400_000.0,
+        id: RateEditId(1),
+    };
+    assert!(
+        matches!(sr, UiToDsp::SetSampleRate {rate_hz: r, id: RateEditId(1)} if (r - 2_400_000.0).abs() < f64::EPSILON)
+    );
+
+    for source_type in [
+        SourceType::RtlSdr,
+        SourceType::RtlTcp,
+        SourceType::Network,
+        SourceType::File,
+        SourceType::Airspy,
+    ] {
+        let msg = UiToDsp::SetSourceType {
+            id: SourceSelectionId(2),
+            source_type,
+        };
+        assert!(
+            matches!(msg, UiToDsp::SetSourceType {id: SourceSelectionId(2), source_type: actual} if actual == source_type)
+        );
+    }
 }
 
 /// Shape regression for `UiToDsp::ResetImagingDecoders`. The
