@@ -1,7 +1,7 @@
 //! ISS SSTV decode tap — slowrx decoder bridge, per-pass statistics, and
 //! SSTV event handling.
 
-use super::{DspState, DspToUi, SstvDecoder, mpsc};
+use super::{DspState, DspToUi, mpsc};
 use crate::messages::SstvImageStart;
 
 /// Per-SSTV-pass diagnostic counters. Reset between passes by
@@ -95,7 +95,7 @@ impl SstvPassStats {
 }
 
 /// ISS SSTV decode tap. Mirrors [`apt_decode_tap`]'s shape: lazy-init
-/// the [`SstvDecoder`] at the `RadioModule`'s current audio sample
+/// the [`slowrx::SstvDecoder`] at the `RadioModule`'s current audio sample
 /// rate, downmix the post-`radio.process` stereo audio block to mono,
 /// feed the decoder, and dispatch events through the DSP→UI channel.
 ///
@@ -109,7 +109,7 @@ impl SstvPassStats {
 /// - `SstvEvent::ImageComplete` → calls `image_handle.take_completed`
 ///   and sends `DspToUi::SstvImageComplete` so the wiring layer can
 ///   queue the completed image for LOS save.
-/// - `SstvEvent::VisDetected` → logged via `tracing::info!` only.
+/// - VIS and fallback starts update the viewer mode and reset partial rows.
 ///
 /// Per epic #472.
 pub(super) fn sstv_decode_tap(
@@ -127,16 +127,9 @@ pub(super) fn sstv_decode_tap(
         if state.sstv_init_failed_at_rate == Some(rate_hz) {
             return;
         }
-        match SstvDecoder::new(rate_hz) {
-            Ok(mut decoder) => {
+        match sdr_radio::sstv_decoder::new_decoder(rate_hz, state.sstv_last_vis_mode) {
+            Ok(decoder) => {
                 tracing::info!("SSTV decoder initialised at {rate_hz} Hz");
-                // Carry the last decoded mode across passes as the
-                // lost-VIS fallback (see `sstv_last_vis_mode`).
-                decoder.set_fallback_mode(state.sstv_last_vis_mode);
-                // Demodulate the analytic signal: slowrx's real-signal
-                // demod draws a diagonal cross-hatch in dark areas
-                // (slowrx #71). Opt-in in the library, always on here.
-                decoder.set_analytic_demod(true);
                 state.sstv_decoder = Some(decoder);
                 state.sstv_init_failed_at_rate = None;
             }
@@ -257,18 +250,7 @@ fn on_sstv_line_decoded(
     pixels: &[[u8; 3]],
 ) {
     if let Some(ref handle) = state.sstv_image {
-        // Derive width/height from the mode spec. The PD family (PD120 /
-        // PD180 / PD240) is all 640 px wide; other modes vary.
-        // `SstvMode` is `#[non_exhaustive]` so we use the spec helper
-        // (`slowrx::for_mode`, re-exported at the crate root). Modes
-        // slowrx shows taller than they're sent (Robot 12 / 8 B/W,
-        // `line_height` 2) write each line into `line_height` rows.
-        let spec = slowrx::for_mode(mode);
-        let line_height = spec.line_height.max(1);
-        let height = spec.image_lines * line_height;
-        for row in line_index * line_height..(line_index + 1) * line_height {
-            handle.write_line(row, spec.line_pixels, height, pixels);
-        }
+        sdr_radio::sstv_decoder::write_decoded_line(handle, mode, line_index, pixels);
     }
     let _ = dsp_tx.send(DspToUi::SstvLineDecoded(line_index));
 }

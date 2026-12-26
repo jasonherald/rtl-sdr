@@ -272,6 +272,7 @@ pipewire = "0.10"
 
 # WAV files
 hound = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # The rtl_tcp extended protocol (#307) uses the streaming LZ4 frame API.
 lz4_flex = { version = "1", default-features = false, features = ["std", "frame"] }
