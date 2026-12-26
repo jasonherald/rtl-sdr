@@ -193,6 +193,7 @@ fn run_controller(
     if let Some(reply) = state.shutdown_reply.take() {
         let mut report = state.bias.take_shutdown_report();
         report.airspy_rate_hz = state.airspy_rate_hz;
+        report.airspy_gain = state.gain.last_accepted;
         let _ = reply.send(report);
     }
 }
@@ -210,6 +211,7 @@ mod acars;
 mod apt;
 mod audio;
 mod bias;
+mod gain;
 mod lrpt;
 mod orbcomm;
 mod radio;
@@ -380,6 +382,7 @@ struct DspState {
     /// Tuner gain mode — `true` = automatic (AGC), `false` =
     /// manual (caller-supplied gain). Per issue `#551`.
     tuner_agc_auto: bool,
+    gain: gain::Preferences,
     /// Manual tuner gain in tenths of a dB (librtlsdr units).
     /// Only meaningful when `tuner_agc_auto` is `false` — applied
     /// unconditionally on replay because librtlsdr ignores it
@@ -864,6 +867,7 @@ impl DspState {
             offset_tuning_enabled: false,
             rtl_agc_enabled: false,
             tuner_agc_auto: false,
+            gain: gain::Preferences::default(),
             tuner_gain_tenths_db: 0,
             tuner_gain_index: None,
             ppm_correction: 0,
@@ -1041,31 +1045,17 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             state.radio.if_chain_mut().set_fm_if_nr_enabled(enabled);
         }
 
-        UiToDsp::SetGain(gain_db) => {
-            source::handle_set_gain(state, dsp_tx, gain_db);
+        UiToDsp::RestoreTunerGains {
+            rtl_db,
+            rtl_agc,
+            airspy,
+        } => {
+            gain::restore(state, rtl_db, rtl_agc, airspy);
         }
-
-        UiToDsp::SetAgc(enabled) => {
-            tracing::debug!(enabled, "set AGC");
-            // Persist FIRST so a dispatch with no live source
-            // survives until `open_source` runs. Per #551.
-            state.tuner_agc_auto = enabled;
-            if let Some(source) = &mut state.source {
-                // AGC enabled = automatic gain (manual=false), AGC disabled = manual gain
-                if let Err(e) = source.set_gain_mode(!enabled) {
-                    tracing::warn!("set AGC failed: {e}");
-                    let _ = dsp_tx.send(DspToUi::Error(format!("AGC failed: {e}")));
-                }
-            }
-        }
-
-        UiToDsp::SetSoftwareAgc(enabled) => {
-            tracing::debug!(enabled, "set software AGC");
-            // No failure path here — the IF chain's envelope
-            // state is purely in-memory. Unlike hardware AGC,
-            // we can't miss the source device.
-            state.radio.set_software_agc_enabled(enabled);
-        }
+        UiToDsp::SetAirspyGain { id, edit } => gain::edit(state, dsp_tx, Some(id), edit),
+        UiToDsp::SetGain(gain_db) => source::handle_set_gain(state, dsp_tx, gain_db),
+        UiToDsp::SetAgc(enabled) => gain::set_hardware_agc(state, dsp_tx, enabled),
+        UiToDsp::SetSoftwareAgc(enabled) => gain::set_software_agc(state, enabled),
 
         UiToDsp::SetIqCorrection(enabled) => {
             // Adaptive I/Q-imbalance (image) correction — its own

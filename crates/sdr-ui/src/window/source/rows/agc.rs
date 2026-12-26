@@ -7,6 +7,8 @@ use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
 use super::super::super::{AppState, Rc, SidebarPanels, UiToDsp, adw, sidebar};
+use crate::messages::{AgcType, AirspyGain, DspToUi, GainEdit, GainEditId, GainOutcome};
+use sidebar::source_panel as panel;
 
 /// Subtitle text shown on AGC-mutexed rows in the grayed-out
 /// state so the reason for the lock is inline — without it, an
@@ -14,24 +16,16 @@ use super::super::super::{AppState, Rc, SidebarPanels, UiToDsp, adw, sidebar};
 /// intentional behavior.
 pub(super) const AGC_MUTEX_SUBTITLE: &str = "Disabled while AGC is on";
 
-/// Enforce the tuner AGC ↔ manual gain mutual exclusion on the UI
-/// side: when AGC is on, the gain spin row becomes insensitive
-/// (grayed out, non-interactive). When AGC is off, the row is
-/// fully editable.
-///
-/// The mutex exists because librtlsdr's `rtlsdr_set_tuner_gain`
-/// silently no-ops when AGC mode is active on most RTL variants,
-/// and on some oscillates between the manual target and the AGC
-/// target in a loop that produces audible artifacts. Preventing
-/// the user from editing the control while it would silently fail
-/// is the discoverable fix (see #332). Bookmarks restore the full
-/// tuning profile with AGC-first-then-gain ordering already, so
-/// the restore path still updates `gain_row.set_value` cleanly
-/// even when the row is insensitive — the value displays but the
-/// user can't edit it until AGC is turned off.
-pub(super) fn apply_agc_gain_mutex(gain_row: &adw::SpinRow, agc_active: bool) {
-    gain_row.set_sensitive(!agc_active);
-    gain_row.set_subtitle(if agc_active { AGC_MUTEX_SUBTITLE } else { "" });
+fn apply_agc_gain_mutex(gain: &adw::SpinRow, active: bool) {
+    gain.set_sensitive(!active);
+    let caption = if active {
+        AGC_MUTEX_SUBTITLE
+    } else if gain.digits() == 0 {
+        "Linearity step"
+    } else {
+        "dB"
+    };
+    gain.set_subtitle(caption);
 }
 
 /// Enforce the tuner AGC ↔ squelch mutual exclusion on the UI
@@ -69,199 +63,215 @@ pub(super) fn apply_agc_squelch_mutex(
     squelch_enabled_row.set_subtitle(if agc_active { AGC_MUTEX_SUBTITLE } else { "" });
 }
 
-/// Gain row + AGC type selector with mutex + restore ordering (#551).
-/// Split out per the 50-NLOC gate (#817).
+const AGC_SUBTITLE: &str = "Automatic gain control";
+
 pub(in crate::window::source) fn wire_gain_and_agc_rows(
     panels: &SidebarPanels,
     state: &Rc<AppState>,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
 ) {
-    // Gain control. Sensitivity is gated by AGC — see the `AGC
-    // toggle` handler below and `apply_agc_gain_mutex` for the
-    // reasoning (librtlsdr silently ignores gain writes when
-    // tuner AGC is on; some variants also oscillate between
-    // manual and AGC targets on mixed writes).
-    //
-    // The notify handler checks the AGC state and skips the
-    // DSP dispatch when AGC is not Off. `set_sensitive(false)`
-    // blocks user interaction but does NOT suppress the notify
-    // signal on programmatic `set_value` calls (bookmark
-    // restore, future preset-apply paths, etc.), so a pure-
-    // sensitivity gate would still let a stream of no-op
-    // `SetGain` commands hit the DSP every time a non-Off-AGC
-    // bookmark loads. The AGC-state check short-circuits those
-    // at the source — both hardware and software AGC
-    // renormalize the signal, so any gain write during those
-    // modes is discarded downstream anyway.
-    // Restore persisted manual gain BEFORE wiring the notify
-    // handler — otherwise the programmatic `set_value` fires
-    // `connect_value_notify` and the in-flight `set_value`
-    // re-dispatches with the freshly-loaded value redundantly.
-    // Same idiom as the bias-T restore. Per #551.
-    {
-        let persisted_gain = sidebar::source_panel::load_source_rtl_gain_db(config);
-        panels.source.gain_row.set_value(persisted_gain);
-        state.send_dsp(UiToDsp::SetGain(persisted_gain));
-    }
-    let state_gain = Rc::clone(state);
-    let agc_row_for_gain = panels.source.agc_row.downgrade();
-    let config_gain = std::sync::Arc::clone(config);
-    panels.source.gain_row.connect_value_notify(move |row| {
-        // Persist the slider value even when AGC is on — the
-        // user's last manual gain should survive an AGC-on /
-        // restart / AGC-off cycle. Per #551.
-        sidebar::source_panel::save_source_rtl_gain_db(&config_gain, row.value());
-        if let Some(agc_row) = agc_row_for_gain.upgrade() {
-            let agc_type = sidebar::source_panel::agc_type_from_selected(agc_row.selected());
-            if !matches!(agc_type, Some(sidebar::source_panel::AgcType::Off)) {
-                return;
-            }
-        }
-        state_gain.send_dsp(UiToDsp::SetGain(row.value()));
+    panel::migrate_airspy_agc(config);
+    state.send_dsp(UiToDsp::RestoreTunerGains {
+        rtl_db: panel::load_source_rtl_gain_db(config),
+        rtl_agc: panel::load_agc_type(config),
+        airspy: panel::load_airspy_gain(config),
     });
 
-    wire_agc_type_selector(panels, state, config);
+    let source = &panels.source;
+    let radio = &panels.radio;
+    select_source(
+        state,
+        &source.gain_row,
+        &source.agc_row,
+        source.device_row.selected(),
+    );
+    apply_agc_mutexes(
+        &source.gain_row,
+        &radio.squelch_enabled_row,
+        &radio.squelch_level_row,
+        &radio.auto_squelch_row,
+        source.agc_row.selected() != panel::AGC_TYPE_OFF_IDX,
+    );
+
+    connect_gain_edits(panels, state);
 }
 
-/// AGC type selector (Off/Hardware/Software) with restore ordering.
-/// Split out per the 50-NLOC gate (#817).
-fn wire_agc_type_selector(
-    panels: &SidebarPanels,
-    state: &Rc<AppState>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
-) {
-    // AGC type selector (Off / Hardware / Software). Dispatches
-    // the right `UiToDsp::SetAgc` / `UiToDsp::SetSoftwareAgc`
-    // pair on every selection and also fires two mutexes so
-    // the UI doesn't lie about controls that EITHER AGC type
-    // disables:
-    //
-    // 1. Gain row — `rtlsdr_set_tuner_gain` silently no-ops on
-    //    most RTL variants when hardware AGC is on; software
-    //    AGC makes manual gain pointless because the DSP stage
-    //    would renormalize it immediately.
-    // 2. Squelch rows — both AGC types auto-normalize IF
-    //    amplitude, so amplitude-based squelch can't distinguish
-    //    signal from noise and the gate just stays open. Without
-    //    this mutex users see "all static all the time" the
-    //    moment they enable AGC with squelch on.
-    //
-    wire_agc_notify_handler(panels, state, config);
-}
+fn connect_gain_edits(panels: &SidebarPanels, state: &Rc<AppState>) {
+    let source = &panels.source;
+    let radio = &panels.radio;
+    let gain_state = Rc::clone(state);
+    let agc = source.agc_row.downgrade();
+    source.gain_row.connect_value_notify(move |row| {
+        if !gain_state.gain.refreshing.get()
+            && let Some(agc) = agc.upgrade()
+        {
+            change_gain(&gain_state, row, &agc);
+        }
+    });
 
-/// AGC notify handler (registered before the restore so the seed dispatches).
-/// Split out per the 50-NLOC gate (#817).
-fn wire_agc_notify_handler(
-    panels: &SidebarPanels,
-    state: &Rc<AppState>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
-) {
-    // Register the AGC notify handler BEFORE restoring the
-    // persisted selection. `set_selected` only fires
-    // `selected-notify` when the new index differs from the
-    // current one, so the startup-restore path relies on the
-    // handler being registered first to dispatch the persisted
-    // mode. Without this ordering, fresh installs (persisted
-    // matches build-time default) or config match would leave
-    // DSP stuck in its all-off default state until the user
-    // touched the selector.
-    //
-    // Handler drops transient out-of-range indices —
-    // `agc_type_from_selected` now returns `Option<AgcType>`
-    // and we early-return on `None` rather than coercing them
-    // to a fallback and persisting a bogus config write during
-    // widget-teardown churn.
-    let state_agc = Rc::clone(state);
-    let config_for_agc = std::sync::Arc::clone(config);
-    let gain_row_for_agc = panels.source.gain_row.clone();
-    let squelch_enabled_for_agc = panels.radio.squelch_enabled_row.clone();
-    let squelch_level_for_agc = panels.radio.squelch_level_row.clone();
-    let auto_squelch_for_agc = panels.radio.auto_squelch_row.clone();
-    panels.source.agc_row.connect_selected_notify(move |row| {
-        let Some(agc_type) = sidebar::source_panel::agc_type_from_selected(row.selected()) else {
-            // Transient GTK value (e.g., `INVALID_LIST_POSITION`
-            // during model swap). Skip dispatch AND persistence
-            // — we'll pick up the next real selection from the
-            // follow-up notify event.
-            tracing::trace!(
-                selected = row.selected(),
-                "AGC combo notify with out-of-range index, ignoring"
-            );
+    let state = Rc::clone(state);
+    let gain = source.gain_row.clone();
+    let enabled = radio.squelch_enabled_row.clone();
+    let level = radio.squelch_level_row.clone();
+    let auto = radio.auto_squelch_row.clone();
+    source.agc_row.connect_selected_notify(move |row| {
+        let Some(mode) = panel::agc_type_from_selected(row.selected()) else {
             return;
         };
-
-        // Dispatch both messages every time so exactly one
-        // enable path is active and the other is cleanly off.
-        // The engine treats hardware and software AGC as
-        // independent flags; the UI is the policy layer that
-        // mutually excludes them.
-        let (hw, sw) = agc_flags(agc_type);
-        state_agc.send_dsp(UiToDsp::SetAgc(hw));
-        state_agc.send_dsp(UiToDsp::SetSoftwareAgc(sw));
-
-        // Persist the new selection so the choice sticks
-        // across restarts. Cheap — `ConfigManager::write` is an
-        // in-memory update with a debounced flush to disk.
-        sidebar::source_panel::save_agc_type(&config_for_agc, agc_type);
-
-        let agc_active = !matches!(agc_type, sidebar::source_panel::AgcType::Off);
-        apply_agc_mutexes(
-            &gain_row_for_agc,
-            &squelch_enabled_for_agc,
-            &squelch_level_for_agc,
-            &auto_squelch_for_agc,
-            agc_active,
-        );
+        apply_agc_mutexes(&gain, &enabled, &level, &auto, mode != AgcType::Off);
+        if state.gain.refreshing.get() {
+            return;
+        }
+        if state.gain.airspy.get() {
+            request(&state, row, GainEdit::Agc(mode));
+        } else {
+            let (hw, sw) = agc_flags(mode);
+            state.send_dsp(UiToDsp::SetAgc(hw));
+            state.send_dsp(UiToDsp::SetSoftwareAgc(sw));
+            panel::save_agc_type(&state.config, mode);
+        }
     });
-
-    restore_agc_type_selection(panels, state, config);
 }
 
-/// Persisted AGC-type restore (runs after the handler registration so the seed dispatches).
-/// Split out per the 50-NLOC gate (#817).
-fn restore_agc_type_selection(
-    panels: &SidebarPanels,
-    state: &Rc<AppState>,
-    config: &std::sync::Arc<sdr_config::ConfigManager>,
+/// A change of bounds can itself fire value notifications. The controller
+/// already owns both preferences and applies the correct one before opening.
+pub(super) fn select_source(
+    state: &AppState,
+    gain: &adw::SpinRow,
+    agc: &adw::ComboRow,
+    device: u32,
 ) {
-    // Restore persisted AGC type from config now that the
-    // notify handler is wired up. Two scenarios:
-    //
-    // 1. Persisted index differs from the combo's build-time
-    //    default (Software) — `set_selected` fires
-    //    `selected-notify`, the handler runs, DSP is
-    //    dispatched, mutexes applied.
-    // 2. Persisted index matches the default (fresh install
-    //    or user previously selected Software) —
-    //    `set_selected` is a no-op and `selected-notify`
-    //    does NOT fire. We explicitly dispatch so DSP still
-    //    gets the initial-state sync and mutexes are applied
-    //    against the seeded selection.
-    //
-    // Both paths run the same dispatch logic; the explicit
-    // post-`set_selected` call is idempotent with the notify
-    // handler (both `SetAgc` and `SetSoftwareAgc` are
-    // idempotent at the controller), so the double-dispatch
-    // in scenario 1 is cheap and correct.
-    {
-        let persisted = sidebar::source_panel::load_agc_type(config);
-        panels
-            .source
-            .agc_row
-            .set_selected(sidebar::source_panel::selected_from_agc_type(persisted));
+    let airspy = device == panel::DEVICE_AIRSPY;
+    state.gain.airspy.set(airspy);
+    let (value, mode) = if airspy {
+        let saved = panel::load_airspy_gain(&state.config);
+        (f64::from(saved.step), saved.agc)
+    } else {
+        (
+            panel::load_source_rtl_gain_db(&state.config),
+            panel::load_agc_type(&state.config),
+        )
+    };
+    state.gain.refreshing.set(true);
+    panel::apply_device_gain_row(gain, device);
+    gain.set_value(value);
+    agc.set_selected(panel::selected_from_agc_type(mode));
+    apply_agc_gain_mutex(gain, mode != AgcType::Off);
+    show_status(state, agc);
+    state.gain.refreshing.set(false);
+}
 
-        let (hw, sw) = agc_flags(persisted);
-        state.send_dsp(UiToDsp::SetAgc(hw));
-        state.send_dsp(UiToDsp::SetSoftwareAgc(sw));
-        let agc_active = !matches!(persisted, sidebar::source_panel::AgcType::Off);
-        apply_agc_mutexes(
-            &panels.source.gain_row,
-            &panels.radio.squelch_enabled_row,
-            &panels.radio.squelch_level_row,
-            &panels.radio.auto_squelch_row,
-            agc_active,
-        );
+fn change_gain(state: &AppState, gain: &adw::SpinRow, agc: &adw::ComboRow) {
+    let value = gain.value();
+    if !state.gain.airspy.get() {
+        panel::save_source_rtl_gain_db(&state.config, value);
+        if agc.selected() == panel::AGC_TYPE_OFF_IDX {
+            state.send_dsp(UiToDsp::SetGain(value));
+        }
+        return;
     }
+    // Normalize the actual adjustment as well as the displayed digits.
+    if !value.is_finite() {
+        return;
+    }
+    let step = value.round();
+    if value.to_bits() != step.to_bits() {
+        gain.set_value(step);
+        return;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "integer inside the 0–21 adjustment"
+    )]
+    let step = step as u8;
+    request(state, agc, GainEdit::Step(step));
+}
+
+pub(in crate::window) fn recall(state: &AppState, agc: &adw::ComboRow, profile: AirspyGain) {
+    request(state, agc, GainEdit::Profile(profile));
+}
+
+fn request(state: &AppState, agc: &adw::ComboRow, edit: GainEdit) {
+    let id = GainEditId(state.gain.edit_id.get().0.wrapping_add(1));
+    state.gain.edit_id.set(id);
+    show_status(state, agc);
+    state.send_dsp(UiToDsp::SetAirspyGain { id, edit });
+}
+
+fn show_status(state: &AppState, agc: &adw::ComboRow) {
+    let control = &state.gain;
+    let airspy = control.airspy.get();
+    agc.set_subtitle(if airspy && control.reopen_required.get() {
+        "Gain unknown. Press Play to restore the saved setting."
+    } else if airspy && control.last_reply.get() != control.edit_id.get() {
+        "Applying Airspy gain…"
+    } else {
+        AGC_SUBTITLE
+    });
+}
+
+pub(in crate::window) fn handle_event(
+    state: &AppState,
+    gain: &adw::SpinRow,
+    agc: &adw::ComboRow,
+    msg: DspToUi,
+) {
+    match msg {
+        DspToUi::GainList { source_id, gains } if source_id == state.source_id.get() => {
+            opened(state, gain, agc, &gains);
+        }
+        DspToUi::AirspyGainResult {
+            id,
+            gain: actual,
+            outcome,
+        } => {
+            completed(state, gain, agc, id, actual, outcome);
+        }
+        _ => {}
+    }
+}
+
+fn opened(state: &AppState, gain: &adw::SpinRow, agc: &adw::ComboRow, gains: &[f64]) {
+    if let (Some(&min), Some(&max)) = (gains.first(), gains.last()) {
+        state.gain.refreshing.set(true);
+        gain.adjustment().set_lower(min);
+        gain.adjustment().set_upper(max);
+        state.gain.refreshing.set(false);
+    }
+    if state.gain.airspy.get() {
+        state.gain.reopen_required.set(false);
+        show_status(state, agc);
+    }
+}
+
+fn completed(
+    state: &AppState,
+    gain: &adw::SpinRow,
+    agc: &adw::ComboRow,
+    id: GainEditId,
+    actual: AirspyGain,
+    outcome: GainOutcome,
+) {
+    let control = &state.gain;
+    if id <= control.last_reply.get() || id > control.edit_id.get() {
+        return;
+    }
+    control.last_reply.set(id);
+    control
+        .reopen_required
+        .set(outcome == GainOutcome::ReopenRequired);
+    if outcome == GainOutcome::Accepted {
+        panel::save_airspy_gain(&state.config, actual);
+    }
+    if id != control.edit_id.get() || !control.airspy.get() {
+        return;
+    }
+    control.refreshing.set(true);
+    gain.set_value(f64::from(actual.step));
+    agc.set_selected(panel::selected_from_agc_type(actual.agc));
+    show_status(state, agc);
+    control.refreshing.set(false);
 }
 
 /// Map an `AgcType` to the `(hardware, software)` flag pair the
@@ -279,9 +289,7 @@ fn agc_flags(agc_type: sidebar::source_panel::AgcType) -> (bool, bool) {
 }
 
 /// Apply both AGC mutexes (gain row + the three squelch rows) for
-/// the given active state. Shared by `wire_agc_notify_handler` and
-/// `restore_agc_type_selection` so the two paths can't drift out of
-/// sync with each other. Split out per CR round 2 on #846.
+/// the given active state on initial selection and subsequent updates.
 fn apply_agc_mutexes(
     gain_row: &adw::SpinRow,
     squelch_enabled_row: &adw::SwitchRow,

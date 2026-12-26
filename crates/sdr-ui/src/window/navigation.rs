@@ -153,8 +153,9 @@ fn wire_add_bookmark_button(panels: &SidebarPanels, state: &Rc<AppState>) {
         // Capture full tuning profile from current UI widget state —
         // same reads as the Save path.
         let profile = capture_tuning_profile(&radio_bm, &source_gain_bm, &source_agc_bm);
-        let bookmark =
+        let mut bookmark =
             sidebar::navigation_panel::Bookmark::with_profile(&name, freq_u64, mode, bw, &profile);
+        capture_receiver_gain(&mut bookmark, &state_bm);
         bm_for_add.bookmarks.borrow_mut().push(bookmark);
         sidebar::navigation_panel::save_bookmarks(&bm_for_add.bookmarks.borrow());
         bm_for_add.rebuild_after_mutation(&name_entry);
@@ -206,6 +207,7 @@ fn wire_save_bookmark_button(panels: &SidebarPanels, state: &Rc<AppState>) {
             .find(|b| b.name == active.name && b.frequency == active.frequency)
         {
             apply_profile_to_bookmark(bm, freq_u64, mode, bw, &profile);
+            capture_receiver_gain(bm, &save_state);
             // Keep ActiveBookmark in sync with the updated frequency.
             *save_bm.active_bookmark.borrow_mut() = sidebar::navigation_panel::ActiveBookmark {
                 name: active.name.clone(),
@@ -313,51 +315,62 @@ fn capture_tuning_profile(
     }
 }
 
+/// The gain row may contain an unconfirmed edit. Store the last accepted
+/// Airspy settings and omit the dB fields so even older readers skip them.
+pub(super) fn capture_receiver_gain(
+    bm: &mut sidebar::navigation_panel::Bookmark,
+    state: &AppState,
+) {
+    bm.airspy_gain = state
+        .gain
+        .airspy
+        .get()
+        .then(|| sidebar::source_panel::load_airspy_gain(&state.config));
+    if bm.airspy_gain.is_some() {
+        bm.gain = None;
+        bm.agc = None;
+        bm.agc_type = None;
+    }
+}
+
+fn restore_rtl_gain(
+    bookmark: &sidebar::navigation_panel::Bookmark,
+    gain_row: &adw::SpinRow,
+    agc_row: &adw::ComboRow,
+) {
+    // Restore AGC first so the gain row can dispatch a manual value.
+    let mode = bookmark.agc_type.or_else(|| {
+        bookmark.agc.map(|on| {
+            if on {
+                sidebar::source_panel::AgcType::Hardware
+            } else {
+                sidebar::source_panel::AgcType::Off
+            }
+        })
+    });
+    if let Some(mode) = mode {
+        agc_row.set_selected(sidebar::source_panel::selected_from_agc_type(mode));
+    }
+    if let Some(gain) = bookmark.gain {
+        gain_row.set_value(gain);
+    }
+}
+
 /// AGC/gain/volume portion of the bookmark profile restore (AGC before gain so manual mode lands first).
 /// Split out per the 50-NLOC gate (#817).
 fn restore_bookmark_gain_volume(
     bookmark: &sidebar::navigation_panel::Bookmark,
-    _state: &AppState,
+    state: &AppState,
     gain_row: &adw::SpinRow,
     agc_row: &adw::ComboRow,
     volume_button: &gtk4::ScaleButton,
 ) {
-    // AGC must be set before gain — switching to manual mode first
-    // ensures the saved gain value actually takes effect.
-    //
-    // New bookmarks carry `agc_type` directly; older ones only
-    // have the legacy `agc: Option<bool>` field, which we map to
-    // `Hardware` (true) or `Off` (false). The new field wins
-    // when both are present. The notify handler on `agc_row`
-    // dispatches the right `SetAgc` / `SetSoftwareAgc` pair and
-    // applies the mutexes, so we only need to flip the combo
-    // selector — no explicit dispatch here.
-    let restored_agc_type: Option<sidebar::source_panel::AgcType> =
-        bookmark.agc_type.or_else(|| {
-            bookmark.agc.map(|on| {
-                if on {
-                    sidebar::source_panel::AgcType::Hardware
-                } else {
-                    sidebar::source_panel::AgcType::Off
-                }
-            })
-        });
-    if let Some(agc_type) = restored_agc_type {
-        agc_row.set_selected(sidebar::source_panel::selected_from_agc_type(agc_type));
-    }
-    if let Some(gain) = bookmark.gain {
-        // `set_value` fires the gain row's `connect_value_notify`
-        // handler, which dispatches `SetGain` to the DSP — but
-        // only when AGC is currently Off (the handler checks the
-        // combo state and short-circuits otherwise). So a single
-        // `set_value` call here handles both the "AGC is Off,
-        // update the DSP too" path and the "AGC is active, just
-        // display the bookmarked value in the locked row" path.
-        // No explicit `state.send_dsp(SetGain(...))` needed — it
-        // would either duplicate the handler's dispatch (AGC Off
-        // case) or be a wasted write the DSP silently ignores
-        // (AGC active case).
-        gain_row.set_value(gain);
+    if state.gain.airspy.get() {
+        if let Some(profile) = bookmark.airspy_gain {
+            super::source::agc::recall(state, agc_row, profile);
+        }
+    } else if bookmark.airspy_gain.is_none() {
+        restore_rtl_gain(bookmark, gain_row, agc_row);
     }
     if let Some(vol) = bookmark.volume {
         // Route through the header `ScaleButton` so the restored

@@ -262,14 +262,7 @@ pub(super) fn rtl_sdr_pre_start_settings(state: &DspState, source: &mut dyn Sour
     }
 }
 
-/// Airspy counterpart of [`rtl_sdr_pre_start_settings`]: gain mode +
-/// gain value must reach the source before `start()` so the open
-/// applies the user's persisted choice instead of the first-time
-/// default. The dB-scaled `tuner_gain_tenths_db` maps onto the
-/// 0–21 linearity ladder inside the source (clamped) — a persisted
-/// RTL-era value lands at the nearest ladder end once, until the
-/// user touches the gain slider on the new device. Per issue #848;
-/// per-device gain persistence is follow-up scope there.
+/// Stage the Airspy mode and step together, before antenna power or RX.
 pub(super) fn airspy_pre_start_settings(
     state: &DspState,
     source: &mut dyn Source,
@@ -279,21 +272,8 @@ pub(super) fn airspy_pre_start_settings(
     // Keep the requested offset visible for correction on a rejected open.
     source.set_converter_offset(state.converter_offset_hz)
         .map_err(|e| format!("Airspy stayed closed. Bias-T unchanged. Check frequency and Upconverter Offset. {e}"))?;
-    if let Err(e) = source.set_gain_mode(!state.tuner_agc_auto) {
-        tracing::warn!(
-            error = %e,
-            agc_auto = state.tuner_agc_auto,
-            "pre-start Airspy gain-mode dispatch failed"
-        );
-    }
-    if let Err(e) = source.set_gain(state.tuner_gain_tenths_db) {
-        tracing::warn!(
-            error = %e,
-            gain_tenths = state.tuner_gain_tenths_db,
-            "pre-start Airspy gain dispatch failed"
-        );
-    }
-    Ok(())
+    super::gain::apply(source, state.gain.airspy)
+        .map_err(|e| format!("Airspy gain setup failed: {e}"))
 }
 
 /// Re-apply the persisted RTL-SDR settings tracked on
@@ -591,6 +571,7 @@ pub(super) fn open_source(
     // Geometry snapshots and refused edits need the actual raw rate.
     if state.source_type == SourceType::Airspy {
         state.configured_sample_rate = state.sample_rate;
+        state.gain.reopen_required = false;
     }
     state.source = Some(source);
     bias::opened(state, dsp_tx);
@@ -997,7 +978,7 @@ fn send_start_epilogue(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 pub(super) fn send_started_device_info(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     if let Some(source) = &state.source {
         let _ = dsp_tx.send(DspToUi::DeviceInfo(source.name().to_string()));
-        send_gain_list(source.as_ref(), dsp_tx);
+        send_gain_list(source.as_ref(), state.source_id, dsp_tx);
         let rates = source.sample_rates().to_vec();
         if !rates.is_empty() {
             let _ = dsp_tx.send(DspToUi::SampleRateList {
@@ -1012,14 +993,18 @@ pub(super) fn send_started_device_info(state: &DspState, dsp_tx: &mpsc::Sender<D
 /// Map the source's gain table (tenths of dB) to dB and emit
 /// `GainList` when non-empty. Shared by the Start epilogue and the
 /// post-switch restart (CR on PR #842).
-fn send_gain_list(source: &dyn Source, dsp_tx: &mpsc::Sender<DspToUi>) {
+fn send_gain_list(
+    source: &dyn Source,
+    source_id: crate::messages::SourceSelectionId,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) {
     let gains: Vec<f64> = source
         .gains()
         .iter()
         .map(|&g| f64::from(g) / 10.0) // tenths of dB → dB
         .collect();
     if !gains.is_empty() {
-        let _ = dsp_tx.send(DspToUi::GainList(gains));
+        let _ = dsp_tx.send(DspToUi::GainList { source_id, gains });
     }
 }
 
@@ -1440,6 +1425,10 @@ pub(super) fn handle_set_fft_size(
 /// Handler for `UiToDsp::SetGain`, extracted from `handle_command`
 /// (#816 PR B).
 pub(super) fn handle_set_gain(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, gain_db: f64) {
+    if state.source_type == SourceType::Airspy {
+        super::gain::set_legacy_step(state, dsp_tx, gain_db);
+        return;
+    }
     tracing::debug!(gain_db, "set gain");
     #[allow(clippy::cast_possible_truncation)]
     // Source gain is in tenths of dB (e.g., 49.6 dB = 496)
@@ -1581,6 +1570,7 @@ pub(super) fn handle_set_source_type(
         super::handle_set_orbcomm_enabled(state, dsp_tx, false);
     }
     state.source_type = source_type;
+    super::gain::select_software_agc(state);
     // Choose the new source's preference before it opens. A follow-up
     // setter would start at the previous rate and interrupt RX again.
     if state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none() {
@@ -1840,6 +1830,10 @@ pub(super) fn handle_set_gain_by_index(
     dsp_tx: &mpsc::Sender<DspToUi>,
     index: u32,
 ) {
+    if state.source_type == SourceType::Airspy {
+        super::gain::set_legacy_step(state, dsp_tx, f64::from(index));
+        return;
+    }
     tracing::debug!(index, "set gain by index");
     // Persist FIRST so a dispatch with no live source
     // survives until `open_source` runs. The bounds

@@ -20,8 +20,8 @@ fn rtl_rate(state: &AppState) -> f64 {
 }
 
 pub(super) fn select_source(state: &AppState, source_type: SourceType) {
-    let id = SourceSelectionId(state.rates.source_id.get().0.wrapping_add(1));
-    state.rates.source_id.set(id);
+    let id = SourceSelectionId(state.source_id.get().0.wrapping_add(1));
+    state.source_id.set(id);
     state.rates.pending_hz.set(None);
     state.send_dsp(UiToDsp::SetSourceType { id, source_type });
 }
@@ -107,7 +107,7 @@ fn opened(
     current_hz: f64,
 ) {
     let rates = &state.rates;
-    if rates.source_id.get() != source_id || table.is_empty() {
+    if state.source_id.get() != source_id || table.is_empty() {
         return;
     }
     rates.airspy_placeholder.set(false);
@@ -140,7 +140,7 @@ fn completed(
     if rates.edit_id.get() != id {
         return;
     }
-    if rates.source_id.get() != source_id {
+    if state.source_id.get() != source_id {
         // Switched away and back while stopped. No open event will
         // update the provisional model until the next Play.
         if accepted && rates.airspy_placeholder.get() {

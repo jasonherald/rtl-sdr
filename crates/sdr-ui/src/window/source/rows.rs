@@ -12,7 +12,7 @@ use super::super::{
     AppState, DECIMATION_FACTORS, DEVICE_FILE, DEVICE_NETWORK, DEVICE_RTLSDR, DEVICE_RTLTCP, Rc,
     RefCell, SAMPLE_RATES, SidebarPanels, SourceType, UiToDsp, adw, glib, plain_toast, sidebar,
 };
-mod agc;
+pub(in crate::window) mod agc;
 mod network;
 
 pub(super) use agc::wire_gain_and_agc_rows;
@@ -356,6 +356,7 @@ pub(super) fn wire_source_type_guard(
     let controls = ReceiverControls {
         sample_rate: panels.source.sample_rate_row.downgrade(),
         gain: panels.source.gain_row.downgrade(),
+        agc: panels.source.agc_row.downgrade(),
         bias: panels.source.bias_tee_row.downgrade(),
     };
     panels
@@ -388,6 +389,7 @@ pub(super) fn wire_source_type_guard(
 struct ReceiverControls {
     sample_rate: glib::WeakRef<adw::ComboRow>,
     gain: glib::WeakRef<adw::SpinRow>,
+    agc: glib::WeakRef<adw::ComboRow>,
     bias: glib::WeakRef<adw::SwitchRow>,
 }
 
@@ -399,8 +401,8 @@ impl ReceiverControls {
             super::receiver::invalidate(state_source, &row);
         }
         super::rates::select_source(state_source, source_type);
-        if let Some(gain_row) = self.gain.upgrade() {
-            sidebar::source_panel::apply_device_gain_row(&gain_row, selected);
+        if let (Some(gain), Some(agc)) = (self.gain.upgrade(), self.agc.upgrade()) {
+            agc::select_source(state_source, &gain, &agc, selected);
         }
         if let Some(rate_row) = self.sample_rate.upgrade() {
             super::rates::seed(state_source, &rate_row, selected);
@@ -551,7 +553,6 @@ fn wire_device_selector(
 ) {
     let device = sidebar::source_panel::load_source_device_index(config);
     panels.source.device_row.set_selected(device);
-    sidebar::source_panel::apply_device_gain_row(&panels.source.gain_row, device);
     super::rates::restore(state, &panels.source.sample_rate_row, device);
     if let Some(source_type) = source_type_for_device_index(device) {
         super::rates::select_source(state, source_type);

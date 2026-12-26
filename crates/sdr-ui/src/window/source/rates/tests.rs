@@ -73,7 +73,7 @@ impl Panel {
     }
 
     fn source(&self) -> SourceSelectionId {
-        self.state.rates.source_id.get()
+        self.state.source_id.get()
     }
 
     fn switch(&self, device: u32) -> SourceSelectionId {

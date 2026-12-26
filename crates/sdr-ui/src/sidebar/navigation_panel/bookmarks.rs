@@ -70,6 +70,10 @@ pub struct Bookmark {
     pub squelch_level: Option<f32>,
     #[serde(default)]
     pub gain: Option<f64>,
+    /// Only tagged Airspy profiles can change Airspy gain or AGC.
+    /// Legacy gain numbers are ambiguous and stay on the RTL path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airspy_gain: Option<crate::messages::AirspyGain>,
     /// Legacy hardware-AGC flag — `Some(true)` meant tuner AGC
     /// on, `Some(false)` meant manual gain. Preserved for read-
     /// path compatibility with bookmarks saved before #354
@@ -159,6 +163,7 @@ impl Bookmark {
             auto_squelch_enabled: None,
             squelch_level: None,
             gain: None,
+            airspy_gain: None,
             agc: None,
             agc_type: None,
             volume: None,
@@ -197,6 +202,7 @@ impl Bookmark {
             auto_squelch_enabled: Some(profile.auto_squelch_enabled),
             squelch_level: Some(profile.squelch_level),
             gain: Some(profile.gain),
+            airspy_gain: None,
             // Populate both the new `agc_type` AND the legacy
             // `agc` field so a bookmark saved on a post-#354
             // build still round-trips through a pre-#354 build

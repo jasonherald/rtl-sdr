@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::messages::{AirspyUnit, BiasPreferences};
+use crate::messages::{AirspyGain, AirspyUnit, BiasPreferences};
 use sdr_config::ConfigManager;
 use sdr_source_rtlsdr::SAMPLE_RATES;
 
@@ -56,6 +56,38 @@ pub fn load_agc_type(config: &Arc<ConfigManager>) -> AgcType {
 pub fn save_agc_type(config: &Arc<ConfigManager>, agc_type: AgcType) {
     config.write(|v| {
         v[KEY_AGC_TYPE] = serde_json::to_value(agc_type).unwrap_or(serde_json::Value::Null);
+    });
+}
+
+const AIRSPY_STEP: &str = "src_airspy_linearity_step";
+const AIRSPY_AGC: &str = "src_airspy_agc_type";
+
+/// Snapshot the old shared AGC choice before either receiver can edit it.
+/// The old dB value cannot identify an intentional Airspy step.
+pub fn migrate_airspy_agc(config: &Arc<ConfigManager>) {
+    if config.read(|v| v.get(AIRSPY_AGC).is_none()) {
+        let mode = load_agc_type(config);
+        config.write(|v| v[AIRSPY_AGC] = serde_json::json!(mode));
+    }
+}
+
+#[must_use]
+pub fn load_airspy_gain(config: &ConfigManager) -> AirspyGain {
+    config.read(|v| {
+        let step = v[AIRSPY_STEP]
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&step| step < sdr_source_airspy::LINEARITY_GAIN_STEPS)
+            .unwrap_or(sdr_source_airspy::FIRST_TIME_LINEARITY_STEP);
+        let agc = serde_json::from_value(v[AIRSPY_AGC].clone()).unwrap_or(AgcType::DEFAULT);
+        AirspyGain { step, agc }
+    })
+}
+
+pub fn save_airspy_gain(config: &ConfigManager, gain: AirspyGain) {
+    config.write(|v| {
+        v[AIRSPY_STEP] = serde_json::json!(gain.step);
+        v[AIRSPY_AGC] = serde_json::json!(gain.agc);
     });
 }
 
@@ -495,4 +527,56 @@ pub fn save_source_file_path(config: &Arc<ConfigManager>, path: &str) {
     config.write(|v| {
         v[KEY_SOURCE_FILE_PATH] = serde_json::json!(path);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn airspy_gain_migrates_agc_once_even_if_rtl_changes_first() {
+        for (data, mode) in [
+            (serde_json::json!({}), AgcType::Software),
+            (serde_json::json!({KEY_AGC_TYPE: "off"}), AgcType::Off),
+            (
+                serde_json::json!({KEY_LEGACY_AGC_ENABLED: true}),
+                AgcType::Hardware,
+            ),
+        ] {
+            let config = Arc::new(ConfigManager::in_memory(&data));
+            save_source_rtl_gain_db(&config, 14.9);
+            migrate_airspy_agc(&config);
+            save_agc_type(
+                &config,
+                if mode == AgcType::Software {
+                    AgcType::Off
+                } else {
+                    AgcType::Software
+                },
+            );
+            migrate_airspy_agc(&config);
+            let saved = load_airspy_gain(&config);
+            assert_eq!(saved.agc, mode);
+            assert_eq!(saved.step, 14);
+            assert_ne!(load_agc_type(&config), mode);
+            for step in [0, 21] {
+                save_airspy_gain(&config, crate::messages::AirspyGain { step, ..saved });
+                assert_eq!(load_airspy_gain(&config).step, step);
+                assert_eq!(load_source_rtl_gain_db(&config), 14.9);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_airspy_gain_is_not_mistaken_for_an_explicit_zero() {
+        for step in [
+            serde_json::json!(-1),
+            serde_json::json!(14.9),
+            serde_json::json!(22),
+            serde_json::json!(256),
+        ] {
+            let config = ConfigManager::in_memory(&serde_json::json!({AIRSPY_STEP:step}));
+            assert_eq!(load_airspy_gain(&config).step, 14);
+        }
+    }
 }

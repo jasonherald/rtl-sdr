@@ -110,8 +110,17 @@ pub enum DspToUi {
     SampleRateChanged(f64),
     /// Device information string (e.g., tuner name, USB descriptor).
     DeviceInfo(String),
-    /// Available tuner gain values in dB (queried from device on open).
-    GainList(Vec<f64>),
+    /// Tuner gain values in display units for this source selection.
+    GainList {
+        source_id: SourceSelectionId,
+        gains: Vec<f64>,
+    },
+    /// Last complete Airspy preference after a user edit.
+    AirspyGainResult {
+        id: GainEditId,
+        gain: AirspyGain,
+        outcome: GainOutcome,
+    },
     /// The opened device's supported sample rates in Hz, sent after
     /// start. Lets the UI swap its static rate model for the
     /// device-reported one (Airspy R2 and Mini differ). Per #848
@@ -391,6 +400,67 @@ pub enum DspToUi {
     WefaxPresence(bool),
 }
 
+/// AGC type for the source panel's three-way selector. Users pick
+/// between the tuner's hardware AGC (overshoots on strong signals,
+/// see #332), the pure-DSP software AGC on the IQ stream (well-
+/// behaved, see #354), or Off (manual gain). Fresh installs
+/// default to `Software` — hardware AGC is the documented-problem
+/// path, so new users get the well-behaved option out of the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgcType {
+    /// No AGC — manual gain is the user's sole control.
+    Off,
+    /// Hardware AGC uses the RTL tuner, or the Airspy LNA and mixer.
+    Hardware,
+    /// Pure-DSP envelope follower on IQ inside `IfChain`.
+    Software,
+}
+
+impl AgcType {
+    /// Default AGC type for fresh installs. Software-first rule
+    /// described on the enum docstring — hardware AGC is the
+    /// documented-problem path, software is the smooth default.
+    pub const DEFAULT: Self = Self::Software;
+}
+
+/// Airspy stores an integer linearity step even in automatic mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AirspyGain {
+    pub step: u8,
+    pub agc: AgcType,
+}
+
+impl Default for AirspyGain {
+    fn default() -> Self {
+        Self {
+            step: sdr_source_airspy::FIRST_TIME_LINEARITY_STEP,
+            agc: AgcType::DEFAULT,
+        }
+    }
+}
+
+/// Apply one control to the last accepted profile. A failed mode change
+/// must not be retried by a later, independent edit to the step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GainEdit {
+    Step(u8),
+    Agc(AgcType),
+    /// Recall the step and mode from one Airspy bookmark together.
+    Profile(AirspyGain),
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GainEditId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainOutcome {
+    Accepted,
+    Rejected,
+    /// Both the requested write and rollback failed. RX has stopped.
+    ReopenRequired,
+}
+
 /// Correlates a firmware table with the selection that opened the source.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SourceSelectionId(pub u64);
@@ -457,6 +527,8 @@ impl BiasPreferences {
 pub struct ShutdownReport {
     /// Last accepted Airspy preference, even if GTK missed the reply.
     pub airspy_rate_hz: Option<f64>,
+    /// A completed edit can still be waiting for GTK at quit.
+    pub airspy_gain: Option<AirspyGain>,
     pub preferences: BiasPreferences,
     pub release_failures: std::collections::BTreeSet<String>,
 }
@@ -483,9 +555,15 @@ pub enum UiToDsp {
     /// Terminal command. Acknowledge after cleanup and all earlier edits.
     Shutdown(std::sync::mpsc::Sender<ShutdownReport>),
     /// Tune to a new center frequency. The ID distinguishes retries at the same Hz.
-    Tune { id: u64, freq_hz: f64 },
+    Tune {
+        id: u64,
+        freq_hz: f64,
+    },
     /// Retune for one WEFAX dwell without queueing a disconnected tune.
-    TryWefaxTune { id: u64, freq_hz: u64 },
+    TryWefaxTune {
+        id: u64,
+        freq_hz: u64,
+    },
     /// Transfer a running WEFAX receiver only if the source accepts the
     /// satellite frequency. The UI waits for `SatelliteTuneResult`.
     TrySatelliteTune(f64),
@@ -507,9 +585,15 @@ pub enum UiToDsp {
     /// Set the FM deemphasis mode.
     SetDeemphasis(DeemphasisMode),
     /// Seed both preferences before the first source selection.
-    RestoreSampleRates { rtl_hz: f64, airspy_hz: u32 },
+    RestoreSampleRates {
+        rtl_hz: f64,
+        airspy_hz: u32,
+    },
     /// Change the source sample rate (Hz). IDs distinguish repeated edits.
-    SetSampleRate { id: RateEditId, rate_hz: f64 },
+    SetSampleRate {
+        id: RateEditId,
+        rate_hz: f64,
+    },
     /// Set the decimation ratio (power-of-2, 1 = none).
     SetDecimation(u32),
     /// Enable or disable DC blocking.
@@ -522,16 +606,21 @@ pub enum UiToDsp {
     SetNbEnabled(bool),
     /// Enable or disable FM IF noise reduction.
     SetFmIfNrEnabled(bool),
-    /// Set the RTL-SDR tuner gain (dB). Converted to tenths internally.
+    /// Seed both tuner families before the first open.
+    RestoreTunerGains {
+        rtl_db: f64,
+        rtl_agc: AgcType,
+        airspy: AirspyGain,
+    },
+    SetAirspyGain {
+        id: GainEditId,
+        edit: GainEdit,
+    },
+    /// Set RTL gain in dB or an Airspy integer step. GTK uses `SetAirspyGain` for acknowledgement.
     SetGain(f64),
-    /// Enable or disable the RTL-SDR **hardware** tuner AGC
-    /// (tuner's internal VGA switches to AGC mode). Mutually
-    /// exclusive with the software AGC path via the UI selector
-    /// shipping in #356 / #357 — not at the DSP layer, though,
-    /// since in principle both could run simultaneously (the
-    /// tuner-side AGC would normalize the RF level and the
-    /// software AGC would further refine on the IQ side). The
-    /// UI mutex is the policy layer.
+    /// Enable or disable hardware AGC independently of software AGC.
+    /// The GTK selector offers one mode at a time. Headless callers can
+    /// combine tuner AGC and software processing of the IQ stream.
     SetAgc(bool),
     /// Enable or disable the **software** IF AGC — a pure-DSP
     /// envelope follower on the IQ stream inside `IfChain`. Well-

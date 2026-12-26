@@ -1,5 +1,6 @@
 use super::*;
 mod airspy;
+mod airspy_gain;
 mod power;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as
@@ -222,6 +223,7 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
 #[derive(Default)]
 struct RecordingSource {
     start_error: Option<sdr_types::SourceError>,
+    gain_error: Option<sdr_types::SourceError>,
     rtl_serial: Option<&'static str>,
     bias_error: Option<&'static str>,
     stop_error: Option<&'static str>,
@@ -305,7 +307,7 @@ impl Source for RecordingSource {
     }
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), sdr_types::SourceError> {
         self.gains.lock().unwrap().push(gain_tenths);
-        Ok(())
+        self.gain_error.take().map_or(Ok(()), Err)
     }
     fn set_gain_mode(&mut self, manual: bool) -> Result<(), sdr_types::SourceError> {
         self.gain_modes.lock().unwrap().push(manual);
@@ -332,7 +334,7 @@ fn airspy_pre_start_dispatches_mode_before_gain() {
     let (dsp_tx, _rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx).unwrap();
     state.tuner_agc_auto = false;
-    state.tuner_gain_tenths_db = 140;
+    state.tuner_gain_tenths_db = 149; // A fractional RTL preference must not leak.
     let mut source = RecordingSource::default();
     let (modes, gains) = (
         std::sync::Arc::clone(&source.gain_modes),
@@ -350,7 +352,7 @@ fn airspy_pre_start_dispatches_mode_before_gain() {
 fn airspy_pre_start_respects_agc_auto() {
     let (dsp_tx, _rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx).unwrap();
-    state.tuner_agc_auto = true;
+    state.gain.airspy.agc = crate::messages::AgcType::Hardware;
     let mut source = RecordingSource::default();
     let modes = std::sync::Arc::clone(&source.gain_modes);
     super::super::source::airspy_pre_start_settings(&state, &mut source).expect("valid offset");

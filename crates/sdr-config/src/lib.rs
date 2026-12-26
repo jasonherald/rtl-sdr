@@ -399,14 +399,10 @@ impl ConfigManager {
     /// The save error; the config stays marked dirty so a later flush
     /// retries.
     pub fn flush(&self) -> Result<(), ConfigError> {
-        if self.path.is_none() || !self.modified.swap(false, Ordering::AcqRel) {
+        let Some(path) = &self.path else {
             return Ok(());
-        }
-        if let Err(e) = self.save() {
-            self.modified.store(true, Ordering::Release);
-            return Err(e);
-        }
-        Ok(())
+        };
+        flush_if_modified(&self.modified, &self.data, &self.write_lock, path)
     }
 
     /// Returns the config file path (empty for the in-memory fallback).
@@ -473,6 +469,11 @@ fn auto_save_worker(
     write_lock: Arc<Mutex<()>>,
     path: PathBuf,
 ) {
+    let flush = || {
+        if let Err(error) = flush_if_modified(&modified, &data, &write_lock, &path) {
+            tracing::error!("auto-save failed: {error}");
+        }
+    };
     let (lock, cvar) = &*stop_flag;
     loop {
         // Wait for interval or stop signal (predicate avoids missed-notify stall)
@@ -483,47 +484,37 @@ fn auto_save_worker(
                 .unwrap_or_else(PoisonError::into_inner);
             if *guard {
                 // Flush any pending changes before exiting
-                flush_if_modified(&modified, &data, &write_lock, &path);
+                flush();
                 break;
             }
         }
 
-        flush_if_modified(&modified, &data, &write_lock, &path);
+        flush();
     }
 }
 
-/// Clear the modified flag and flush to disk if it was set. Re-marks
-/// dirty on failure so the next cycle retries.
+/// Check the dirty flag under the same lock as snapshot and publication.
+/// A concurrent quit must wait for autosave to finish or mark the data
+/// dirty again before it can report success. New edits made during I/O
+/// set the flag independently and are preserved for the next flush.
 fn flush_if_modified(
     modified: &AtomicBool,
     data: &RwLock<Value>,
     write_lock: &Mutex<()>,
     path: &Path,
-) {
-    if modified.swap(false, Ordering::AcqRel) && !flush_to_disk(data, write_lock, path) {
+) -> Result<(), ConfigError> {
+    let _writing = write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    if !modified.swap(false, Ordering::AcqRel) {
+        return Ok(());
+    }
+    let result = serialize_config(data).and_then(|content| {
+        write_atomic(path, &content)?;
+        Ok(())
+    });
+    if result.is_err() {
         modified.store(true, Ordering::Release);
     }
-}
-
-/// Write data to disk, logging any errors. Returns true on success. The
-/// read lock is held only while serializing, never across the I/O (#763);
-/// the write lock is held across both so publish order matches snapshot
-/// order with `save()`.
-fn flush_to_disk(data: &RwLock<Value>, write_lock: &Mutex<()>, path: &Path) -> bool {
-    let _writing = write_lock.lock().unwrap_or_else(PoisonError::into_inner);
-    match serialize_config(data) {
-        Ok(content) => match write_atomic(path, &content) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::error!("auto-save write failed: {e}");
-                false
-            }
-        },
-        Err(e) => {
-            tracing::error!("auto-save serialization failed: {e}");
-            false
-        }
-    }
+    result
 }
 
 #[cfg(test)]

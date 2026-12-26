@@ -36,6 +36,7 @@ mod favorites;
 pub(super) mod rates;
 pub(super) mod receiver;
 mod rows;
+pub(super) use rows::agc;
 
 pub(in crate::window) use connect::{apply_rtl_tcp_connection_state, handle_rtl_tcp_state_toast};
 pub(in crate::window) use discovery::connect_rtl_tcp_discovery;

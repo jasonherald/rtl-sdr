@@ -42,6 +42,9 @@ pub enum SourceError {
     /// The hardware may no longer be receiving the displayed frequency.
     #[error("{tune}. Restoring the previous frequency also failed ({restore})")]
     TuneRestoreFailed { tune: String, restore: String },
+    /// A multi-stage gain write and its rollback both failed. Reopen before RX.
+    #[error("Gain update failed ({change}). Restoring the previous gain also failed ({restore})")]
+    GainRestoreFailed { change: String, restore: String },
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
     #[error("not running")]

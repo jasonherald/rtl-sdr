@@ -19,6 +19,9 @@ fn persist_shutdown(
 ) -> Option<String> {
     let mut warnings = match result {
         Ok(report) => {
+            if let Some(gain) = report.airspy_gain {
+                crate::sidebar::source_panel::save_airspy_gain(config, gain);
+            }
             if let Some(hz) = report.airspy_rate_hz {
                 crate::sidebar::source_panel::save_airspy_rate_hz(config, hz);
             }
@@ -29,7 +32,7 @@ fn persist_shutdown(
     };
     if let Err(error) = config.flush() {
         warnings.push(format!(
-            "Could not save the latest Bias-T settings. {error}"
+            "Could not save the latest receiver settings, including Bias-T. {error}"
         ));
     }
     if warnings.is_empty() {
@@ -140,7 +143,7 @@ mod tests {
 
     #[test]
     fn airspy_quit_persists_only_accepted_edits_without_a_gtk_poll() {
-        use crate::messages::{SourceType, UiToDsp};
+        use crate::messages::{GainEdit, GainEditId, SourceType, UiToDsp};
         use sdr_config::ConfigManager;
         use std::sync::Arc;
 
@@ -167,8 +170,20 @@ mod tests {
                 rate_hz: f64::NAN,
             })
             .expect("invalid edit");
+        for (id, step) in [(1, 0), (2, 22)] {
+            sender
+                .send(UiToDsp::SetAirspyGain {
+                    id: GainEditId(id),
+                    edit: GainEdit::Step(step),
+                })
+                .expect("edit gain");
+        }
         assert!(shutdown_and_flush(&engine, &config).is_none());
         let reopened = ConfigManager::load(&path, &defaults).expect("reload");
+        assert_eq!(
+            crate::sidebar::source_panel::load_airspy_gain(&reopened).step,
+            0
+        );
         assert_eq!(
             crate::sidebar::source_panel::load_airspy_rate_hz(&reopened),
             6_000_000

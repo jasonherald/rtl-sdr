@@ -45,6 +45,7 @@ pub(super) struct DspEventCtx {
     pub(super) toast_overlay_weak: glib::WeakRef<adw::ToastOverlay>,
     pub(super) status_bar: Rc<StatusBar>,
     pub(super) gain_row: adw::SpinRow,
+    pub(super) agc_row: adw::ComboRow,
     pub(super) record_audio_row: adw::SwitchRow,
     pub(super) record_iq_row: adw::SwitchRow,
     pub(super) radio_panel: sidebar::radio_panel::RadioPanel,
@@ -127,7 +128,8 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
         msg @ (DspToUi::DeviceInfo(_)
         | DspToUi::ConverterOffsetApplied { .. }
-        | DspToUi::GainList(_)
+        | DspToUi::GainList { .. }
+        | DspToUi::AirspyGainResult { .. }
         | DspToUi::SampleRateList { .. }
         | DspToUi::AirspyRateResult { .. }
         | DspToUi::BiasTeeStatus(_)
@@ -170,9 +172,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
             width,
             height,
             pixels,
-        } => {
-            on_sstv_image_complete(ctx, width, height, pixels);
-        }
+        } => on_sstv_image_complete(ctx, width, height, pixels),
         DspToUi::ScannerMutexStopped(reason) => on_scanner_mutex_stopped(ctx, reason),
         DspToUi::AcarsMessage(msg) => on_acars_message(ctx, &msg),
         DspToUi::AcarsChannelStats(ch_stats) => on_acars_channel_stats(ctx, ch_stats),
@@ -303,7 +303,9 @@ fn on_source_stopped(ctx: &DspEventCtx, image: Option<sdr_radio::lrpt_image::Lrp
 fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
     match msg {
         DspToUi::DeviceInfo(info) => on_device_info(ctx, &info),
-        DspToUi::GainList(gains) => on_gain_list(ctx, &gains),
+        msg @ (DspToUi::GainList { .. } | DspToUi::AirspyGainResult { .. }) => {
+            super::source::agc::handle_event(&ctx.state, &ctx.gain_row, &ctx.agc_row, msg);
+        }
         msg @ (DspToUi::SampleRateList { .. } | DspToUi::AirspyRateResult { .. }) => {
             super::source::rates::handle_event(&ctx.state, &ctx.sample_rate_row, msg);
         }
@@ -342,23 +344,6 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
             ?other,
             "non-capability event routed to on_device_capability_event"
         ),
-    }
-}
-
-/// `DspToUi::GainList` arm of [`handle_dsp_message`], split out per
-/// the 50-NLOC gate (#817).
-fn on_gain_list(ctx: &DspEventCtx, gains: &[f64]) {
-    let DspEventCtx { gain_row, .. } = ctx;
-    if let (Some(&min), Some(&max)) = (gains.first(), gains.last()) {
-        tracing::info!(
-            count = gains.len(),
-            min_db = min,
-            max_db = max,
-            "tuner gain list received"
-        );
-        // Update the gain slider range to match the device's actual capabilities
-        gain_row.adjustment().set_lower(min);
-        gain_row.adjustment().set_upper(max);
     }
 }
 

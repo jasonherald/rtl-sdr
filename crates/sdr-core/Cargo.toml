@@ -39,6 +39,7 @@ sdr-server-rtltcp.workspace = true
 sdr-source-file.workspace = true
 sdr-sink-network.workspace = true
 thiserror.workspace = true
+serde.workspace = true
 tracing.workspace = true
 bytemuck.workspace = true
 num-complex.workspace = true
