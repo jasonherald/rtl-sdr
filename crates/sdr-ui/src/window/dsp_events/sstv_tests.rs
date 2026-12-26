@@ -8,15 +8,20 @@ fn viewer() -> (Rc<AppState>, SstvImageView) {
     let (tx, _) = std::sync::mpsc::channel();
     let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
     let state = AppState::new_shared(tx, std::sync::Arc::new(config));
+    let view = attach_viewer(&state);
+    (state, view)
+}
+
+fn attach_viewer(state: &AppState) -> SstvImageView {
     let view = SstvImageView::new();
     view.set_handle(state.sstv_image.handle());
     *state.sstv_viewer.borrow_mut() = Some(view.clone());
-    (state, view)
+    view
 }
 
 fn export_pixels(view: &SstvImageView) -> Result<Vec<u32>, ViewerError> {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("manual.png");
+    let path = dir.path().join("exports/manual.png");
     let result = Rc::new(RefCell::new(None));
     let done = result.clone();
     view.export_png_async(path.clone(), move |r| *done.borrow_mut() = Some(r));
@@ -49,15 +54,33 @@ fn export_pixels(view: &SstvImageView) -> Result<Vec<u32>, ViewerError> {
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
 fn gtk_sstv_manual_png_includes_final_row_after_decoder_drains_handle() {
-    let (state, view) = viewer();
-    let handle = state.sstv_image.handle();
+    adw::init().expect("GTK display");
+    let (tune, _rx) = test_support::receiver();
+    let ctx = test_support::dispatcher(tune, &sidebar::build_panels());
+    let view = attach_viewer(&ctx.state);
+    let handle = ctx.state.sstv_image.handle();
     handle.write_line(0, 2, 2, &[[255, 0, 0]; 2]);
-    view.update_from_handle(&handle);
+    handle_dsp_message(DspToUi::SstvLineDecoded(0), &ctx);
     handle.write_line(1, 2, 2, &[[0, 255, 0]; 2]);
     let image = handle.take_completed().unwrap();
-    // GTK processes the last line notification after the DSP drained the frame.
-    view.update_from_handle(&handle);
-    on_sstv_image_complete(&state, image);
+    // The next VIS has arrived but has no rows when GTK catches up.
+    handle.discard_in_flight();
+    handle_dsp_message(DspToUi::SstvLineDecoded(1), &ctx);
+    handle_dsp_message(DspToUi::SstvImageComplete(image), &ctx);
+    handle_dsp_message(
+        DspToUi::SstvVisDetected {
+            mode_label: "Robot 36",
+            start: sdr_core::messages::SstvImageStart::Vis,
+        },
+        &ctx,
+    );
+    let saved = ctx.state.sstv_completed_images.borrow();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].pixels,
+        [[255, 0, 0], [255, 0, 0], [0, 255, 0], [0, 255, 0]]
+    );
+    drop(saved);
     assert_eq!(
         export_pixels(&view).unwrap(),
         [0xffff_0000, 0xffff_0000, 0xff00_ff00, 0xff00_ff00]

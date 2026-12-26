@@ -16,6 +16,8 @@ mod scanner_events;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod sstv_tests;
+#[cfg(test)]
+mod test_support;
 mod wefax_save;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

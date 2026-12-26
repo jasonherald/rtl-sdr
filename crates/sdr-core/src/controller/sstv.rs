@@ -315,7 +315,7 @@ fn start_sstv_image(
     start: SstvImageStart,
 ) {
     if let Some(handle) = state.sstv_image.as_ref() {
-        handle.clear();
+        handle.discard_in_flight();
     }
     // `&'static str` because the slowrx mode name list is bounded and
     // stable. Per epic #472 mode-display follow-up.

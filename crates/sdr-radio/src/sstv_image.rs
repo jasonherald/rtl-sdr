@@ -48,7 +48,7 @@ struct Inner {
     pixels: Vec<[u8; 3]>,
     /// Number of lines written so far.
     lines_written: u32,
-    /// Changes on every drain or clear, even before the next VIS produces rows.
+    /// Changes on the first valid row of a new image or an explicit clear.
     revision: u64,
 }
 
@@ -69,12 +69,11 @@ impl Inner {
     }
 
     /// Reset to empty state, ready for a new image.
-    fn clear(&mut self) {
+    fn reset_rows(&mut self) {
         self.width = 0;
         self.height = 0;
         self.pixels.clear();
         self.lines_written = 0;
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Initialise buffer dimensions on the first line of a new image.
@@ -104,6 +103,9 @@ impl Inner {
         let row_start = (line_index as usize) * w;
         let row_end = row_start + w;
         if row_end <= self.pixels.len() && pixels.len() >= w {
+            if self.is_empty() {
+                self.revision = self.revision.wrapping_add(1);
+            }
             self.pixels[row_start..row_end].copy_from_slice(&pixels[..w]);
             // Track the highest written row+1, not a count of
             // writes — makes duplicate and out-of-order writes
@@ -155,11 +157,8 @@ impl CompletedSstvImage {
         if !self.source.ptr_eq(&Arc::downgrade(&handle.inner)) {
             return None;
         }
-        {
-            let g = lock_or_recover(&handle.inner);
-            if g.revision != self.revision || !g.is_empty() {
-                return None;
-            }
+        if lock_or_recover(&handle.inner).revision != self.revision {
+            return None;
         }
         // Copy outside the DSP lock. A partial frame has padding for disk,
         // while the live viewer tracks only the rows actually received.
@@ -289,7 +288,7 @@ impl SstvImageHandle {
         }
         let (width, height, lines_written) = (g.width, g.height, g.lines_written);
         let pixels = std::mem::take(&mut g.pixels);
-        g.clear();
+        g.reset_rows();
         Some(CompletedSstvImage {
             width,
             height,
@@ -325,11 +324,19 @@ impl SstvImageHandle {
         })
     }
 
-    /// Clear the buffer without returning the pixels. Use between
-    /// passes when the previous image doesn't need to be saved.
+    /// Discard unfinished rows on a new header or decoder reset. A header
+    /// alone may never produce an image, so keep a queued completion valid
+    /// until another frame actually writes a row.
+    pub fn discard_in_flight(&self) {
+        lock_or_recover(&self.inner).reset_rows();
+    }
+
+    /// Clear live rows and invalidate queued viewer updates on a user clear
+    /// or when starting a fresh pass.
     pub fn clear(&self) {
         let mut g = lock_or_recover(&self.inner);
-        g.clear();
+        g.reset_rows();
+        g.revision = g.revision.wrapping_add(1);
     }
 }
 
@@ -416,7 +423,9 @@ mod tests {
         let second = handle.take_completed().unwrap();
         assert!(first.snapshot_for(&handle).is_none());
         assert!(second.snapshot_for(&handle).is_some());
-        handle.clear(); // Manual clear or a new VIS before its first row.
+        handle.discard_in_flight();
+        assert!(second.snapshot_for(&handle).is_some());
+        handle.clear();
         assert!(second.snapshot_for(&handle).is_none());
     }
 

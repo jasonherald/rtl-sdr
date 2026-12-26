@@ -15,8 +15,8 @@
 //!   family is 640 × 496 — PD120, PD180, PD240). No GTK dependency,
 //!   fully unit-testable.
 //! * [`SstvImageView`] — GTK widget wrapping a renderer. Driven by the
-//!   `DspToUi::SstvLineDecoded` handler in `window.rs` which triggers a
-//!   `snapshot()` + redraw on each new line. Cloneable (all state is
+//!   live line notifications and the latest completed frame, so the last
+//!   rows can still arrive after the DSP drains the handle. Cloneable (all state is
 //!   `Rc`-shared) so toolbar closures can hold their own handle.
 //! * [`open_sstv_viewer_window`] — opens the view in a non-modal transient
 //!   window. Header bar: Pause / Resume + Export PNG.
@@ -25,6 +25,10 @@
 //! (`Ctrl+Shift+V`). Activating it opens a viewer window and registers
 //! the [`SstvImageHandle`] with the DSP controller via
 //! `UiToDsp::SetSstvImage`.
+
+mod export;
+
+pub use export::write_sstv_rgb_png;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -293,14 +297,7 @@ impl SstvImageRenderer {
         if snap.lines_written == 0 {
             return Err(ViewerError::EmptyChannel { apid: None });
         }
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| ViewerError::Io {
-                op: "create_dir_all",
-                path: parent.to_path_buf(),
-                source: e,
-            })?;
-        }
-        write_sstv_rgb_png(path, &snap.pixels, snap.width, snap.height)
+        export::write_snapshot(path, snap)
     }
 
     /// Cheap snapshot of the latest pixel data for handing to a
@@ -309,61 +306,6 @@ impl SstvImageRenderer {
     pub fn snapshot_for_export(&self) -> Option<SstvSnapshot> {
         self.last_snapshot.clone()
     }
-}
-
-/// Write an RGB SSTV image to `path` as a PNG via Cairo.
-///
-/// Mirrors [`crate::lrpt_viewer::write_rgb_png`] but works with the
-/// SSTV `Vec<[u8; 3]>` format directly. `Cairo` objects are `!Send`
-/// but we only create and use them within this function, so calling
-/// it from a `gio::spawn_blocking` worker is safe.
-///
-/// # Errors
-///
-/// Returns [`ViewerError`] on any Cairo, I/O, or PNG encoding failure.
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-pub fn write_sstv_rgb_png(
-    path: &Path,
-    pixels: &[[u8; 3]],
-    width: u32,
-    height: u32,
-) -> Result<(), ViewerError> {
-    if pixels.is_empty() || width == 0 || height == 0 {
-        return Err(ViewerError::EmptyChannel { apid: None });
-    }
-    let mut surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).map_err(
-            |e| ViewerError::Cairo {
-                op: "export surface",
-                source: e,
-            },
-        )?;
-
-    let stride = usize::try_from(surface.stride())?;
-    {
-        let mut data = surface.data()?;
-        let w = width as usize;
-        for (row, row_pixels) in pixels.chunks_exact(w).enumerate() {
-            let row_offset = row * stride;
-            for (col, &[r, g, b]) in row_pixels.iter().enumerate() {
-                let p = row_offset + col * 4;
-                if p + 3 < data.len() {
-                    data[p] = b;
-                    data[p + 1] = g;
-                    data[p + 2] = r;
-                    data[p + 3] = 0xFF;
-                }
-            }
-        }
-    }
-    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
-        op: "file create",
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    surface.write_to_png(&mut file)?;
-    tracing::info!(?path, width, height, "SSTV image exported to PNG");
-    Ok(())
 }
 
 // ─── GTK widget ─────────────────────────────────────────────────────────────
@@ -551,22 +493,7 @@ impl SstvImageView {
             return;
         }
         glib::spawn_future_local(async move {
-            let join = gio::spawn_blocking(move || {
-                // Ensure the parent directory exists. First-run exports
-                // target `~/sdr-recordings/sstv-iss-{ts}/` which the
-                // recorder creates at AOS, but a manual export to a
-                // brand-new directory should work too. Per CR round 2
-                // on PR #599.
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    std::fs::create_dir_all(parent).map_err(|e| ViewerError::Io {
-                        op: "create_dir_all",
-                        path: parent.to_path_buf(),
-                        source: e,
-                    })?;
-                }
-                write_sstv_rgb_png(&path, &snap.pixels, snap.width, snap.height)
-            })
-            .await;
+            let join = gio::spawn_blocking(move || export::write_snapshot(&path, &snap)).await;
             let result = match join {
                 Ok(r) => r,
                 Err(e) => {
