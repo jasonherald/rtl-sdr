@@ -288,8 +288,7 @@ impl SstvImageRenderer {
     /// # Errors
     ///
     /// Returns [`ViewerError::EmptyChannel`] when no data has been received,
-    /// or a `Cairo` / `Io` / `PngEncode` variant on failure.
-    #[allow(clippy::cast_possible_wrap)]
+    /// or a geometry, I/O or encoding error if the snapshot cannot be saved.
     pub fn export_png(&self, path: &Path) -> Result<(), ViewerError> {
         let Some(ref snap) = self.last_snapshot else {
             return Err(ViewerError::EmptyChannel { apid: None });

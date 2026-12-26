@@ -2,34 +2,53 @@
 
 use std::path::Path;
 
-use gtk4::cairo;
+use sdr_lrpt::image::{PngExportError, PngImage};
 use sdr_radio::sstv_image::SstvSnapshot;
 
-use crate::viewer::ViewerError;
+use crate::viewer::{ViewerError, save_png};
 
-/// Manual exports may target a new directory before a recorder has run.
+/// A live snapshot contains only the rows received so far. Keep the full
+/// canvas height and leave the remaining rows transparent for manual export.
 pub(super) fn write_snapshot(path: &Path, snap: &SstvSnapshot) -> Result<(), ViewerError> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|source| ViewerError::Io {
-            op: "create_dir_all",
-            path: parent.to_path_buf(),
-            source,
-        })?;
+    if snap.lines_written == snap.height {
+        return write_sstv_rgb_png(path, &snap.pixels, snap.width, snap.height);
     }
-    write_sstv_rgb_png(path, &snap.pixels, snap.width, snap.height)
+    let width = snap.width as usize;
+    let height = snap.height as usize;
+    let rows = snap.lines_written as usize;
+    if rows > height || width.checked_mul(rows) != Some(snap.pixels.len()) {
+        return Err(PngExportError::BufferSizeMismatch.into());
+    }
+    if snap.pixels.is_empty() {
+        return Err(ViewerError::EmptyChannel { apid: None });
+    }
+    if i32::try_from(height).is_err() {
+        return Err(ViewerError::DimensionTooLarge {
+            dim: "height",
+            value: height,
+        });
+    }
+    let count = width
+        .checked_mul(height)
+        .ok_or(ViewerError::DimensionTooLarge {
+            dim: "width × height",
+            value: usize::MAX,
+        })?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(count)
+        .map_err(|_| ViewerError::DimensionTooLarge {
+            dim: "RGBA pixel count",
+            value: count,
+        })?;
+    rgba.extend(snap.pixels.iter().map(|&[r, g, b]| [r, g, b, 255]));
+    rgba.resize(count, [0; 4]);
+    save_png(path, &PngImage::rgba(width, height, rgba.as_flattened())?)
 }
 
-/// Write an RGB SSTV image to `path` as a PNG via Cairo.
-///
-/// Mirrors [`crate::lrpt_viewer::write_rgb_png`] but works with the
-/// SSTV `Vec<[u8; 3]>` format directly. `Cairo` objects are `!Send`
-/// but we only create and use them within this function, so calling
-/// it from a `gio::spawn_blocking` worker is safe.
+/// Write a full SSTV frame, including the pass buffer's black padding.
 ///
 /// # Errors
-///
-/// Returns [`ViewerError`] on any Cairo, I/O, or PNG encoding failure.
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+/// Returns [`ViewerError`] for empty or malformed frames and output errors.
 pub fn write_sstv_rgb_png(
     path: &Path,
     pixels: &[[u8; 3]],
@@ -39,37 +58,48 @@ pub fn write_sstv_rgb_png(
     if pixels.is_empty() || width == 0 || height == 0 {
         return Err(ViewerError::EmptyChannel { apid: None });
     }
-    let mut surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).map_err(
-            |e| ViewerError::Cairo {
-                op: "export surface",
-                source: e,
-            },
-        )?;
+    let image = PngImage::rgb(width as usize, height as usize, pixels.as_flattened())?;
+    save_png(path, &image)?;
+    tracing::info!(?path, width, height, "SSTV image exported to PNG");
+    Ok(())
+}
 
-    let stride = usize::try_from(surface.stride())?;
-    {
-        let mut data = surface.data()?;
-        let w = width as usize;
-        for (row, row_pixels) in pixels.chunks_exact(w).enumerate() {
-            let row_offset = row * stride;
-            for (col, &[r, g, b]) in row_pixels.iter().enumerate() {
-                let p = row_offset + col * 4;
-                if p + 3 < data.len() {
-                    data[p] = b;
-                    data[p + 1] = g;
-                    data[p + 2] = r;
-                    data[p + 3] = 0xFF;
-                }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk4::cairo::{Format, ImageSurface};
+
+    #[test]
+    fn partial_snapshot_preserves_received_rgb_and_leaves_unwritten_rows_transparent() {
+        let (_dir, path) = crate::test_util::test_output_path("partial.png");
+        let snapshot = SstvSnapshot {
+            width: 2,
+            height: 4,
+            lines_written: 2,
+            pixels: vec![[12, 34, 56], [0, 0, 0], [211, 123, 77], [7, 189, 255]],
+        };
+        write_snapshot(&path, &snapshot).expect("export partial SSTV image");
+
+        let mut file = std::fs::File::open(path).expect("open exported PNG");
+        let mut png = ImageSurface::create_from_png(&mut file).expect("decode exported PNG");
+        assert_eq!((png.width(), png.height()), (2, 4));
+        assert_eq!(png.format(), Format::ARgb32);
+        let stride = usize::try_from(png.stride()).expect("positive stride");
+        let data = png.data().expect("decoded pixels");
+        for (y, row) in data.chunks_exact(stride).enumerate() {
+            for x in 0..2 {
+                // Cairo stores ARGB32 as native-endian words. Even a received
+                // black pixel must be opaque, unlike the missing rows.
+                let expected = snapshot
+                    .pixels
+                    .get(y * 2 + x)
+                    .map_or(0, |&[r, g, b]| u32::from_be_bytes([255, r, g, b]));
+                assert_eq!(
+                    &row[x * 4..x * 4 + 4],
+                    &expected.to_ne_bytes(),
+                    "pixel ({x}, {y})"
+                );
             }
         }
     }
-    let mut file = std::fs::File::create(path).map_err(|e| ViewerError::Io {
-        op: "file create",
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    surface.write_to_png(&mut file)?;
-    tracing::info!(?path, width, height, "SSTV image exported to PNG");
-    Ok(())
 }
