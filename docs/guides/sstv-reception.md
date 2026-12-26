@@ -229,18 +229,19 @@ ISS passes happen **far more often** than weather-satellite passes
 — typically 4-6 visible passes per day from a typical mid-latitude
 location, more from higher latitudes. ISS orbits at 51°
 inclination so passes track diagonally rather than pole-to-pole;
-your pass list will show ISS interleaved with NOAA / Meteor-M
-passes.
+your pass list will show ISS interleaved with Meteor-M passes.
 
 ### 4. Toggle auto-record
 
-Flip **Auto-record satellite passes** on. The same toggle that
-arms NOAA APT and METEOR-M LRPT also arms ISS SSTV — the recorder
-branches on the catalog entry's protocol field internally. The
-"Also save audio (.wav)" sub-toggle **is** honoured for SSTV
-because the demod is audible NFM and the audio recording captures
-the raw signal (unlike LRPT, where the demod is a silent
-passthrough and audio recording is suppressed).
+Enable **Auto-record satellite passes** and check **SSTV** under
+**Record protocols**. To save the demodulated signal with the
+images, enable **Also save audio (.wav)**.
+
+Outside an event window, uncheck **SSTV** to skip ISS passes while
+leaving Meteor LRPT enabled. A satellite override takes precedence
+over the checkbox. Open the eye menu on any ISS pass and choose
+**Use protocol setting** to clear an override. The master switch
+and minimum elevation still apply.
 
 ### 5. Watch the live viewer build
 

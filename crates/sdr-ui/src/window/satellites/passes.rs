@@ -19,6 +19,7 @@ pub(super) struct DisplayedPass {
     pub(super) row: adw::ActionRow,
     pub(super) pass: sdr_sat::Pass,
     pub(super) bell_btn: Option<gtk4::ToggleButton>,
+    pub(super) recording: Option<super::filters::PassMenu>,
 }
 
 /// Build the pass-list recompute closure. Built unconditionally —
@@ -500,6 +501,7 @@ fn rebuild_pass_rows(
     }
 
     panel.passes_status_row.set_visible(false);
+    let filters = sidebar::satellites_panel::filters::RecordingFilters::load(config);
     let mut new_rows = Vec::with_capacity(passes.len());
     for pass in passes {
         let row = adw::ActionRow::builder()
@@ -527,11 +529,13 @@ fn rebuild_pass_rows(
         // off-catalog passes — no NORAD id, no
         // notification target, no button.
         let bell_btn = build_pass_bell_button(&row, &pass, watched, config, displayed);
+        let recording = super::filters::PassMenu::attach(&row, &pass, &filters);
         panel.passes_group.add(&row);
         new_rows.push(DisplayedPass {
             row,
             pass,
             bell_btn,
+            recording,
         });
     }
     *displayed.borrow_mut() = new_rows;
@@ -543,7 +547,7 @@ fn rebuild_pass_rows(
 /// typically has 4-6 passes per day) so they stay in sync. Returns
 /// `None` for off-catalog passes — no NORAD id, no notification
 /// target, no button.
-fn build_pass_bell_button(
+pub(super) fn build_pass_bell_button(
     row: &adw::ActionRow,
     pass: &sdr_sat::Pass,
     watched: &Rc<RefCell<std::collections::HashSet<u32>>>,

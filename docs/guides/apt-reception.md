@@ -179,9 +179,12 @@ be accurate.
 
 ### 4. Toggle auto-record
 
-Flip **Auto-record APT passes** on. The subtitle reads
-"Tune to the satellite, start the decoder, save the image at
-LOS." From here you can walk away — the recorder will:
+The **APT** checkbox under **Record protocols** controls automatic
+recording for any APT entries in the catalog. Clearing it leaves
+manual replay available. The current catalog has no such entries.
+
+When NOAA passes were available, **Auto-record satellite passes**
+with **APT** selected followed this sequence.
 
 - 5 seconds before AOS: tune the radio to the satellite's
   downlink (137.620 / 137.9125 / 137.100 MHz), set the channel

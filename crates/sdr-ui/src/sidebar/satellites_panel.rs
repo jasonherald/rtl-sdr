@@ -11,7 +11,7 @@
 //!
 //! ## Layout
 //!
-//! Three flat `AdwPreferencesGroup`s on a single
+//! Flat `AdwPreferencesGroup`s on a single
 //! `AdwPreferencesPage` (no `AdwExpanderRow`s — see CLAUDE.md
 //! "Sidebar architecture" for the rationale):
 //!
@@ -28,9 +28,10 @@
 //!    [`sdr_sat::TleCache`]. The button uses an `AdwSpinner` to
 //!    show progress; refresh runs on a worker thread so the UI
 //!    stays responsive.
-//! 3. **Recording** — auto-record `AdwSwitchRow` (drives #482's
-//!    auto-record-on-pass wiring once it lands).
-//! 4. **Upcoming Passes** — one `AdwActionRow` per pass; titles
+//! 3. **Notifications** — lead time for watched satellites.
+//! 4. **Recording** — master switch, protocol defaults, pass quality,
+//!    output options and Doppler tracking.
+//! 5. **Upcoming Passes** — one `AdwActionRow` per pass; titles
 //!    carry "Sat name — countdown", subtitles carry max elevation
 //!    plus start/end direction. Empty state shows a placeholder
 //!    row pointing the user at the Refresh button.
@@ -293,6 +294,8 @@ pub struct SatellitesPanel {
     /// Auto-record toggle — drives #482's "open APT viewer +
     /// start decoding when a NOAA pass starts" wiring.
     pub auto_record_switch: adw::SwitchRow,
+    /// APT, LRPT and SSTV defaults for satellites without overrides.
+    pub(crate) record_protocols: [gtk4::CheckButton; 3],
     /// "Also save audio (.wav)" toggle — when on AND
     /// `auto_record_switch` is on, the recorder fires
     /// `Action::StartAutoAudioRecord` at AOS and
@@ -371,6 +374,7 @@ pub struct SatellitesPanelWeak {
     pub notify_lead_row: glib::WeakRef<adw::SpinRow>,
     /// Weak ref to [`SatellitesPanel::auto_record_switch`].
     pub auto_record_switch: glib::WeakRef<adw::SwitchRow>,
+    record_protocols: [glib::WeakRef<gtk4::CheckButton>; 3],
     /// Weak ref to [`SatellitesPanel::auto_record_audio_switch`].
     pub auto_record_audio_switch: glib::WeakRef<adw::SwitchRow>,
     /// Weak ref to [`SatellitesPanel::auto_record_composites_switch`].
@@ -404,6 +408,7 @@ impl SatellitesPanel {
             refresh_spinner: self.refresh_spinner.downgrade(),
             notify_lead_row: self.notify_lead_row.downgrade(),
             auto_record_switch: self.auto_record_switch.downgrade(),
+            record_protocols: self.record_protocols.each_ref().map(ObjectExt::downgrade),
             auto_record_audio_switch: self.auto_record_audio_switch.downgrade(),
             auto_record_composites_switch: self.auto_record_composites_switch.downgrade(),
             auto_record_quality_row: self.auto_record_quality_row.downgrade(),
@@ -423,6 +428,7 @@ impl SatellitesPanelWeak {
     /// through every closure body.
     #[must_use]
     pub fn upgrade(&self) -> Option<SatellitesPanel> {
+        let [apt, lrpt, sstv] = &self.record_protocols;
         Some(SatellitesPanel {
             widget: self.widget.upgrade()?,
             lat_row: self.lat_row.upgrade()?,
@@ -435,6 +441,7 @@ impl SatellitesPanelWeak {
             refresh_spinner: self.refresh_spinner.upgrade()?,
             notify_lead_row: self.notify_lead_row.upgrade()?,
             auto_record_switch: self.auto_record_switch.upgrade()?,
+            record_protocols: [apt.upgrade()?, lrpt.upgrade()?, sstv.upgrade()?],
             auto_record_audio_switch: self.auto_record_audio_switch.upgrade()?,
             auto_record_composites_switch: self.auto_record_composites_switch.upgrade()?,
             auto_record_quality_row: self.auto_record_quality_row.upgrade()?,
@@ -461,6 +468,7 @@ const QUALITY_GOOD_DEG: f64 = 25.0;
 const QUALITY_MARGINAL_DEG: f64 = 15.0;
 
 mod build;
+pub(crate) mod filters;
 mod passes;
 mod persistence;
 

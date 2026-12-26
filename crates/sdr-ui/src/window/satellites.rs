@@ -5,6 +5,7 @@ use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
 mod doppler;
+mod filters;
 mod passes;
 use passes::{
     DisplayedPass, build_recompute, schedule_tle_auto_refresh, wire_tle_refresh_button,
@@ -318,6 +319,7 @@ pub(super) fn connect_satellites_panel(
     let watched: Rc<RefCell<std::collections::HashSet<u32>>> =
         Rc::new(RefCell::new(load_watched_satellites(config)));
 
+    filters::wire(panel, &tune_ctx.state, &displayed);
     let recompute = build_recompute(
         cache.as_ref(),
         &panel_weak,

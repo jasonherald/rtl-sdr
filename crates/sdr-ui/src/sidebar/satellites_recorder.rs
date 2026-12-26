@@ -30,6 +30,7 @@ use sdr_radio::{af_chain::CtcssMode, lrpt_image::LrptImage};
 use sdr_sat::Pass;
 use sdr_types::DemodMode;
 
+use crate::sidebar::satellites_panel::filters::RecordingFilters;
 use crate::sidebar::satellites_panel::tune_target_for_pass;
 
 /// Lead-in before AOS at which the recorder enters `BeforePass` and
@@ -387,6 +388,7 @@ pub(crate) enum Interruption {
 pub struct AutoRecorder {
     state: State,
     supported_protocols: Vec<sdr_sat::ImagingProtocol>,
+    pub(crate) filters: RecordingFilters,
 }
 
 impl Default for AutoRecorder {
@@ -433,6 +435,7 @@ impl AutoRecorder {
         Self {
             state: State::Idle,
             supported_protocols: supported.to_vec(),
+            filters: RecordingFilters::default(),
         }
     }
 
@@ -584,39 +587,18 @@ impl AutoRecorder {
         if !auto_record_on {
             return Vec::new();
         }
-        // Find the soonest eligible upcoming pass. Eligibility:
-        // 1. Satellite is in our catalog (lookup yields tune
-        //    target).
-        // 2. Catalog entry has `imaging_protocol = Some(_)`. None
-        //    means the satellite is in the catalog for pass-
-        //    prediction display only — auto-record doesn't have
-        //    a decoder + viewer wired for it yet (Meteor LRPT
-        //    until Task 7 of #469; ISS SSTV until #472). Per
-        //    #514 — replaced the old hardcoded `is_apt_capable`
-        //    NOAA-name check.
-        // 3. Protocol is in `self.supported_protocols`. Per CR
-        //    round 2 on PR #541: even if a catalog entry is
-        //    flipped to `Some(Lrpt)` ahead of the wiring layer
-        //    actually supporting it, the state machine refuses
-        //    to arm. Without this gate, the recorder would
-        //    transition to `BeforePass`, the wiring layer's
-        //    fail-closed AOS branch would no-op, but the
-        //    LOS-side `SavePng` + `RestoreTune` actions would
-        //    still fire — clobbering any user retunes during
-        //    the pass.
-        // 4. Peak elevation meets the user-selected quality
-        //    threshold (`min_elev_deg` — fed in from the panel's
-        //    `AutoRecordQuality` combo per #511; previously a
-        //    hardcoded 25° constant).
-        // 5. AOS is within `AOS_LEAD_SECS` (start tuning a few
-        //    seconds early so the pipeline is ready at AOS proper).
+        // The catalog and decoder support are hard requirements. Apply
+        // the satellite or protocol filter before checking quality and
+        // timing so an excluded pass cannot block an overlapping one.
         for pass in passes {
             let Some((freq_hz, mode, bandwidth_hz, Some(protocol), norad_id)) =
                 tune_target_for_pass(pass)
             else {
                 continue;
             };
-            if !self.supported_protocols.contains(&protocol) {
+            if !self.supported_protocols.contains(&protocol)
+                || !self.filters.allows(norad_id, protocol)
+            {
                 continue;
             }
             if pass.max_elevation_deg < min_elev_deg {
@@ -799,31 +781,10 @@ impl AutoRecorder {
     }
 }
 
-// `is_apt_capable` removed in PR closing #514. Replaced by a
-// two-layer eligibility gate in `tick_idle`:
-//
-// 1. The catalog-driven `imaging_protocol.is_some()` check —
-//    keeps non-imaging satellites (Meteor / ISS today) out of
-//    the auto-record flow while still letting them surface in
-//    the upcoming-passes list and respond to the play button.
-//    Source of truth: [`sdr_sat::KnownSatellite::imaging_protocol`].
-//
-// 2. The `self.supported_protocols.contains(&protocol)` check —
-//    deny-by-default safety net keyed on what the wiring layer
-//    can actually handle in `interpret_action`. Without this,
-//    a catalog entry flipped to `Some(Lrpt)` ahead of Task 7
-//    wiring would still transition the state machine through
-//    `BeforePass → Recording → Finalizing`, so the LOS-side
-//    `SavePng` (no-op) and `RestoreTune` (clobbers user state)
-//    would fire even though the AOS side fail-closed. Per CR
-//    round 2 on PR #541. Source of truth: the
-//    `AutoRecorder::new()` constructor in this file.
-//
-// Adding a new protocol means: (a) add the variant to
-// `sdr_sat::ImagingProtocol`, (b) flip the relevant
-// `KnownSatellite::imaging_protocol`, (c) add a `match` arm in
-// `window.rs::interpret_action`, (d) update `new()` to include
-// the new protocol in the default supported set.
+// Keep protocol support separate from user preferences. For a new decoder,
+// wire its start and save actions before adding it to AutoRecorder::new(),
+// the recording filter choices and the satellite catalog. Otherwise a pass
+// can take the receiver and restore its old tune without saving an image.
 
 /// Build the export path for an APT pass:
 /// `~/sdr-recordings/apt-NOAA-19-2026-04-25-143015.png`.
