@@ -77,7 +77,8 @@ fn gtk_sstv_manual_png_includes_final_row_after_decoder_drains_handle() {
         },
         &ctx,
     );
-    let saved = ctx.state.sstv_completed_images.borrow();
+    let frames = ctx.state.sstv_completed_images.borrow();
+    let saved = frames.borrow();
     assert_eq!(saved.len(), 1);
     assert_eq!(
         saved[0].pixels,
@@ -110,7 +111,8 @@ fn gtk_sstv_queued_completions_preserve_newer_rows_and_pass_save_order() {
     on_sstv_image_complete(&state, second);
     assert_eq!(export_pixels(&view).unwrap(), [0xff03_0303]);
     on_sstv_image_complete(&state, third);
-    let saved = state.sstv_completed_images.borrow();
+    let frames = state.sstv_completed_images.borrow();
+    let saved = frames.borrow();
     let rows: Vec<_> = saved.iter().map(|image| image.pixels[0]).collect();
     assert_eq!(rows, [[1; 3], [2; 3], [3; 3]]);
 }
@@ -136,7 +138,8 @@ fn gtk_sstv_clear_and_close_keep_completed_images_for_pass_saving() {
     state.sstv_viewer.borrow_mut().take();
     handle.write_line(0, 1, 1, &[[43; 3]]);
     on_sstv_image_complete(&state, handle.take_completed().unwrap());
-    let saved = state.sstv_completed_images.borrow();
+    let frames = state.sstv_completed_images.borrow();
+    let saved = frames.borrow();
     assert_eq!(saved.len(), 2);
     assert_eq!(saved[0].pixels, [[42; 3]]);
     assert_eq!(saved[1].pixels, [[43; 3]]);

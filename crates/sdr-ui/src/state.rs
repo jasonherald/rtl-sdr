@@ -46,6 +46,10 @@ pub fn rtl_tcp_state_discriminant(state: &sdr_types::RtlTcpConnectionState) -> u
     }
 }
 
+/// Each pass gets a distinct queue. Late callbacks retain the old queue
+/// without ever draining images from the next pass.
+pub(crate) type SstvFrames = Rc<RefCell<Vec<sdr_radio::sstv_image::CompletedSstvImage>>>;
+
 /// A retry batch of SSTV images that failed to fully export at LOS,
 /// keyed by the pass directory they were originally destined for so
 /// the next save attempt writes them back to the correct
@@ -336,7 +340,7 @@ pub struct AppState {
     /// appends images here as they arrive so the LOS save can write
     /// them all in arrival order (`img0.png`, `img1.png`, …).
     /// Per epic #472.
-    pub sstv_completed_images: RefCell<Vec<sdr_radio::sstv_image::CompletedSstvImage>>,
+    pub(crate) sstv_completed_images: RefCell<SstvFrames>,
     /// Dir-tagged retry buffer for SSTV images whose LOS save
     /// failed. Each entry is a [`PendingSstvExport`] keyed by the
     /// pass's original `sstv-iss-{ts}` directory so retries write
@@ -376,6 +380,7 @@ pub struct AppState {
     pub wefax_enabled: Cell<bool>,
     /// Shared so source stop can finalize an interrupted pass immediately.
     pub(crate) auto_recorder: RefCell<crate::sidebar::satellites_recorder::AutoRecorder>,
+    pub(crate) pass_log: crate::pass_log::PassLog,
     pub(crate) satellite_handoff: RefCell<SatelliteHandoff>,
     /// Guards against spawning a second `glib::timeout_add_local` tick
     /// loop if the enable switch is flipped off and back on before the
@@ -720,7 +725,7 @@ impl AppState {
             sstv_viewer: RefCell::new(None),
             sstv_viewer_window: RefCell::new(None),
             sstv_image: sdr_radio::sstv_image::SstvImage::new(),
-            sstv_completed_images: RefCell::new(Vec::new()),
+            sstv_completed_images: RefCell::default(),
             sstv_pending_export: RefCell::new(Vec::new()),
             sstv_recording_pass: RefCell::new(None),
             wefax_viewer: RefCell::new(None),
@@ -730,6 +735,7 @@ impl AppState {
             wefax_catcher: RefCell::new(crate::sidebar::wefax_catcher::WefaxCatcher::new()),
             wefax_enabled: Cell::new(false),
             auto_recorder: RefCell::default(),
+            pass_log: crate::pass_log::PassLog::default(),
             satellite_handoff: RefCell::new(SatelliteHandoff::Idle),
             wefax_tick_armed: Cell::new(false),
             wefax_last_state: Cell::new(sdr_core::messages::WefaxState::Idle),
@@ -808,7 +814,8 @@ impl AppState {
     /// `true` if the app is actively writing pass artifacts to disk
     /// OR holds in-memory imagery that hasn't been flushed yet — any
     /// APT pass, LRPT pass, SSTV pass, audio recording, IQ recording,
-    /// queued [`PendingSstvExport`] retry batches, a live or queued WEFAX
+    /// scheduled attempts or pending log writes, queued [`PendingSstvExport`]
+    /// retry batches, a live or queued WEFAX
     /// chart, a pending save or a chart imaging under auto-catch.
     /// Used to gate the tray-Quit confirmation modal.
     ///
@@ -822,7 +829,8 @@ impl AppState {
     /// imagery only in memory and the user could quit without warning.
     #[must_use]
     pub fn is_recording(&self) -> bool {
-        self.apt_recording.in_progress()
+        self.pass_log.in_progress()
+            || self.apt_recording.in_progress()
             || self.lrpt_recording_pass.borrow().is_some()
             || self.lrpt_saves.in_progress()
             || self.sstv_recording_pass.borrow().is_some()

@@ -20,7 +20,9 @@ pub(super) use saves_lrpt::on_save_lrpt_pass;
 mod handoff;
 #[cfg(test)]
 pub(super) use handoff::restore_pass;
-pub(super) use handoff::{dispatch_start, finish_restore, finish_wefax_handoff, interrupt_on_stop};
+pub(super) use handoff::{
+    dispatch_start, finish_restore, finish_wefax_handoff, interrupt_on_stop, reject_attempt,
+};
 mod recorder;
 mod tick;
 use doppler::wire_doppler;
