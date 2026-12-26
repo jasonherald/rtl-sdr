@@ -16,6 +16,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 sdr-pipeline.workspace = true
 serde_json.workspace = true
 hound.workspace = true

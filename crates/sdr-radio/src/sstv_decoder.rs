@@ -34,3 +34,19 @@ pub fn write_decoded_line(
         handle.write_line(row, spec.line_pixels, height, pixels);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sstv_image::SstvImage;
+
+    #[test]
+    fn out_of_range_lines_do_not_start_an_image() {
+        let image = SstvImage::new().handle();
+        let mode = SstvMode::Robot12Bw;
+        for line in [slowrx::for_mode(mode).image_lines, u32::MAX] {
+            write_decoded_line(&image, mode, line, &[[1, 2, 3]; 320]);
+            assert!(image.snapshot().is_none());
+        }
+    }
+}

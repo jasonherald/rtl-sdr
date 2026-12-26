@@ -17,7 +17,9 @@ fall inside. The early May 8 and late May 12 recordings were outside.
 
 Run the following commands from the repository root with a fresh
 output directory and the original WAVs. All files here are 48 kHz
-stereo float audio. No radio or display is required.
+stereo float audio. No radio or display is required. The replay saves
+images in a subdirectory named after each WAV without its extension.
+It rejects repeated names and existing subdirectories before decoding.
 
 ```bash
 cargo build --locked --release -p sdr-radio --example sstv_decode_wav

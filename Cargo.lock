@@ -3085,6 +3085,7 @@ dependencies = [
 name = "sdr-radio"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "hound",
  "image",
  "sdr-dsp",

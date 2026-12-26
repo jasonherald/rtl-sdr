@@ -5,8 +5,9 @@
 //! Every file starts a fresh receiver. With --robot36, seed the same
 //! fallback the app remembers after a confirmed Robot 36 header.
 
+use std::collections::HashSet;
 use std::error::Error;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use hound::{SampleFormat, WavReader};
@@ -116,19 +117,25 @@ impl<'a> Replay<'a> {
     fn save(&mut self, kind: &str) -> Result<()> {
         // Snapshot only received rows, so EOF fragments are visibly cropped.
         let snap = self.image.snapshot().ok_or("completion without any rows")?;
-        std::fs::create_dir_all(self.output)?;
-        let path = self.output.join(format!("{:03}-{kind}.png", self.files));
-        let mut png = tempfile::NamedTempFile::new_in(self.output)?;
-        {
-            let mut out = BufWriter::new(&mut png);
-            PngEncoder::new(&mut out).write_image(
-                snap.pixels.as_flattened(),
-                snap.width,
-                snap.lines_written,
-                image::ExtendedColorType::Rgb8,
-            )?;
-            out.flush()?;
+        if self.files == 0 {
+            // Reserve this recording's folder only when it has a frame.
+            if let Some(root) = self.output.parent() {
+                std::fs::create_dir_all(root)?;
+            }
+            std::fs::create_dir(self.output)?;
         }
+        let path = self.output.join(format!("{:03}-{kind}.png", self.files));
+        // SSTV frames have bounded dimensions. Finish the PNG in memory
+        // so even a disk error on the final chunk is reported by write_all.
+        let mut encoded = Vec::new();
+        PngEncoder::new(&mut encoded).write_image(
+            snap.pixels.as_flattened(),
+            snap.width,
+            snap.lines_written,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        let mut png = tempfile::NamedTempFile::new_in(self.output)?;
+        png.write_all(&encoded)?;
         png.persist_noclobber(&path)?;
         self.files += 1;
         self.pending = 0;
@@ -173,25 +180,57 @@ fn decode(input: &Path, output: &Path, fallback: Option<SstvMode>) -> Result<(f6
     Ok((seconds, replay.counts))
 }
 
+fn command() -> clap::Command {
+    clap::Command::new("sstv_decode_wav")
+        .about("Replay SDR-RS float audio WAVs and save recovered SSTV images")
+        .arg(clap::arg!(--robot36 "Seed lost-header recovery with Robot 36"))
+        .arg(
+            clap::arg!(<OUT_DIR> "Directory for recovered PNGs")
+                .value_parser(clap::value_parser!(PathBuf)),
+        )
+        .arg(
+            clap::arg!(<WAV> ... "One or more mono or stereo audio WAVs")
+                .value_parser(clap::value_parser!(PathBuf)),
+        )
+}
+
+// Validate the whole batch before writing even the first recording.
+fn plan_inputs<'a>(
+    root: &Path,
+    inputs: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<Vec<(&'a Path, PathBuf)>> {
+    let mut stems = HashSet::new();
+    let mut plan = Vec::new();
+    for path in inputs {
+        let stem = path.file_stem().ok_or("missing WAV filename")?;
+        if !stems.insert(stem) {
+            return Err(format!("duplicate WAV filename stem for {}", path.display()).into());
+        }
+        let dir = root.join(stem);
+        if dir.try_exists()? {
+            return Err(format!("output directory already exists at {}", dir.display()).into());
+        }
+        plan.push((path.as_path(), dir));
+    }
+    Ok(plan)
+}
+
 fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1).peekable();
-    let fallback = args
-        .next_if(|a| a == "--robot36")
-        .map(|_| SstvMode::Robot36);
-    let Some(root) = args
-        .next()
-        .map(PathBuf::from)
-        .filter(|_| args.peek().is_some())
-    else {
-        return Err("usage: sstv_decode_wav [--robot36] OUT_DIR FILE.wav ...".into());
-    };
+    let args = command().get_matches();
+    let fallback = args.get_flag("robot36").then_some(SstvMode::Robot36);
+    let root = args
+        .get_one::<PathBuf>("OUT_DIR")
+        .ok_or("missing output path")?;
+    let inputs = args
+        .get_many::<PathBuf>("WAV")
+        .ok_or("missing input files")?;
+    let plan = plan_inputs(root, inputs)?;
     println!(
         "file\tseconds\tvis\tunknown\tfallback\tsync\tlines\tpartial_lines\tcomplete\trejected"
     );
-    for path in args.map(PathBuf::from) {
-        let dir = root.join(path.file_stem().ok_or("missing WAV filename")?);
+    for (path, dir) in plan {
         let (seconds, c) =
-            decode(&path, &dir, fallback).map_err(|e| format!("{}: {e}", path.display()))?;
+            decode(path, &dir, fallback).map_err(|e| format!("{}: {e}", path.display()))?;
         println!(
             "{}\t{seconds:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             path.display(),
