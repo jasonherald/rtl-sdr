@@ -280,6 +280,14 @@ impl Job {
         self.missing.len()
     }
 
+    /// Sum APID rows once. Composites count as additional files only.
+    pub(super) fn outcome_counts(&self) -> (usize, usize) {
+        let lines = self
+            .image
+            .with_assembler(|a| a.channels().map(|(_, c)| c.lines).sum());
+        (lines, self.saved.len())
+    }
+
     fn intact(&self) -> bool {
         let Some(dir) = &self.reserved else {
             return false;

@@ -28,6 +28,7 @@ pub(crate) struct LrptSaves {
 }
 
 struct Pending {
+    attempt: Option<crate::pass_log::Attempt>,
     generation: u64,
     pass: (u32, jiff::Timestamp),
     dir: PathBuf,
@@ -100,10 +101,12 @@ pub(crate) fn finish(
     stopped: Option<LrptImage>,
 ) {
     let Some(pass) = *state.lrpt_recording_pass.borrow() else {
+        state.pass_log.abort("no LRPT recording");
         tracing::warn!("LRPT save requested without a scheduled pass");
         return;
     };
     let pending = Pending {
+        attempt: state.pass_log.take(),
         generation: state.lrpt_image.with_pass(|generation, _| generation),
         pass,
         dir,
@@ -170,7 +173,7 @@ fn finalized(state: &Rc<AppState>, image: Option<LrptImage>) {
     start(state, pending, image);
 }
 
-fn start(state: &Rc<AppState>, pending: Pending, image: Option<LrptImage>) {
+fn start(state: &Rc<AppState>, mut pending: Pending, image: Option<LrptImage>) {
     if state
         .lrpt_recording_pass
         .borrow()
@@ -180,6 +183,9 @@ fn start(state: &Rc<AppState>, pending: Pending, image: Option<LrptImage>) {
         view.reset_after_handoff();
     }
     let Some(image) = image else {
+        if let Some(attempt) = pending.attempt.take() {
+            attempt.finish(0, 0, false);
+        }
         if let Some(overlay) = pending.overlay.upgrade() {
             overlay.add_toast(plain_toast("Pass complete, but no LRPT channels decoded"));
         }
@@ -236,6 +242,11 @@ fn write(state: &Rc<AppState>, job: Job, overlay: Overlay, pending: Option<Pendi
         .unwrap_or_else(|_| (job, Err("PNG worker panicked".to_owned())));
         let saves = &state.lrpt_saves;
         let success = result.is_ok();
+        let mut pending = pending;
+        if let Some(attempt) = pending.as_mut().and_then(|pass| pass.attempt.take()) {
+            let (lines, confirmed) = job.outcome_counts();
+            attempt.finish(lines, confirmed, !success);
+        }
         let message = match result {
             Ok(()) => format!("LRPT images saved to {}", job.dir.display()),
             Err(reason) => saves.retry_later(job, &overlay, &reason),

@@ -21,6 +21,8 @@ use std::time::Instant;
 pub(crate) const MAX_FAILED_EXPORTS: usize = 4;
 
 pub(crate) struct SaveOutcome {
+    pub(crate) lines: usize,
+    pub(crate) saved: bool,
     pub(crate) retire: bool,
     pub(crate) message: String,
 }
@@ -125,7 +127,9 @@ impl AptRecording {
             .borrow_mut()
             .take_if(|p| Arc::ptr_eq(&p.image, &export.image))
             .is_some();
-        let retire = current && result.is_ok();
+        let lines = export.image.len();
+        let saved = result.is_ok();
+        let retire = current && saved;
         let message = match result {
             Ok(()) => {
                 tracing::info!("APT PNG saved to {}", export.path.display());
@@ -142,7 +146,12 @@ impl AptRecording {
                 self.queue_retry(export, &error)
             }
         };
-        SaveOutcome { retire, message }
+        SaveOutcome {
+            lines,
+            saved,
+            retire,
+            message,
+        }
     }
 
     fn queue_retry(&self, export: AptExport, error: &ViewerError) -> String {

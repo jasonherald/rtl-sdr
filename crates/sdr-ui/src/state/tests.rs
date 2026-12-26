@@ -180,6 +180,14 @@ fn is_recording_is_false_when_idle() {
 const ISS_NORAD_ID: u32 = 25_544;
 const NOAA_LRPT_PLACEHOLDER_ID: u32 = 33_592;
 
+fn assert_pending_handoff_is_recording() {
+    // A scheduled pass awaiting handoff has no active viewer slot yet.
+    let waiting = make_test_state();
+    let output = crate::sidebar::satellites_recorder::PassOutput::AptPng("unused.png".into());
+    crate::pass_log::tests::arm(&waiting.pass_log, output, None);
+    assert!(waiting.is_recording());
+}
+
 #[test]
 fn is_recording_table() {
     // Each row: (apt, lrpt, sstv, audio, iq, sstv_pending, wefax, expected)
@@ -207,6 +215,7 @@ fn is_recording_table() {
         (false, false, false, false, false, true, false, true),
         (false, false, false, false, false, false, true, true),
     ];
+    assert_pending_handoff_is_recording();
     for (apt, lrpt, sstv, audio, iq, sstv_pending, wefax, expected) in cases {
         let s = make_test_state();
         if apt {

@@ -124,6 +124,7 @@ pub(super) fn interpret_recorder_action(
         }
         RecorderAction::StartAutoAudioRecord(path) => {
             tracing::info!("auto-record AOS: requesting WAV writer at {path:?}");
+            deps.state.pass_log.audio_requested(&path);
             let command = if matches!(
                 *deps.state.satellite_handoff.borrow(),
                 crate::state::SatelliteHandoff::Confirmed
@@ -162,7 +163,9 @@ pub(super) fn interpret_recorder_action(
         RecorderAction::SaveLrptPass { dir, stopped_image } => {
             on_save_lrpt_pass(deps, dir, stopped_image);
         }
-        RecorderAction::SaveSstvPass(dir) => on_save_sstv_pass(deps, dir),
+        RecorderAction::SaveSstvPass(dir) => {
+            on_save_sstv_pass(&deps.state, &deps.toast_overlay, dir);
+        }
         RecorderAction::RestoreTune(saved) => {
             super::handoff::restore_pass(&deps.state, saved, |tune| on_restore_tune(deps, tune));
         }
@@ -385,8 +388,10 @@ fn aos_lrpt(
     // fires. Mirrors the APT
     // APT pass pattern from PR #571
     // round 4. Per CR round 2 on PR #575.
-    let aos = jiff::Timestamp::now();
-    *deps.state.lrpt_recording_pass.borrow_mut() = Some((norad_id, aos));
+    let pass = super::handoff::scheduled_lrpt_pass(&deps.state)
+        .filter(|(id, _)| *id == norad_id)
+        .unwrap_or_else(|| (norad_id, jiff::Timestamp::now()));
+    *deps.state.lrpt_recording_pass.borrow_mut() = Some(pass);
 }
 
 /// SSTV AOS wiring. Split out of [`on_recorder_aos`] per the 50-NLOC
@@ -408,14 +413,9 @@ fn aos_sstv(
     // CR round 8 on PR #543.
     crate::sstv_viewer::open_sstv_viewer_if_needed(&deps.parent_provider, &deps.state);
     deps.state.sstv_image.clear();
-    // Failed-pass images now live in
-    // `sstv_pending_export` keyed by their
-    // original pass directory (moved there at
-    // `SaveSstvPass` time, not here at AOS).
-    // The current-pass buffer is the round-4
-    // simple clear. Per CR round 6 #21 on
-    // PR #599 (refines round 5 #20).
-    deps.state.sstv_completed_images.borrow_mut().clear();
+    // An older pass may still be exporting. Its worker owns the previous
+    // queue until it has accounted for any frames delivered during export.
+    deps.state.sstv_completed_images.replace(Rc::default());
     if let Some(view) = deps.state.sstv_viewer.borrow().as_ref() {
         view.clear();
     }

@@ -32,6 +32,7 @@ sherpa-rocm = ["sherpa", "sdr-transcription/sherpa-rocm"]
 # `#![cfg(target_os = "linux")]` gate in `src/lib.rs`.
 
 [dependencies]
+futures-channel = "0.3"
 # The headless engine. sdr-core owns the DSP controller, the message
 # enums, the SharedFftBuffer, and the WAV writer; sdr-ui consumes them
 # through the Engine facade plus a few re-exports for backward compat.

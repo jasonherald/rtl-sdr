@@ -3291,6 +3291,7 @@ dependencies = [
  "bytemuck",
  "cairo-rs",
  "criterion",
+ "futures-channel",
  "gtk4",
  "hound",
  "jiff",

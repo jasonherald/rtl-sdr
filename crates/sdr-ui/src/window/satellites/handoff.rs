@@ -43,12 +43,19 @@ pub(in crate::window) fn dispatch_start(
     }
 }
 
-fn cancel_attempt(state: &AppState) {
-    state.satellite_handoff.replace(SatelliteHandoff::Idle);
+/// Retire an unstarted pass. Otherwise the next tick could emit save
+/// actions against live data that never belonged to this attempt.
+pub(in crate::window) fn reject_attempt(state: &AppState, reason: &str) {
+    state.pass_log.abort(reason);
     state
         .auto_recorder
         .borrow_mut()
         .interrupt(Interruption::Rejected);
+}
+
+fn cancel_attempt(state: &AppState) {
+    state.satellite_handoff.replace(SatelliteHandoff::Idle);
+    reject_attempt(state, "receiver handoff cancelled");
     if state.acars_was_engaged_pre_pass.replace(false) && state.is_running.get() {
         state.send_dsp(UiToDsp::SetAcarsEnabled(true));
     }
@@ -187,7 +194,44 @@ pub(in crate::window) fn interrupt_on_stop(
     }
 }
 
+/// Both the recording marker and a stopped, empty pass use the same
+/// predicted start. The callback clock can differ by the AOS lead time.
+pub(super) fn scheduled_lrpt_pass(state: &AppState) -> Option<(u32, jiff::Timestamp)> {
+    use crate::sidebar::satellites_panel::norad_id_for_pass;
+    use crate::sidebar::satellites_recorder::{PassOutput, State};
+
+    let recorder = state.auto_recorder.borrow();
+    let (State::BeforePass {
+        pass,
+        output: PassOutput::LrptDir(_),
+        ..
+    }
+    | State::Recording {
+        pass,
+        output: PassOutput::LrptDir(_),
+        ..
+    }) = recorder.state()
+    else {
+        return None;
+    };
+    Some((norad_id_for_pass(pass)?, pass.start))
+}
+
 fn finish_interruption(state: &AppState, reason: Interruption) {
+    state.pass_log.interrupt();
+    // No detached LRPT pixels means no save action or async callback to
+    // retire the slot. A finalizing pass still owns its pending callback.
+    if matches!(reason, Interruption::Recording(None))
+        && let Some(pass) = scheduled_lrpt_pass(state)
+    {
+        state
+            .lrpt_recording_pass
+            .borrow_mut()
+            .take_if(|p| *p == pass);
+        if let Some(attempt) = state.pass_log.take() {
+            attempt.finish(0, 0, false);
+        }
+    }
     let actions = state.auto_recorder.borrow_mut().interrupt(reason);
     let interpret = state
         .recorder_action_interpreter
@@ -199,6 +243,8 @@ fn finish_interruption(state: &AppState, reason: Interruption) {
             interpret(action);
         }
     }
+    // A successful save dispatch already moved the attempt to its worker.
+    state.pass_log.abort("stopped before save");
     wefax::end_satellite_pass(state, false);
 }
 
