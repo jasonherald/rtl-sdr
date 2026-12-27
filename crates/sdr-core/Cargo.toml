@@ -16,6 +16,10 @@ repository.workspace = true
 #
 # The UI depends on sdr-core. sdr-core depends on no UI code.
 
+[features]
+# Construct a ready spectrum frame for downstream widget tests.
+test-support = []
+
 [dependencies]
 arrayvec.workspace = true
 sdr-acars.workspace = true

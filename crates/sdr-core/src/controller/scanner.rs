@@ -345,10 +345,8 @@ pub(super) fn handle_set_scanner_enabled(
         ));
         return;
     }
-    if enabled && stop_any_recording(state, dsp_tx) {
-        let _ = dsp_tx.send(DspToUi::ScannerMutexStopped(
-            ScannerMutexReason::RecordingStoppedForScanner,
-        ));
+    if enabled {
+        handoff_recording(state, dsp_tx);
     }
     // Without a gating squelch there is no carrier detection,
     // so the scanner can only hop on dwell timeouts and never
@@ -367,4 +365,28 @@ pub(super) fn handle_set_scanner_enabled(
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::SetEnabled(enabled));
     apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Close the UI stop fence with the actual tune after any restore or
+/// late successful hop. Internal scanner handoffs do not request an ack.
+pub(super) fn acknowledge_stop(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    let _ = dsp_tx.send(DspToUi::ScannerStopped(crate::messages::ScannerTune {
+        center_hz: state.center_freq,
+        vfo_hz: state.vfo_offset,
+        mode: state.radio.current_mode(),
+        bandwidth: state.bandwidth,
+        ctcss: state.radio.ctcss_mode(),
+        ctcss_sustained: state.radio.ctcss_sustained(),
+        voice_squelch: state.radio.voice_squelch_mode(),
+        voice_squelch_open: state.radio.voice_squelch_open(),
+    }));
+}
+
+/// Both panel modes release manual writers and report the same UI handoff.
+pub(super) fn handoff_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    if stop_any_recording(state, dsp_tx) {
+        let _ = dsp_tx.send(DspToUi::ScannerMutexStopped(
+            ScannerMutexReason::RecordingStoppedForScanner,
+        ));
+    }
 }

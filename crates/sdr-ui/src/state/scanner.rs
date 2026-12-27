@@ -106,7 +106,8 @@ impl ScannerHandoff {
                 self.0.set(pending);
                 true
             }
-            DspToUi::ScannerRetuneFailed(_)
+            DspToUi::ClusterScanner(_)
+            | DspToUi::ScannerRetuneFailed(_)
             | DspToUi::ScannerStateChanged(_)
             | DspToUi::ScannerEmptyRotation
             | DspToUi::ScannerMutexStopped(

@@ -101,6 +101,8 @@ pub struct ScannerAxisLock {
     pub min_hz: f64,
     /// Upper bound of the locked X axis, absolute Hz.
     pub max_hz: f64,
+    /// Verified receiver center. The highlighted owner may be off-center.
+    pub cluster_center_hz: Option<u64>,
     /// Centre frequency of the channel the scanner is currently
     /// sampling, absolute Hz. `None` between
     /// `enter_scanner_mode` and the first
@@ -115,7 +117,33 @@ pub struct ScannerAxisLock {
     pub active_channel_bw_hz: Option<f64>,
 }
 
+impl ScannerAxisLock {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "cluster centers are exact integer Hz"
+    )]
+    pub(super) fn fft_center_hz(&self) -> Option<f64> {
+        self.cluster_center_hz
+            .map(|hz| hz as f64)
+            .or(self.active_channel_hz)
+    }
+}
+
 impl SpectrumHandle {
+    /// Consume at most one frame after handling pending window changes.
+    /// Frames crossing a visit or scanner handoff cannot update either pane.
+    pub(crate) fn poll_receiver_frame(&self, buffer: &sdr_core::SharedFftBuffer) {
+        buffer.take_frame_if_ready(|data, center| {
+            if self
+                .scanner_axis_lock()
+                .and_then(|lock| lock.cluster_center_hz)
+                == center
+            {
+                self.push_fft_data(data);
+            }
+        });
+    }
+
     /// Push a new FFT frame into both the FFT plot and waterfall display.
     ///
     /// Applies the current averaging mode before storing into the display buffer.
@@ -341,14 +369,31 @@ impl SpectrumHandle {
             );
             return;
         }
+        self.set_cluster_center(None);
         *self.scanner_axis_lock.borrow_mut() = Some(ScannerAxisLock {
             min_hz,
             max_hz,
+            cluster_center_hz: None,
             active_channel_hz: None,
             active_channel_bw_hz: None,
         });
         self.fft_area.queue_draw();
         self.waterfall_area.queue_draw();
+    }
+
+    /// Keep waterfall history on the wide axis, but never average the
+    /// old window's trace with bins captured around a different center.
+    pub(crate) fn set_cluster_center(&self, center: Option<u64>) {
+        if let Some(lock) = self.scanner_axis_lock.borrow_mut().as_mut()
+            && lock.cluster_center_hz != center
+        {
+            lock.cluster_center_hz = center;
+            self.avg_buffer.borrow_mut().clear();
+            if let Some(plot) = self.fft_state.borrow_mut().as_mut() {
+                plot.current_data.clear();
+            }
+            self.fft_area.queue_draw();
+        }
     }
 
     /// Update the active-channel context within an engaged
@@ -413,6 +458,7 @@ impl SpectrumHandle {
     /// channel ± half BW" view on the next render. Per issue
     /// #516.
     pub fn exit_scanner_mode(&self) {
+        self.set_cluster_center(None);
         *self.scanner_axis_lock.borrow_mut() = None;
         self.fft_area.queue_draw();
         self.waterfall_area.queue_draw();

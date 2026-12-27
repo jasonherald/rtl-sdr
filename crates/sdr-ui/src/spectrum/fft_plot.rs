@@ -362,10 +362,9 @@ impl FftPlotRenderer {
             let _ = cr.fill();
         }
 
-        // Trace — only renders if we know which channel is
-        // active. Bins project to absolute X via
-        // `bin_to_locked_x`.
-        let Some(active_hz) = lock.active_channel_hz else {
+        // The receiver center sets the trace position independently of
+        // the channel highlight, including while looking for a caller.
+        let Some(active_hz) = lock.fft_center_hz() else {
             return;
         };
         if fft_data.is_empty() {

@@ -1,0 +1,186 @@
+//! Build a complete plan against the live source before touching hardware.
+use super::{ClusterWindowRequest, DspState, SourceType, audio};
+use sdr_scanner::cluster::{ClusterConfig, ClusterLimits, ClusterRotation, ClusterSquelch};
+use std::ops::RangeInclusive;
+
+fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
+    let radio = &state.radio;
+    let gate = radio.if_chain();
+    let squelch = if gate.auto_squelch_enabled() {
+        ClusterSquelch::Auto
+    } else if gate.squelch_enabled() {
+        ClusterSquelch::Manual(gate.squelch_level())
+    } else {
+        ClusterSquelch::Disabled
+    };
+    ClusterConfig {
+        squelch,
+        device_voice: radio.voice_squelch_mode(),
+        ctcss_threshold: radio.ctcss_threshold(),
+        software_agc: radio.software_agc_preference(),
+        high_pass: radio.high_pass_preference(),
+        deemphasis: radio.deemphasis_mode(),
+        notch_hz: radio
+            .af_chain()
+            .notch_enabled()
+            .then(|| radio.af_chain().notch_frequency()),
+        priority_interruption,
+    }
+}
+
+// The source applies the converter offset before validating the device's
+// u32 range. Here both sides refer to exact integer Hz on the display axis.
+#[allow(clippy::cast_precision_loss, reason = "bounded to exact f64 integers")]
+fn same_display_center(current: f64, requested: u64) -> bool {
+    const MAX_EXACT_HZ: u64 = 1 << f64::MANTISSA_DIGITS;
+    requested <= MAX_EXACT_HZ && current.to_bits() == (requested as f64).to_bits()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum StartError {
+    #[error("Cluster scan needs the current live receiver")]
+    WrongSource,
+    #[error("Receiver unavailable")]
+    Missing,
+    #[error("No verified IQ boundary. Use sequential scanning on this source.")]
+    Unverified,
+    #[error("Receiver sample rate is unverified")]
+    Rate,
+    #[error("Receiver center changed")]
+    Moved,
+    #[error("Receiver or audio tap already in use")]
+    Busy,
+    #[error("Cluster scan cannot use FM IF noise reduction yet (#1120)")]
+    NoiseReduction,
+    #[error("No supported cluster range for this converter")]
+    Converter,
+    #[error("Scanner panel closed")]
+    PanelClosed,
+    #[error("Recording already in use")]
+    Recording,
+    #[error("Transcription tap already in use")]
+    Transcription,
+    #[error("Cluster snapshot contains a locked-out bookmark")]
+    LockedOut,
+}
+
+/// Engine clients have their own speech feed. The bookmark panel alone
+/// can reuse a live transcription tap and hand off manual recordings.
+pub(super) fn check_engine(
+    state: &DspState,
+    request: &ClusterWindowRequest,
+) -> Result<(), StartError> {
+    check_source(state, request.source_id, request.center_hz)?;
+    if audio::recording_active(state) {
+        return Err(StartError::Recording);
+    }
+    if state.transcription_tx.is_some() {
+        return Err(StartError::Transcription);
+    }
+    if request
+        .channels
+        .iter()
+        .any(|ch| state.scanner.is_locked_out(&ch.key))
+    {
+        return Err(StartError::LockedOut);
+    }
+    Ok(())
+}
+
+pub(super) fn check_source(
+    state: &DspState,
+    source_id: crate::messages::SourceSelectionId,
+    center_hz: u64,
+) -> Result<(), StartError> {
+    if !state.running || state.source_id != source_id {
+        return Err(StartError::WrongSource);
+    }
+    let source = state.source.as_ref().ok_or(StartError::Missing)?;
+    match state.source_type {
+        SourceType::Airspy => {}
+        SourceType::RtlSdr if source.read_segment().is_some() => {}
+        _ => return Err(StartError::Unverified),
+    }
+    let rate = source.sample_rate();
+    if !rate.is_finite()
+        || rate.to_bits() != state.sample_rate.to_bits()
+        || state.frontend.sample_rate().to_bits() != state.sample_rate.to_bits()
+    {
+        return Err(StartError::Rate);
+    }
+    if !same_display_center(state.center_freq, center_hz) {
+        return Err(StartError::Moved);
+    }
+    check_ownership(state)
+}
+
+fn check_ownership(state: &DspState) -> Result<(), StartError> {
+    if state.scanner_active()
+        || state.acars_pre_lock.is_some()
+        || state.orbcomm_enabled
+        || state.wefax_handoff.is_some()
+        || state.wefax_image.is_some()
+        || state.sstv_image.is_some()
+        || state.lrpt_image.is_some()
+        || state.audio_tap_tx.is_some()
+    {
+        return Err(StartError::Busy);
+    }
+    if state.radio.if_chain().fm_if_nr_enabled() {
+        return Err(StartError::NoiseReduction);
+    }
+    Ok(())
+}
+
+// The caller supplies the tuner-specific limits. Also check every planned
+// center against the local adapters' integer-Hz converter arithmetic.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn legal_centers(
+    offset: f64,
+    requested: RangeInclusive<u64>,
+) -> Result<RangeInclusive<u64>, String> {
+    const MAX_EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
+    if !offset.is_finite() || offset.fract() != 0.0 || offset > f64::from(u32::MAX) {
+        return Err("Invalid cluster converter offset".into());
+    }
+    let min = (*requested.start()).max((-offset).max(0.0) as u64);
+    let max = (*requested.end())
+        .min(MAX_EXACT)
+        .min((f64::from(u32::MAX) - offset) as u64);
+    if min > max {
+        return Err("No legal cluster center after converter correction".into());
+    }
+    Ok(min..=max)
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(super) fn prepare(
+    state: &DspState,
+    channels: Vec<sdr_scanner::ScannerChannel>,
+    center_hz: u64,
+    edge_guard_hz: u32,
+    priority_interruption: bool,
+    range: Option<RangeInclusive<u64>>,
+) -> Result<ClusterRotation, String> {
+    let centers = match range {
+        Some(range) => legal_centers(state.converter_offset_hz, range)?,
+        None => center_hz..=center_hz,
+    };
+    let rate = state.frontend.effective_sample_rate();
+    let limits = ClusterLimits {
+        capture_rate_hz: state.sample_rate.floor() as u32,
+        edge_guard_hz,
+        vfo_span_hz: rate.floor() as u32,
+        min_center_hz: *centers.start(),
+        max_center_hz: *centers.end(),
+    };
+    let rotation = ClusterRotation::new(
+        channels,
+        limits,
+        center_hz,
+        rate,
+        profile(state, priority_interruption),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(rotation)
+}

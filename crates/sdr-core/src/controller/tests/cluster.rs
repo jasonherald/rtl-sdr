@@ -6,6 +6,8 @@ use sdr_scanner::{ChannelKey, ScannerChannel};
 use sdr_types::{DemodMode, SourceError};
 use std::f64::consts::TAU;
 
+mod bookmarks;
+use bookmarks::bookmark;
 mod handoffs;
 mod rotation;
 mod rtl;
@@ -50,6 +52,7 @@ fn upper_iq() -> Vec<Complex> {
 }
 
 struct LocalReceiver {
+    deferred: Option<mpsc::Sender<f64>>,
     signal: Vec<Complex>,
     rates: [f64; 1],
     input: mpsc::Receiver<Input>,
@@ -68,8 +71,13 @@ impl Source for LocalReceiver {
     fn stop(&mut self) -> Result<(), SourceError> {
         Ok(())
     }
-    fn tune(&mut self, _: f64) -> Result<(), SourceError> {
-        unreachable!("a deferred tune cannot confirm cluster coverage")
+    fn tune(&mut self, hz: f64) -> Result<(), SourceError> {
+        self.deferred
+            .as_ref()
+            .expect("a deferred tune cannot confirm cluster coverage")
+            .send(hz)
+            .unwrap();
+        Ok(())
     }
     fn tune_now(&mut self, hz: f64) -> Result<(), SourceError> {
         self.tunes.send(hz).unwrap();
@@ -148,22 +156,6 @@ impl Output {
     }
 }
 
-fn bookmark(offset: i32) -> ScannerChannel {
-    ScannerChannel {
-        key: ChannelKey {
-            name: format!("offset {offset}"),
-            frequency_hz: u64::from(CENTER.strict_add_signed(offset)),
-        },
-        demod_mode: DemodMode::Nfm,
-        bandwidth: BANDWIDTH,
-        ctcss: None,
-        voice_squelch: None,
-        priority: 0,
-        dwell_ms: sdr_scanner::DEFAULT_DWELL_MS,
-        hang_ms: HANG_MS,
-    }
-}
-
 impl Rig {
     fn new(failure: Option<SourceError>) -> Self {
         Self::with_receiver(failure, |receiver| Box::new(receiver))
@@ -187,6 +179,7 @@ impl Rig {
         let (reject, failures) = mpsc::channel();
         let mut state = DspState::new(tx.clone()).unwrap();
         state.source = Some(wrap(LocalReceiver {
+            deferred: None,
             signal: upper_iq(),
             rates: [f64::from(RATE)],
             input: rx,
