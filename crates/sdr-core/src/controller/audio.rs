@@ -5,13 +5,9 @@ use super::{
     IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, apply_scanner_commands, mpsc,
     stop_transcription,
 };
-use sdr_types::Protocol;
+use sdr_types::{Protocol, SinkError};
 
 /// Is audio or IQ recording currently active?
-///
-/// Used by future scanner tasks; suppress the unused-function lint
-/// so it survives until the first call site arrives.
-#[allow(dead_code)]
 pub(super) fn recording_active(state: &DspState) -> bool {
     state.audio_writer.is_some() || state.iq_writer.is_some()
 }
@@ -365,7 +361,8 @@ pub(super) fn handle_enable_audio_tap(
 /// recording starts and tell the UI why. Shared by the audio and IQ
 /// recording paths (CR on PR #842).
 fn stop_scanner_for_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    if state.scanner.is_enabled() {
+    if state.scanner_active() {
+        super::cluster::stop(state);
         let cmds = state
             .scanner
             .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
@@ -382,3 +379,83 @@ pub(super) fn handle_disable_audio_tap(state: &mut DspState) {
     state.audio_tap_tx = None;
     tracing::info!("audio tap disabled");
 }
+
+/// Both receive paths deliver their final stereo PCM through this sink.
+pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_count: usize) {
+    // Apply volume with perceptual (power-law) scaling.
+    // Quadratic curve maps the linear slider to perceived loudness.
+    let vol = state.volume * state.volume;
+    for s in &mut state.audio_buf[..audio_count] {
+        s.l *= vol;
+        s.r *= vol;
+    }
+
+    // Scanner mute: fill the audio buffer with
+    // silence in-place when the scanner is in a
+    // non-Listening phase (Retuning / Dwelling /
+    // Hanging). The DSP chain still runs — we only
+    // silence the PCM that reaches the audio device.
+    // No allocation per block; `slice.fill` overwrites
+    // existing contents.
+    if state.scanner_muted {
+        state.audio_buf[..audio_count].fill(sdr_types::Stereo::default());
+    }
+
+    // Send to the selected audio sink.
+    if audio_count > 0 {
+        state.audio_frames_written = state
+            .audio_frames_written
+            .saturating_add(audio_count as u64);
+    }
+    // Skip the write if the sink has already
+    // gone offline this session. Without this
+    // gate, every audio block would re-trip
+    // the terminal-error branch below (the
+    // sink stays in place after stop(), so
+    // `write_samples` keeps returning
+    // NotRunning) and re-emit the same
+    // status/error event at DSP cadence —
+    // ~50 events/sec of log noise + UI churn.
+    // Per `CodeRabbit` round 2 on PR #351.
+    // Cleared on the next successful start.
+    if !state.audio_sink_offline
+        && let Err(e) = state
+            .audio_sink
+            .write_samples(&state.audio_buf[..audio_count])
+    {
+        handle_sink_error(state, dsp_tx, &e);
+    }
+}
+
+fn handle_sink_error(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &SinkError) {
+    // Terminal failures: surface to UI once and stop the sink.
+    if matches!(e, SinkError::Disconnected | SinkError::NotRunning) {
+        tracing::warn!(
+            sink_type = ?state.audio_sink_type,
+            "audio sink died: {e}"
+        );
+        // Distinct event for the network sink so the
+        // settings panel's status row can update
+        // independently of the toast for local
+        // device failures. Per issue #247.
+        if matches!(state.audio_sink_type, AudioSinkType::Network) {
+            let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Error {
+                message: format!("{e}"),
+            }));
+        } else {
+            let _ = dsp_tx.send(DspToUi::Error(
+                "Audio output lost — restart playback".to_string(),
+            ));
+        }
+        let _ = state.audio_sink.stop();
+        // Latch — see the docstring on
+        // `audio_sink_offline` for the
+        // full one-shot rationale.
+        state.audio_sink_offline = true;
+    } else {
+        tracing::debug!("audio write: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

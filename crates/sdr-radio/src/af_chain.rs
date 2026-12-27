@@ -364,6 +364,16 @@ impl AfChain {
         Ok(())
     }
 
+    /// Forget audio evidence from a previous carrier without changing
+    /// the configured tone, voice mode or thresholds. A short IF dropout
+    /// must not let the next transmission inherit a sustained tone.
+    pub fn reset_squelch_history(&mut self) {
+        if let Some(detector) = &mut self.ctcss_detector {
+            detector.reset();
+        }
+        self.voice_squelch.reset();
+    }
+
     /// Returns the current CTCSS squelch mode.
     pub fn ctcss_mode(&self) -> CtcssMode {
         self.ctcss_mode
