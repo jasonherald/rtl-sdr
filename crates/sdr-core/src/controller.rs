@@ -952,9 +952,15 @@ impl DspState {
 /// Handle a single UI command.
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
-    cluster::before_command(state, &cmd);
+    cluster::before_command(state, dsp_tx, &cmd);
     match cmd {
-        UiToDsp::StartClusterWindow(request) => cluster::start(state, dsp_tx, *request),
+        UiToDsp::StartClusterWindow(request) => cluster::start(state, dsp_tx, *request, None),
+        UiToDsp::StartClusterScan {
+            request,
+            center_range_hz,
+        } => {
+            cluster::start(state, dsp_tx, *request, Some(center_range_hz));
+        }
         UiToDsp::Start => {
             source::handle_start(state, dsp_tx);
         }
@@ -1525,7 +1531,7 @@ fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 
 /// Stop the source and release resources.
 fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    cluster::stop(state);
+    cluster::retire(state);
     // ACARS teardown (epic #474). MUST run BEFORE `source.stop()`
     // so the synthetic disengage can physically retune the live
     // source back to the user's pre-lock rate/center via
@@ -1889,7 +1895,7 @@ fn process_iq_block(
         Ok((processed_count, fft_ready)) => {
             // Write FFT data to shared buffer (zero allocation — no Vec
             // cloned across threads, avoiding glibc arena fragmentation).
-            if fft_ready {
+            if fft_ready && cluster::on_manual_center(state) {
                 fft_shared.write(&state.fft_buf);
                 state.fft_buf.fill(0.0);
             }
@@ -2383,7 +2389,7 @@ fn process_iq_block(
             }
         }
         Err(e) => {
-            cluster::frontend_failed(state, &e);
+            cluster::frontend_failed(state, dsp_tx, &e);
             tracing::warn!("frontend processing error: {e}");
         }
     }

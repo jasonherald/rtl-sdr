@@ -4,6 +4,34 @@ use core::f32::consts::PI;
 const TEST_FFT_SIZE: usize = 1024;
 const TEST_SAMPLE_RATE: f64 = 48_000.0;
 
+fn corrected_frontend() -> IqFrontend {
+    let mut fe =
+        IqFrontend::new(TEST_SAMPLE_RATE, 4, TEST_FFT_SIZE, FftWindow::Nuttall, true).unwrap();
+    fe.set_iq_correction(true);
+    fe.set_invert_iq(true);
+    fe
+}
+
+#[test]
+fn reset_stream_discards_partial_fft_and_filter_history_like_a_fresh_frontend() {
+    let mut used = corrected_frontend();
+    let mut output = vec![Complex::default(); TEST_FFT_SIZE];
+    let mut spectrum = vec![0.0; TEST_FFT_SIZE];
+    let old = vec![Complex::new(0.7, -0.3); TEST_FFT_SIZE - 1];
+    used.process(&old, &mut output, &mut spectrum).unwrap();
+    let correction = |fe: &IqFrontend| fe.iq_corrector.as_ref().unwrap().correction();
+    assert_ne!(correction(&used), Complex::default());
+    used.reset_stream();
+    assert_eq!(correction(&used), Complex::default());
+    let mut read = |mut fe: IqFrontend| {
+        let new = vec![Complex::new(-0.1, 0.2); TEST_FFT_SIZE];
+        let (n, ready) = fe.process(&new, &mut output, &mut spectrum).unwrap();
+        assert!(ready);
+        (output[..n].to_vec(), spectrum.clone())
+    };
+    assert_eq!(read(used), read(corrected_frontend()));
+}
+
 #[test]
 fn test_new() {
     let fe = IqFrontend::new(TEST_SAMPLE_RATE, 1, TEST_FFT_SIZE, FftWindow::Nuttall, true);
@@ -518,10 +546,7 @@ fn test_fft_set_enabled_idempotent() {
 #[test]
 fn display_fft_edits_preserve_the_receive_filters_and_partial_decimation() {
     let prepare = || {
-        let mut fe =
-            IqFrontend::new(TEST_SAMPLE_RATE, 4, TEST_FFT_SIZE, FftWindow::Nuttall, true).unwrap();
-        fe.set_iq_correction(true);
-        fe.set_invert_iq(true);
+        let mut fe = corrected_frontend();
         fe.set_fft_rate(10.0);
         fe.set_fft_enabled(false);
         fe

@@ -1143,7 +1143,7 @@ pub(super) fn handle_satellite_tune(
         .as_ref()
         .is_err_and(SatelliteTuneError::stops_playback);
     let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
-    if lost_tune {
+    if lost_tune && state.running {
         stop_source(state, dsp_tx);
     }
 }
@@ -1222,14 +1222,19 @@ fn try_live_tune(
         let before = source.read_segment();
         if let Err(error) = source.tune_fresh(freq) {
             if before != source.read_segment() {
-                super::cluster::interrupted(state);
+                super::cluster::interrupted(state, dsp_tx, &error)?;
             }
             return Err(error.into());
         }
-    } else {
-        source.tune_now(freq)?;
+    } else if let Err(error) = source.tune_now(freq) {
+        // A rejected Airspy handoff may have restarted the stream
+        // at the previous center. Its loss counters can be unchanged.
+        if state.cluster.is_some() {
+            super::cluster::interrupted(state, dsp_tx, &error)?;
+        }
+        return Err(error.into());
     }
-    super::cluster::stop(state);
+    super::cluster::retire(state);
     // Manual WEFAX can coexist with an already active scanner. Stop
     // its dwell timer before another hop can supersede the pass tune.
     if state.scanner.is_enabled() {

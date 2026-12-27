@@ -107,6 +107,37 @@ impl WavWriter<File> {
     pub fn new(path: &Path, sample_rate: u32, channels: u16) -> std::io::Result<Self> {
         Self::with_sink(BufWriter::new(File::create(path)?), sample_rate, channels)
     }
+
+    /// Check the destination before interrupting a scan, but neither
+    /// truncate an existing capture nor publish a new one until the
+    /// receiver handoff succeeds. A rejected handoff reports its own error.
+    pub(crate) fn after_handoff(
+        path: &Path,
+        sample_rate: u32,
+        channels: u16,
+        handoff: impl FnOnce() -> bool,
+    ) -> std::io::Result<Option<Self>> {
+        let file = match File::options().write(true).open(path) {
+            Ok(file) => {
+                if !handoff() {
+                    return Ok(None);
+                }
+                file.set_len(0)?;
+                file
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let parent = path.parent().unwrap_or_else(|| Path::new("."));
+                let pending = tempfile::NamedTempFile::new_in(parent)?;
+                if !handoff() {
+                    return Ok(None);
+                }
+                // Never replace a capture created while the tuner was busy.
+                pending.persist_noclobber(path).map_err(|e| e.error)?
+            }
+            Err(error) => return Err(error),
+        };
+        Self::with_sink(BufWriter::new(file), sample_rate, channels).map(Some)
+    }
 }
 
 impl<W: Write + Seek> WavWriter<W> {
@@ -563,6 +594,20 @@ mod tests {
         writer.finalize().unwrap(); // second call is a no-op
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn concurrent_destination_created_during_handoff_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.wav");
+        let result = WavWriter::after_handoff(&path, 48_000, 2, || {
+            assert!(!path.exists());
+            std::fs::write(&path, b"another capture").unwrap();
+            true
+        });
+        assert!(matches!(result, Err(e) if e.kind() == ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(path).unwrap(), b"another capture");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

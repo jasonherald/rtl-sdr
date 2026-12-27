@@ -4,7 +4,7 @@ use super::*;
 struct RtlReceiver {
     inner: LocalReceiver,
     segment: Option<u64>,
-    stale: bool,
+    fresh_tunes_left: usize,
     handoff_error: Option<SourceError>,
 }
 
@@ -32,7 +32,8 @@ impl Source for RtlReceiver {
             };
             return Err(error);
         }
-        if !self.stale {
+        if self.fresh_tunes_left > 0 {
+            self.fresh_tunes_left -= 1;
             self.inner.input.try_iter().for_each(drop);
             self.segment = self.segment.map(|id| id + 1);
         }
@@ -60,22 +61,22 @@ impl Source for RtlReceiver {
     }
 }
 
-fn rig(failure: Option<SourceError>, stale: bool) -> Rig {
-    with_handoff(failure, stale, None)
+pub(super) fn rig(failure: Option<SourceError>, stale: bool) -> Rig {
+    with_handoff(failure, if stale { 0 } else { usize::MAX }, None)
 }
 
 const PASS: f64 = 137_900_000.0;
 
-fn with_handoff(
+pub(super) fn with_handoff(
     failure: Option<SourceError>,
-    stale: bool,
+    fresh_tunes_left: usize,
     handoff_error: Option<SourceError>,
 ) -> Rig {
     let mut rig = Rig::with_receiver(failure, |inner| {
         Box::new(RtlReceiver {
             inner,
             segment: Some(7),
-            stale,
+            fresh_tunes_left,
             handoff_error,
         })
     });
@@ -167,7 +168,7 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
     ] {
         let accepted = failure.is_none();
         let expected = failure.as_ref().map(ToString::to_string);
-        let mut rig = with_handoff(None, false, failure);
+        let mut rig = with_handoff(None, usize::MAX, failure);
         let out = rig.start(false);
         rig.acquire(&out, Input::Upper, 1);
         rig.read(Input::Upper);
