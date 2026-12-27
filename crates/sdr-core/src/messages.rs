@@ -937,6 +937,13 @@ pub enum UiToDsp {
     SetScannerEnabled(bool),
     /// Explicit engine-only session on the current local capture (#888).
     StartClusterWindow(Box<ClusterWindowRequest>),
+    /// Plan and rotate over the complete snapshot. Supply the receiver's
+    /// legal contiguous tuning range in display Hz after converter correction.
+    /// The request center is the manual tune to restore at session end.
+    StartClusterScan {
+        request: Box<ClusterWindowRequest>,
+        center_range_hz: std::ops::RangeInclusive<u64>,
+    },
     /// Replace the scanner's channel list. UI projects bookmarks
     /// with `scan_enabled = true` into `ScannerChannel`s (folding
     /// defaults + overrides at projection time) and dispatches

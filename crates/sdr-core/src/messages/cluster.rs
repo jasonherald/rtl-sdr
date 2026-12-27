@@ -1,4 +1,4 @@
-//! Engine-only single-window cluster scan. GTK does not start this mode yet.
+//! Engine-only cluster scan. GTK does not start this mode yet.
 
 use super::SourceSelectionId;
 use sdr_scanner::ScannerChannel;
@@ -33,6 +33,13 @@ pub enum ClusterEvent {
         effective_rate_hz: f64,
         dwell_only: bool,
     },
+    /// Confirmed visit for `StartClusterScan`, including the first one.
+    /// Zero-based index in center order. This does not grant audio ownership.
+    Window {
+        index: usize,
+        total: usize,
+        center_hz: u64,
+    },
     /// Index in this request's snapshot. Never a provisional candidate.
     Owner(Option<usize>),
     Rejected(String),
@@ -42,7 +49,8 @@ pub enum ClusterEvent {
 
 /// Confirmed pre-volume stereo at 48 kHz. Split recognition segments on
 /// owner changes or noncontiguous sample ranges, including queue overflow.
-/// The half-open range uses effective IQ samples since the end of settling.
+/// The half-open range counts settled IQ across the session. It never
+/// restarts at zero on a new window and excludes discarded read tails.
 #[derive(Debug)]
 pub struct ClusterSpeech {
     pub channel_index: usize,

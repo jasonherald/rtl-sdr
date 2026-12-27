@@ -10,6 +10,7 @@ use sdr_dsp::tone_detect::CTCSS_DEFAULT_THRESHOLD;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::{DeemphasisMode, RadioError, RadioModule, af_chain::CtcssMode};
 use sdr_types::{Complex, DemodMode, DspError, Stereo};
+use std::sync::Arc;
 
 const AUDIO_RATE: f64 = 48_000.0;
 const RESAMPLER_MARGIN: usize = 16;
@@ -83,7 +84,7 @@ pub struct ClusterBlock<'a> {
 pub struct ClusterReceiver {
     detector: ClusterDetector,
     selector: ClusterSelector,
-    channels: Vec<ScannerChannel>,
+    channels: Arc<[ScannerChannel]>,
     config: ClusterConfig,
     center_hz: u64,
     current: Selection,
@@ -103,8 +104,18 @@ impl ClusterReceiver {
         rate: f64,
         config: ClusterConfig,
     ) -> Result<Self, ReceiveError> {
-        let detector = ClusterDetector::new(channels, window, center_hz, rate)?;
-        let mut selector = ClusterSelector::new(channels, &detector, config.device_voice)?
+        Self::from_snapshot(channels.into(), window, center_hz, rate, config)
+    }
+
+    pub(super) fn from_snapshot(
+        channels: Arc<[ScannerChannel]>,
+        window: &ScanCluster,
+        center_hz: u64,
+        rate: f64,
+        config: ClusterConfig,
+    ) -> Result<Self, ReceiveError> {
+        let detector = ClusterDetector::new(&channels, window, center_hz, rate)?;
+        let mut selector = ClusterSelector::new(&channels, &detector, config.device_voice)?
             .with_priority_interruption(config.priority_interruption);
         if matches!(config.squelch, ClusterSquelch::Manual(level) if !level.is_finite())
             || !(config.ctcss_threshold > 0.0 && config.ctcss_threshold <= 1.0)
@@ -119,7 +130,7 @@ impl ClusterReceiver {
         let mut receiver = Self {
             detector,
             selector,
-            channels: channels.to_vec(),
+            channels,
             config,
             center_hz,
             current: Selection::default(),
@@ -164,9 +175,23 @@ impl ClusterReceiver {
     /// at a stream boundary before accepting a new generation.
     pub fn push(
         &mut self,
-        mut iq: &[Complex],
+        iq: &[Complex],
         mut emit: impl FnMut(ClusterBlock<'_>),
     ) -> Result<(), ReceiveError> {
+        self.push_until(iq, |block| {
+            emit(block);
+            false
+        })?;
+        Ok(())
+    }
+
+    // End a visit at the exact detector interval boundary. The remainder
+    // of this read came from the old center and cannot start the next one.
+    pub(super) fn push_until(
+        &mut self,
+        mut iq: &[Complex],
+        mut emit: impl FnMut(ClusterBlock<'_>) -> bool,
+    ) -> Result<bool, ReceiveError> {
         if iq.iter().any(|s| !s.re.is_finite() || !s.im.is_finite()) {
             self.reset();
             return Err(ReceiveError::InvalidSamples);
@@ -177,17 +202,20 @@ impl ClusterReceiver {
             self.input.extend_from_slice(&iq[..n]);
             iq = &iq[n..];
             if self.input.len() == size {
-                match self.process_interval() {
+                let stop = match self.process_interval() {
                     Ok(block) => emit(block),
                     Err(error) => {
                         self.reset();
                         return Err(error);
                     }
-                }
+                };
                 self.input.clear();
+                if stop {
+                    return Ok(true);
+                }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn process_interval(&mut self) -> Result<ClusterBlock<'_>, ReceiveError> {

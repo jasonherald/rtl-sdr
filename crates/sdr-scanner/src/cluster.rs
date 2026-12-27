@@ -10,10 +10,12 @@ use std::ops::RangeInclusive;
 mod detector;
 mod geometry;
 mod receiver;
+mod rotation;
 mod selection;
 
 pub use detector::{ChannelActivity, ClusterDetector, DetectorError};
 pub use receiver::{ClusterBlock, ClusterConfig, ClusterReceiver, ClusterSquelch, ReceiveError};
+pub use rotation::{ClusterRotation, RotationError};
 pub use selection::{ClusterSelector, GateReport, Selection, SelectionError};
 
 /// One snapshot of the receiver's constraints. The legal centers must be

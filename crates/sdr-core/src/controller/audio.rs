@@ -271,7 +271,9 @@ pub(super) fn handle_start_audio_recording(
             // Recording committed — now apply the mutex.
             // Scanner, per-hit recording, and transcription
             // are mutually exclusive in Phase 1.
-            stop_scanner_for_recording(state, dsp_tx);
+            if !stop_scanner_for_recording(state, dsp_tx) {
+                return;
+            }
             // Recording ↔ transcription leg: stop any active
             // transcription tap so the two don't run concurrently.
             // `stop_transcription` is silent (no DspToUi event) —
@@ -316,7 +318,9 @@ pub(super) fn handle_start_iq_recording(
     // as `StartAudioRecording` above.
     match WavWriter::new(&path, iq_rate, IQ_CHANNELS) {
         Ok(writer) => {
-            stop_scanner_for_recording(state, dsp_tx);
+            if !stop_scanner_for_recording(state, dsp_tx) {
+                return;
+            }
             // Recording ↔ transcription mutex — see
             // StartAudioRecording for rationale.
             stop_transcription(state);
@@ -360,9 +364,11 @@ pub(super) fn handle_enable_audio_tap(
 /// Scanner ↔ recording mutex: stop a running scanner before a
 /// recording starts and tell the UI why. Shared by the audio and IQ
 /// recording paths (CR on PR #842).
-fn stop_scanner_for_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+fn stop_scanner_for_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> bool {
     if state.scanner_active() {
-        super::cluster::stop(state);
+        if super::cluster::stop(state, dsp_tx).is_err() {
+            return false;
+        }
         let cmds = state
             .scanner
             .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
@@ -371,6 +377,7 @@ fn stop_scanner_for_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
             ScannerMutexReason::ScannerStoppedForRecording,
         ));
     }
+    true
 }
 
 /// Handler for `UiToDsp::DisableAudioTap`, delegated from

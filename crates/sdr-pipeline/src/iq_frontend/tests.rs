@@ -5,6 +5,30 @@ const TEST_FFT_SIZE: usize = 1024;
 const TEST_SAMPLE_RATE: f64 = 48_000.0;
 
 #[test]
+fn reset_stream_discards_partial_fft_and_filter_history_like_a_fresh_frontend() {
+    let build = || {
+        let mut fe =
+            IqFrontend::new(TEST_SAMPLE_RATE, 4, TEST_FFT_SIZE, FftWindow::Nuttall, true).unwrap();
+        fe.set_iq_correction(true);
+        fe.set_invert_iq(true);
+        fe
+    };
+    let mut used = build();
+    let mut output = vec![Complex::default(); TEST_FFT_SIZE];
+    let mut spectrum = vec![0.0; TEST_FFT_SIZE];
+    let old = vec![Complex::new(0.7, -0.3); TEST_FFT_SIZE - 1];
+    used.process(&old, &mut output, &mut spectrum).unwrap();
+    used.reset_stream();
+    let mut read = |mut fe: IqFrontend| {
+        let new = vec![Complex::new(-0.1, 0.2); TEST_FFT_SIZE];
+        let (n, ready) = fe.process(&new, &mut output, &mut spectrum).unwrap();
+        assert!(ready);
+        (output[..n].to_vec(), spectrum.clone())
+    };
+    assert_eq!(read(used), read(build()));
+}
+
+#[test]
 fn test_new() {
     let fe = IqFrontend::new(TEST_SAMPLE_RATE, 1, TEST_FFT_SIZE, FftWindow::Nuttall, true);
     assert!(fe.is_ok());

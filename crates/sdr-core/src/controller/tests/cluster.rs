@@ -7,6 +7,7 @@ use sdr_types::{DemodMode, SourceError};
 use std::f64::consts::TAU;
 
 mod handoffs;
+mod rotation;
 mod rtl;
 
 const CENTER: u32 = 146_000_000;
@@ -53,7 +54,7 @@ struct LocalReceiver {
     rates: [f64; 1],
     input: mpsc::Receiver<Input>,
     tunes: mpsc::Sender<f64>,
-    failure: Option<SourceError>,
+    failures: mpsc::Receiver<SourceError>,
     loss: IqLossSnapshot,
 }
 
@@ -72,7 +73,7 @@ impl Source for LocalReceiver {
     }
     fn tune_now(&mut self, hz: f64) -> Result<(), SourceError> {
         self.tunes.send(hz).unwrap();
-        self.failure.take().map_or(Ok(()), Err)
+        self.failures.try_recv().map_or(Ok(()), Err)
     }
     fn sample_rates(&self) -> &[f64] {
         &self.rates
@@ -122,6 +123,7 @@ struct Rig {
     ui: mpsc::Receiver<DspToUi>,
     input: mpsc::Sender<Input>,
     tunes: mpsc::Receiver<f64>,
+    reject: mpsc::Sender<SourceError>,
 }
 
 struct Output {
@@ -171,16 +173,25 @@ impl Rig {
         failure: Option<SourceError>,
         wrap: impl FnOnce(LocalReceiver) -> Box<dyn Source>,
     ) -> Self {
+        let rig = Self::live(wrap);
+        if let Some(error) = failure {
+            rig.reject.send(error).unwrap();
+        }
+        rig
+    }
+
+    fn live(wrap: impl FnOnce(LocalReceiver) -> Box<dyn Source>) -> Self {
         let (tx, ui) = mpsc::channel();
         let (input, rx) = mpsc::channel();
         let (log, tunes) = mpsc::channel();
+        let (reject, failures) = mpsc::channel();
         let mut state = DspState::new(tx.clone()).unwrap();
         state.source = Some(wrap(LocalReceiver {
             signal: upper_iq(),
             rates: [f64::from(RATE)],
             input: rx,
             tunes: log,
-            failure,
+            failures,
             loss: IqLossSnapshot::default(),
         }));
         state.source_id = SourceSelectionId(7);
@@ -211,6 +222,7 @@ impl Rig {
             ui,
             input,
             tunes,
+            reject,
         }
     }
 
@@ -224,6 +236,14 @@ impl Rig {
     }
 
     fn request(&mut self, configure: impl FnOnce(&mut ClusterWindowRequest)) -> Output {
+        self.dispatch(None, configure)
+    }
+
+    fn dispatch(
+        &mut self,
+        range: Option<std::ops::RangeInclusive<u64>>,
+        configure: impl FnOnce(&mut ClusterWindowRequest),
+    ) -> Output {
         let (events, updates) = mpsc::channel();
         let (speech, packets) = mpsc::sync_channel(1);
         let mut request = ClusterWindowRequest {
@@ -236,7 +256,14 @@ impl Rig {
             speech: Some(speech),
         };
         configure(&mut request);
-        self.command(UiToDsp::StartClusterWindow(Box::new(request)));
+        let request = Box::new(request);
+        self.command(match range {
+            None => UiToDsp::StartClusterWindow(request),
+            Some(center_range_hz) => UiToDsp::StartClusterScan {
+                request,
+                center_range_hz,
+            },
+        });
         Output {
             events: updates,
             speech: packets,

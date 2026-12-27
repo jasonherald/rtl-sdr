@@ -285,9 +285,28 @@ impl IqFrontend {
             return;
         }
         self.fft_enabled = enabled;
+        self.reset_fft_accumulation();
+    }
+
+    fn reset_fft_accumulation(&mut self) {
         self.fft_accum_count = 0;
         self.fft_skip_counter = 0;
         self.fft_accumulating = true;
+    }
+
+    /// Start a new IQ stream at the same rate. Keep the user's settings,
+    /// FFT plan and scratch buffers, but discard all signal history.
+    pub fn reset_stream(&mut self) {
+        self.reset_fft_accumulation();
+        if let Some(filter) = &mut self.decimator {
+            filter.reset();
+        }
+        if let Some(blocker) = &mut self.dc_blocker {
+            blocker.reset();
+        }
+        if let Some(corrector) = &mut self.iq_corrector {
+            corrector.reset();
+        }
     }
 
     /// Whether the FFT compute gate is currently enabled.

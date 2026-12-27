@@ -60,7 +60,7 @@ impl Source for RtlReceiver {
     }
 }
 
-fn rig(failure: Option<SourceError>, stale: bool) -> Rig {
+pub(super) fn rig(failure: Option<SourceError>, stale: bool) -> Rig {
     with_handoff(failure, stale, None)
 }
 
