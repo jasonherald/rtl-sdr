@@ -7,6 +7,11 @@ use crate::{
 };
 use sdr_types::{NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+/// Initial distance between adjacent search centers.
+pub const DEFAULT_SPACING_HZ: u32 = 12_500;
+/// Initial width of each NFM receive filter.
+pub const DEFAULT_BANDWIDTH_HZ: u32 = 12_500;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Up,
@@ -52,8 +57,8 @@ impl RangeSettings {
         Self {
             lower_hz,
             upper_hz,
-            spacing_hz: 12_500,
-            bandwidth_hz: 12_500,
+            spacing_hz: DEFAULT_SPACING_HZ,
+            bandwidth_hz: DEFAULT_BANDWIDTH_HZ,
             direction: Direction::Up,
             dwell_ms: DEFAULT_DWELL_MS,
             hang_ms: DEFAULT_HANG_MS,
