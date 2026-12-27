@@ -1,5 +1,5 @@
 //! Compare the actual bookmark controller paths, including frontend,
-//! squelch and the final speaker mute. No receiver or sound device required.
+//! squelch and the final speaker mute. Only the separate live check opens USB.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -13,6 +13,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+mod live;
 mod replay;
 
 const STEP: i32 = 12_500;
@@ -53,13 +55,13 @@ fn configure(rig: &mut Rig, rate: f64, device: SourceType) {
     state.source_type = device;
     state.vfo_offset = 0.0;
     let ratio = auto_decimation_ratio(rate, state.radio.demod_config().if_sample_rate);
-    state.frontend =
-        IqFrontend::new(rate, ratio, DEFAULT_FFT_SIZE, FftWindow::Nuttall, true).unwrap();
-    rebuild_vfo(state).unwrap();
+    state.frontend = IqFrontend::new(rate, ratio, DEFAULT_FFT_SIZE, FftWindow::Nuttall, true)
+        .expect("valid comparison frontend geometry");
+    rebuild_vfo(state).expect("configure NFM at the requested input rate");
     rig.command(UiToDsp::SetFftEnabled(false));
 }
 
-fn start_scan(rig: &mut Rig, mode: Mode, scene: Scene) {
+fn channels_for(scene: Scene) -> Vec<ScannerChannel> {
     let mut channels = vec![bookmark(-STEP), bookmark(STEP)];
     if scene == Scene::Third {
         channels.insert(1, bookmark(0));
@@ -76,6 +78,10 @@ fn start_scan(rig: &mut Rig, mode: Mode, scene: Scene) {
     if scene == Scene::WrongTone {
         channels[1].ctcss = Some(sdr_radio::af_chain::CtcssMode::Tone(123.0));
     }
+    channels
+}
+
+fn start_scan(rig: &mut Rig, mode: Mode, channels: Vec<ScannerChannel>) {
     rig.command(UiToDsp::UpdateScannerChannels(channels));
     rig.command(match mode {
         Mode::Sequential => UiToDsp::SetScannerEnabled(true),
@@ -125,7 +131,7 @@ fn audible_owner(state: &DspState) -> Option<u64> {
     )
 }
 
-fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
+fn prepare_replay(rate: f64, device: SourceType, scene: Scene) -> (Rig, Arc<AtomicUsize>) {
     let cursor = Arc::new(AtomicUsize::new(0));
     let mut rig =
         Rig::live(|rx| Box::new(replay::Replay::new(rate, scene, cursor.clone(), rx.tunes)));
@@ -137,11 +143,16 @@ fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
         rig.command(UiToDsp::SetDecimation(1));
         assert_eq!(rig.state.frontend.decim_ratio(), 1);
     }
+    (rig, cursor)
+}
+
+fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
+    let (mut rig, cursor) = prepare_replay(rate, device, scene);
     let mut first = None;
     let mut pairs = 0;
     let cpu_start = cpu_time();
     let started = Instant::now();
-    start_scan(&mut rig, mode, scene);
+    start_scan(&mut rig, mode, channels_for(scene));
     while pairs < samples(rate, DURATION_MS) {
         // Counters normally reset on a diagnostic timer. Use only the
         // number of frames written by this read, even on slow CI hosts.
@@ -174,7 +185,13 @@ fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
     }
 }
 
-fn report(m: &Measurement, rate: f64, device: SourceType, mode: Mode, scene: Scene) {
+fn measurement_row(
+    m: &Measurement,
+    rate: f64,
+    device: SourceType,
+    mode: Mode,
+    scene: Scene,
+) -> String {
     let ms = m.pairs as f64 * 1000.0 / rate;
     let cpu = m.cpu.map_or_else(
         || "n/a".into(),
@@ -184,11 +201,11 @@ fn report(m: &Measurement, rate: f64, device: SourceType, mode: Mode, scene: Sce
         || "none,".into(),
         |(at, owner)| format!("{:.2},{owner}", at as f64 * 1000.0 / rate - ONSET_MS as f64),
     );
-    eprintln!(
-        "\nscan,{device:?},{rate},{mode:?},{scene:?},{},{cpu},{:.2},{latency}",
+    format!(
+        "scan,{device:?},{rate},{mode:?},{scene:?},{},{cpu},{:.2},{latency}",
         m.tunes,
         ms / m.wall.as_secs_f64() / 1000.0
-    );
+    )
 }
 
 fn check(m: &Measurement, rate: f64, mode: Mode, scene: Scene) {
@@ -218,7 +235,7 @@ fn check(m: &Measurement, rate: f64, mode: Mode, scene: Scene) {
 fn compare(device: SourceType, rate: f64, scene: Scene) {
     for mode in [Mode::Sequential, Mode::Cluster] {
         let m = run(rate, device, mode, scene);
-        report(&m, rate, device, mode, scene);
+        eprintln!("{}", measurement_row(&m, rate, device, mode, scene));
         check(&m, rate, mode, scene);
     }
 }
@@ -278,8 +295,46 @@ fn channel_scaling() {
         for count in [2, 8, 32, 64] {
             let scene = Scene::Wide(count);
             let m = run(rate, SourceType::Airspy, Mode::Cluster, scene);
-            report(&m, rate, SourceType::Airspy, Mode::Cluster, scene);
+            eprintln!(
+                "\n{}",
+                measurement_row(&m, rate, SourceType::Airspy, Mode::Cluster, scene)
+            );
             check(&m, rate, Mode::Cluster, scene);
         }
     }
+}
+
+#[test]
+fn wide_scan_uses_one_window_and_the_correct_off_center_owner() {
+    let scene = Scene::Wide(8);
+    let result = run(AIRSPY_RATE, SourceType::Airspy, Mode::Cluster, scene);
+    check(&result, AIRSPY_RATE, Mode::Cluster, scene);
+}
+
+#[test]
+fn no_audio_and_unavailable_cpu_have_distinct_columns() {
+    let mut result = Measurement {
+        cpu: None,
+        wall: Duration::from_millis(260),
+        pairs: samples(RTL_RATE, DURATION_MS),
+        tunes: 1,
+        first: None,
+    };
+    let row = |m: &Measurement| {
+        measurement_row(m, RTL_RATE, SourceType::RtlSdr, Mode::Cluster, Scene::Short)
+    };
+    assert_eq!(
+        row(&result),
+        "scan,RtlSdr,2400000,Cluster,Short,1,n/a,2.00,none,"
+    );
+    result.cpu = Some(Duration::from_millis(130));
+    result.first = Some((
+        samples(RTL_RATE, ONSET_MS + 40),
+        bookmark(STEP).key.frequency_hz,
+    ));
+    check(&result, RTL_RATE, Mode::Cluster, Scene::Short);
+    assert_eq!(
+        row(&result),
+        "scan,RtlSdr,2400000,Cluster,Short,1,25.00,2.00,40.00,146012500"
+    );
 }

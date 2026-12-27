@@ -4,14 +4,14 @@ In the [#888](https://github.com/jasonherald/rtl-sdr/issues/888) replay, Cluster
 
 ## Reproduce the comparison
 
-Run from the workspace root. Both tests use synthetic IQ, with the speaker offline, the display FFT off and no speech recognition worker. No USB receiver or saved configuration is involved.
+Run the two synthetic benchmarks from the workspace root. They keep the speaker offline and the display FFT off, and use no speech recognition worker, USB receiver or saved configuration. The command explicitly skips the separate hardware check.
 
 ```sh
 cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
-  controller::tests::cluster::comparison:: -- --ignored --nocapture --test-threads=1
+  controller::tests::cluster::comparison:: -- --ignored --skip airspy_dwell --nocapture --test-threads=1
 ```
 
-The `scan,` rows give the receiver profile, input rate in Hz, mode, scenario, tune count, CPU percent, real-time multiple, time to first audible block in ms and owner frequency in Hz. A missing hit prints `none` with an empty owner. The two shorter regression tests also run in the regular workspace suite. Timing is reported without a machine-specific pass threshold.
+The `scan,` rows give the receiver profile, input rate in Hz, mode, scenario, tune count, CPU percent, real-time multiple, time to first audible block in ms and owner frequency in Hz. A missing hit prints `none` with an empty owner. The regular suite exercises the source, error paths, measurement output and representative scans. Timing is reported without a machine-specific pass threshold.
 
 The replay starts at a manual NFM tune near 146 MHz. It feeds continuous sample time through the real controller, frontend, channel filters, gates and speaker mute. The source selects a precomputed frequency translation on each tune. Tunes have no USB delay and the synthetic source drops no IQ. We check the input sample count and count tune requests through the last read, excluding cleanup.
 
@@ -58,18 +58,25 @@ The [detector](../../crates/sdr-scanner/src/cluster/detector.rs) computes one FF
 
 ## Live Airspy check
 
-A separate receive-only check used the two rates reported by a connected Airspy, bias-T off, no recording and no speaker output. The temporary controller harness used 300 ms of warm-up IQ before each approximately 2.5 s observation. Squelch was disabled for repeatable dwell-only rotation. The two nearby bookmarks were 145.9875 and 146.0125 MHz. The wider list added 150 MHz, requiring a second window. Each mode began at 146 MHz with automatic decimation and the display FFT off.
+A separate receive-only check used the two rates reported by a connected Airspy, bias-T off, no recording and no speaker output. The controller harness used 300 ms of warm-up IQ before each approximately 2.5 s observation. Squelch was disabled for repeatable dwell-only rotation. The two nearby bookmarks were 145.9875 and 146.0125 MHz. The wider list added 150 MHz, requiring a second window. Each mode began at 146 MHz with automatic decimation and the display FFT off.
+
+To repeat this check on Linux, close the app and any other SDR software. Connect exactly one idle Airspy that can receive around 146 and 150 MHz without bias power. The manual test uses `lsusb`, `pgrep` and `fuser` to check availability. It requires an explicit opt-in, reads each rate reported by the receiver, forces bias-T off and releases the device when done. The output includes cumulative driver and bridge counters before and after each observation and after stop. No audio or IQ is saved.
+
+```sh
+SDR_COMPARE_AIRSPY=1 cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
+  controller::tests::cluster::comparison::live::airspy_dwell -- --exact --ignored --nocapture --test-threads=1
+```
 
 | MS/s | List | Mode | Confirmed visits | Delivered IQ | Thread CPU |
 | ---: | --- | --- | ---: | ---: | ---: |
-| 2.5 | Nearby | Sequential | 14 | 67.90% | 96.17% |
-| 2.5 | Nearby | Cluster | 1 | 99.88% | 99.57% |
-| 2.5 | Wider | Sequential | 14 | 67.63% | 96.33% |
-| 2.5 | Wider | Cluster | 13 | 65.63% | 96.46% |
-| 10 | Nearby | Sequential | 16 | 83.30% | 95.78% |
-| 10 | Nearby | Cluster | 1 | 99.81% | 99.68% |
-| 10 | Wider | Sequential | 16 | 82.77% | 95.76% |
-| 10 | Wider | Cluster | 16 | 83.56% | 96.20% |
+| 2.5 | Nearby | Sequential | 14 | 67.90% | 95.60% |
+| 2.5 | Nearby | Cluster | 1 | 99.88% | 99.70% |
+| 2.5 | Wider | Sequential | 14 | 67.63% | 96.13% |
+| 2.5 | Wider | Cluster | 13 | 65.70% | 96.96% |
+| 10 | Nearby | Sequential | 16 | 83.03% | 95.65% |
+| 10 | Nearby | Cluster | 1 | 99.81% | 99.23% |
+| 10 | Wider | Sequential | 16 | 82.57% | 95.18% |
+| 10 | Wider | Cluster | 16 | 83.56% | 95.47% |
 
 Visits count confirmed channel or window announcements, including initial acquisition. A visit to the current center can reuse the existing tune. Delivered IQ is the number of pairs read divided by the nominal input rate times elapsed seconds. It includes time spent switching frequencies. **Driver and bridge loss counters stayed at zero**, including after stop. Time without samples during retuning still reduces coverage. Adding the distant bookmark removed most of the single-window benefit.
 

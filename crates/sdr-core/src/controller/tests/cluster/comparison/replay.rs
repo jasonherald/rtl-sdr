@@ -97,18 +97,20 @@ impl Source for Replay {
         unreachable!("a scan must preserve the input rate")
     }
     fn tune(&mut self, hz: f64) -> Result<(), SourceError> {
-        self.index = CENTERS
+        let index = CENTERS
             .iter()
             .position(|&offset| {
                 f64::from(CENTER.strict_add_signed(offset)).to_bits() == hz.to_bits()
             })
-            .expect("unexpected replay center");
-        self.tunes.send(hz).unwrap();
+            .ok_or_else(|| SourceError::TuneFailed(format!("unmodeled replay center {hz}")))?;
+        self.tunes.send(hz).map_err(|_| SourceError::NotRunning)?;
+        self.index = index;
         Ok(())
     }
     fn tune_fresh(&mut self, hz: f64) -> Result<(), SourceError> {
+        self.tune(hz)?;
         self.segment += 1;
-        self.tune(hz)
+        Ok(())
     }
     fn read_segment(&self) -> Option<u64> {
         Some(self.segment)
@@ -141,4 +143,81 @@ impl Source for Replay {
         self.cursor.store(end, Ordering::Relaxed);
         Ok(end - start)
     }
+}
+
+#[test]
+fn fresh_tunes_switch_translation_without_rewinding_or_advancing_on_error() {
+    let (tx, rx) = mpsc::channel();
+    let clock = Arc::new(AtomicUsize::new(samples(RTL_RATE, ONSET_MS)));
+    let mut source = Replay::new(RTL_RATE, Scene::Call, clock.clone(), tx);
+    let mut block = [Complex::default(); 17];
+    let initial = source.read_segment();
+    for (index, center) in CENTERS.into_iter().enumerate() {
+        let hz = f64::from(CENTER.strict_add_signed(center));
+        source.tune(hz).expect("known center");
+        assert_eq!(source.read_segment(), initial);
+        let pos = clock.load(Ordering::Relaxed) % samples(RTL_RATE, PERIOD_MS);
+        assert_eq!(
+            source.read_samples(&mut block).expect("read after tune"),
+            block.len()
+        );
+        assert_eq!(block, source.translations[index][pos..pos + block.len()]);
+        assert_eq!(
+            rx.try_recv().expect("successful tune").to_bits(),
+            hz.to_bits()
+        );
+    }
+    let old = source.index;
+    let now = clock.load(Ordering::Relaxed);
+    assert!(matches!(
+        source.tune_fresh(1.0),
+        Err(SourceError::TuneFailed(_))
+    ));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(source.index, old);
+    assert_eq!(source.read_segment(), initial);
+    source.tune_fresh(f64::from(CENTER)).expect("fresh center");
+    assert_ne!(source.read_segment(), initial);
+    assert_eq!(clock.load(Ordering::Relaxed), now);
+    drop(rx);
+    assert!(matches!(
+        source.tune_fresh(f64::from(CENTER)),
+        Err(SourceError::NotRunning)
+    ));
+}
+
+#[test]
+fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
+    let (tx, _rx) = mpsc::channel();
+    let rate = 250_000.0;
+    let cursor = Arc::new(AtomicUsize::new(0));
+    let mut source = Replay::new(rate, Scene::Short, cursor.clone(), tx);
+    let sentinel = Complex::new(2.0, 2.0);
+    let mut block = [sentinel; 257];
+    let mut previous = 0;
+    let mut last = 0;
+    loop {
+        let n = source.read_samples(&mut block).expect("short call replay");
+        if n == 0 {
+            break;
+        }
+        for (i, sample) in block[..n].iter().enumerate() {
+            let present =
+                (samples(rate, ONSET_MS)..samples(rate, SHORT_END_MS)).contains(&(previous + i));
+            assert_eq!(
+                *sample != Complex::default(),
+                present,
+                "pair {}",
+                previous + i
+            );
+        }
+        assert!(block[n..].iter().all(|s| *s == sentinel));
+        block.fill(sentinel);
+        previous += n;
+        last = n;
+    }
+    assert!(last > 0 && last < block.len());
+    assert_eq!(previous, samples(rate, DURATION_MS));
+    assert_eq!(cursor.load(Ordering::Relaxed), previous);
+    assert!(block.iter().all(|s| *s == sentinel));
 }
