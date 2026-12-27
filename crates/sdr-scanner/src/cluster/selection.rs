@@ -10,6 +10,8 @@ use sdr_radio::RadioModule;
 use sdr_radio::af_chain::CtcssMode;
 use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+mod onset;
+
 // Leave room for voice integration and a fresh threshold decision
 // after the last pass-through calibration block.
 const POST_CALIBRATION_MS: f64 = 250.0;
@@ -498,39 +500,6 @@ impl ClusterSelector {
         } else {
             self.phase = Phase::Probe(probe);
         }
-    }
-
-    /// The receiver can prove a new arrival from quiet spectrum followed
-    /// by continuous RF and fresh IF reports. Only the initial, unowned
-    /// probe of a plain NFM channel can use that evidence.
-    pub(super) fn verify_onset(
-        &mut self,
-        slot: usize,
-        gate: GateReport,
-        complete: bool,
-    ) -> Option<Selection> {
-        let Phase::Probe(probe) = self.phase else {
-            return None;
-        };
-        let member = &self.members[slot];
-        if probe.slot != slot
-            || probe.held.is_some()
-            || self.displaced.is_some()
-            || gate.index != member.index
-            || member.ctcss != CtcssMode::Off
-            || member.voice != VoiceSquelchMode::Off
-            || !gate.confirms(member)
-        {
-            return None;
-        }
-        if complete {
-            if self.clock - probe.since < self.settle {
-                return None;
-            }
-            self.phase = Phase::Listening(slot);
-            self.begin_dwell();
-        }
-        Some(self.selection())
     }
 
     fn reject(&mut self, slot: usize, held: Option<Held>, activity: &[ChannelActivity]) {

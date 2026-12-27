@@ -130,3 +130,64 @@ fn reset_or_corrupt_input_drops_all_pending_audio_and_clock_history() {
         assert!(next == receive(&mut receiver(&channels, MANUAL), &iq, CHUNKS));
     }
 }
+
+fn assert_standard_check(
+    rx: &mut ClusterReceiver,
+    iq: &[Complex],
+    index: usize,
+    previous: Option<usize>,
+) -> u64 {
+    let mut nominated = None;
+    let mut confirmed = None;
+    let mut heard = false;
+    rx.push(iq, |block| {
+        let selected = block.selection;
+        if selected.selected != Some(index) {
+            return;
+        }
+        let start = *nominated.get_or_insert(block.end_sample);
+        if selected.owner != Some(index) {
+            assert_eq!(selected.owner, previous);
+            assert_eq!(block.audible, None);
+        } else if confirmed.is_none() {
+            // Standard provisional check covers 30 ms of settling and
+            // 100 ms of sustained carrier. Even this interval stays muted.
+            assert!(block.end_sample - start >= (130 * MS) as u64);
+            assert_eq!(block.audible, None);
+            confirmed = Some(block.end_sample);
+        } else if block.audible == Some(index) {
+            heard = true;
+        }
+        if block.audible.is_none() {
+            assert!(block.audio.iter().all(|s| *s == Stereo::default()));
+        }
+    })
+    .expect("valid IQ");
+    assert!(heard);
+    nominated.expect("carrier was nominated")
+}
+
+#[test]
+fn existing_carrier_and_new_priority_both_keep_standard_verification() {
+    let mut iq = vec![Complex::default(); 800 * MS];
+    mix(&mut iq, LOWER, LOWER_AUDIO, 100.0);
+    mix(&mut iq[400 * MS..], UPPER, UPPER_AUDIO, 100.0);
+    let mut rx = receiver(&pair(), MANUAL);
+    assert_standard_check(&mut rx, &iq, 1, None);
+    rx.reset();
+    assert_standard_check(&mut rx, &iq, 0, Some(1));
+}
+
+#[test]
+fn narrow_neighbor_requires_a_long_fft_even_for_a_fresh_wide_call() {
+    let mut narrow = channel("narrow", UPPER);
+    narrow.bandwidth = 2_000.0;
+    let mut rx = receiver(&[channel("lower", LOWER), narrow], MANUAL);
+    let mut iq = vec![Complex::default(); 450 * MS];
+    mix(&mut iq[START..], LOWER, LOWER_AUDIO, 100.0);
+    let nomination = assert_standard_check(&mut rx, &iq, 0, None);
+    // At 200 kS/s the narrow passband requires a 2,048-pair FFT.
+    // Every boundary falls on that stride instead of the usual 2,000.
+    assert!(nomination > START as u64);
+    assert_eq!(nomination % 2_048, 0);
+}
