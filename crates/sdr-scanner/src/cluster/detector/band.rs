@@ -13,6 +13,9 @@ const MIN_REFERENCES: usize = 4;
 const GUARD_BINS: usize = 4; // first null of the four-term Blackman-Harris window
 const ATTACK: u8 = 2;
 const RELEASE: u8 = 3;
+// A nomination already present at the start of a window has no known
+// leading edge. Require consecutive quiet looks before the attack.
+const QUIET_LOOKS: u8 = 3;
 // Ratios of mean channel power to nearby spectral density, not IF squelch dB.
 const OPEN_RATIO: f64 = 8.0;
 const HOLD_RATIO: f64 = 4.0;
@@ -48,6 +51,8 @@ struct Gate {
     noise: f64,
     candidate: bool,
     streak: u8,
+    quiet: u8,
+    onset: bool,
 }
 
 impl Gate {
@@ -60,12 +65,24 @@ impl Gate {
         } else {
             (OPEN_RATIO, ATTACK)
         };
+        self.onset = false;
         if (signal > self.noise * ratio) == self.candidate {
+            if !self.candidate {
+                self.quiet = if signal > self.noise * HOLD_RATIO {
+                    0
+                } else if self.streak == 0 {
+                    self.quiet.saturating_add(1)
+                } else {
+                    1 // First quiet look after an interrupted attack.
+                };
+            }
             self.streak = 0;
         } else {
             self.streak += 1;
             if self.streak == frames {
                 self.candidate = !self.candidate;
+                self.onset = self.candidate && self.quiet >= QUIET_LOOKS;
+                self.quiet = 0;
                 self.streak = 0;
             }
         }
@@ -215,6 +232,16 @@ impl Band {
         })
     }
 
+    pub(super) fn onset(&self) -> bool {
+        self.gate.onset
+    }
+
+    // A candidate can linger for RELEASE frames after its power falls.
+    // Those frames are not evidence for a faster confirmation.
+    pub(super) fn sustained(&self) -> bool {
+        self.gate.candidate && self.gate.streak == 0
+    }
+
     pub(super) fn reset(&mut self) {
         self.gate = Gate::default();
     }
@@ -247,6 +274,27 @@ impl Band {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onset_needs_uninterrupted_quiet_before_the_attack() {
+        for (prior, expected) in [
+            (&[][..], false),
+            (&[0.0, 0.0], false),
+            (&[0.0, 0.0, 9.0, 0.0], false),
+            (&[0.0, 0.0, 7.0, 0.0], false),
+            (&[0.0, 0.0, 0.0], true),
+        ] {
+            let mut gate = Gate::default();
+            for &power in prior {
+                assert!(!gate.update(power, 1.0));
+            }
+            assert!(!gate.update(9.0, 1.0));
+            assert!(gate.update(9.0, 1.0));
+            assert_eq!(gate.onset, expected);
+            assert!(gate.update(9.0, 1.0));
+            assert!(!gate.onset, "only the rising edge qualifies");
+        }
+    }
 
     #[test]
     fn changing_background_and_hysteresis_require_consecutive_frames() {

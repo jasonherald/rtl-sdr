@@ -34,6 +34,7 @@ enum Scene {
     Third,
     Wide(u16),
     Short,
+    Blip,
     Noise,
     WrongTone,
     Neighbor,
@@ -110,6 +111,7 @@ struct Measurement {
     pairs: usize,
     tunes: usize,
     first: Option<(usize, u64)>,
+    active_frames: usize,
 }
 
 // Capture the first audible block, not an RF nomination or a successful tune.
@@ -149,6 +151,7 @@ fn prepare_replay(rate: f64, device: SourceType, scene: Scene) -> (Rig, Arc<Atom
 fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
     let (mut rig, cursor) = prepare_replay(rate, device, scene);
     let mut first = None;
+    let mut active_frames = 0;
     let mut pairs = 0;
     let cpu_start = cpu_time();
     let started = Instant::now();
@@ -164,6 +167,13 @@ fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
             "stalled {device:?} {rate} {mode:?}"
         );
         pairs = next;
+        if scene == Scene::Short {
+            let n = rig.state.audio_frames_written as usize;
+            active_frames += rig.state.audio_buf[..n]
+                .iter()
+                .filter(|s| s.l.abs().max(s.r.abs()) > PCM_FLOOR)
+                .count();
+        }
         if first.is_none() {
             first = audible_owner(&rig.state).map(|hz| (pairs, hz));
         }
@@ -182,6 +192,7 @@ fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
         pairs,
         tunes,
         first,
+        active_frames,
     }
 }
 
@@ -217,10 +228,9 @@ fn check(m: &Measurement, rate: f64, mode: Mode, scene: Scene) {
     let expected = match scene {
         Scene::Call | Scene::Third | Scene::Wide(_) => Some(STEP),
         Scene::Overlap => Some(-STEP),
-        // Track short-call misses without mandating a miss. A future
-        // faster confirmation still has to select the correct caller.
+        Scene::Short if mode == Mode::Cluster => Some(STEP),
         Scene::Short => m.first.map(|_| STEP),
-        Scene::WrongTone | Scene::Noise | Scene::Neighbor => None,
+        Scene::Blip | Scene::WrongTone | Scene::Noise | Scene::Neighbor => None,
     };
     assert_eq!(
         m.first.map(|(_, owner)| owner),
@@ -237,6 +247,12 @@ fn compare(device: SourceType, rate: f64, scene: Scene) {
         let m = run(rate, device, mode, scene);
         eprintln!("{}", measurement_row(&m, rate, device, mode, scene));
         check(&m, rate, mode, scene);
+        if scene == Scene::Short && mode == Mode::Cluster {
+            eprintln!("short,{device:?},{rate},{}", m.active_frames);
+            // A short tail alone is insufficient. Require at least 40 ms
+            // of above-floor stereo output at 48 kHz.
+            assert!(m.active_frames >= 40 * 48, "{rate} {m:?}");
+        }
     }
 }
 
@@ -248,8 +264,10 @@ fn both_paths_reach_the_later_bookmark_without_the_display() {
 
 #[test]
 fn cluster_replay_covers_short_overlapping_and_rejected_signals() {
+    compare(SourceType::Airspy, AIRSPY_RATE, Scene::Short);
     for scene in [
         Scene::Short,
+        Scene::Blip,
         Scene::Overlap,
         Scene::WrongTone,
         Scene::Noise,
@@ -275,6 +293,7 @@ fn rate_matrix() {
                 Scene::Call,
                 Scene::Third,
                 Scene::Short,
+                Scene::Blip,
                 Scene::Overlap,
                 Scene::WrongTone,
                 Scene::Noise,
@@ -319,6 +338,7 @@ fn no_audio_and_unavailable_cpu_have_distinct_columns() {
         pairs: samples(RTL_RATE, DURATION_MS),
         tunes: 1,
         first: None,
+        active_frames: 0,
     };
     let row = |m: &Measurement| {
         measurement_row(m, RTL_RATE, SourceType::RtlSdr, Mode::Cluster, Scene::Short)

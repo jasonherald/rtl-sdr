@@ -36,8 +36,8 @@ pub struct Selection {
     /// Confirmed speaker/transcript owner, retained during hang and
     /// tentative priority checks. Never announce an unverified candidate.
     pub owner: Option<usize>,
-    /// Only this channel can supply audio and transcript samples. Never
-    /// replay the verification interval, even when it ends in success.
+    /// Only this confirmed channel can supply audio and transcript samples.
+    /// A receiver can release its verified onset after confirmation.
     pub audible: Option<usize>,
     /// One idle dwell completed. Rotate if another window exists. With
     /// a single window keep feeding the same stream without retuning.
@@ -498,6 +498,39 @@ impl ClusterSelector {
         } else {
             self.phase = Phase::Probe(probe);
         }
+    }
+
+    /// The receiver can prove a new arrival from quiet spectrum followed
+    /// by continuous RF and fresh IF reports. Only the initial, unowned
+    /// probe of a plain NFM channel can use that evidence.
+    pub(super) fn verify_onset(
+        &mut self,
+        slot: usize,
+        gate: GateReport,
+        complete: bool,
+    ) -> Option<Selection> {
+        let Phase::Probe(probe) = self.phase else {
+            return None;
+        };
+        let member = &self.members[slot];
+        if probe.slot != slot
+            || probe.held.is_some()
+            || self.displaced.is_some()
+            || gate.index != member.index
+            || member.ctcss != CtcssMode::Off
+            || member.voice != VoiceSquelchMode::Off
+            || !gate.confirms(member)
+        {
+            return None;
+        }
+        if complete {
+            if self.clock - probe.since < self.settle {
+                return None;
+            }
+            self.phase = Phase::Listening(slot);
+            self.begin_dwell();
+        }
+        Some(self.selection())
     }
 
     fn reject(&mut self, slot: usize, held: Option<Held>, activity: &[ChannelActivity]) {

@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 
 mod bookmarks;
 mod comparison;
+mod onset;
 use bookmarks::bookmark;
 mod handoffs;
 mod rotation;
@@ -284,7 +285,7 @@ impl Rig {
     fn acquire(&mut self, output: &Output, input: Input, index: usize) {
         let owner = (0..MAX_PROBE_READS).find_map(|_| {
             self.read(input);
-            // Neither path can consume audio from the confirmation interval.
+            // A carrier already present on tune still needs full verification.
             assert!(self.state.audio_buf.iter().all(|s| *s == Stereo::default()));
             assert!(matches!(
                 output.speech.try_recv(),
@@ -337,7 +338,7 @@ fn two_offsets_share_one_tune_and_only_confirmed_pcm_reaches_either_consumer() {
         [ClusterEvent::Owner(None)]
     );
     rig.command(UiToDsp::SetVolume(1.0));
-    rig.acquire(&out, Input::Lower, 0);
+    rig.acquire_fresh_lower(&out);
     rig.read(Input::Lower);
     assert_packet(&rig, &out.speech.try_recv().unwrap(), 0, 1.0);
     assert!(rig.tunes.try_recv().is_err());

@@ -59,10 +59,10 @@ impl Replay {
         tunes: mpsc::Sender<f64>,
     ) -> Self {
         let start = if scene == Scene::Noise { 0 } else { ONSET_MS };
-        let stop = if scene == Scene::Short {
-            SHORT_END_MS
-        } else {
-            DURATION_MS
+        let stop = match scene {
+            Scene::Short => SHORT_END_MS,
+            Scene::Blip => ONSET_MS + 30,
+            _ => DURATION_MS,
         };
         Self {
             rate: [rate],
