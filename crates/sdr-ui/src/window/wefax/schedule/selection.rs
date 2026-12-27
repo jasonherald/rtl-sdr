@@ -151,6 +151,25 @@ mod tests {
         );
     }
 
+    #[gtk4::test]
+    #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+    fn manual_tune_selects_the_wefax_schedule_for_the_new_center() {
+        use crate::window::{DspToUi, dsp_events};
+        libadwaita::init().expect("GTK display");
+        let (ctx, _rx) = dsp_events::test_support::manual_tune_from_offset(
+            4_235_000,
+            crate::sidebar::source_panel::DEVICE_RTLSDR,
+        );
+        ctx.state.demod_mode.set(DemodMode::Wefax);
+        dsp_events::handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+        let channels = channels_by_distance(42.0, -71.0);
+        let rows = channels
+            .iter()
+            .map(|&(name, c, _)| (name, c.freq_hz, next_product(c, at("03:26:00"))));
+        let scope = ScheduleScope::for_receiver(&ctx.state, StationChoice::Auto);
+        assert!(upcoming(rows, scope).1.starts_with("NMF Boston"));
+    }
+
     #[test]
     fn picker_labels_distinguish_current_future_and_missing_schedules() {
         let channels = channels_by_distance(42.0, -71.0);

@@ -150,7 +150,8 @@ pub struct AppState {
     /// The DSP carries the center across receiver switches. Remember the
     /// source at dispatch so switching cannot hide an earlier refusal.
     pub(crate) airspy_request: Cell<Option<AirspyRequest>>,
-    /// Last gesture or programmatic VFO command used by Doppler rate limiting.
+    /// VFO baseline for Doppler and WEFAX. Requests update it immediately
+    /// and receiver replies reconcile resets, clamps and refused tunes.
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
     /// A confirmed scanner tune ends the current satellite pass without
     /// restoring the old reference offset onto the new channel.
@@ -886,7 +887,7 @@ impl AppState {
     }
 
     /// Track both spectrum gestures and commands from the rest of GTK.
-    /// DSP echoes are display updates and must not count as new requests.
+    /// Receiver echoes also update the baseline, without recording an edit.
     pub(crate) fn note_vfo_request(&self, hz: f64) {
         self.scanner_handoff.note_offset();
         self.last_dispatched_vfo_offset_hz.set(hz);

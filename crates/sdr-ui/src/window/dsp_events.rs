@@ -22,7 +22,7 @@ mod scanner_handoff_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod sstv_tests;
 #[cfg(test)]
-mod test_support;
+pub(super) mod test_support;
 mod wefax_save;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -152,7 +152,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::IqRecordingStopped(summary) => on_iq_recording_stopped(ctx, &summary),
         DspToUi::DemodModeChanged(new_mode) => on_demod_mode_changed(ctx, new_mode),
         DspToUi::BandwidthChanged(bw) => on_bandwidth_changed(ctx, bw),
-        DspToUi::VfoOffsetChanged(offset) => on_vfo_offset_changed(&ctx.tune_ctx, offset),
+        DspToUi::VfoOffsetChanged(offset) => on_vfo_echo(&ctx.tune_ctx, offset),
         DspToUi::CtcssSustainedChanged(sustained) => on_ctcss_sustained_changed(ctx, sustained),
         DspToUi::VoiceSquelchOpenChanged(open) => on_voice_squelch_open_changed(ctx, open),
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
@@ -669,8 +669,21 @@ fn on_airspy_tune_rejected(
     on_vfo_offset_changed(ctx, vfo_hz);
 }
 
-/// `DspToUi::VfoOffsetChanged` arm of [`handle_dsp_message`], split out per
-/// the 50-NLOC gate (#817).
+/// The Airspy tune reply precedes any echo for a gesture queued after it.
+/// Until then an older echo, including the tune's zero, would undo that edit.
+fn on_vfo_echo(ctx: &super::TuneCtx, offset: f64) {
+    if ctx
+        .state
+        .airspy_request
+        .get()
+        .is_some_and(|r| r.later_vfo_hz.is_some())
+    {
+        return;
+    }
+    on_vfo_offset_changed(ctx, offset);
+}
+
+/// Mirror an offset from the receiver or a reconciled tune.
 fn on_vfo_offset_changed(ctx: &super::TuneCtx, offset: f64) {
     let super::TuneCtx {
         spectrum_handle,
@@ -680,12 +693,11 @@ fn on_vfo_offset_changed(ctx: &super::TuneCtx, offset: f64) {
         freq_selector,
         ..
     } = ctx;
-    // DSP-originated VFO offset change — typically a
-    // "reset VFO offset" button that dispatched
-    // `SetVfoOffset(0)`. Update the overlay + frequency
-    // display so the UI reflects the new offset without
-    // the caller having to optimistically guess locally.
-    // Per issue #341.
+    // A center tune can reset the offset, and the DSP can clamp a
+    // gesture to its reachable span. Use the same value for the dial,
+    // Doppler and WEFAX. Keep gesture bookkeeping separate so echoes
+    // leave the Airspy rollback and WEFAX return tune intact.
+    state.last_dispatched_vfo_offset_hz.set(offset);
     spectrum_handle.set_vfo_offset(offset);
     let tuned = state.center_frequency.get() + offset;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

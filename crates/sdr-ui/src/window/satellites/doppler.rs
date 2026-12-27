@@ -90,18 +90,9 @@ pub(super) fn connect_doppler_tracker(
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     status_bar: &Rc<StatusBar>,
 ) {
-    // The dispatch baseline lives on `AppState` as
-    // `last_dispatched_vfo_offset_hz` — written by the
-    // `connect_vfo_offset_changed` callback, which fires from
-    // BOTH the DSP echo (`DspToUi::VfoOffsetChanged`) and direct
-    // user-drag dispatches. The tracker reads from there for
-    // its rate-limit gate, so external writes (auto-record AOS
-    // reset, spectrum drag) keep the baseline in sync — no
-    // stale local value to worry about. Per CR round 7 on PR
-    // #554. The fallback paths below also write the baseline
-    // directly when they dispatch a `SetVfoOffset(user_ref)`
-    // flush, so re-engagement within `DOPPLER_DISPATCH_THRESHOLD_HZ`
-    // of the prior live value isn't suppressed.
+    // AppState tracks gestures and programmatic requests immediately.
+    // The DSP event handler reconciles that baseline with the receiver's
+    // actual offset, including center-tune resets and clamped requests.
 
     // Master-switch handler that drives the tracker. (A separate
     // change-notify handler in `restore_doppler_switch` already
@@ -215,6 +206,14 @@ fn wire_doppler_master_switch(
         });
 }
 
+/// Airspy tunes and scanner stops have ordered replies. Wait for them
+/// before seeding a pass or queuing a correction behind a retune.
+fn tuning_pauses_doppler(state: &AppState) -> bool {
+    state.doppler_paused_for_scanner.get()
+        || state.scanner_handoff.pending()
+        || state.airspy_request.get().is_some()
+}
+
 /// One recompute-tick of the Doppler tracker: re-propagate the active
 /// satellite's position and retune the VFO offset when the predicted
 /// Doppler shift moved past the dispatch threshold. Split out per the
@@ -234,7 +233,7 @@ fn doppler_recompute_tick(
     // they press Stop — `update_doppler(None)` is
     // idempotent (set_visible(false) on an already-hidden
     // label is a no-op). Per #567.
-    if state.doppler_paused_for_scanner.get()
+    if tuning_pauses_doppler(state)
         || !should_tick(
             state.doppler_tracker.borrow().master_enabled(),
             state.is_running.get(),
@@ -270,14 +269,8 @@ fn doppler_recompute_tick(
     // Status bar updates every tick — the kHz/0.1
     // format hides sub-100-Hz jitter naturally.
     status_bar.update_doppler(Some(doppler));
-    // SetVfoOffset is rate-limited to material changes.
-    // Baseline lives on `AppState` and is kept in sync by
-    // the `connect_vfo_offset_changed` callback (fires on
-    // both DSP echo and direct user-drag dispatches). Per
-    // CR round 7 on PR #554. We also write it eagerly at
-    // dispatch so a fast back-to-back tick before the
-    // echo round-trip doesn't over-dispatch — the echo
-    // arrives later with the same value, harmless.
+    // Rate-limit against the latest offset. Dispatch updates it eagerly
+    // so a second tick need not wait for the receiver's echo.
     let baseline = state.last_dispatched_vfo_offset_hz.get();
     if (live - baseline).abs() > DOPPLER_DISPATCH_THRESHOLD_HZ {
         state.dispatch_vfo_offset(live);
@@ -356,9 +349,7 @@ fn doppler_trigger_tick(
     // stopped DSP. On resume, this tick re-evaluates and
     // engages / disengages naturally against the live
     // geometry. Per #567.
-    if state.doppler_paused_for_scanner.get()
-        || !should_tick(t.master_enabled(), state.is_running.get())
-    {
+    if tuning_pauses_doppler(state) || !should_tick(t.master_enabled(), state.is_running.get()) {
         return glib::ControlFlow::Continue;
     }
     // Build the ground station from the live panel
@@ -408,28 +399,9 @@ fn doppler_trigger_tick(
                 // Per CR round 5 on PR #554.
                 t.set_user_reference_offset_hz(prior_user_ref);
             } else {
-                // None → Some fresh engagement. Seed
-                // `user_reference_offset_hz` from the
-                // synchronously-tracked DSP baseline on
-                // `AppState` so this pass's Doppler tracks
-                // ON TOP of any offset the user had set
-                // before AOS — and so disengage at LOS
-                // restores that exact value via the
-                // Some → None flush path.
-                //
-                // Round 6 deferred this seed because the
-                // only available source was `spectrum.vfo_offset_hz()`,
-                // which lags DSP echoes — auto-record's
-                // AOS-side `SetVfoOffset(0.0)` would not yet
-                // be reflected when the trigger tick fired,
-                // so we'd capture the stale pre-AOS value.
-                // Round 7 added `state.last_dispatched_vfo_offset_hz`,
-                // which the `connect_vfo_offset_changed`
-                // callback updates on every DSP echo (and
-                // every direct user-drag dispatch). That
-                // gives us the synchronously-tracked source
-                // of truth the deferral was waiting for.
-                // Per CR round 9 on PR #554.
+                // Seed a fresh pass from the current VFO. A center-tune
+                // echo clears the previous channel's offset, while an
+                // explicit AOS reset is visible even before its echo.
                 let baseline = state.last_dispatched_vfo_offset_hz.get();
                 t.set_user_reference_offset_hz(baseline);
             }
