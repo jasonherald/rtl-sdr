@@ -25,6 +25,9 @@ const NFM_DEVIATION_HZ: f64 = 6_250.0;
 /// Transition width for post-discriminator lowpass as a fraction of cutoff.
 const NFM_LPF_TRANSITION_RATIO: f64 = 0.3;
 
+/// Bound FIR cost to that of the narrowest supported NFM channel.
+const NFM_LPF_MIN_TRANSITION_HZ: f64 = NFM_MIN_BANDWIDTH / 2.0 * NFM_LPF_TRANSITION_RATIO;
+
 /// Nyquist guard margin (Hz) for LPF bypass detection.
 const NFM_NYQUIST_GUARD_HZ: f64 = 1.0;
 
@@ -61,15 +64,19 @@ pub struct NfmDemodulator {
 }
 
 /// Build lowpass FIR taps for post-discriminator filtering at the given bandwidth.
-/// Returns `None` if cutoff is at or above Nyquist (no filter needed).
+/// Returns `None` when the cutoff reaches the Nyquist guard.
 fn build_nfm_lpf_taps(bandwidth: f64) -> Result<Option<Vec<f32>>, DspError> {
     let cutoff = bandwidth / 2.0;
     let nyquist = NFM_AF_SAMPLE_RATE / 2.0;
     if cutoff >= nyquist - NFM_NYQUIST_GUARD_HZ {
         return Ok(None); // bandwidth spans full audio rate — bypass LPF
     }
-    let transition =
-        (cutoff * NFM_LPF_TRANSITION_RATIO).min(nyquist - cutoff - NFM_NYQUIST_GUARD_HZ);
+    // The remaining gap tends to zero just below bypass. The transition
+    // controls FIR length only, so a 150 Hz floor keeps the requested
+    // cutoff and gives a symmetric 1,266-tap filter with a null at Nyquist.
+    let transition = (cutoff * NFM_LPF_TRANSITION_RATIO)
+        .min(nyquist - cutoff - NFM_NYQUIST_GUARD_HZ)
+        .max(NFM_LPF_MIN_TRANSITION_HZ);
     let lpf_taps = taps::low_pass(cutoff, transition, NFM_AF_SAMPLE_RATE, false)?;
     Ok(Some(lpf_taps))
 }
@@ -309,6 +316,70 @@ mod tests {
     /// Floor for `peaks[0]` to avoid division-by-zero in the ratio.
     /// Picked far below any plausible real peak (~0.001).
     const FM_DEVIATION_PEAK_EPSILON: f32 = 1e-10;
+
+    const LPF_BYPASS_HZ: f64 = NFM_AF_SAMPLE_RATE - 2.0 * NFM_NYQUIST_GUARD_HZ;
+    // These widths previously needed 380,000 and 1,900,000 taps respectively.
+    const WIDE_WIDTHS_HZ: [f64; 2] = [49_997.0, 49_997.8];
+
+    #[test]
+    fn voice_and_apt_keep_their_nominal_low_pass() {
+        const APT_BANDWIDTH_HZ: f64 = 38_000.0;
+        for width in [NFM_DEFAULT_BANDWIDTH, APT_BANDWIDTH_HZ] {
+            let cutoff = width / 2.0;
+            let nominal = cutoff * NFM_LPF_TRANSITION_RATIO;
+            let expected = taps::low_pass(cutoff, nominal, NFM_AF_SAMPLE_RATE, false).unwrap();
+            assert_eq!(build_nfm_lpf_taps(width).unwrap(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn nfm_wide_filter_cost_and_nyquist_response_are_bounded() {
+        let narrow = build_nfm_lpf_taps(NFM_MIN_BANDWIDTH).unwrap().unwrap();
+        for width in WIDE_WIDTHS_HZ
+            .into_iter()
+            .chain([LPF_BYPASS_HZ.next_down()])
+        {
+            let taps = build_nfm_lpf_taps(width).unwrap().unwrap();
+            assert!(!taps.is_empty() && taps.len() <= narrow.len(), "{width} Hz");
+            assert!(taps.iter().all(|tap| tap.is_finite()));
+            // At Nyquist the input alternates +1, -1 on adjacent samples.
+            let response: f32 = taps
+                .iter()
+                .zip([1.0, -1.0].into_iter().cycle())
+                .map(|(tap, input)| tap * input)
+                .sum();
+            assert!(response.abs() < 1e-5, "{width} Hz yielded {response}");
+        }
+        for width in [LPF_BYPASS_HZ, NFM_MAX_BANDWIDTH] {
+            assert!(build_nfm_lpf_taps(width).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn nfm_wide_bandwidth_applies_the_requested_deviation() {
+        // A 1 kHz carrier offset demodulates to a constant 1 kHz / deviation.
+        let input: Vec<_> = (0..FM_DEVIATION_TEST_SAMPLES)
+            .map(|n| {
+                let t = n as f32 / NFM_IF_SAMPLE_RATE as f32;
+                let phase = 2.0 * PI * FM_DEVIATION_MOD_FREQ_HZ * t;
+                Complex::new(phase.cos(), phase.sin())
+            })
+            .collect();
+        let mut output = vec![Stereo::default(); input.len()];
+        for width in WIDE_WIDTHS_HZ
+            .into_iter()
+            .chain([LPF_BYPASS_HZ, NFM_MAX_BANDWIDTH])
+        {
+            let mut demod = NfmDemodulator::new().unwrap();
+            demod.set_bandwidth(width);
+            assert!(demod.audio_lpf.tap_count() <= FM_DEVIATION_SETTLE_SAMPLES);
+            let count = demod.process(&input, &mut output).unwrap();
+            let settled = &output[FM_DEVIATION_SETTLE_SAMPLES..count];
+            let mean = settled.iter().map(|s| s.l).sum::<f32>() / settled.len() as f32;
+            let expected = FM_DEVIATION_MOD_FREQ_HZ / (width / 2.0) as f32;
+            assert!((mean - expected).abs() < 1e-5, "{width} Hz yielded {mean}");
+        }
+    }
 
     #[test]
     fn test_nfm_output_amplitude_scales_with_deviation() {

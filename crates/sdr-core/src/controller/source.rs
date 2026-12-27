@@ -1113,7 +1113,7 @@ pub(super) fn handle_wefax_tune(
     freq_hz: u64,
 ) {
     let mut lost_tune = false;
-    let result = if state.scanner.is_enabled() || state.wefax_handoff.is_some() {
+    let result = if state.scanner_active() || state.wefax_handoff.is_some() {
         Err("Receiver in use".into())
     } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
         Err("Choose a tunable source".into())
@@ -1222,6 +1222,7 @@ fn try_live_tune(
     }
     let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
     source.tune_now(freq)?;
+    super::cluster::stop(state);
     // Manual WEFAX can coexist with an already active scanner. Stop
     // its dwell timer before another hop can supersede the pass tune.
     if state.scanner.is_enabled() {

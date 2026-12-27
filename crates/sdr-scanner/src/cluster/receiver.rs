@@ -1,0 +1,325 @@
+//! One settled window, one selected VFO, one decision for both PCM consumers.
+
+use super::{
+    ClusterDetector, ClusterSelector, DetectorError, GateReport, ScanCluster, Selection,
+    SelectionError,
+};
+use crate::ScannerChannel;
+use sdr_dsp::channel::RxVfo;
+use sdr_dsp::tone_detect::CTCSS_DEFAULT_THRESHOLD;
+use sdr_dsp::voice_squelch::VoiceSquelchMode;
+use sdr_radio::{DeemphasisMode, RadioError, RadioModule, af_chain::CtcssMode};
+use sdr_types::{Complex, DemodMode, DspError, Stereo};
+
+const AUDIO_RATE: f64 = 48_000.0;
+const RESAMPLER_MARGIN: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClusterSquelch {
+    Disabled,
+    Manual(f32),
+    Auto,
+}
+
+/// Immutable receive settings for a single scan snapshot. Voice overrides
+/// inherit the device setting independently for each bookmark.
+#[derive(Debug, Clone, Copy)]
+pub struct ClusterConfig {
+    pub squelch: ClusterSquelch,
+    pub device_voice: VoiceSquelchMode,
+    pub ctcss_threshold: f32,
+    pub priority_interruption: bool,
+    pub software_agc: bool,
+    pub high_pass: bool,
+    pub deemphasis: DeemphasisMode,
+    pub notch_hz: Option<f32>,
+}
+
+impl Default for ClusterConfig {
+    fn default() -> Self {
+        Self {
+            squelch: ClusterSquelch::Disabled,
+            device_voice: VoiceSquelchMode::Off,
+            ctcss_threshold: CTCSS_DEFAULT_THRESHOLD,
+            priority_interruption: false,
+            software_agc: false,
+            high_pass: false,
+            deemphasis: DeemphasisMode::None,
+            notch_hz: None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReceiveError {
+    #[error(transparent)]
+    Detector(#[from] DetectorError),
+    #[error(transparent)]
+    Selection(#[from] SelectionError),
+    #[error(transparent)]
+    Dsp(#[from] DspError),
+    #[error(transparent)]
+    Radio(#[from] RadioError),
+    #[error("Invalid cluster squelch configuration")]
+    InvalidGate,
+    #[error("Invalid IQ samples in the cluster stream")]
+    InvalidSamples,
+}
+
+/// A completed interval. The selection applies at its *end*. Only
+/// `audible` identifies the owner of the enclosed stereo 48 kHz audio.
+/// When absent the speaker gets silence and transcription gets no speech.
+pub struct ClusterBlock<'a> {
+    pub end_sample: u64,
+    pub selection: Selection,
+    pub audible: Option<usize>,
+    pub audio: &'a [Stereo],
+}
+
+/// Consumes the same post-decimation, inversion-corrected samples as
+/// the frontend's VFO. No source handle or retuning on bookmark changes.
+/// Partial intervals and samples skipped by the FFT still reach the
+/// demodulator in order. Only changes of path construct new filters.
+pub struct ClusterReceiver {
+    detector: ClusterDetector,
+    selector: ClusterSelector,
+    channels: Vec<ScannerChannel>,
+    config: ClusterConfig,
+    center_hz: u64,
+    current: Selection,
+    path: Option<Path>,
+    input: Vec<Complex>,
+    audio: Vec<Stereo>,
+    audio_phase: f64,
+}
+
+impl ClusterReceiver {
+    /// Use a confirmed center and effective sample rate. Discard this
+    /// receiver on a geometry, profile or membership change.
+    pub fn new(
+        channels: &[ScannerChannel],
+        window: &ScanCluster,
+        center_hz: u64,
+        rate: f64,
+        config: ClusterConfig,
+    ) -> Result<Self, ReceiveError> {
+        let detector = ClusterDetector::new(channels, window, center_hz, rate)?;
+        let mut selector = ClusterSelector::new(channels, &detector, config.device_voice)?
+            .with_priority_interruption(config.priority_interruption);
+        if matches!(config.squelch, ClusterSquelch::Manual(level) if !level.is_finite())
+            || !(config.ctcss_threshold > 0.0 && config.ctcss_threshold <= 1.0)
+            || config.device_voice.validate().is_err()
+            || config.notch_hz.is_some_and(|hz| !hz.is_finite())
+        {
+            return Err(ReceiveError::InvalidGate);
+        }
+        selector.set_squelch_active(config.squelch != ClusterSquelch::Disabled);
+        let input = Vec::with_capacity(detector.stride);
+        let silence = output_len(detector.stride, AUDIO_RATE, rate);
+        let mut receiver = Self {
+            detector,
+            selector,
+            channels: channels.to_vec(),
+            config,
+            center_hz,
+            current: Selection::default(),
+            path: None,
+            input,
+            audio: Vec::new(),
+            audio_phase: 0.0,
+        };
+        // Validate the shared IF and resampling ratio at setup. Keep the
+        // untouched first path ready for a possible first nomination.
+        let first = window.channel_indices[0];
+        let path = receiver.prepare(first)?;
+        // Every path in this window has the same NFM IF and AF rates.
+        let frames = path.radio.max_output_samples(path.baseband.len());
+        receiver
+            .audio
+            .resize(frames.max(silence), Stereo::default());
+        receiver.path = Some(path);
+        Ok(receiver)
+    }
+
+    /// Upper bound for one output interval, including resampler headroom.
+    #[must_use]
+    pub fn max_audio_frames(&self) -> usize {
+        self.audio.len()
+    }
+
+    /// Discard the entire partial interval, path and all gate history.
+    pub fn reset(&mut self) {
+        self.detector.reset();
+        self.selector.reset();
+        self.current = Selection::default();
+        self.path = None;
+        self.input.clear();
+        self.audio.fill(Stereo::default());
+        self.audio_phase = 0.0;
+    }
+
+    /// Process any number of intervals from a contiguous, settled stream.
+    /// Never feed the confirming or closing interval to either consumer.
+    /// On error the receiver is reset. Discard any earlier queued output
+    /// at a stream boundary before accepting a new generation.
+    pub fn push(
+        &mut self,
+        mut iq: &[Complex],
+        mut emit: impl FnMut(ClusterBlock<'_>),
+    ) -> Result<(), ReceiveError> {
+        if iq.iter().any(|s| !s.re.is_finite() || !s.im.is_finite()) {
+            self.reset();
+            return Err(ReceiveError::InvalidSamples);
+        }
+        while !iq.is_empty() {
+            let size = self.detector.next_interval();
+            let n = iq.len().min(size - self.input.len());
+            self.input.extend_from_slice(&iq[..n]);
+            iq = &iq[n..];
+            if self.input.len() == size {
+                match self.process_interval() {
+                    Ok(block) => emit(block),
+                    Err(error) => {
+                        self.reset();
+                        return Err(error);
+                    }
+                }
+                self.input.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn process_interval(&mut self) -> Result<ClusterBlock<'_>, ReceiveError> {
+        let previous = self.current;
+        let mut count = 0;
+        let mut gates = None;
+        if let (Some(path), Some(_)) = (&mut self.path, previous.selected) {
+            count = path.process(&self.input, &mut self.audio)?;
+            if count > 0 {
+                gates = Some(GateReport::from_radio(path.index, &path.radio));
+            }
+        }
+        let mut frame = None;
+        self.detector.push(&self.input, |end, activity| {
+            frame = Some((end, self.selector.update(end, activity, gates)));
+        })?;
+        let (end_sample, selection) = frame.ok_or(SelectionError::StaleFrame)?;
+        let selection = selection?;
+        if selection.selected != previous.selected
+            && self.path.as_ref().map(|p| p.index) != selection.selected
+        {
+            self.path = selection
+                .selected
+                .map(|index| self.prepare(index))
+                .transpose()?;
+        }
+        self.current = selection;
+        let audible = previous
+            .audible
+            .filter(|&old| count > 0 && selection.audible == Some(old));
+        let silence = self.advance_audio_clock();
+        if audible.is_none() {
+            self.audio[..silence].fill(Stereo::default());
+            count = silence;
+        }
+        Ok(ClusterBlock {
+            end_sample,
+            selection,
+            audible,
+            audio: &self.audio[..count],
+        })
+    }
+
+    fn prepare(&self, index: usize) -> Result<Path, ReceiveError> {
+        let ch = &self.channels[index];
+        // The detector checked the whole passband and bounds the rate
+        // far below i32::MAX. Subtract before conversion for RF precision.
+        let delta = i128::from(ch.frequency_hz()) - i128::from(self.center_hz);
+        let offset =
+            i32::try_from(delta).map_err(|_| DetectorError::UnsupportedChannel { index })?;
+        Path::new(index, ch, f64::from(offset), &self.detector, self.config)
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn advance_audio_clock(&mut self) -> usize {
+        self.audio_phase += self.input.len() as f64 * AUDIO_RATE;
+        let frames = (self.audio_phase / self.detector.sample_rate_hz).floor();
+        self.audio_phase -= frames * self.detector.sample_rate_hz;
+        frames as usize
+    }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn output_len(n: usize, out_rate: f64, in_rate: f64) -> usize {
+    (n as f64 * out_rate / in_rate).ceil() as usize + RESAMPLER_MARGIN
+}
+
+struct Path {
+    index: usize,
+    vfo: RxVfo,
+    radio: RadioModule,
+    baseband: Vec<Complex>,
+}
+
+impl Path {
+    fn new(
+        index: usize,
+        ch: &ScannerChannel,
+        offset: f64,
+        detector: &ClusterDetector,
+        config: ClusterConfig,
+    ) -> Result<Self, ReceiveError> {
+        let mut radio = RadioModule::new(AUDIO_RATE)?;
+        radio.set_mode(DemodMode::Nfm)?;
+        let rate = detector.sample_rate_hz;
+        let if_rate = radio.demod_config().if_sample_rate;
+        radio.set_input_sample_rate(if_rate)?;
+        radio.set_bandwidth(ch.bandwidth);
+        match config.squelch {
+            ClusterSquelch::Disabled => radio.set_squelch_enabled(false),
+            ClusterSquelch::Manual(level) => {
+                radio.set_squelch(level);
+                radio.set_squelch_enabled(true);
+            }
+            ClusterSquelch::Auto => radio.set_auto_squelch_enabled(true),
+        }
+        radio.set_software_agc_enabled(config.software_agc);
+        radio.set_high_pass_enabled(config.high_pass);
+        radio.set_deemp_mode(config.deemphasis)?;
+        if let Some(hz) = config.notch_hz {
+            radio.set_notch_frequency(hz);
+            radio.set_notch_enabled(true);
+        }
+        radio.set_ctcss_threshold(config.ctcss_threshold)?;
+        radio.set_ctcss_mode(ch.ctcss.unwrap_or(CtcssMode::Off))?;
+        radio.set_voice_squelch_mode(ch.voice_squelch.unwrap_or(config.device_voice))?;
+        Ok(Self {
+            index,
+            vfo: RxVfo::new(rate, if_rate, ch.bandwidth, offset)?,
+            radio,
+            baseband: vec![Complex::default(); output_len(detector.stride, if_rate, rate)],
+        })
+    }
+
+    fn process(&mut self, iq: &[Complex], audio: &mut [Stereo]) -> Result<usize, ReceiveError> {
+        let n = self.vfo.process(iq, &mut self.baseband)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        let count = self.radio.process(&self.baseband[..n], audio)?;
+        let gate = self.radio.if_chain();
+        if gate.squelch_ready() && !gate.squelch_open() {
+            self.radio.af_chain_mut().reset_squelch_history();
+        }
+        Ok(count)
+    }
+}

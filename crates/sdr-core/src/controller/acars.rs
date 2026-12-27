@@ -522,7 +522,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // those commands. The user has to stop the scanner
     // first — same UI-explainable contract as the source-
     // type gate. CR round 16 on PR #584.
-    if state.scanner.is_enabled() {
+    if state.scanner_active() {
         tracing::warn!("ACARS engage rejected: scanner is running");
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::ScannerActive,

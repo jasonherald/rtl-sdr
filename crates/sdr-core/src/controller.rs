@@ -35,7 +35,7 @@ use sdr_radio::RadioModule;
 // controller's audio path stays uniform regardless of which sink
 // the user has selected.
 use sdr_source_rtlsdr::RtlSdrSource;
-use sdr_types::{Complex, RtlTcpConnectionState, SinkError, Stereo};
+use sdr_types::{Complex, RtlTcpConnectionState, Stereo};
 
 use crate::fft_buffer::SharedFftBuffer;
 use crate::messages::{DspToUi, ScannerMutexReason, SourceType, UiToDsp};
@@ -210,6 +210,7 @@ mod acars;
 mod apt;
 mod audio;
 mod bias;
+mod cluster;
 mod gain;
 mod iq_loss;
 mod lrpt;
@@ -514,6 +515,7 @@ struct DspState {
     /// Emitted commands are applied inline via
     /// `apply_scanner_commands`.
     scanner: sdr_scanner::Scanner,
+    cluster: Option<Box<cluster::Session>>,
     /// Cache of the last-pushed `ScannerChannel` list — read by
     /// `emit_scanner_active_channel` when building the
     /// `DspToUi::ScannerActiveChannelChanged` payload, since the
@@ -796,6 +798,11 @@ struct DspState {
 }
 
 impl DspState {
+    /// Both scan modes own the receiver, including a paused sequential scan.
+    fn scanner_active(&self) -> bool {
+        self.scanner.is_enabled() || self.cluster.is_some()
+    }
+
     // One flat struct literal initializing every controller field —
     // splitting it would need Default impls the DSP members can't
     // provide. Same allowance as handle_command / process_iq_block.
@@ -894,6 +901,7 @@ impl DspState {
             last_rtl_tcp_state: RtlTcpConnectionState::Disconnected,
             rtl_tcp_poll_at: std::time::Instant::now(),
             scanner: sdr_scanner::Scanner::new(),
+            cluster: None,
             scanner_channels: Vec::new(),
             scanner_muted: false,
             scanner_retune_failed: false,
@@ -944,7 +952,9 @@ impl DspState {
 /// Handle a single UI command.
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
+    cluster::before_command(state, &cmd);
     match cmd {
+        UiToDsp::StartClusterWindow(request) => cluster::start(state, dsp_tx, *request),
         UiToDsp::Start => {
             source::handle_start(state, dsp_tx);
         }
@@ -1515,6 +1525,7 @@ fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 
 /// Stop the source and release resources.
 fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    cluster::stop(state);
     // ACARS teardown (epic #474). MUST run BEFORE `source.stop()`
     // so the synthetic disengage can physically retune the live
     // source back to the user's pre-lock rate/center via
@@ -1883,6 +1894,12 @@ fn process_iq_block(
                 state.fft_buf.fill(0.0);
             }
 
+            if state.cluster.is_some() {
+                // The cluster path consumes full-width IQ and owns this
+                // interval exclusively, including all silent probes.
+                cluster::process(state, dsp_tx, processed_count, loss.map(|s| s.read));
+                return;
+            }
             if processed_count > 0 {
                 // ACARS decode tap (#474). Runs at source rate
                 // (ACARS forces frontend decim=1). Tapped BEFORE
@@ -2331,77 +2348,7 @@ fn process_iq_block(
                             let _ = dsp_tx.send(DspToUi::AudioRecordingStopped);
                         }
 
-                        // Apply volume with perceptual (power-law) scaling.
-                        // Quadratic curve maps the linear slider to perceived loudness.
-                        let vol = state.volume * state.volume;
-                        for s in &mut state.audio_buf[..audio_count] {
-                            s.l *= vol;
-                            s.r *= vol;
-                        }
-
-                        // Scanner mute: fill the audio buffer with
-                        // silence in-place when the scanner is in a
-                        // non-Listening phase (Retuning / Dwelling /
-                        // Hanging). The DSP chain still runs — we only
-                        // silence the PCM that reaches the audio device.
-                        // No allocation per block; `slice.fill` overwrites
-                        // existing contents.
-                        if state.scanner_muted {
-                            state.audio_buf[..audio_count].fill(sdr_types::Stereo::default());
-                        }
-
-                        // Send to the selected audio sink.
-                        if audio_count > 0 {
-                            state.audio_frames_written = state
-                                .audio_frames_written
-                                .saturating_add(audio_count as u64);
-                        }
-                        // Skip the write if the sink has already
-                        // gone offline this session. Without this
-                        // gate, every audio block would re-trip
-                        // the terminal-error branch below (the
-                        // sink stays in place after stop(), so
-                        // `write_samples` keeps returning
-                        // NotRunning) and re-emit the same
-                        // status/error event at DSP cadence —
-                        // ~50 events/sec of log noise + UI churn.
-                        // Per `CodeRabbit` round 2 on PR #351.
-                        // Cleared on the next successful start.
-                        if !state.audio_sink_offline
-                            && let Err(e) = state
-                                .audio_sink
-                                .write_samples(&state.audio_buf[..audio_count])
-                        {
-                            // Terminal failures: surface to UI once and stop the sink.
-                            if matches!(e, SinkError::Disconnected | SinkError::NotRunning) {
-                                tracing::warn!(
-                                    sink_type = ?state.audio_sink_type,
-                                    "audio sink died: {e}"
-                                );
-                                // Distinct event for the network sink so the
-                                // settings panel's status row can update
-                                // independently of the toast for local
-                                // device failures. Per issue #247.
-                                if matches!(state.audio_sink_type, AudioSinkType::Network) {
-                                    let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(
-                                        NetworkSinkStatus::Error {
-                                            message: format!("{e}"),
-                                        },
-                                    ));
-                                } else {
-                                    let _ = dsp_tx.send(DspToUi::Error(
-                                        "Audio output lost — restart playback".to_string(),
-                                    ));
-                                }
-                                let _ = state.audio_sink.stop();
-                                // Latch — see the docstring on
-                                // `audio_sink_offline` for the
-                                // full one-shot rationale.
-                                state.audio_sink_offline = true;
-                            } else {
-                                tracing::debug!("audio write: {e}");
-                            }
-                        }
+                        audio::play(state, dsp_tx, audio_count);
                     }
                     Err(e) => {
                         tracing::warn!("radio processing error: {e}");
@@ -2436,6 +2383,7 @@ fn process_iq_block(
             }
         }
         Err(e) => {
+            cluster::stop(state);
             tracing::warn!("frontend processing error: {e}");
         }
     }
