@@ -17,6 +17,9 @@ const RELEASE: u8 = 3;
 // leading edge. Require consecutive quiet looks before the attack.
 const QUIET_LOOKS: u8 = 3;
 // Ratios of mean channel power to nearby spectral density, not IF squelch dB.
+// A concentrated signal must exceed the equal-area outer half by 6 dB.
+// This also rejects raised in-band noise between distant reference strips.
+const CORE_RATIO: f64 = 4.0;
 const OPEN_RATIO: f64 = 8.0;
 const HOLD_RATIO: f64 = 4.0;
 // At the open threshold even a noiseless carrier should need more
@@ -166,11 +169,13 @@ pub(super) fn plan(
     }
     let len = (bins as u32).max(64).next_power_of_two();
     let strips = unoccupied_strips(&passbands, len, rate);
+    let packed = packed_channels(&passbands, f64::from(len) / rate);
     let bands = passbands
         .iter()
-        .map(|passband| {
+        .zip(packed)
+        .map(|(passband, packed)| {
             let (low, high) = passband.bins(len, rate);
-            Band::new(passband.index, low, high, &strips)
+            Band::new(passband.index, low, high, &strips, packed)
         })
         .collect::<Result<_, _>>()?;
     Ok((len, bands))
@@ -196,38 +201,82 @@ fn unoccupied_strips(passbands: &[Passband], len: u32, rate: f64) -> Vec<usize> 
         .collect()
 }
 
+// Adjacent equal-width filters with too little space for a full guarded
+// reference strip share an ambiguous edge. Keep indices in snapshot order
+// even on a downward sweep. Leave sparse and overlapping pairs alone.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "small fixed FFT guard and strip widths"
+)]
+fn packed_channels(passbands: &[Passband], bins_per_hz: f64) -> Vec<bool> {
+    let min_gap = (2 * GUARD_BINS + STRIP_BINS) as f64;
+    let mut order: Vec<_> = (0..passbands.len()).collect();
+    order.sort_unstable_by(|&a, &b| passbands[a].offset.total_cmp(&passbands[b].offset));
+    let mut packed = vec![false; passbands.len()];
+    for pair in order.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (left, right) = (&passbands[a], &passbands[b]);
+        let gap = (right.offset - left.offset - left.bandwidth) * bins_per_hz;
+        if left.bandwidth.to_bits() == right.bandwidth.to_bits() && (0.0..min_gap).contains(&gap) {
+            packed[a] = true;
+            packed[b] = true;
+        }
+    }
+    packed
+}
+
 pub(super) struct Band {
     low: Edge,
     high: Edge,
     width: f64,
     references: Vec<usize>,
+    core: Option<(Edge, Edge)>,
     gate: Gate,
 }
 
 impl Band {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn new(index: usize, low: f64, high: f64, strips: &[usize]) -> Result<Self, DetectorError> {
+    fn new(
+        index: usize,
+        low: f64,
+        high: f64,
+        strips: &[usize],
+        packed: bool,
+    ) -> Result<Self, DetectorError> {
         let split = strips.partition_point(|&start| start < low as usize);
         let first = split.saturating_sub(REFERENCES_PER_SIDE);
         let end = (split + REFERENCES_PER_SIDE).min(strips.len());
         let width = high - low;
-        // Do not borrow noise from the other end of a busy receiver window.
+        // Prefer nearby unoccupied strips, as required on sparse windows.
         let reach = ((width * 6.0) as usize).max(STRIP_BINS * REFERENCES_PER_SIDE);
         let left = (low as usize).saturating_sub(reach);
         let right = high.ceil() as usize + reach;
-        let references: Vec<_> = strips[first..end]
+        let mut references: Vec<_> = strips[first..end]
             .iter()
             .copied()
             .filter(|start| (left..right).contains(start))
             .collect();
         if references.len() < MIN_REFERENCES {
-            return Err(DetectorError::InsufficientReference { index });
+            // Only bridge a dense run when there is measured
+            // background on BOTH sides. Every strip still excludes every
+            // planned passband, including the target and its neighbors.
+            let per_side = (split - first).min(end - split);
+            if !packed || per_side < MIN_REFERENCES {
+                return Err(DetectorError::InsufficientReference { index });
+            }
+            references = strips[split - per_side..split + per_side].to_vec();
         }
         Ok(Self {
             low: Edge::new(low),
             high: Edge::new(high),
             width,
             references,
+            core: packed.then(|| {
+                (
+                    Edge::new(low + width * 0.25),
+                    Edge::new(high - width * 0.25),
+                )
+            }),
             gate: Gate::default(),
         })
     }
@@ -248,7 +297,15 @@ impl Band {
 
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn update(&mut self, prefix: &[f64]) -> bool {
-        let signal = (self.high.integral(prefix) - self.low.integral(prefix)) / self.width;
+        let total = self.high.integral(prefix) - self.low.integral(prefix);
+        // A carrier on a shared boundary can light up both filters, and
+        // broadband noise can be louder here than at the clean flanks.
+        // A tie at a boundary goes to neither channel.
+        let centered = self.core.as_ref().is_none_or(|(low, high)| {
+            let inner = high.integral(prefix) - low.integral(prefix);
+            inner > CORE_RATIO * (total - inner)
+        });
+        let signal = total / self.width;
         // Median strip power is robust to a strong adjacent channel
         // occupying a few strips. select_nth_unstable_by is in-place.
         let mut scratch = [0.0; REFERENCES_PER_SIDE * 2];
@@ -267,13 +324,52 @@ impl Band {
         let floor = (prefix[right] - prefix[left]) * MIN_REFERENCE_FRACTION
             + prefix[prefix.len() - 2] * 1e-13;
         let reference = (median / STRIP_BINS as f64).max(floor);
-        self.gate.update(signal, reference)
+        // Rejected edge energy is not evidence of a quiet interval for
+        // short-call verification, even while it stays below nomination.
+        let candidate = self
+            .gate
+            .update(if centered { signal } else { 0.0 }, reference);
+        if !centered && signal > self.gate.noise * HOLD_RATIO {
+            self.gate.quiet = 0;
+        }
+        candidate
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symmetric_fallback_requires_measured_strips_on_both_sides() {
+        // The nearest strips are beyond six channel widths. Test the
+        // minimum on each side separately from the ordinary local path.
+        let strips = [0, 8, 16, 24, 700, 708, 716, 724];
+        let plan = |refs: &[usize], packed| Band::new(7, 300.0, 340.0, refs, packed);
+        for refs in [&strips[1..], &strips[..7]] {
+            assert!(matches!(
+                plan(refs, true),
+                Err(DetectorError::InsufficientReference { index: 7 })
+            ));
+        }
+        assert!(plan(&strips, false).is_err());
+        assert_eq!(plan(&strips, true).expect("bracketed").references, strips);
+    }
+
+    #[test]
+    fn a_rejected_edge_is_not_quiet_history_for_fast_confirmation() {
+        let mut band = Band::new(0, 40.0, 80.0, &[0, 8, 16, 24], true).expect("local references");
+        let mut prefix = [0.0; 120];
+        // All the energy is at the low edge, then moves to the center.
+        prefix[42..].fill(1.0);
+        for _ in 0..5 {
+            assert!(!band.update(&prefix));
+        }
+        prefix[42..61].fill(0.0);
+        assert!(!band.update(&prefix));
+        assert!(band.update(&prefix));
+        assert!(!band.onset());
+    }
 
     #[test]
     fn onset_needs_uninterrupted_quiet_before_the_attack() {
