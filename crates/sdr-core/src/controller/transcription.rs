@@ -9,6 +9,7 @@ use std::sync::Arc;
 /// Stop the transcription tap. Returns `true` if it was active.
 pub(super) fn stop_transcription(state: &mut DspState) -> bool {
     state.transcript_boundary_pending = false;
+    state.transcript_pcm_sent = false;
     state.transcription_squelch_was_open = false;
     state.transcription_tx.take().is_some()
 }
@@ -44,6 +45,7 @@ pub(super) fn handle_enable_transcription(
     // on the next block once the mutex was removed (the two
     // are now designed to coexist). Per CodeRabbit round 1 on
     // PR #558.
+    state.transcript_pcm_sent = false;
     state.transcription_squelch_was_open = false;
     state.transcription_tx = Some(tx);
     state.transcript_boundary_pending = state.transcript_owner.is_some();
@@ -78,8 +80,19 @@ pub(super) fn set_owner(state: &mut DspState, key: Option<&sdr_scanner::ChannelK
         })
     });
     state.transcript_boundary_pending = state.transcription_tx.is_some();
+    state.transcript_pcm_sent = false;
     state.transcription_squelch_was_open = false;
     send_pending_boundary(state);
+}
+
+/// Even an entirely silent scan interrupts the parked manual stream.
+/// Finish its utterance before the gap, without inventing a channel.
+pub(super) fn park_manual(state: &mut DspState) {
+    if std::mem::take(&mut state.transcript_pcm_sent) {
+        state.transcript_boundary_pending = true;
+        state.transcription_squelch_was_open = false;
+        send_pending_boundary(state);
+    }
 }
 
 // Only the latest unsent visit is needed. No edges or PCM from any
@@ -128,24 +141,55 @@ fn warn_full(state: &mut DspState) {
     }
 }
 
-pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
+fn ready(state: &mut DspState, open: bool, nfm: bool) -> bool {
     if state.transcription_tx.is_none() || !send_pending_boundary(state) {
-        return;
+        return false;
     }
-    let open = open && !state.scanner_muted && !state.scanner_retune_failed;
-    if open != state.transcription_squelch_was_open
-        && state.radio.current_mode() == sdr_types::DemodMode::Nfm
-    {
+    if open != state.transcription_squelch_was_open && nfm {
         let edge = if open {
             TranscriptionInput::SquelchOpened
         } else {
             TranscriptionInput::SquelchClosed
         };
         if !try_send(state, edge) {
-            return;
+            return false;
         }
     }
     state.transcription_squelch_was_open = open;
+    true
+}
+
+/// The parked manual demodulator may be WFM. Cluster members are NFM
+/// and only verified, audible blocks can open the transcription gate.
+pub(super) fn send_cluster(state: &mut DspState, audible: bool, audio: &[sdr_types::Stereo]) {
+    if ready(state, audible, true) {
+        if !audible {
+            return;
+        }
+        let samples = audio.iter().flat_map(|s| [s.l, s.r]).collect();
+        if try_send(state, TranscriptionInput::Samples(samples)) {
+            state.transcript_pcm_sent = true;
+            return;
+        }
+    }
+    // Never splice speech across a queue overrun. Before the first
+    // successful packet there is nothing to split. Repeating the owner
+    // and open edge at that point could starve PCM on a small queue.
+    if std::mem::take(&mut state.transcript_pcm_sent) {
+        state.transcript_boundary_pending = true;
+        state.transcription_squelch_was_open = false;
+    }
+}
+
+pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
+    let open = open && !state.scanner_muted && !state.scanner_retune_failed;
+    if !ready(
+        state,
+        open,
+        state.radio.current_mode() == sdr_types::DemodMode::Nfm,
+    ) {
+        return;
+    }
     // Keep the real post-close tail for Auto Break on the same channel.
     // Never feed settle transients, idle dwell or a rejected tune to ASR.
     if state.scanner_retune_failed
@@ -157,5 +201,7 @@ pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
         .iter()
         .flat_map(|s| [s.l, s.r])
         .collect();
-    try_send(state, TranscriptionInput::Samples(samples));
+    if try_send(state, TranscriptionInput::Samples(samples)) {
+        state.transcript_pcm_sent = true;
+    }
 }

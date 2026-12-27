@@ -238,6 +238,7 @@ pub(super) fn connect_scanner_panel(
 ) {
     let scanner = &panels.scanner;
 
+    wire_modes(scanner, config);
     wire_scanner_master_switch(
         panels,
         state,
@@ -287,6 +288,79 @@ fn refuse_conflicting_scanner_start(
     true
 }
 
+const MODE_CLUSTER: u32 = 1;
+const MODE_KEY: &str = "scanner_cluster";
+const PRIORITY_KEY: &str = "scanner_cluster_priority_interruption";
+
+fn wire_modes(
+    panel: &sidebar::scanner_panel::ScannerPanel,
+    config: &std::sync::Arc<sdr_config::ConfigManager>,
+) {
+    let read = |key: &str| {
+        config.read(|v| {
+            v.get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        })
+    };
+    let cluster = read(MODE_KEY);
+    panel.mode_row.set_selected(u32::from(cluster));
+    panel.priority_row.set_visible(cluster);
+    panel.priority_row.set_active(read(PRIORITY_KEY));
+    let cfg = std::sync::Arc::clone(config);
+    let priority = panel.priority_row.clone();
+    panel.mode_row.connect_selected_notify(move |row| {
+        let cluster = row.selected() == MODE_CLUSTER;
+        priority.set_visible(cluster);
+        cfg.write(|v| v[MODE_KEY] = cluster.into());
+    });
+    let cfg = std::sync::Arc::clone(config);
+    panel.priority_row.connect_active_notify(move |row| {
+        cfg.write(|v| v[PRIORITY_KEY] = row.is_active().into());
+    });
+}
+
+struct ModeControls {
+    active: adw::ActionRow,
+    lockout: adw::ActionRow,
+    mode: adw::ComboRow,
+    priority: adw::SwitchRow,
+    window: adw::ActionRow,
+    status: adw::ActionRow,
+}
+
+impl ModeControls {
+    fn from_panel(panel: &sidebar::scanner_panel::ScannerPanel) -> Self {
+        Self {
+            active: panel.active_channel_row.clone(),
+            lockout: panel.lockout_row.clone(),
+            mode: panel.mode_row.clone(),
+            priority: panel.priority_row.clone(),
+            window: panel.window_row.clone(),
+            status: panel.state_row.clone(),
+        }
+    }
+
+    fn dispatch(&self, state: &AppState, enabled: bool) {
+        self.mode.set_sensitive(!enabled);
+        self.priority.set_sensitive(!enabled);
+        self.window.set_visible(false);
+        if enabled && self.mode.selected() == MODE_CLUSTER {
+            self.status.set_subtitle("Planning windows…");
+            state.send_dsp(UiToDsp::StartBookmarkCluster {
+                source_id: state.source_id.get(),
+                priority_interruption: self.priority.is_active(),
+            });
+        } else {
+            state.send_dsp(UiToDsp::SetScannerEnabled(enabled));
+        }
+        if !enabled {
+            clear_scanner_rows(&self.active, &self.lockout, state);
+            self.status.set_subtitle("Off");
+        }
+    }
+}
+
 /// Master switch -> `SetScannerEnabled` (notify-driven so F8 / force-disable / DSP syncs all fire it).
 /// Split out per the 50-NLOC gate (#817).
 fn wire_scanner_master_switch(
@@ -297,44 +371,15 @@ fn wire_scanner_master_switch(
     scanner: &sidebar::scanner_panel::ScannerPanel,
     toast_overlay: &adw::ToastOverlay,
 ) {
-    // Master switch → SetScannerEnabled. Using `connect_active_notify`
-    // (not `connect_state_set`) so programmatic toggles fire too:
-    //   - F8 shortcut calls `set_active` which changes the active
-    //     property and fires notify::active.
-    //   - `ScannerForceDisable::trigger` calls `set_active(false)`
-    //     on the same switch for manual-tune force-disable.
-    //   - DSP-origin widget syncs (ScannerEmptyRotation,
-    //     ScannerMutexStopped::ScannerStopped*) call
-    //     `set_active(false)` so notify::active fires here.
-    //     `set_state(false)` would NOT trigger this handler —
-    //     per GtkSwitch semantics, `state` and `active` are
-    //     separate properties; `set_state` fires only
-    //     notify::state. The previous comment claimed
-    //     otherwise; corrected per `CodeRabbit` round 3 on PR
-    //     #562 once the post-stop scanner-axis-lock teardown
-    //     started depending on this handler running.
-    //     The resulting redundant `SetScannerEnabled(false)`
-    //     dispatch is idempotent at the engine — it's cheaper
-    //     to pay one extra message per event than to add a
-    //     suppress flag for every DSP-origin sync site.
-    // Master switch dispatches `SetScannerEnabled` AND drives
-    // the spectrum's scanner-axis lock. On enable, compute the
-    // (min, max) envelope of all scanner-flagged bookmarks and
-    // push it to the spectrum so the X axis pins to that range
-    // until the scanner stops. On disable, clear the lock so
-    // the spectrum reverts to "current channel ± half BW".
-    // The display panel's status row mirrors the lock state via
-    // the `update_scanner_axis_status_row` helper. Per issue
-    // #516.
+    // The switch is shared by F8, manual handoffs and DSP-origin stops.
+    let controls = ModeControls::from_panel(scanner);
     let state_switch = Rc::clone(state);
     let bookmarks_for_switch = Rc::clone(&panels.bookmarks);
     let config_for_switch = std::sync::Arc::clone(config);
     let spectrum_for_switch = Rc::clone(spectrum_handle);
     let display_axis_row = panels.display.scanner_axis_row.clone();
     let toast_overlay_switch = toast_overlay.clone();
-    let active = scanner.active_channel_row.clone();
-    let lockout = scanner.lockout_row.clone();
-    let status = scanner.state_row.clone();
+
     let suppress_wefax_conflict = Rc::new(std::cell::Cell::new(false));
     scanner.master_switch.connect_active_notify(move |sw| {
         if suppress_wefax_conflict.get() {
@@ -351,7 +396,7 @@ fn wire_scanner_master_switch(
         {
             return;
         }
-        state_switch.send_dsp(UiToDsp::SetScannerEnabled(enabled));
+        controls.dispatch(&state_switch, enabled);
         if enabled {
             // Compute envelope from the LIVE bookmark list so
             // mid-scan scan-flag toggles + adds/deletes pick up
@@ -372,8 +417,6 @@ fn wire_scanner_master_switch(
         } else {
             // GTK retires this scan immediately. Its queued idle event
             // could otherwise clear the next scan after a quick restart.
-            clear_scanner_rows(&active, &lockout, &state_switch);
-            status.set_subtitle("Off");
             spectrum_for_switch.exit_scanner_mode();
             update_scanner_axis_status_row(&display_axis_row, None);
         }

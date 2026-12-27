@@ -315,6 +315,7 @@ fn push_line_locked_writes_only_active_slice() {
     let lock = ScannerAxisLock {
         min_hz: 144_000_000.0,
         max_hz: 148_000_000.0,
+        cluster_center_hz: None,
         active_channel_hz: Some(146_000_000.0),
         active_channel_bw_hz: Some(25_000.0),
     };
@@ -362,6 +363,7 @@ fn push_line_locked_with_no_active_channel_fills_dark() {
     let lock = ScannerAxisLock {
         min_hz: 144_000_000.0,
         max_hz: 148_000_000.0,
+        cluster_center_hz: None,
         active_channel_hz: None,
         active_channel_bw_hz: None,
     };
@@ -375,4 +377,29 @@ fn push_line_locked_with_no_active_channel_fills_dark() {
             "px {px}: with no active channel, the entire row must be colormap[0]",
         );
     }
+}
+
+#[test]
+fn a_cluster_window_projects_the_same_bins_before_and_after_confirmation() {
+    const WIDTH: usize = 1024;
+    const ROW_BYTES: usize = WIDTH * 4;
+    let mut lock = ScannerAxisLock {
+        min_hz: 144_000_000.0,
+        max_hz: 148_000_000.0,
+        cluster_center_hz: Some(146_000_000),
+        active_channel_hz: None,
+        active_channel_bw_hz: None,
+    };
+    let mut renderer = WaterfallRenderer::new(WIDTH);
+    let fft = [0.0; 256];
+    renderer.push_line_locked(&fft, 250_000.0, &lock);
+    let first = renderer.linearized_pixel_buf()[..ROW_BYTES].to_vec();
+    assert_eq!(
+        first.as_chunks::<4>().0[WIDTH / 2],
+        renderer.colormap_bgra[255]
+    );
+    lock.active_channel_hz = Some(146_100_000.0);
+    lock.active_channel_bw_hz = Some(12_500.0);
+    renderer.push_line_locked(&fft, 250_000.0, &lock);
+    assert_eq!(&renderer.linearized_pixel_buf()[..ROW_BYTES], first);
 }

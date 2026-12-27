@@ -201,7 +201,7 @@ impl WaterfallRenderer {
     /// touched. Per issue #516.
     ///
     /// Behaviour notes:
-    /// - When `lock.active_channel_hz` is `None` (scanner mode
+    /// - When `lock.fft_center_hz()` is `None` (scanner mode
     ///   engaged but no channel currently sampled), the entire
     ///   row gets `colormap[0]`. This still advances the ring
     ///   buffer so historical rows scroll downward at the
@@ -246,7 +246,7 @@ impl WaterfallRenderer {
 
         // Step 2 — when a channel is active, project narrow
         // bins into the active slice's pixels.
-        if let Some(active_hz) = lock.active_channel_hz {
+        if let Some(active_hz) = lock.fft_center_hz() {
             let n_bins = fft_data.len();
             let w = self.display_width as f64;
             for (i, &db) in fft_data.iter().enumerate() {

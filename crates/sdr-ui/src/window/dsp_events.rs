@@ -11,6 +11,7 @@ mod airspy_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod apt_tests;
+mod cluster_events;
 mod orbcomm_events;
 #[cfg(test)]
 mod pass_log_tests;
@@ -159,6 +160,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
         DspToUi::NetworkSinkStatus(status) => on_network_sink_status(ctx, &status),
         // --- Scanner (#317) ---
+        DspToUi::ClusterScanner(event) => cluster_events::handle(ctx, event),
         DspToUi::ScannerStopped(tune) => scanner_events::on_scanner_stopped(ctx, tune),
         DspToUi::ScannerTuneLost(message) => {
             // Release the scanner axis lock through the normal switch handler.

@@ -30,6 +30,9 @@ pub struct ScannerPanel {
     /// `window.rs` + `shortcuts.rs` keep using the same
     /// `set_state` / `set_active` / `connect_active_notify` API.
     pub master_switch: gtk4::Switch,
+    pub mode_row: adw::ComboRow,
+    pub priority_row: adw::SwitchRow,
+    pub window_row: adw::ActionRow,
     /// Action row displaying the active channel. Title is fixed
     /// ("Channel"); subtitle carries the dynamic value
     /// (`"{name} — {freq}"` while listening / hanging, `"—"`
@@ -183,15 +186,12 @@ pub fn save_default_hang_ms(config: &Arc<ConfigManager>, ms: u32) {
     });
 }
 
-/// Build the scanner panel and return its owned widgets.
-///
-/// Lays out as an `AdwPreferencesPage` with three titled sections
-/// matching the activity-bar redesign's Apple-style rhythm (design
-/// doc §3.5). Flat groups, no `AdwExpanderRow` wrappers — same
-/// call as the General / Radio / Audio / Display panels.
-#[must_use]
-#[allow(clippy::too_many_lines)]
-pub fn build_scanner_panel() -> ScannerPanel {
+fn mode_controls() -> (
+    adw::PreferencesGroup,
+    gtk4::Switch,
+    adw::ComboRow,
+    adw::SwitchRow,
+) {
     // --- Scanner master switch ---
     //
     // Kept as a bare `gtk4::Switch` so `window.rs` and
@@ -206,6 +206,39 @@ pub fn build_scanner_panel() -> ScannerPanel {
     master_switch_row.add_suffix(&master_switch);
     master_switch_row.set_activatable_widget(Some(&master_switch));
 
+    let scanner_group = adw::PreferencesGroup::builder()
+        .title("Scanner")
+        .description("Cluster monitors nearby NFM channels together on a live Airspy or RTL-SDR.")
+        .build();
+    let mode_row = adw::ComboRow::builder()
+        .title("Scan mode")
+        .model(&gtk4::StringList::new(&["Sequential", "Cluster"]))
+        .selected(0)
+        .build();
+    let priority_row = adw::SwitchRow::builder()
+        .title("Priority interruption")
+        .subtitle(
+            "Switch during a call only for a confirmed higher-priority channel in the same window",
+        )
+        .visible(false)
+        .build();
+    scanner_group.add(&mode_row);
+    scanner_group.add(&priority_row);
+    scanner_group.add(&master_switch_row);
+
+    (scanner_group, master_switch, mode_row, priority_row)
+}
+
+struct ActiveRows {
+    group: adw::PreferencesGroup,
+    channel: adw::ActionRow,
+    state: adw::ActionRow,
+    window: adw::ActionRow,
+    lockout: adw::ActionRow,
+    button: gtk4::Button,
+}
+
+fn active_rows() -> ActiveRows {
     // --- Active state readouts ---
     //
     // Two `AdwActionRow`s with static titles + dynamic subtitles.
@@ -216,6 +249,7 @@ pub fn build_scanner_panel() -> ScannerPanel {
     // sidebar without the user having to hover for a tooltip.
     let active_channel_row = adw::ActionRow::builder()
         .title("Channel")
+        .use_markup(false)
         .subtitle(ACTIVE_CHANNEL_PLACEHOLDER)
         .subtitle_lines(SUBTITLE_UNLIMITED_LINES)
         .build();
@@ -246,6 +280,32 @@ pub fn build_scanner_panel() -> ScannerPanel {
     lockout_row.add_suffix(&lockout_button);
     lockout_row.set_activatable_widget(Some(&lockout_button));
 
+    let window_row = adw::ActionRow::builder()
+        .title("Receiver window")
+        .subtitle_lines(SUBTITLE_UNLIMITED_LINES)
+        .use_markup(false)
+        .visible(false)
+        .build();
+    let active_group = adw::PreferencesGroup::builder()
+        .title("Active")
+        .description("Current channel and detector state")
+        .build();
+    active_group.add(&window_row);
+    active_group.add(&active_channel_row);
+    active_group.add(&state_row);
+    active_group.add(&lockout_row);
+
+    ActiveRows {
+        group: active_group,
+        channel: active_channel_row,
+        state: state_row,
+        window: window_row,
+        lockout: lockout_row,
+        button: lockout_button,
+    }
+}
+
+fn timing_rows() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
     // --- Timing spin rows ---
     let default_dwell_row = adw::SpinRow::builder()
         .title("Default dwell")
@@ -274,25 +334,6 @@ pub fn build_scanner_panel() -> ScannerPanel {
         .digits(0)
         .build();
 
-    // --- Sectioned preferences page ---
-    //
-    // `title` + `description` pattern mirrors the other panels
-    // (Audio / Radio / Display) so the header rhythm stays
-    // consistent across activities.
-    let scanner_group = adw::PreferencesGroup::builder()
-        .title("Scanner")
-        .description("Sweep through bookmarked frequencies")
-        .build();
-    scanner_group.add(&master_switch_row);
-
-    let active_group = adw::PreferencesGroup::builder()
-        .title("Active")
-        .description("Current channel and detector state")
-        .build();
-    active_group.add(&active_channel_row);
-    active_group.add(&state_row);
-    active_group.add(&lockout_row);
-
     let timing_group = adw::PreferencesGroup::builder()
         .title("Timing")
         .description("How long to linger on each channel")
@@ -300,20 +341,32 @@ pub fn build_scanner_panel() -> ScannerPanel {
     timing_group.add(&default_dwell_row);
     timing_group.add(&default_hang_row);
 
+    (timing_group, default_dwell_row, default_hang_row)
+}
+
+/// Build the Scanner, Active and Timing sections of the sidebar.
+#[must_use]
+pub fn build_scanner_panel() -> ScannerPanel {
+    let (scanner_group, master_switch, mode_row, priority_row) = mode_controls();
+    let active = active_rows();
+    let (timing_group, default_dwell_row, default_hang_row) = timing_rows();
     let widget = adw::PreferencesPage::new();
     widget.add(&scanner_group);
-    widget.add(&active_group);
+    widget.add(&active.group);
     widget.add(&timing_group);
 
     ScannerPanel {
         widget,
         master_switch,
-        active_channel_row,
-        state_row,
+        mode_row,
+        priority_row,
+        window_row: active.window,
+        active_channel_row: active.channel,
+        state_row: active.state,
         default_dwell_row,
         default_hang_row,
-        lockout_row,
-        lockout_button,
+        lockout_row: active.lockout,
+        lockout_button: active.button,
     }
 }
 

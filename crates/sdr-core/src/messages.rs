@@ -38,7 +38,7 @@ impl IqRecordingSummary {
 
 use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
 mod cluster;
-pub use cluster::{ClusterEvent, ClusterSpeech, ClusterWindowRequest};
+pub use cluster::{ClusterEvent, ClusterSpeech, ClusterStatus, ClusterWindowRequest};
 
 /// Why the scanner↔recording mutex fired. Surfaced to the UI
 /// via `DspToUi::ScannerMutexStopped` so the appropriate toast
@@ -119,6 +119,8 @@ impl SatelliteTuneError {
 /// Messages sent from the DSP pipeline thread to the UI main loop.
 #[derive(Debug)]
 pub enum DspToUi {
+    /// Ordered with sequential hops and stop acknowledgements.
+    ClusterScanner(ClusterStatus),
     /// New FFT magnitude data ready for display.
     FftData(Vec<f32>),
     /// Updated SNR measurement in dB.
@@ -935,6 +937,11 @@ pub enum UiToDsp {
     // --- Scanner (#317) ---
     /// Master scanner on/off toggle.
     SetScannerEnabled(bool),
+    /// Start with the current resolved bookmark list and confirmed receiver geometry.
+    StartBookmarkCluster {
+        source_id: SourceSelectionId,
+        priority_interruption: bool,
+    },
     /// Explicit engine-only session on the current local capture (#888).
     StartClusterWindow(Box<ClusterWindowRequest>),
     /// Plan and rotate over the complete snapshot. Supply the receiver's

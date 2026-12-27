@@ -406,6 +406,8 @@ struct DspState {
     /// Current confirmed visit, retained if transcription starts mid-call.
     transcript_owner: sdr_transcription::TranscriptOwner,
     transcript_boundary_pending: bool,
+    /// At least one PCM block reached the worker since the last boundary.
+    transcript_pcm_sent: bool,
 
     /// Generic audio tap — when Some, post-demod audio is downsampled
     /// to 16 kHz mono f32 and dropped into this channel. Distinct
@@ -877,6 +879,7 @@ impl DspState {
             transcription_tx: None,
             transcript_owner: None,
             transcript_boundary_pending: false,
+            transcript_pcm_sent: false,
             audio_tap_tx: None,
             audio_tap_phase: 0,
             squelch_was_open: false,
@@ -939,11 +942,24 @@ impl DspState {
     }
 }
 
-/// Handle a single UI command.
-#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+/// Replan an active bookmark scan only after the edit has taken effect.
 fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
-    cluster::before_command(state, dsp_tx, &cmd);
+    let restart = cluster::before_command(state, dsp_tx, &cmd);
+    dispatch_command(state, dsp_tx, cmd);
+    if let Some(priority) = restart {
+        cluster::start_bookmarks(state, dsp_tx, state.source_id, priority);
+    }
+}
+
+#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+fn dispatch_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     match cmd {
+        UiToDsp::StartBookmarkCluster {
+            source_id,
+            priority_interruption,
+        } => {
+            cluster::start_bookmarks(state, dsp_tx, source_id, priority_interruption);
+        }
         UiToDsp::StartClusterWindow(request) => cluster::start(state, dsp_tx, *request, None),
         UiToDsp::StartClusterScan {
             request,
@@ -1885,8 +1901,12 @@ fn process_iq_block(
         Ok((processed_count, fft_ready)) => {
             // Write FFT data to shared buffer (zero allocation — no Vec
             // cloned across threads, avoiding glibc arena fragmentation).
-            if fft_ready && cluster::on_manual_center(state) {
-                fft_shared.write(&state.fft_buf);
+            if fft_ready {
+                if let Some(center) = cluster::panel_center(state) {
+                    fft_shared.write_frame(&state.fft_buf, Some(center));
+                } else if cluster::on_manual_center(state) {
+                    fft_shared.write(&state.fft_buf);
+                }
                 state.fft_buf.fill(0.0);
             }
 

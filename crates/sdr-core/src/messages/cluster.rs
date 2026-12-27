@@ -1,9 +1,25 @@
-//! Engine-only cluster scan. GTK does not start this mode yet.
+//! Cluster scanner commands and status for the panel and engine clients.
 
 use super::SourceSelectionId;
 use sdr_scanner::ScannerChannel;
 use sdr_types::Stereo;
 use std::sync::mpsc::{Sender, SyncSender};
+
+/// The panel never uses a snapshot index to look up a possibly edited bookmark.
+/// The dial stays on the parked manual tune while the scanner reports its window.
+#[derive(Debug, PartialEq)]
+pub enum ClusterStatus {
+    Window {
+        index: usize,
+        total: usize,
+        center_hz: u64,
+        dwell_only: bool,
+    },
+    Owner(Option<(sdr_scanner::ChannelKey, f64)>),
+    Sequential(String),
+    Stopped,
+    Failed(String),
+}
 
 /// Local Airspy or RTL-SDR only. RTL-SDR starts a fresh USB stream and
 /// ends the window if a retry or full reader queue makes IQ continuity
@@ -22,8 +38,7 @@ pub struct ClusterWindowRequest {
     pub channels: Vec<ScannerChannel>,
     pub priority_interruption: bool,
     pub events: Sender<ClusterEvent>,
-    /// Optional bounded, pre-volume speech feed. The legacy ASR worker
-    /// cannot carry a bookmark through delayed results yet (#1122).
+    /// Optional bounded, pre-volume speech feed for engine clients.
     pub speech: Option<SyncSender<ClusterSpeech>>,
 }
 

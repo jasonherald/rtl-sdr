@@ -26,10 +26,15 @@
 //! `src/main.rs` calls `mallopt(M_ARENA_MAX, 4)`). The shared buffer reuses
 //! one allocation forever.
 
+struct Frame {
+    bins: Vec<f32>,
+    cluster_center_hz: Option<u64>,
+}
+
 /// Shared FFT display buffer — written by the DSP thread, read by whatever
 /// consumer is rendering the spectrum.
 pub struct SharedFftBuffer {
-    buf: std::sync::Mutex<Vec<f32>>,
+    buf: std::sync::Mutex<Frame>,
     ready: std::sync::atomic::AtomicBool,
 }
 
@@ -42,7 +47,10 @@ impl SharedFftBuffer {
     #[must_use]
     pub fn new(size: usize) -> Self {
         Self {
-            buf: std::sync::Mutex::new(vec![0.0; size]),
+            buf: std::sync::Mutex::new(Frame {
+                bins: vec![0.0; size],
+                cluster_center_hz: None,
+            }),
             ready: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -56,12 +64,18 @@ impl SharedFftBuffer {
     /// silently — a panic in a previous holder of the lock should not
     /// silently lose every subsequent FFT frame.
     pub(crate) fn write(&self, data: &[f32]) {
+        self.write_frame(data, None);
+    }
+
+    /// Keep the RF center and bins together across UI scheduling delays.
+    pub(crate) fn write_frame(&self, data: &[f32], cluster_center_hz: Option<u64>) {
         let mut buf = match self.buf.lock() {
             Ok(buf) => buf,
             Err(poisoned) => poisoned.into_inner(),
         };
-        buf.resize(data.len(), 0.0);
-        buf.copy_from_slice(data);
+        buf.cluster_center_hz = cluster_center_hz;
+        buf.bins.resize(data.len(), 0.0);
+        buf.bins.copy_from_slice(data);
         self.ready.store(true, std::sync::atomic::Ordering::Release);
     }
 
@@ -92,6 +106,12 @@ impl SharedFftBuffer {
     /// writer cannot cause `take_if_ready` to silently return `true`
     /// without ever calling `f`.
     pub fn take_if_ready<F: FnOnce(&[f32])>(&self, f: F) -> bool {
+        self.take_frame_if_ready(|data, _| f(data))
+    }
+
+    /// Like [`Self::take_if_ready`], including the verified receiver center
+    /// for a Linux cluster visit. Ordinary frames have no cluster tag.
+    pub fn take_frame_if_ready<F: FnOnce(&[f32], Option<u64>)>(&self, f: F) -> bool {
         // Lock-free fast path: skip the mutex if there's clearly nothing
         // to read. A spurious "ready=true" here is fine — we recheck
         // under the lock below.
@@ -111,7 +131,7 @@ impl SharedFftBuffer {
             return false;
         }
 
-        f(&buf);
+        f(&buf.bins, buf.cluster_center_hz);
         true
     }
 }
@@ -119,6 +139,19 @@ impl SharedFftBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overwriting_a_visit_replaces_both_center_and_bins() {
+        let buf = SharedFftBuffer::new(1);
+        buf.write_frame(&[1.0], Some(100));
+        buf.write_frame(&[2.0], Some(200));
+        assert!(buf.take_frame_if_ready(|data, center| {
+            assert_eq!(center, Some(200));
+            assert_eq!(data, &[2.0]);
+        }));
+        buf.write(&[3.0]);
+        assert!(buf.take_frame_if_ready(|_, center| assert_eq!(center, None)));
+    }
 
     #[test]
     fn write_then_take_returns_data() {
