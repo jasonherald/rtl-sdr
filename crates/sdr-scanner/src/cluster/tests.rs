@@ -12,7 +12,7 @@ const WIDE: ClusterLimits = ClusterLimits {
     max_center_hz: u64::MAX,
 };
 
-fn nfm(hz: u64) -> ScannerChannel {
+pub(super) fn nfm(hz: u64) -> ScannerChannel {
     ScannerChannel {
         key: ChannelKey {
             name: hz.to_string(),

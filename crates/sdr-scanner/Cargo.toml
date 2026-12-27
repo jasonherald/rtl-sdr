@@ -12,5 +12,8 @@ sdr-dsp.workspace = true
 sdr-radio.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+sdr-pipeline.workspace = true
+
 [lints]
 workspace = true

@@ -3144,6 +3144,7 @@ name = "sdr-scanner"
 version = "0.1.0"
 dependencies = [
  "sdr-dsp",
+ "sdr-pipeline",
  "sdr-radio",
  "sdr-types",
  "thiserror 2.0.24",

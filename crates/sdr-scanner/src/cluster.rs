@@ -7,7 +7,10 @@
 use crate::ScannerChannel;
 use std::ops::RangeInclusive;
 
+mod detector;
 mod geometry;
+
+pub use detector::{ChannelActivity, ClusterDetector, DetectorError};
 
 /// One snapshot of the receiver's constraints. The legal centers must be
 /// a contiguous range in bookmark RF coordinates after converter correction.
