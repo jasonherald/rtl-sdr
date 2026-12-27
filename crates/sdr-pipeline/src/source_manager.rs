@@ -130,11 +130,13 @@ pub trait Source: Send {
     /// Set sample rate.
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), SourceError>;
 
-    /// Wait up to `max_wait` for the first complete IQ pair, then return
-    /// available pairs without waiting to fill `output`. Zero requests
-    /// a nonblocking read. An empty output returns `Idle` immediately
-    /// without consuming data. Reader failure is an error, even if no
-    /// samples have arrived. Finite sources report EOF on a separate read.
+    /// Live sources wait at most `max_wait` for the first complete IQ
+    /// pair and return available pairs without waiting to fill `output`.
+    /// Zero requests a nonblocking live read. Reader failure is an error.
+    ///
+    /// Finite playback reads synchronously and reports EOF on a separate
+    /// read. The live wait budget does not bound filesystem I/O. An empty
+    /// output returns `Idle` immediately without consuming samples.
     fn read_samples(
         &mut self,
         output: &mut [Complex],
@@ -469,6 +471,19 @@ impl Default for SourceManager {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_samples_mean_idle_and_only_nonempty_reads_have_a_count() {
+        assert_eq!(ReadOutcome::from_count(0), ReadOutcome::Idle);
+        assert_ne!(ReadOutcome::Idle, ReadOutcome::EndOfStream);
+        assert_eq!(ReadOutcome::Idle.sample_count(), 0);
+        assert_eq!(ReadOutcome::EndOfStream.sample_count(), 0);
+        for n in [1, 16_384, usize::MAX] {
+            let read = ReadOutcome::from_count(n);
+            assert!(matches!(read, ReadOutcome::Samples { count, .. } if count.get() == n));
+            assert_eq!(read.sample_count(), n);
+        }
+    }
 
     struct MockSource {
         name: String,

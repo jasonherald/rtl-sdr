@@ -53,21 +53,12 @@ fn consumer_exit_ends_the_wait() {
 #[test]
 fn reader_failure_is_seen_within_one_wait() {
     let mut source = idle();
-    let failed = source
-        .test_receiver
-        .as_ref()
-        .expect("receiver")
-        .reader_failed
-        .clone();
+    // The consumer still owns its sender. Only the driver's streaming
+    // flag can reveal the failed USB reader at the timeout.
+    source.test_receiver.as_mut().expect("receiver").stopped = true;
     let wait = Duration::from_millis(60);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(10));
-            failed.store(true, Ordering::Release);
-        });
-        let start = Instant::now();
-        let result = source.read_samples(&mut [Complex::default()], wait);
-        assert!(matches!(result, Err(SourceError::ReadFailed(_))));
-        assert!(start.elapsed() < wait + Duration::from_millis(250));
-    });
+    let start = Instant::now();
+    let result = source.read_samples(&mut [Complex::default()], wait);
+    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+    assert!(start.elapsed() < wait + Duration::from_millis(250));
 }

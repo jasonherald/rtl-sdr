@@ -4,7 +4,6 @@ use crate::messages::{IqLoss, IqRecordingSummary, SourceSelectionId};
 use sdr_pipeline::source_manager::IqLossSnapshot;
 use sdr_types::SourceError;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod idle;
@@ -12,7 +11,7 @@ mod idle;
 #[derive(Default)]
 struct Receiver {
     lost: Arc<Mutex<IqLossSnapshot>>,
-    snapshots: Arc<AtomicUsize>,
+    snapshots: Option<mpsc::Sender<()>>,
     reads: Option<mpsc::Sender<Duration>>,
     blocks: VecDeque<IqLoss>,
     tail: IqLoss,
@@ -51,7 +50,9 @@ impl Source for Receiver {
         Ok(())
     }
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
-        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        if let Some(snapshots) = &self.snapshots {
+            let _ = snapshots.send(());
+        }
         Some(*self.lost.lock().unwrap())
     }
     fn read_samples(

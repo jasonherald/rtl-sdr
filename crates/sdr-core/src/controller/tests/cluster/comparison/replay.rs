@@ -123,7 +123,13 @@ impl Source for Replay {
         output: &mut [Complex],
         _max_wait: std::time::Duration,
     ) -> Result<ReadOutcome, SourceError> {
+        if output.is_empty() {
+            return Ok(ReadOutcome::Idle);
+        }
         let start = self.cursor.load(Ordering::Relaxed);
+        if start >= self.end {
+            return Ok(ReadOutcome::EndOfStream);
+        }
         let end = self.end.min(start + output.len());
         let block = &mut output[..end - start];
         let wave = &self.translations[self.index];
@@ -204,13 +210,14 @@ fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
     let mut previous = 0;
     let mut last = 0;
     loop {
-        let n = source
-            .read_samples(&mut block, std::time::Duration::ZERO)
-            .expect("short call replay")
-            .sample_count();
-        if n == 0 {
+        let read = source
+            .read_samples(&mut block, Duration::ZERO)
+            .expect("short call replay");
+        let ReadOutcome::Samples { count, .. } = read else {
+            assert_eq!(read, ReadOutcome::EndOfStream);
             break;
-        }
+        };
+        let n = count.get();
         for (i, sample) in block[..n].iter().enumerate() {
             let present =
                 (samples(rate, ONSET_MS)..samples(rate, SHORT_END_MS)).contains(&(previous + i));
@@ -226,6 +233,18 @@ fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
         previous += n;
         last = n;
     }
+    assert_eq!(
+        source
+            .read_samples(&mut [], Duration::ZERO)
+            .expect("empty output"),
+        ReadOutcome::Idle
+    );
+    assert_eq!(
+        source
+            .read_samples(&mut block, Duration::ZERO)
+            .expect("still at EOF"),
+        ReadOutcome::EndOfStream
+    );
     assert!(last > 0 && last < block.len());
     assert_eq!(previous, samples(rate, DURATION_MS));
     assert_eq!(cursor.load(Ordering::Relaxed), previous);

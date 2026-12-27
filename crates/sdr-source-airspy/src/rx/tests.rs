@@ -21,7 +21,6 @@ pub(crate) struct Mock {
     fail_start: VecDeque<bool>,
     failed_on: bool,
     stopped: bool,
-    reader_failed: Arc<AtomicBool>,
     failed_stop: bool,
     report: crate::diagnostics::End,
     after_join: Option<crate::diagnostics::End>,
@@ -41,7 +40,7 @@ impl BiasDevice for Mock {
         Ok(())
     }
     fn streaming(&self) -> bool {
-        !self.stopped && !self.reader_failed.load(Ordering::Acquire)
+        !self.stopped
     }
     fn stop(&mut self) -> Result<(), String> {
         self.events.borrow_mut().push("stop");

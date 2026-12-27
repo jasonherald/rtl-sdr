@@ -194,7 +194,8 @@ fn run_controller(
     }
 }
 
-/// Bound the additional time an idle input can delay a queued UI command.
+/// Limit the time spent waiting for live IQ between command checks.
+/// WAV playback does synchronous file I/O outside this wait budget.
 const SOURCE_READ_WAIT: Duration = Duration::from_millis(10);
 
 /// Poll cadence for the `rtl_tcp` connection-state check. 500 ms

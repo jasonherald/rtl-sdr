@@ -238,9 +238,8 @@ mod tests {
 
     #[test]
     fn test_start_nonexistent() {
-        let mut source = FileSource::new(
-            &std::env::temp_dir().join(format!("sdr_missing_{}.wav", std::process::id())),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = FileSource::new(&dir.path().join("missing.wav"));
         let err = source.start().unwrap_err();
         // Opening a nonexistent file yields an IO error
         assert!(
@@ -249,22 +248,21 @@ mod tests {
         );
     }
 
-    /// Helper: write a 2-channel float32 WAV to a temp file and return its path.
-    fn write_test_wav(name: &str, sample_rate: u32, samples: &[(f32, f32)]) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("{}_{name}", std::process::id()));
+    fn write_test_wav(sample_rate: u32, samples: &[(f32, f32)]) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
         let spec = hound::WavSpec {
             channels: 2,
             sample_rate,
             bits_per_sample: 32,
             sample_format: hound::SampleFormat::Float,
         };
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        let mut writer = hound::WavWriter::new(&mut file, spec).unwrap();
         for &(i, q) in samples {
             writer.write_sample(i).unwrap();
             writer.write_sample(q).unwrap();
         }
         writer.finalize().unwrap();
-        path
+        file
     }
 
     #[test]
@@ -272,9 +270,9 @@ mod tests {
         let iq: Vec<(f32, f32)> = (0..10)
             .map(|i| (i as f32 * 0.1, -(i as f32) * 0.1))
             .collect();
-        let path = write_test_wav("sdr_test_no_loop.wav", 48_000, &iq);
+        let file = write_test_wav(48_000, &iq);
 
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.start().unwrap();
         assert!((source.sample_rate() - 48_000.0).abs() < f64::EPSILON);
 
@@ -299,16 +297,14 @@ mod tests {
                 "im mismatch at {i}"
             );
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn test_read_samples_with_loop() {
         let iq: Vec<(f32, f32)> = (0..5).map(|i| (i as f32 * 0.2, 0.0)).collect();
-        let path = write_test_wav("sdr_test_with_loop.wav", 48_000, &iq);
+        let file = write_test_wav(48_000, &iq);
 
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.set_looping(true);
         source.start().unwrap();
 
@@ -342,15 +338,13 @@ mod tests {
                 "third pass re mismatch at {i}"
             );
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn test_read_samples_empty_file_no_hang() {
-        let path = write_test_wav("sdr_test_empty.wav", 48_000, &[]);
+        let file = write_test_wav(48_000, &[]);
 
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.set_looping(true);
         source.start().unwrap();
 
@@ -361,23 +355,22 @@ mod tests {
                 .unwrap(),
             ReadOutcome::EndOfStream
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn int16_loop_normalizes_pairs_across_exact_end_boundaries() {
-        let path = std::env::temp_dir().join(format!("sdr_loop_i16_{}.wav", std::process::id()));
+        let mut file = tempfile::NamedTempFile::new().unwrap();
         let spec = hound::WavSpec {
             channels: 2,
             sample_rate: 48_000,
             bits_per_sample: INT16_BPS,
             sample_format: hound::SampleFormat::Int,
         };
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        let mut writer = hound::WavWriter::new(&mut file, spec).unwrap();
         writer.write_sample(i16::MIN).unwrap();
         writer.write_sample(16384_i16).unwrap();
         writer.finalize().unwrap();
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.set_looping(true);
         source.start().unwrap();
         for _ in 0..2 {
@@ -388,15 +381,14 @@ mod tests {
             assert_eq!(read, ReadOutcome::from_count(2));
             assert_eq!(out, [Complex::new(-1.0, 0.5); 2]);
         }
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn file_eof_is_end_of_stream() {
-        let path = write_test_wav("sdr_exact_boundary.wav", 48_000, &[(0.5, -0.5)]);
+        let file = write_test_wav(48_000, &[(0.5, -0.5)]);
         let wait = std::time::Duration::from_secs(1);
         for looping in [false, true] {
-            let mut source = FileSource::new(&path);
+            let mut source = FileSource::new(file.path());
             source.set_looping(looping);
             source.start().unwrap();
             let mut out = [Complex::default()];
@@ -418,7 +410,6 @@ mod tests {
                 }
             );
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
