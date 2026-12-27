@@ -1895,7 +1895,7 @@ fn process_iq_block(
         Ok((processed_count, fft_ready)) => {
             // Write FFT data to shared buffer (zero allocation — no Vec
             // cloned across threads, avoiding glibc arena fragmentation).
-            if fft_ready {
+            if fft_ready && cluster::on_manual_center(state) {
                 fft_shared.write(&state.fft_buf);
                 state.fft_buf.fill(0.0);
             }

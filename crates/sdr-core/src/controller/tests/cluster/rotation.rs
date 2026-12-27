@@ -179,9 +179,12 @@ fn rejected_next_window_is_never_advertised() {
 #[test]
 fn failed_manual_restore_stops_playback_and_prevents_recording_the_wrong_window() {
     let dir = tempfile::tempdir().unwrap();
+    let prior = dir.path().join("audio.wav");
+    let fresh = dir.path().join("iq.wav");
+    std::fs::write(&prior, b"existing capture").unwrap();
     for cmd in [
-        UiToDsp::StartAudioRecording(dir.path().join("audio.wav")),
-        UiToDsp::StartIqRecording(dir.path().join("iq.wav")),
+        UiToDsp::StartAudioRecording(prior.clone()),
+        UiToDsp::StartIqRecording(fresh.clone()),
     ] {
         let mut rig = Rig::new(None);
         let out = away(&mut rig);
@@ -193,11 +196,61 @@ fn failed_manual_restore_stops_playback_and_prevents_recording_the_wrong_window(
         assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
         assert!(!rig.state.running && rig.state.source.is_none());
         assert!(rig.state.iq_writer.is_none() && rig.state.audio_writer.is_none());
-        assert!(!rig.ui.try_iter().any(|event| matches!(
+        let messages: Vec<_> = rig.ui.try_iter().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|e| matches!(e, DspToUi::Error(msg) if msg.contains("manual rejected")))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|e| matches!(e, DspToUi::SourceStopped(_)))
+        );
+        assert!(!messages.iter().any(|event| matches!(
             event,
             DspToUi::IqRecordingStarted(_) | DspToUi::AudioRecordingStarted(_)
         )));
         assert_home(&rig);
+        assert_eq!(std::fs::read(&prior).unwrap(), b"existing capture");
+        assert!(!fresh.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn recording_while_away_checks_the_path_then_commits_only_after_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    let iq = dir.path().join("iq.wav");
+    std::fs::write(&audio, [5_u8; 512]).unwrap();
+    for (start, stop, path) in [
+        (
+            UiToDsp::StartAudioRecording as fn(_) -> _,
+            UiToDsp::StopAudioRecording,
+            audio,
+        ),
+        (
+            UiToDsp::StartIqRecording as fn(_) -> _,
+            UiToDsp::StopIqRecording,
+            iq,
+        ),
+    ] {
+        let mut rig = Rig::new(None);
+        let out = away(&mut rig);
+        rig.command(start(dir.path().join("missing/blocked.wav")));
+        assert!(rig.state.cluster.is_some() && rig.tunes.try_recv().is_err());
+        assert!(out.events.try_recv().is_err());
+        rig.command(start(path.clone()));
+        assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+        assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Stopped));
+        assert_home(&rig);
+        assert!(rig.ui.try_iter().any(|e| matches!(e,
+            DspToUi::AudioRecordingStarted(p) | DspToUi::IqRecordingStarted(p) if p == path)));
+        rig.command(stop);
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(bytes.len(), 44);
+        assert_eq!(&bytes[..4], b"RIFF");
     }
 }
 
@@ -340,5 +393,75 @@ fn rejected_hop_away_from_home_restores_the_manual_tune_without_a_phantom_visit(
     );
     assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
     assert!(rig.state.running);
+    assert_home(&rig);
+}
+
+#[test]
+fn an_unconfirmed_wrap_to_the_manual_center_cannot_resume_playback() {
+    // First two tunes succeed. On the wrap, the frequency write succeeds
+    // but the reader still reports the old segment.
+    let mut rig = rtl::with_handoff(None, 2, None);
+    let out = away(&mut rig);
+    for _ in 0..SECOND_DWELL_READS {
+        rig.read(Input::Quiet);
+    }
+    assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+    assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
+    assert!(!rig.state.running && rig.state.source.is_none());
+    assert_home(&rig);
+}
+
+#[test]
+fn fft_delivery_tracks_the_manual_axis_while_detection_continues_elsewhere() {
+    let mut rig = Rig::new(None);
+    rig.command(UiToDsp::SetFftSize(1024));
+    let out = away(&mut rig);
+    // Consume the last correctly labeled frame from the manual center.
+    assert!(rig.fft.take_if_ready(|_| {}));
+    rig.acquire(&out, Input::Lower, 2);
+    assert!(!rig.fft.take_if_ready(|_| {}));
+    rig.command(UiToDsp::SetScannerEnabled(false));
+    rig.read(Input::Quiet);
+    assert!(rig.fft.take_if_ready(|_| {}));
+}
+
+#[test]
+fn invalid_converter_geometry_is_rejected_before_any_tune() {
+    let mut rig = Rig::new(None);
+    for offset in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        120_000_000.5,
+        f64::from(u32::MAX) + 1.0,
+        -200_000_000.0,
+    ] {
+        rig.state.converter_offset_hz = offset;
+        rig.dispatch(Some(140_000_000..=150_000_000), two_windows)
+            .assert_rejected();
+        assert_home(&rig);
+    }
+}
+
+#[test]
+fn fatal_hop_stops_the_source_and_keeps_the_manual_center_for_next_play() {
+    let mut rig = Rig::new(None);
+    let out = away(&mut rig);
+    rig.reject
+        .send(SourceError::ReadFailed("reader lost".into()))
+        .unwrap();
+    for _ in 0..SECOND_DWELL_READS {
+        rig.read(Input::Quiet);
+    }
+    assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+    assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
+    assert!(!rig.state.running && rig.state.source.is_none());
+    assert_eq!(
+        rig.ui
+            .try_iter()
+            .filter(|event| matches!(event, DspToUi::SourceStopped(_)))
+            .count(),
+        1
+    );
     assert_home(&rig);
 }

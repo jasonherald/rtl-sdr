@@ -99,6 +99,24 @@ fn priority_sweep_resumes_regular_order_without_repeating_adjacent_windows() {
 }
 
 #[test]
+fn endpoints_can_avoid_dc_when_every_interior_candidate_is_inside_the_passband() {
+    let limits = ClusterLimits {
+        min_center_hz: CENTER - 10_000,
+        max_center_hz: CENTER + 10_000,
+        ..LIMITS
+    };
+    let scan = ClusterRotation::new(
+        vec![channel("carrier", 0)],
+        limits,
+        CENTER,
+        f64::from(RATE),
+        ClusterConfig::default(),
+    )
+    .expect("narrow legal range");
+    assert_eq!(scan.visit().2.abs_diff(CENTER), 10_000);
+}
+
+#[test]
 fn avoid_dc_when_possible_and_honor_fixed_bounds_when_it_is_not() {
     let at_dc = channel("center", 0);
     let scan = build(vec![at_dc.clone()]);

@@ -266,14 +266,9 @@ pub(super) fn handle_start_audio_recording(
     // before knowing the recording actually started would
     // visibly kill the scanner in the UI and misleadingly
     // tell the user recording started.
-    match WavWriter::new(&path, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS) {
-        Ok(writer) => {
-            // Recording committed — now apply the mutex.
-            // Scanner, per-hit recording, and transcription
-            // are mutually exclusive in Phase 1.
-            if !stop_scanner_for_recording(state, dsp_tx) {
-                return;
-            }
+    match recording_writer(state, dsp_tx, &path, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS) {
+        Ok(None) => {}
+        Ok(Some(writer)) => {
             // Recording ↔ transcription leg: stop any active
             // transcription tap so the two don't run concurrently.
             // `stop_transcription` is silent (no DspToUi event) —
@@ -316,11 +311,9 @@ pub(super) fn handle_start_iq_recording(
     let iq_rate = state.sample_rate as u32;
     // Open-first, apply-mutex-on-success — same rationale
     // as `StartAudioRecording` above.
-    match WavWriter::new(&path, iq_rate, IQ_CHANNELS) {
-        Ok(writer) => {
-            if !stop_scanner_for_recording(state, dsp_tx) {
-                return;
-            }
+    match recording_writer(state, dsp_tx, &path, iq_rate, IQ_CHANNELS) {
+        Ok(None) => {}
+        Ok(Some(writer)) => {
             // Recording ↔ transcription mutex — see
             // StartAudioRecording for rationale.
             stop_transcription(state);
@@ -361,14 +354,30 @@ pub(super) fn handle_enable_audio_tap(
     tracing::info!("audio tap enabled");
 }
 
-/// Scanner ↔ recording mutex: stop a running scanner before a
-/// recording starts and tell the UI why. Shared by the audio and IQ
-/// recording paths (CR on PR #842).
-fn stop_scanner_for_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> bool {
-    if state.scanner_active() {
-        if super::cluster::stop(state, dsp_tx).is_err() {
-            return false;
-        }
+/// Only an away visit needs a fallible return tune. Preserve open-first
+/// behavior elsewhere, including for an active sequential scanner.
+fn recording_writer(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    path: &std::path::Path,
+    rate: u32,
+    channels: u16,
+) -> std::io::Result<Option<WavWriter>> {
+    let scanning = state.scanner_active();
+    let writer = if super::cluster::on_manual_center(state) {
+        let writer = WavWriter::new(path, rate, channels)?;
+        super::cluster::retire(state);
+        writer
+    } else {
+        let Some(writer) = WavWriter::after_handoff(path, rate, channels, || {
+            super::cluster::stop(state, dsp_tx).is_ok()
+        })?
+        else {
+            return Ok(None);
+        };
+        writer
+    };
+    if scanning {
         let cmds = state
             .scanner
             .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
@@ -377,7 +386,7 @@ fn stop_scanner_for_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
             ScannerMutexReason::ScannerStoppedForRecording,
         ));
     }
-    true
+    Ok(Some(writer))
 }
 
 /// Handler for `UiToDsp::DisableAudioTap`, delegated from

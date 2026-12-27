@@ -177,6 +177,8 @@ fn choose_center(window: &ScanCluster, channels: &[ScannerChannel], preferred: u
         mid,
         u64::midpoint(low, mid),
         u64::midpoint(mid, high),
+        low,
+        high,
     ]
     .into_iter()
     .find(|&center| {

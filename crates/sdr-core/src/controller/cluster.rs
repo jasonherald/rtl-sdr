@@ -190,19 +190,36 @@ fn confirm_stream(
         }
         return Err(e.to_string());
     }
-    // Record a successful hardware write even if verification subsequently
-    // fails. The caller must restore the original center in that case too.
-    state.center_freq = center;
     let marker = if rtl {
-        let segment = source
+        source
             .read_segment()
             .filter(|id| Some(*id) != previous)
-            .ok_or("RTL-SDR did not start a fresh IQ stream")?;
-        Continuity::Rtl(segment)
+            .map(Continuity::Rtl)
+            .ok_or("RTL-SDR did not start a fresh IQ stream")
     } else {
-        Continuity::Airspy(source.iq_loss().ok_or("No IQ continuity marker")?.read)
+        source
+            .iq_loss()
+            .map(|loss| Continuity::Airspy(loss.read))
+            .ok_or("No IQ continuity marker")
     };
+    let marker = marker.inspect_err(|_| {
+        // A successful write to a different center invalidates the previous
+        // tune. Without a fresh boundary neither center is safe to play.
+        if center.to_bits() != state.center_freq.to_bits() {
+            stop_source(state, tx);
+        }
+    })?;
+    state.center_freq = center;
     Ok(marker)
+}
+
+/// The shared FFT buffer has no per-frame RF metadata. Until the display
+/// follows visits, publish only frames captured on its manual axis.
+pub(super) fn on_manual_center(state: &DspState) -> bool {
+    state
+        .cluster
+        .as_ref()
+        .is_none_or(|s| s.home.to_bits() == state.center_freq.to_bits())
 }
 
 #[allow(
