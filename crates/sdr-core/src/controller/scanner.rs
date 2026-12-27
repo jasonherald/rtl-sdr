@@ -131,7 +131,9 @@ fn handle_scanner_retune(
     #[allow(clippy::cast_precision_loss)]
     let freq = freq_hz as f64;
     tune_scanner_channel(state, dsp_tx, freq, demod_mode, bandwidth)?;
-    super::source::commit_center_tune(state, dsp_tx, freq);
+    if super::source::commit_center_tune(state, freq) {
+        let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(0.0));
+    }
 
     // CTCSS is per-channel: force-Off when the new
     // channel doesn't carry a tone, otherwise a stale

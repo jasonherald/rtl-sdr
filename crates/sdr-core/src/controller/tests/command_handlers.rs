@@ -677,7 +677,10 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
         ..Default::default()
     }));
     handle_command(&mut state, &tx, tune_request(6_340_500.0));
-    assert!(matches!(drain(&rx).as_slice(), [DspToUi::Error(_)]));
+    assert!(matches!(
+        drain(&rx).as_slice(),
+        [DspToUi::Error(_), DspToUi::VfoOffsetChanged(-850.0)]
+    ));
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
     assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
     assert_wefax_chart(&state, true);
@@ -808,7 +811,7 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
             assert!(matches!(
                 events.as_slice(),
                 [
-                    DspToUi::VfoOffsetChanged(0.0),
+                    DspToUi::VfoOffsetAdjusted(0.0),
                     DspToUi::SatelliteTuneResult(Ok(()))
                 ]
             ));

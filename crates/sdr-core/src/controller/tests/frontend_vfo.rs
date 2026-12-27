@@ -67,9 +67,9 @@ fn decimation_change_reclamps_vfo_offset_and_echoes() {
     let events = drain(&dsp_rx);
     assert!(
         events.iter().any(
-            |e| matches!(e, DspToUi::VfoOffsetChanged(o) if (o - narrow_half).abs() < f64::EPSILON)
+            |e| matches!(e, DspToUi::VfoOffsetAdjusted(o) if (o - narrow_half).abs() < f64::EPSILON)
         ),
-        "expected VfoOffsetChanged({narrow_half}), got {events:?}"
+        "expected VfoOffsetAdjusted({narrow_half}), got {events:?}"
     );
 }
 
@@ -311,4 +311,23 @@ fn vfo_resamples_250k_to_50k() {
         (400..=600).contains(&count),
         "expected ~500 samples at 50 kHz, got {count}"
     );
+}
+
+#[test]
+fn vfo_replies_cover_unchanged_and_locked_commands_in_order() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    handle_command(&mut state, &tx, tune_request(107_000_000.0));
+    handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(-750.0));
+    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    handle_command(&mut state, &tx, tune_request(146_520_000.0));
+    handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(9_000.0));
+    let replies: Vec<_> = rx
+        .try_iter()
+        .filter_map(|event| match event {
+            DspToUi::VfoOffsetChanged(offset) => Some(offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, [0.0, -750.0, -750.0, -750.0]);
 }

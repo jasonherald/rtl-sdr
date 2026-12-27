@@ -228,14 +228,13 @@ pub enum DspToUi {
     /// negligible and emitting unconditionally keeps the controller
     /// free of per-field before/after comparisons.
     BandwidthChanged(f64),
-    /// VFO offset (Hz from tuner center) changed by the DSP.
-    /// Symmetric with [`Self::BandwidthChanged`] — lets UI paths
-    /// that trigger a VFO offset change indirectly (e.g. a
-    /// "reset VFO" button that dispatches `SetVfoOffset(0)`)
-    /// receive an echo and update the spectrum overlay without
-    /// having to optimistically guess the new value locally.
-    /// Per issue #341.
+    /// Exactly one ordered reply per explicit `Tune` or `SetVfoOffset`.
+    /// Carries the actual VFO offset in Hz even on refusal or no change.
+    /// It does not establish whether the hardware accepted the center.
     VfoOffsetChanged(f64),
+    /// An automatic retune or a narrower passband changed the VFO.
+    /// This notification cannot acknowledge a queued GTK command.
+    VfoOffsetAdjusted(f64),
     /// CTCSS sustained-gate state changed. Emitted only on edges
     /// (closed → open / open → closed), not per-window, so the UI
     /// status indicator can subscribe without flooding the channel.

@@ -73,3 +73,80 @@ pub(super) fn dispatcher(tune: TuneCtx, panels: &sidebar::SidebarPanels) -> DspE
         tune_ctx: tune,
     }
 }
+
+/// Request a new center after a 25 kHz spectrum click. Return before
+/// delivering the receiver's VFO reset so tests can control its timing.
+pub(in crate::window) fn manual_tune_from_offset(
+    center_hz: u64,
+    source: u32,
+) -> (DspEventCtx, mpsc::Receiver<UiToDsp>) {
+    let (tune, rx) = receiver();
+    let ctx = dispatcher(tune, &sidebar::build_panels());
+    sidebar::source_panel::save_source_device_index(&ctx.state.config, source);
+    ctx.state.note_vfo_request(25_000.0);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(25_000.0), &ctx);
+    ctx.freq_selector.set_frequency(center_hz);
+    let center = f64::from(u32::try_from(center_hz).expect("test frequency below 4 GHz"));
+    assert!(crate::window::apply_manual_tune(
+        center,
+        "manual tune",
+        &ctx.state,
+        &ctx.tune_ctx.scanner_force_disable,
+        &ctx.status_bar,
+        &ctx.spectrum_handle,
+        &ctx.radio_panel,
+    ));
+    assert!(
+        matches!(rx.try_recv(), Ok(UiToDsp::Tune { freq_hz, .. }) if freq_hz.to_bits() == center.to_bits())
+    );
+    (ctx, rx)
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn manual_tune_clears_the_remembered_vfo_offset() {
+    adw::init().expect("GTK display");
+    let (ctx, rx) = manual_tune_from_offset(146_520_000, sidebar::source_panel::DEVICE_RTLSDR);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 25_000.0);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 0.0);
+    assert_eq!(ctx.freq_selector.frequency(), 146_520_000);
+    assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 0.0);
+    assert!(rx.try_recv().is_err());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn vfo_clamp_updates_the_baseline_without_sending_another_request() {
+    adw::init().expect("GTK display");
+    let (tune, rx) = receiver();
+    let ctx = dispatcher(tune, &sidebar::build_panels());
+    ctx.state.dispatch_vfo_offset(60_000.0);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(60_000.0))));
+    handle_dsp_message(DspToUi::VfoOffsetChanged(37_500.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 37_500.0);
+    assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 37_500.0);
+    assert!(rx.try_recv().is_err());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn vfo_older_replies_and_automatic_changes_cannot_consume_a_later_edit() {
+    adw::init().expect("GTK display");
+    let (tune, rx) = receiver();
+    let ctx = dispatcher(tune, &sidebar::build_panels());
+    ctx.state.dispatch_vfo_offset(1_000.0);
+    ctx.state.dispatch_vfo_offset(60_000.0);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(1_000.0))));
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(60_000.0))));
+    handle_dsp_message(DspToUi::VfoOffsetChanged(1_000.0), &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(750.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 60_000.0);
+    assert!(ctx.state.vfo_pending());
+    handle_dsp_message(DspToUi::VfoOffsetChanged(37_500.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 37_500.0);
+    assert!(!ctx.state.vfo_pending());
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(18_750.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 18_750.0);
+    assert!(rx.try_recv().is_err());
+}
