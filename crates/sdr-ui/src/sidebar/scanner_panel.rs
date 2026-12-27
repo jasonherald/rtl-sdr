@@ -63,24 +63,14 @@ pub struct ScannerPanel {
     pub lockout_button: gtk4::Button,
 }
 
-/// Minimum default-dwell value exposed in the UI (ms).
-pub const DWELL_MIN_MS: f64 = 50.0;
-/// Maximum default-dwell value exposed in the UI (ms).
-pub const DWELL_MAX_MS: f64 = 500.0;
-/// Minimum default-hang value exposed in the UI (ms).
-pub const HANG_MIN_MS: f64 = 500.0;
-/// Maximum default-hang value exposed in the UI (ms).
-pub const HANG_MAX_MS: f64 = 5000.0;
+pub use sdr_scanner::{
+    DEFAULT_DWELL_MS, DEFAULT_HANG_MS, DWELL_MAX_MS, DWELL_MIN_MS, HANG_MAX_MS, HANG_MIN_MS,
+};
 
 /// `ConfigManager` key for the default-dwell slider value.
 pub const CONFIG_KEY_DEFAULT_DWELL_MS: &str = "scanner_default_dwell_ms";
 /// `ConfigManager` key for the default-hang slider value.
 pub const CONFIG_KEY_DEFAULT_HANG_MS: &str = "scanner_default_hang_ms";
-
-/// Default-dwell initial value (ms) when no persisted value exists.
-pub const DEFAULT_DWELL_MS: u32 = 100;
-/// Default-hang initial value (ms) when no persisted value exists.
-pub const DEFAULT_HANG_MS: u32 = 2_000;
 
 /// Dwell `SpinRow` step increment (ms). Drives arrow-key nudges
 /// and the ± buttons on the spin row.
@@ -140,16 +130,12 @@ fn load_clamped_u32(
 /// a value it can't display.
 #[must_use]
 pub fn load_default_dwell_ms(config: &Arc<ConfigManager>) -> u32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let min = DWELL_MIN_MS as u32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let max = DWELL_MAX_MS as u32;
     load_clamped_u32(
         config,
         CONFIG_KEY_DEFAULT_DWELL_MS,
         DEFAULT_DWELL_MS,
-        min,
-        max,
+        DWELL_MIN_MS,
+        DWELL_MAX_MS,
     )
 }
 
@@ -166,16 +152,12 @@ pub fn save_default_dwell_ms(config: &Arc<ConfigManager>, ms: u32) {
 /// `load_default_dwell_ms`.
 #[must_use]
 pub fn load_default_hang_ms(config: &Arc<ConfigManager>) -> u32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let min = HANG_MIN_MS as u32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let max = HANG_MAX_MS as u32;
     load_clamped_u32(
         config,
         CONFIG_KEY_DEFAULT_HANG_MS,
         DEFAULT_HANG_MS,
-        min,
-        max,
+        HANG_MIN_MS,
+        HANG_MAX_MS,
     )
 }
 
@@ -312,8 +294,8 @@ fn timing_rows() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
         .subtitle("ms — settle after retune")
         .adjustment(&gtk4::Adjustment::new(
             f64::from(DEFAULT_DWELL_MS),
-            DWELL_MIN_MS,
-            DWELL_MAX_MS,
+            f64::from(DWELL_MIN_MS),
+            f64::from(DWELL_MAX_MS),
             DWELL_STEP_MS,
             DWELL_PAGE_MS,
             0.0,
@@ -325,8 +307,8 @@ fn timing_rows() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
         .subtitle("ms — linger after squelch closes")
         .adjustment(&gtk4::Adjustment::new(
             f64::from(DEFAULT_HANG_MS),
-            HANG_MIN_MS,
-            HANG_MAX_MS,
+            f64::from(HANG_MIN_MS),
+            f64::from(HANG_MAX_MS),
             HANG_STEP_MS,
             HANG_PAGE_MS,
             0.0,
@@ -411,9 +393,7 @@ mod tests {
         let config = Arc::new(ConfigManager::in_memory(&serde_json::json!({
             CONFIG_KEY_DEFAULT_DWELL_MS: 1_u64,
         })));
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let min = DWELL_MIN_MS as u32;
-        assert_eq!(load_default_dwell_ms(&config), min);
+        assert_eq!(load_default_dwell_ms(&config), DWELL_MIN_MS);
     }
 
     #[test]
@@ -421,9 +401,7 @@ mod tests {
         let config = Arc::new(ConfigManager::in_memory(&serde_json::json!({
             CONFIG_KEY_DEFAULT_DWELL_MS: 999_999_u64,
         })));
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let max = DWELL_MAX_MS as u32;
-        assert_eq!(load_default_dwell_ms(&config), max);
+        assert_eq!(load_default_dwell_ms(&config), DWELL_MAX_MS);
     }
 
     #[test]
@@ -431,9 +409,7 @@ mod tests {
         let config = Arc::new(ConfigManager::in_memory(&serde_json::json!({
             CONFIG_KEY_DEFAULT_HANG_MS: 0_u64,
         })));
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let min = HANG_MIN_MS as u32;
-        assert_eq!(load_default_hang_ms(&config), min);
+        assert_eq!(load_default_hang_ms(&config), HANG_MIN_MS);
     }
 
     #[test]
@@ -441,9 +417,7 @@ mod tests {
         let config = Arc::new(ConfigManager::in_memory(&serde_json::json!({
             CONFIG_KEY_DEFAULT_HANG_MS: 9_999_999_u64,
         })));
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let max = HANG_MAX_MS as u32;
-        assert_eq!(load_default_hang_ms(&config), max);
+        assert_eq!(load_default_hang_ms(&config), HANG_MAX_MS);
     }
 
     #[test]
