@@ -1,12 +1,13 @@
-//! Scanner state machine — sequential channel monitoring for SDR
-//! pipelines. Pure no-I/O logic: consumes events, emits commands,
-//! leaves all actual radio/audio wiring to the DSP controller that
-//! owns an instance.
+//! Sequential scanner state machine and NFM capture window planning.
+//! The state machine consumes events and emits commands. The independent
+//! [`cluster`] planner groups bookmarks for a given receiver geometry.
+//! The DSP controller owns all radio and audio I/O.
 //!
 //! See docs/superpowers/specs/2026-04-21-scanner-phase-1-design.md
 //! for the design decisions behind this crate's shape.
 
 pub mod channel;
+pub mod cluster;
 pub mod commands;
 pub mod events;
 pub mod scanner;
