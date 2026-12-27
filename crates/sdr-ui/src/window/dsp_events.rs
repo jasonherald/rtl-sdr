@@ -17,6 +17,9 @@ mod pass_log_tests;
 mod scanner_events;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod scanner_handoff_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod sstv_tests;
 #[cfg(test)]
 mod test_support;
@@ -99,7 +102,7 @@ pub(super) struct DspEventCtx {
 /// Handle a single message from the DSP thread — a one-line-arm
 /// dispatch into the `on_*` handlers below.
 pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
-    if super::wefax::stale_update(&ctx.state, &msg) {
+    if super::wefax::stale_update(&ctx.state, &msg) || ctx.state.scanner_handoff.stale(&msg) {
         return;
     }
     match msg {
@@ -155,6 +158,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
         DspToUi::NetworkSinkStatus(status) => on_network_sink_status(ctx, &status),
         // --- Scanner (#317) ---
+        DspToUi::ScannerStopped(tune) => scanner_events::on_scanner_stopped(ctx, tune),
         DspToUi::ScannerTuneLost(message) => {
             // Release the scanner axis lock through the normal switch handler.
             ctx.scanner_panel.master_switch.set_active(false);

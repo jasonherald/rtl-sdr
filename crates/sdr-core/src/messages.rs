@@ -56,6 +56,21 @@ pub enum ScannerMutexReason {
     ScannerStoppedForRecording,
 }
 
+/// Receiver settings after the last scanner hop and before any command
+/// queued behind the explicit stop. A frequency-only tune inherits the
+/// mode, filter and gates from this snapshot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScannerTune {
+    pub center_hz: f64,
+    pub vfo_hz: f64,
+    pub mode: DemodMode,
+    pub bandwidth: f64,
+    pub ctcss: CtcssMode,
+    pub ctcss_sustained: bool,
+    pub voice_squelch: VoiceSquelchMode,
+    pub voice_squelch_open: bool,
+}
+
 /// How the SSTV decoder found an image's start — and so how sure it is
 /// of the mode. Carried by [`DspToUi::SstvVisDetected`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +267,9 @@ pub enum DspToUi {
     /// issue #247.
     NetworkSinkStatus(NetworkSinkStatus),
     // --- Scanner (#317) ---
+    /// One ordered reply per explicit `SetScannerEnabled(false)`, including
+    /// redundant stops. All hops from that scan precede this message.
+    ScannerStopped(ScannerTune),
     /// The scanner selected this target but the receiver rejected it.
     /// Lockout still applies to the selected target. Keep the last real tune.
     ScannerRetuneFailed(sdr_scanner::ChannelKey),

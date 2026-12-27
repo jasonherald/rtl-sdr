@@ -208,6 +208,14 @@ pub(super) fn clear_scanner_active_channel_ui(
     scanner_panel: &sidebar::scanner_panel::ScannerPanel,
     state: &AppState,
 ) {
+    clear_scanner_rows(
+        &scanner_panel.active_channel_row,
+        &scanner_panel.lockout_row,
+        state,
+    );
+}
+
+fn clear_scanner_rows(active: &adw::ActionRow, lockout: &adw::ActionRow, state: &AppState) {
     *state.scanner_target.borrow_mut() = None;
     // Drop any buffered channel-marker hop so the next transcript
     // text doesn't inherit a divider from a channel that's no
@@ -216,10 +224,8 @@ pub(super) fn clear_scanner_active_channel_ui(
     // `ScannerEmptyRotation`, `ScannerMutexStopped`). Per
     // CodeRabbit round 1 on PR #558.
     *state.pending_channel_marker.borrow_mut() = None;
-    scanner_panel
-        .active_channel_row
-        .set_subtitle(sidebar::scanner_panel::ACTIVE_CHANNEL_PLACEHOLDER);
-    scanner_panel.lockout_row.set_visible(false);
+    active.set_subtitle(sidebar::scanner_panel::ACTIVE_CHANNEL_PLACEHOLDER);
+    lockout.set_visible(false);
 }
 
 /// Connect scanner panel controls to DSP commands.
@@ -333,6 +339,9 @@ fn wire_scanner_master_switch(
     let spectrum_for_switch = Rc::clone(spectrum_handle);
     let display_axis_row = panels.display.scanner_axis_row.clone();
     let toast_overlay_switch = toast_overlay.clone();
+    let active = scanner.active_channel_row.clone();
+    let lockout = scanner.lockout_row.clone();
+    let status = scanner.state_row.clone();
     let suppress_wefax_conflict = Rc::new(std::cell::Cell::new(false));
     scanner.master_switch.connect_active_notify(move |sw| {
         if suppress_wefax_conflict.get() {
@@ -368,6 +377,10 @@ fn wire_scanner_master_switch(
                 None,
             );
         } else {
+            // GTK retires this scan immediately. Its queued idle event
+            // could otherwise clear the next scan after a quick restart.
+            clear_scanner_rows(&active, &lockout, &state_switch);
+            status.set_subtitle("Off");
             spectrum_for_switch.exit_scanner_mode();
             update_scanner_axis_status_row(&display_axis_row, None);
         }

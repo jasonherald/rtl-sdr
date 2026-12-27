@@ -12,6 +12,9 @@ use sdr_types::DemodMode;
 
 use crate::messages::UiToDsp;
 
+mod scanner;
+pub(crate) use scanner::{ScannerHandoff, ScannerStop};
+
 /// Default center frequency in Hz (100 MHz — FM broadcast band).
 const DEFAULT_CENTER_FREQUENCY_HZ: f64 = 100_000_000.0;
 
@@ -187,6 +190,9 @@ pub struct AppState {
     pub suppress_demod_notify: Cell<bool>,
     /// The scanner target for lockout and spectrum refresh, if any.
     pub(crate) scanner_target: RefCell<Option<ScannerTarget>>,
+    pub(crate) scanner_handoff: ScannerHandoff,
+    /// Gate widgets mirrored from DSP state must never send a new command.
+    pub(crate) suppress_gate_notify: Cell<bool>,
     /// Channel hop buffered for lazy emission of a transcript
     /// channel-marker (#517). Written by the
     /// `DspToUi::ScannerActiveChannelChanged` handler when the
@@ -708,6 +714,8 @@ impl AppState {
             suppress_bandwidth_notify: Cell::new(false),
             suppress_demod_notify: Cell::new(false),
             scanner_target: RefCell::new(None),
+            scanner_handoff: ScannerHandoff::default(),
+            suppress_gate_notify: Cell::new(false),
             pending_channel_marker: RefCell::new(None),
             // Initialize to `RTL_TCP_STATE_DISC_DISCONNECTED` — same
             // as the connection manager's initial state so the first
@@ -805,9 +813,13 @@ impl AppState {
     /// Send a command to the DSP thread, logging on failure.
     pub fn send_dsp(&self, msg: UiToDsp) {
         let converter_edit = matches!(msg, UiToDsp::SetConverterOffset(_));
+        let handoff = self.scanner_handoff.after_command(&msg);
         if let Err(e) = self.ui_tx.send(msg) {
             tracing::warn!("failed to send DSP command: {e}");
-        } else if converter_edit {
+            return;
+        }
+        self.scanner_handoff.commit(handoff);
+        if converter_edit {
             self.converter_edits_pending
                 .set(self.converter_edits_pending.get() + 1);
         }
@@ -876,6 +888,7 @@ impl AppState {
     /// Track both spectrum gestures and commands from the rest of GTK.
     /// DSP echoes are display updates and must not count as new requests.
     pub(crate) fn note_vfo_request(&self, hz: f64) {
+        self.scanner_handoff.note_offset();
         self.last_dispatched_vfo_offset_hz.set(hz);
         if let Some(mut request) = self.airspy_request.get() {
             request.later_vfo_hz = Some(hz);
