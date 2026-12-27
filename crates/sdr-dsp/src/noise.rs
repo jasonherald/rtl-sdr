@@ -42,7 +42,7 @@ const NOISE_FLOOR_INITIAL_DB: f32 = -120.0;
 
 /// Number of blocks required before the noise floor estimate is considered
 /// settled and the slow alpha is used.
-const NOISE_FLOOR_SETTLE_BLOCKS: u32 = 50;
+pub const NOISE_FLOOR_SETTLE_BLOCKS: u32 = 50;
 
 /// Maximum allowed rise in the noise floor estimate per block during settling (dB).
 /// Prevents strong signals at startup from biasing the floor estimate high.
@@ -307,6 +307,14 @@ impl PowerSquelch {
         self.open
     }
 
+    /// Whether the gate can report a threshold-based carrier decision.
+    /// Manual squelch has no warmup. Auto-squelch passes every valid
+    /// settling block, including the last one, so consumers must wait
+    /// for the next valid block before trusting [`Self::is_open`].
+    pub fn is_ready(&self) -> bool {
+        !self.auto_squelch || self.settle_count > NOISE_FLOOR_SETTLE_BLOCKS
+    }
+
     /// Update the squelch threshold.
     pub fn set_level(&mut self, level_db: f32) {
         self.level_db = level_db;
@@ -422,8 +430,8 @@ impl PowerSquelch {
             // squelch is closed or the level is below the close margin,
             // preventing active signals from corrupting the estimate.
             let settling = self.settle_count < NOISE_FLOOR_SETTLE_BLOCKS;
+            self.settle_count = self.settle_count.saturating_add(1);
             if settling {
-                self.settle_count = self.settle_count.saturating_add(1);
                 // During settling, use fast alpha but cap extreme upward jumps
                 // that are likely strong signals rather than noise. Only cap
                 // when the measurement is far above the current estimate

@@ -1,35 +1,20 @@
 //! Synthetic NFM replay at the RF candidate boundary. A nomination still
 //! needs squelch and tone verification before it can own the speaker.
 
+mod common;
+use common::{CENTER, channel};
 use sdr_radio::af_chain::CtcssMode;
+use sdr_scanner::ScannerChannel;
 use sdr_scanner::cluster::{ClusterDetector, ClusterLimits, plan_clusters};
-use sdr_scanner::{ChannelKey, DEFAULT_DWELL_MS, DEFAULT_HANG_MS, ScannerChannel};
-use sdr_types::{Complex, DemodMode};
+use sdr_types::Complex;
 use std::f32::consts::TAU;
 use std::ops::Range;
 
-const CENTER: u64 = 146_000_000;
 const RATE: u32 = 512_000;
 const PER_MS: usize = RATE as usize / 1_000;
 const STRONG: Range<usize> = 113..397;
 const WEAK: Range<usize> = 185..279;
 const SHORT: Range<usize> = 223..265;
-
-fn channel(name: &str, offset: i16) -> ScannerChannel {
-    ScannerChannel {
-        key: ChannelKey {
-            name: name.into(),
-            frequency_hz: CENTER.strict_add_signed(i64::from(offset)),
-        },
-        demod_mode: DemodMode::Nfm,
-        bandwidth: 12_500.0,
-        ctcss: None,
-        voice_squelch: None,
-        priority: 0,
-        dwell_ms: DEFAULT_DWELL_MS,
-        hang_ms: DEFAULT_HANG_MS,
-    }
-}
 
 fn noise_recording() -> Vec<Complex> {
     let mut seed = 0x51b2_c034_u32;
@@ -154,7 +139,7 @@ fn overlapping_calls_keep_independent_candidate_edges_in_noise() {
 #[test]
 fn simultaneous_neighbors_do_not_set_the_noise_floor_for_each_other() {
     let mut iq = noise_recording();
-    let offsets = [-31_250, -18_750, -6_250, 6_250, 18_750, 31_250];
+    let offsets: [i16; 6] = [-31_250, -18_750, -6_250, 6_250, 18_750, 31_250];
     // Five contiguous 12.5 kHz calls and one silent bookmark. The
     // middle channel is weaker than either of its immediate neighbors.
     for (offset, gain) in offsets.into_iter().zip([0.18, 0.15, 0.03, 0.15, 0.18]) {

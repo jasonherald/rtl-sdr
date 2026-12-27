@@ -25,7 +25,7 @@ const MIN_PRIORITY_TIER: u8 = 1;
 /// `SETTLE_MS`; the ring can hold a little more at high rates) while
 /// staying far below any realistic hang time, so a real transmission
 /// that was already active at retune keeps its `hang_ms` (#759).
-const PROVISIONAL_CONFIRM_MS: u32 = 100;
+pub(crate) const PROVISIONAL_CONFIRM_MS: u32 = 100;
 
 /// Internal phase carrying per-phase bookkeeping. The outer
 /// `ScannerState` surfaced to the UI is a flattened view of this.

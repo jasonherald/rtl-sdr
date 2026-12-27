@@ -211,6 +211,34 @@ fn test_if_chain_squelch_reports_open_when_disabled() {
 }
 
 #[test]
+fn squelch_ready_requires_an_active_gate_past_warmup() {
+    use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
+    let mut chain = IfChain::new().unwrap();
+    assert!(!chain.squelch_ready());
+    chain.set_squelch_enabled(true);
+    assert!(chain.squelch_ready());
+
+    // Auto takes precedence even when the manual switch is still on.
+    chain.set_auto_squelch_enabled(true);
+    let input = [Complex::new(1.0, 0.0)];
+    let mut output = [Complex::default()];
+    for _ in 0..NOISE_FLOOR_SETTLE_BLOCKS {
+        chain.process(&input, &mut output).unwrap();
+        assert!(chain.squelch_open());
+        assert!(!chain.squelch_ready());
+    }
+    chain.set_squelch_enabled(false);
+    chain.process(&input, &mut output).unwrap();
+    assert!(chain.squelch_ready());
+    assert!(chain.squelch_open());
+
+    chain.rearm_auto_squelch();
+    assert!(!chain.squelch_ready());
+    chain.set_auto_squelch_enabled(false);
+    assert!(!chain.squelch_ready());
+}
+
+#[test]
 fn test_if_chain_buffer_too_small() {
     let mut chain = IfChain::new().unwrap();
     let input = [Complex::default(); 10];

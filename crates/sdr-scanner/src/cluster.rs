@@ -1,4 +1,4 @@
-//! Plan NFM scan windows for one receiver (#888).
+//! Plan NFM scan windows, detect activity and verify one channel at a time (#888).
 //!
 //! A visible signal must also be reachable by the audio path. For example,
 //! the display FFT sees the raw sample rate while the VFO may receive
@@ -9,8 +9,10 @@ use std::ops::RangeInclusive;
 
 mod detector;
 mod geometry;
+mod selection;
 
 pub use detector::{ChannelActivity, ClusterDetector, DetectorError};
+pub use selection::{ClusterSelector, GateReport, Selection, SelectionError};
 
 /// One snapshot of the receiver's constraints. The legal centers must be
 /// a contiguous range in bookmark RF coordinates after converter correction.

@@ -1,12 +1,12 @@
 //! Cluster sensing follows the processed IQ stream even when the display
 //! FFT skips samples, sees the opposite sideband, or is suspended.
 
+mod common;
+use common::{CENTER, channel};
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_scanner::cluster::{ClusterDetector, ClusterLimits, plan_clusters};
-use sdr_scanner::{ChannelKey, DEFAULT_DWELL_MS, DEFAULT_HANG_MS, ScannerChannel};
-use sdr_types::{Complex, DemodMode};
+use sdr_types::Complex;
 
-const CENTER: u64 = 146_000_000;
 const LIMITS: ClusterLimits = ClusterLimits {
     capture_rate_hz: 500_000,
     edge_guard_hz: 50_000,
@@ -19,19 +19,7 @@ type Frame = (u64, [bool; 2]);
 
 fn detector(frontend: &IqFrontend) -> ClusterDetector {
     // Put the higher bookmark first to also check ordering after planning.
-    let channels = [CENTER + 40_000, CENTER - 40_000].map(|frequency_hz| ScannerChannel {
-        key: ChannelKey {
-            name: frequency_hz.to_string(),
-            frequency_hz,
-        },
-        demod_mode: DemodMode::Nfm,
-        bandwidth: 12_500.0,
-        ctcss: None,
-        voice_squelch: None,
-        priority: 0,
-        dwell_ms: DEFAULT_DWELL_MS,
-        hang_ms: DEFAULT_HANG_MS,
-    });
+    let channels = [channel("higher", 40_000), channel("lower", -40_000)];
     let plan = plan_clusters(&channels, LIMITS).expect("both channels fit");
     ClusterDetector::new(
         &channels,

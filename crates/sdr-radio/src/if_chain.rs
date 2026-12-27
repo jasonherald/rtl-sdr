@@ -201,6 +201,13 @@ impl IfChain {
         self.squelch_enabled || self.squelch.auto_squelch_enabled()
     }
 
+    /// Whether an active squelch can report a carrier after processing
+    /// a block. Both disabled and warming gates pass audio through, so
+    /// scanners must check this before interpreting [`Self::squelch_open`].
+    pub fn squelch_ready(&self) -> bool {
+        self.squelch_active() && self.squelch.is_ready()
+    }
+
     /// Enable or disable the software IF AGC.
     ///
     /// When enabled, a per-sample envelope follower normalizes IQ
