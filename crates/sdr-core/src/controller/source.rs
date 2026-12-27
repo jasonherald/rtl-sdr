@@ -1088,9 +1088,7 @@ pub(super) fn handle_tune(
         tracing::warn!("tune failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
     } else {
-        // A centre tune also zeros the VFO in commit_tune.
-        super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
-        commit_tune(state, dsp_tx, freq);
+        commit_center_tune(state, dsp_tx, freq);
         if state.source_type == SourceType::Airspy {
             let _ = dsp_tx.send(DspToUi::AirspyTuneAccepted { id });
         }
@@ -1232,6 +1230,13 @@ fn try_live_tune(
     commit_tune(state, dsp_tx, freq);
     super::reset_wefax_decoder(state);
     Ok(())
+}
+
+/// Manual tunes and sequential scanner hops select the carrier at center.
+/// Compare the actual received frequencies before clearing the old offset.
+pub(super) fn commit_center_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
+    super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
+    commit_tune(state, dsp_tx, freq);
 }
 
 fn commit_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {

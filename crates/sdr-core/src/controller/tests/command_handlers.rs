@@ -2,6 +2,7 @@ use super::*;
 mod airspy;
 mod airspy_gain;
 mod power;
+mod scanner_offset;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as
 // untested: the gain-index bounds fallback (which must not dispatch

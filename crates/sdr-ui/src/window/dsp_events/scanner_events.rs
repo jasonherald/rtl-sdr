@@ -70,6 +70,9 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         #[allow(clippy::cast_precision_loss)]
         let freq_f64 = freq_hz as f64;
         state.center_frequency.set(freq_f64);
+        // A successful sequential hop centers the VFO. Keep the Doppler
+        // baseline in sync without sending a second request to the DSP.
+        state.last_dispatched_vfo_offset_hz.set(0.0);
         state.demod_mode.set(demod_mode);
         // Push the active-channel context to the
         // scanner-axis lock — drives the highlight
@@ -334,7 +337,55 @@ pub(super) fn on_scanner_mutex_stopped(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{adw, handle_dsp_message, test_support};
     use super::*;
+    use crate::messages::UiToDsp;
+
+    #[gtk4::test]
+    #[cfg_attr(
+        not(feature = "gtk-tests"),
+        ignore = "requires a GTK display and sdr-ui/gtk-tests"
+    )]
+    fn gtk_scanner_offset_follows_only_successful_hops() {
+        adw::init().expect("GTK display");
+        let (tune, rx) = test_support::receiver();
+        let ctx = test_support::dispatcher(tune, &sidebar::build_panels());
+        let key = sdr_scanner::ChannelKey {
+            name: "Simplex".into(),
+            frequency_hz: 146_520_000,
+        };
+        ctx.state.center_frequency.set(145_000_000.0);
+        ctx.spectrum_handle.set_center_frequency(145_000_000.0);
+        ctx.state.note_vfo_request(-20_000.0);
+        handle_dsp_message(DspToUi::VfoOffsetChanged(-20_000.0), &ctx);
+        handle_dsp_message(DspToUi::ScannerRetuneFailed(key.clone()), &ctx);
+        assert_eq!(ctx.freq_selector.frequency(), 144_980_000);
+        assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), -20_000.0);
+        assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), -20_000.0);
+
+        handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+        handle_dsp_message(
+            DspToUi::ScannerActiveChannelChanged {
+                freq_hz: key.frequency_hz,
+                name: key.name.clone(),
+                key: Some(key),
+                demod_mode: sdr_types::DemodMode::Nfm,
+                bandwidth: 12_500.0,
+                ctcss: None,
+                voice_squelch: None,
+            },
+            &ctx,
+        );
+        assert_eq!(ctx.freq_selector.frequency(), 146_520_000);
+        assert_eq!(ctx.state.center_frequency.get(), 146_520_000.0);
+        assert_eq!(ctx.spectrum_handle.center_frequency(), 146_520_000.0);
+        assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 0.0);
+        assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 0.0);
+        assert!(
+            !rx.try_iter()
+                .any(|cmd| matches!(cmd, UiToDsp::SetVfoOffset(_) | UiToDsp::Tune { .. }))
+        );
+    }
 
     #[gtk4::test]
     #[cfg_attr(

@@ -2,8 +2,8 @@
 //! DSP state and reports the active channel to the UI.
 
 use super::{
-    DspState, DspToUi, ScannerMutexReason, auto_decimation_ratio, mpsc, on_tune_change,
-    rebuild_vfo_echoing, stop_any_recording,
+    DspState, DspToUi, ScannerMutexReason, auto_decimation_ratio, mpsc, rebuild_vfo_echoing,
+    stop_any_recording,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -145,27 +145,13 @@ fn handle_scanner_retune(
     // UI handler fans out to the same widgets; emitting
     // both paths would double-drive the sync.
 
-    // Reset the squelch edge tracker AND re-arm the
-    // auto-squelch noise-floor estimate for the new
-    // channel. See `on_tune_change` for the full
-    // rationale — both are critical: without the
-    // edge reset a fresh `SquelchEdge::Open` would
-    // be suppressed by a trailing-open state from
-    // the previous channel (scanner invariant
-    // `persistent_open_during_settle_goes_directly_to_listening`
-    // relies on this); without the auto-squelch
-    // re-arm the scanner inherits the previous
-    // band's noise floor, which is the same bug
-    // issue #374 describes for manual tunes.
-    on_tune_change(state);
-
-    // 1. Center frequency (mirrors `UiToDsp::Tune`).
+    // Sequential hops tune the hardware directly to the bookmark. Clear
+    // the old offset only after acceptance and before a mode change can
+    // rebuild the VFO with that offset (#1018).
     #[allow(clippy::cast_precision_loss)]
     let freq_f64 = freq_hz as f64;
     tune_scanner_source(state, dsp_tx, freq_f64)?;
-    // Scanner hops retain the VFO offset.
-    super::wefax::reset_if_retuned(state, state.center_freq, freq_f64);
-    state.center_freq = freq_f64;
+    super::source::commit_center_tune(state, dsp_tx, freq_f64);
 
     retune_demod_mode(state, dsp_tx, demod_mode, bandwidth);
     if state.radio.current_mode() != demod_mode {
