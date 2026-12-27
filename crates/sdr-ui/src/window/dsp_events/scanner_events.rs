@@ -70,8 +70,11 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         #[allow(clippy::cast_precision_loss)]
         let freq_f64 = freq_hz as f64;
         state.center_frequency.set(freq_f64);
-        // A successful sequential hop centers the VFO. Keep the Doppler
-        // baseline in sync without sending a second request to the DSP.
+        // Discard the previous pass without restoring its reference onto
+        // the new channel, even if it matches the same downlink.
+        if state.doppler_tracker.borrow_mut().set_active(None) {
+            ctx.status_bar.update_doppler(None);
+        }
         state.last_dispatched_vfo_offset_hz.set(0.0);
         state.demod_mode.set(demod_mode);
         // Push the active-channel context to the
@@ -357,11 +360,19 @@ mod tests {
         ctx.state.center_frequency.set(145_000_000.0);
         ctx.spectrum_handle.set_center_frequency(145_000_000.0);
         ctx.state.note_vfo_request(-20_000.0);
+        let tracker = &ctx.state.doppler_tracker;
+        assert!(
+            tracker
+                .borrow_mut()
+                .set_active(Some(sdr_sat::KNOWN_SATELLITES[0]))
+        );
+        tracker.borrow_mut().set_user_reference_offset_hz(500.0);
         handle_dsp_message(DspToUi::VfoOffsetChanged(-20_000.0), &ctx);
         handle_dsp_message(DspToUi::ScannerRetuneFailed(key.clone()), &ctx);
         assert_eq!(ctx.freq_selector.frequency(), 144_980_000);
         assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), -20_000.0);
         assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), -20_000.0);
+        assert_eq!(tracker.borrow().user_reference_offset_hz(), 500.0);
 
         handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
         handle_dsp_message(
@@ -381,6 +392,8 @@ mod tests {
         assert_eq!(ctx.spectrum_handle.center_frequency(), 146_520_000.0);
         assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 0.0);
         assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 0.0);
+        assert!(tracker.borrow().active().is_none());
+        assert_eq!(tracker.borrow().user_reference_offset_hz(), 0.0);
         assert!(
             !rx.try_iter()
                 .any(|cmd| matches!(cmd, UiToDsp::SetVfoOffset(_) | UiToDsp::Tune { .. }))

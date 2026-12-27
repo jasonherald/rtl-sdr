@@ -149,6 +149,11 @@ pub struct AppState {
     pub(crate) airspy_request: Cell<Option<AirspyRequest>>,
     /// Last gesture or programmatic VFO command used by Doppler rate limiting.
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
+    /// A confirmed scanner tune ends the current satellite pass without
+    /// restoring the old reference offset onto the new channel.
+    pub(crate) doppler_tracker: RefCell<crate::doppler_tracker::DopplerTracker>,
+    /// Suspend both Doppler timers from scan request through scan stop.
+    pub(crate) doppler_paused_for_scanner: Cell<bool>,
     /// Current demodulation mode.
     pub demod_mode: Cell<DemodMode>,
     pub(crate) source_id: Cell<crate::messages::SourceSelectionId>,
@@ -696,6 +701,8 @@ impl AppState {
             tune_id: Cell::new(0),
             airspy_request: Cell::new(None),
             last_dispatched_vfo_offset_hz: Cell::new(0.0),
+            doppler_tracker: RefCell::default(),
+            doppler_paused_for_scanner: Cell::new(false),
             demod_mode: Cell::new(DemodMode::Wfm),
             ui_tx,
             suppress_bandwidth_notify: Cell::new(false),
