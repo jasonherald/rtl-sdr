@@ -2,6 +2,22 @@ use super::*;
 use crate::messages::ClusterStatus;
 use sdr_transcription::TranscriptionInput::{ChannelChanged, Samples, SquelchOpened};
 
+pub(super) fn bookmark(offset: i32) -> ScannerChannel {
+    ScannerChannel {
+        key: ChannelKey {
+            name: format!("offset {offset}"),
+            frequency_hz: u64::from(CENTER.strict_add_signed(offset)),
+        },
+        demod_mode: DemodMode::Nfm,
+        bandwidth: BANDWIDTH,
+        ctcss: None,
+        voice_squelch: None,
+        priority: 0,
+        dwell_ms: sdr_scanner::DEFAULT_DWELL_MS,
+        hang_ms: HANG_MS,
+    }
+}
+
 impl Rig {
     fn bookmarks(&mut self, channels: Vec<ScannerChannel>) {
         self.command(UiToDsp::UpdateScannerChannels(channels));
@@ -132,8 +148,9 @@ fn mid_call_attachment_and_backpressure_cannot_mix_visits() {
 
 #[test]
 fn mixed_list_falls_back_as_a_whole_but_never_after_a_failed_tune() {
+    let (deferred, hops) = mpsc::channel();
     let mut rig = Rig::live(|mut receiver| {
-        receiver.allow_deferred = true;
+        receiver.deferred = Some(deferred);
         Box::new(receiver)
     });
     let mut other = bookmark(OFFSET);
@@ -144,6 +161,13 @@ fn mixed_list_falls_back_as_a_whole_but_never_after_a_failed_tune() {
     );
     assert!(rig.state.scanner.is_enabled());
     assert_eq!(rig.state.scanner_channels.len(), 2);
+    // No attempted hardware confirmation. Only the normal first
+    // Sequential hop may have reached the deferred tune interface.
+    assert!(rig.tunes.try_recv().is_err());
+    assert_eq!(
+        hops.try_iter().collect::<Vec<_>>(),
+        [f64::from(CENTER.strict_add_signed(-OFFSET))]
+    );
     assert!(rig.state.cluster.is_none());
 
     let mut rig = Rig::new(Some(SourceError::TuneFailed("refused".into())));
@@ -212,6 +236,10 @@ fn edits_replan_after_retiring_the_previous_owner_and_tag_frames_at_the_new_cent
         assert_eq!(tag, crate::controller::cluster::panel_center(&rig.state));
     }));
     rig.command(UiToDsp::SetScannerEnabled(false));
+    assert_eq!(
+        rig.tunes.try_iter().collect::<Vec<_>>(),
+        [f64::from(CENTER)]
+    );
     rig.read(Input::Quiet);
     assert!(rig.fft.take_frame_if_ready(|_, tag| assert!(tag.is_none())));
     assert_eq!(rig.state.center_freq.to_bits(), f64::from(CENTER).to_bits());
@@ -229,4 +257,98 @@ fn quiet_rotation_breaks_the_manual_transcript_even_without_a_confirmed_owner() 
     rig.read(Input::Quiet);
     rig.command(UiToDsp::SetScannerEnabled(false));
     assert!(worker.try_recv().is_err());
+}
+
+#[test]
+fn a_manual_boundary_delayed_by_a_full_queue_retries_when_the_scan_is_silent() {
+    let mut rig = Rig::new(None);
+    let (tx, worker) = mpsc::sync_channel(1);
+    rig.command(UiToDsp::EnableTranscription(tx));
+    rig.read(Input::Quiet);
+    rig.bookmarks(vec![bookmark(-OFFSET)]);
+    assert!(rig.state.transcript_boundary_pending);
+    assert!(matches!(worker.try_recv(), Ok(Samples(_))));
+    for _ in 0..MAX_PROBE_READS {
+        rig.read(Input::Quiet);
+    }
+    assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
+    assert!(!rig.state.transcript_boundary_pending);
+    assert!(worker.try_recv().is_err());
+    assert!(rig.state.transcript_owner.is_none());
+}
+
+#[test]
+fn a_rejected_read_cannot_publish_an_off_center_frame() {
+    let mut rig = Rig::new(None);
+    rig.command(UiToDsp::SetFftSize(1024));
+    rig.bookmarks(vec![bookmark(4_000_000)]);
+    assert_ne!(rig.state.center_freq.to_bits(), f64::from(CENTER).to_bits());
+    rig.read(Input::Gap);
+    assert!(matches!(
+        rig.statuses().last(),
+        Some(ClusterStatus::Failed(_))
+    ));
+    assert!(!rig.fft.take_frame_if_ready(|_, _| {}));
+    rig.read(Input::Quiet);
+    assert!(
+        rig.fft
+            .take_frame_if_ready(|_, center| assert!(center.is_none()))
+    );
+}
+
+#[test]
+fn a_confirmed_scan_releases_manual_recordings_before_announcing_the_window() {
+    use crate::messages::ScannerMutexReason;
+    let dir = tempfile::tempdir().unwrap();
+    for iq in [false, true] {
+        let mut rig = Rig::new(None);
+        let path = dir.path().join(if iq { "iq.wav" } else { "audio.wav" });
+        rig.command(if iq {
+            UiToDsp::StartIqRecording(path)
+        } else {
+            UiToDsp::StartAudioRecording(path)
+        });
+        assert!(crate::controller::audio::recording_active(&rig.state));
+        rig.ui.try_iter().for_each(drop);
+        rig.bookmarks(vec![bookmark(OFFSET)]);
+        assert!(!crate::controller::audio::recording_active(&rig.state));
+        let events: Vec<_> = rig
+            .ui
+            .try_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    DspToUi::AudioRecordingStopped
+                        | DspToUi::IqRecordingStopped(_)
+                        | DspToUi::ScannerMutexStopped(_)
+                        | DspToUi::ClusterScanner(_)
+                )
+            })
+            .collect();
+        assert!(matches!(
+            events.as_slice(),
+            [
+                DspToUi::AudioRecordingStopped | DspToUi::IqRecordingStopped(_),
+                DspToUi::ScannerMutexStopped(ScannerMutexReason::RecordingStoppedForScanner),
+                DspToUi::ClusterScanner(ClusterStatus::Window { .. })
+            ]
+        ));
+        assert_eq!(matches!(events[0], DspToUi::IqRecordingStopped(_)), iq);
+        rig.confirm_call(Input::Upper, OFFSET);
+    }
+}
+
+#[test]
+fn rejected_first_window_keeps_the_audio_recording() {
+    let mut rig = Rig::new(Some(SourceError::TuneFailed("refused".into())));
+    let dir = tempfile::tempdir().unwrap();
+    rig.command(UiToDsp::StartAudioRecording(dir.path().join("manual.wav")));
+    rig.bookmarks(vec![bookmark(OFFSET)]);
+    assert!(matches!(
+        rig.statuses().as_slice(),
+        [ClusterStatus::Failed(_)]
+    ));
+    assert!(rig.state.audio_writer.is_some());
+    assert!(!rig.state.scanner_active());
+    rig.command(UiToDsp::StopAudioRecording);
 }

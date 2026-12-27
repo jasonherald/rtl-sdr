@@ -55,6 +55,15 @@ impl SharedFftBuffer {
         }
     }
 
+    /// Seed a single frame for downstream tests without opening a receiver.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn test_frame(data: &[f32], cluster_center_hz: Option<u64>) -> Self {
+        let buffer = Self::new(data.len());
+        buffer.write_frame(data, cluster_center_hz);
+        buffer
+    }
+
     /// DSP thread: write FFT data and mark a new frame as ready.
     ///
     /// Crate-private: only the controller calls this. External consumers

@@ -102,6 +102,7 @@ tempfile.workspace = true
 # (see the top-of-file `#![cfg(target_os = "linux")]` in lib.rs).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 criterion.workspace = true
+sdr-core = { workspace = true, features = ["test-support"] }
 hound.workspace = true
 
 # CPU cost of `WaterfallRenderer::push_line`, used by the epic #452

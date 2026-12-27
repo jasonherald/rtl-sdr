@@ -942,17 +942,10 @@ impl DspState {
     }
 }
 
-/// Replan an active bookmark scan only after the edit has taken effect.
+/// Handle a single UI command.
+#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     let restart = cluster::before_command(state, dsp_tx, &cmd);
-    dispatch_command(state, dsp_tx, cmd);
-    if let Some(priority) = restart {
-        cluster::start_bookmarks(state, dsp_tx, state.source_id, priority);
-    }
-}
-
-#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
-fn dispatch_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     match cmd {
         UiToDsp::StartBookmarkCluster {
             source_id,
@@ -1444,16 +1437,7 @@ fn dispatch_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: U
         UiToDsp::SetScannerEnabled(enabled) => {
             scanner::handle_set_scanner_enabled(state, dsp_tx, enabled);
             if !enabled {
-                let _ = dsp_tx.send(DspToUi::ScannerStopped(crate::messages::ScannerTune {
-                    center_hz: state.center_freq,
-                    vfo_hz: state.vfo_offset,
-                    mode: state.radio.current_mode(),
-                    bandwidth: state.bandwidth,
-                    ctcss: state.radio.ctcss_mode(),
-                    ctcss_sustained: state.radio.ctcss_sustained(),
-                    voice_squelch: state.radio.voice_squelch_mode(),
-                    voice_squelch_open: state.radio.voice_squelch_open(),
-                }));
+                scanner::acknowledge_stop(state, dsp_tx);
             }
         }
         UiToDsp::UpdateScannerChannels(channels) => {
@@ -1511,6 +1495,10 @@ fn dispatch_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: U
         UiToDsp::SetOrbcommEnabled(enable) => {
             handle_set_orbcomm_enabled(state, dsp_tx, enable);
         }
+    }
+    // Replan only after the command has committed the new settings.
+    if let Some(priority) = restart {
+        cluster::start_bookmarks(state, dsp_tx, state.source_id, priority);
     }
 }
 
@@ -1877,6 +1865,10 @@ fn process_iq_block(
         }
     };
 
+    if !cluster::accept_read(state, dsp_tx, loss.map(|snapshot| snapshot.read)) {
+        return;
+    }
+
     // Write raw IQ samples to recording file (before any processing).
     if let Some(writer) = &mut state.iq_writer {
         match writer.write_iq(&state.iq_buf[..iq_count]) {
@@ -1913,7 +1905,7 @@ fn process_iq_block(
             if state.cluster.is_some() {
                 // The cluster path consumes full-width IQ and owns this
                 // interval exclusively, including all silent probes.
-                cluster::process(state, dsp_tx, processed_count, loss.map(|s| s.read));
+                cluster::process(state, dsp_tx, processed_count);
                 return;
             }
             if processed_count > 0 {

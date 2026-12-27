@@ -1,5 +1,6 @@
 //! The scanner panel uses the DSP's resolved bookmarks, lockouts and receiver
 //! geometry. All replies travel in order with the normal scanner stop fence.
+use super::plan::StartError;
 use super::{ClusterEvent, DspState, DspToUi, UiToDsp, mpsc};
 use crate::messages::{ClusterStatus, SourceSelectionId};
 use sdr_scanner::ChannelKey;
@@ -24,6 +25,14 @@ impl Subscriber {
     pub(super) fn route_owner(&self, state: &mut DspState, index: Option<usize>) {
         if let Self::Panel { keys, .. } = self {
             super::super::transcription::set_owner(state, index.map(|i| &keys[i].0));
+        }
+    }
+
+    pub(super) fn route_transcript(&self, state: &mut DspState, block: &super::ClusterBlock<'_>) {
+        if self.is_panel() {
+            // Silent intervals still retry a pending visit boundary.
+            let audible = block.audible.is_some() && block.audible == block.selection.owner;
+            super::super::transcription::send_cluster(state, audible, block.audio);
         }
     }
 
@@ -99,20 +108,24 @@ impl Subscriber {
     }
 }
 
+const TUNER_MIN_HZ: f64 = 24_000_000.0;
+const TUNER_MAX_HZ: f64 = 1_700_000_000.0;
+const EDGE_GUARD_FRACTION: f64 = 0.1;
+
 // Stay within a conservative shared tuner band. A converter shifts the
 // display range, never the hardware limit. The adapter still confirms
 // every actual tune, including the first one.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn panel_geometry(state: &DspState) -> Result<(RangeInclusive<u64>, u32), String> {
+fn panel_geometry(state: &DspState) -> Result<(RangeInclusive<u64>, u32), StartError> {
     let offset = state.converter_offset_hz;
-    let low = (24_000_000.0 - offset).max(0.0);
-    let high = 1_700_000_000.0 - offset;
+    let low = (TUNER_MIN_HZ - offset).max(0.0);
+    let high = TUNER_MAX_HZ - offset;
     if !offset.is_finite() || offset.fract() != 0.0 || high < low || high > f64::from(u32::MAX) {
-        return Err("No supported cluster range for this converter".into());
+        return Err(StartError::Converter);
     }
     // Leave ten percent on each edge of the sampled band. The planner
     // additionally limits coverage to the effective post-decimation rate.
-    let guard = (state.sample_rate / 10.0).ceil() as u32;
+    let guard = (state.sample_rate * EDGE_GUARD_FRACTION).ceil() as u32;
     Ok((low as u64..=high as u64, guard))
 }
 
@@ -123,7 +136,9 @@ pub(in crate::controller) fn start_bookmarks(
     priority: bool,
 ) {
     if let Err(reason) = try_start(state, tx, source_id, priority) {
-        let _ = tx.send(DspToUi::ClusterScanner(ClusterStatus::Failed(reason)));
+        let _ = tx.send(DspToUi::ClusterScanner(ClusterStatus::Failed(
+            reason.to_string(),
+        )));
     }
 }
 
@@ -133,7 +148,7 @@ fn try_start(
     tx: &mpsc::Sender<DspToUi>,
     source_id: SourceSelectionId,
     priority: bool,
-) -> Result<(), String> {
+) -> Result<(), StartError> {
     let center = state.center_freq as u64;
     super::check_source(state, source_id, center)?;
     let (range, guard) = panel_geometry(state)?;
@@ -166,7 +181,7 @@ fn try_start(
             // Only a rejected plan can fall back. No hardware writes have
             // happened yet. Keep every bookmark in the ordinary rotation.
             tx.send(DspToUi::ClusterScanner(ClusterStatus::Sequential(reason)))
-                .map_err(|_| "Scanner panel closed")?;
+                .map_err(|_| StartError::PanelClosed)?;
             super::super::scanner::handle_set_scanner_enabled(state, tx, true);
         }
     }

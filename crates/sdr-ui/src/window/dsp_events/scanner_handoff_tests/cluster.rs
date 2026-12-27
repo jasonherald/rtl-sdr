@@ -92,6 +92,7 @@ fn stale_cluster_replies_cannot_stop_a_restart_and_fallback_is_visible() {
     for old in [
         visit(),
         hit(),
+        DspToUi::ClusterScanner(ClusterStatus::Sequential("stale".into())),
         DspToUi::ClusterScanner(ClusterStatus::Failed("earlier".into())),
         DspToUi::ClusterScanner(ClusterStatus::Stopped),
     ] {
@@ -178,4 +179,51 @@ fn receiver_axis_tracks_window_while_highlight_follows_the_owner() {
             .cluster_center_hz
             .is_none()
     );
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn inactive_panel_ignores_cluster_status_even_after_stop_acknowledgment() {
+    let (ctx, rx) = panel();
+    let scanner = &ctx.scanner_panel;
+    let label = scanner.state_row.subtitle();
+    for event in [
+        visit(),
+        hit(),
+        DspToUi::ClusterScanner(ClusterStatus::Sequential("old".into())),
+        DspToUi::ClusterScanner(ClusterStatus::Stopped),
+        DspToUi::ClusterScanner(ClusterStatus::Failed("expired".into())),
+    ] {
+        handle_dsp_message(event, &ctx);
+    }
+    assert!(!scanner.master_switch.is_active());
+    assert_eq!(scanner.state_row.subtitle(), label);
+    assert!(!scanner.window_row.is_visible());
+    assert!(ctx.state.scanner_target.borrow().is_none());
+    assert!(ctx.spectrum_handle.scanner_axis_lock().is_none());
+    assert!(rx.try_recv().is_err());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn current_cluster_stop_clears_owner_window_and_axis() {
+    let (ctx, rx) = panel();
+    let scanner = &ctx.scanner_panel;
+    scanner.master_switch.set_active(true);
+    ctx.spectrum_handle
+        .enter_scanner_mode(146_450_000.0, 146_550_000.0);
+    handle_dsp_message(visit(), &ctx);
+    handle_dsp_message(hit(), &ctx);
+    handle_dsp_message(DspToUi::ClusterScanner(ClusterStatus::Stopped), &ctx);
+    assert!(!scanner.master_switch.is_active());
+    assert!(!scanner.window_row.is_visible());
+    assert!(ctx.state.scanner_target.borrow().is_none());
+    assert!(ctx.spectrum_handle.scanner_axis_lock().is_none());
+    assert!(matches!(
+        rx.try_iter().collect::<Vec<_>>().as_slice(),
+        [
+            UiToDsp::StartBookmarkCluster { .. },
+            UiToDsp::SetScannerEnabled(false)
+        ]
+    ));
 }

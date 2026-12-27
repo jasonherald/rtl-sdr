@@ -93,7 +93,7 @@ Save a tuning profile with each bookmark, including mode, bandwidth and squelch 
 
 Cluster groups nearby NFM bookmarks into receiver windows. The panel shows the tuned window and highlights the confirmed channel. The speaker and transcript follow one call at a time. **Priority interruption** is off by default. Turn it on to let a confirmed higher-priority channel in the same window interrupt a call. Calls in other windows can be missed.
 
-Editing the list or skipping a channel rebuilds the windows. Stopping Cluster restores the manual tune. If the list includes another mode or cannot fit the supported windows, the panel explains why the whole list is running in Sequential. A failed tune or interrupted stream stops Cluster. File and network sources require Sequential.
+Starting a scan ends a manual audio or IQ recording. Editing the list or skipping a channel rebuilds the windows. Stopping Cluster restores the manual tune. If the list includes another mode or cannot fit the supported windows, the panel explains why the whole list is running in Sequential. A failed tune or interrupted stream stops Cluster. File and network sources require Sequential.
 
 **Scanning and transcription can run together.** Channel markers identify the source of each conversation in the transcript. Manual tuning, recalling a bookmark or changing modes stops the scanner.
 

@@ -130,15 +130,18 @@ impl ScannerAxisLock {
 }
 
 impl SpectrumHandle {
-    /// Discard a frame that crossed a visit or scanner handoff in the UI queue.
-    pub(crate) fn push_receiver_frame(&self, data: &[f32], center: Option<u64>) {
-        if self
-            .scanner_axis_lock()
-            .and_then(|lock| lock.cluster_center_hz)
-            == center
-        {
-            self.push_fft_data(data);
-        }
+    /// Consume at most one frame after handling pending window changes.
+    /// Frames crossing a visit or scanner handoff cannot update either pane.
+    pub(crate) fn poll_receiver_frame(&self, buffer: &sdr_core::SharedFftBuffer) {
+        buffer.take_frame_if_ready(|data, center| {
+            if self
+                .scanner_axis_lock()
+                .and_then(|lock| lock.cluster_center_hz)
+                == center
+            {
+                self.push_fft_data(data);
+            }
+        });
     }
 
     /// Push a new FFT frame into both the FFT plot and waterfall display.

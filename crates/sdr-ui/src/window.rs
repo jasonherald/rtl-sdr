@@ -1408,11 +1408,6 @@ pub fn build_window(
             return glib::ControlFlow::Break;
         }
 
-        // Check for new FFT data from the shared buffer (zero-alloc path).
-        fft_shared.take_frame_if_ready(|data, center| {
-            spectrum_handle.push_receiver_frame(data, center);
-        });
-
         // Drain all pending DSP messages.
         loop {
             match dsp_rx.try_recv() {
@@ -1427,6 +1422,8 @@ pub fn build_window(
                 }
             }
         }
+        // Apply queued window changes before evaluating the latest FFT tag.
+        spectrum_handle.poll_receiver_frame(&fft_shared);
         glib::ControlFlow::Continue
     });
 

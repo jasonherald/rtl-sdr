@@ -603,3 +603,6 @@ fn rgba_to_bgra(rgba: &[[u8; 4]]) -> Vec<[u8; 4]> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod receiver_tests;

@@ -130,30 +130,22 @@ pub(super) fn start(
     range: Option<RangeInclusive<u64>>,
 ) {
     let announce = range.is_some();
-    let planned = check_source(state, request.source_id, request.center_hz).and_then(|()| {
-        if state.transcription_tx.is_some() {
-            return Err("Transcription tap already in use".into());
-        }
-        if request
-            .channels
-            .iter()
-            .any(|ch| state.scanner.is_locked_out(&ch.key))
-        {
-            return Err("Cluster snapshot contains a locked-out bookmark".into());
-        }
-        let rotation = prepare(
-            state,
-            request.channels,
-            request.center_hz,
-            request.edge_guard_hz,
-            request.priority_interruption,
-            range,
-        )?;
-        if request.speech.is_some() && rotation.max_audio_frames() > ClusterSpeech::MAX_FRAMES {
-            return Err("Cluster interval exceeds speech packet capacity".into());
-        }
-        Ok(rotation)
-    });
+    let planned = plan::check_engine(state, &request)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            let rotation = prepare(
+                state,
+                request.channels,
+                request.center_hz,
+                request.edge_guard_hz,
+                request.priority_interruption,
+                range,
+            )?;
+            if request.speech.is_some() && rotation.max_audio_frames() > ClusterSpeech::MAX_FRAMES {
+                return Err("Cluster interval exceeds speech packet capacity".into());
+            }
+            Ok(rotation)
+        });
     let rotation = match planned {
         Ok(rotation) => rotation,
         Err(error) => {
@@ -188,6 +180,12 @@ fn begin(
             return;
         }
     };
+    if events.is_panel() {
+        // No IQ has been consumed on the new tune. Only a confirmed
+        // handoff can interrupt a manual recording or transcript.
+        super::scanner::handoff_recording(state, tx);
+        super::transcription::park_manual(state);
+    }
     let rate = state.frontend.effective_sample_rate();
     let started = ClusterEvent::Started {
         effective_rate_hz: rate,
@@ -197,9 +195,6 @@ fn begin(
         let _ = restore(state, tx, home);
         reset_manual_path(state);
         return;
-    }
-    if events.is_panel() {
-        super::transcription::park_manual(state);
     }
     state.cluster = Some(Box::new(Session {
         rotation,
@@ -396,9 +391,7 @@ impl Session {
                         return;
                     }
                 }
-                if self.events.is_panel() && self.owner.is_some() {
-                    super::transcription::send_cluster(state, block.audible.is_some(), block.audio);
-                }
+                self.events.route_transcript(state, &block);
                 block.end_sample += self.base;
                 status = send_speech(&mut self.speech, self.end, &block);
                 self.end = block.end_sample;
@@ -444,14 +437,14 @@ fn send_speech(
     Ok(())
 }
 
-pub(super) fn process(
+/// Reject discontinuous input before either FFT publication or demodulation.
+pub(super) fn accept_read(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
-    count: usize,
     loss: Option<IqLoss>,
-) {
-    let Some(mut session) = state.cluster.take() else {
-        return;
+) -> bool {
+    let Some(session) = &state.cluster else {
+        return true;
     };
     let continuous = match session.continuity {
         Continuity::Airspy(previous) => loss == Some(previous),
@@ -459,14 +452,19 @@ pub(super) fn process(
             state.source.as_ref().and_then(|s| s.read_segment()) == Some(segment)
         }
     };
-    let result = if continuous {
-        let processed = std::mem::take(&mut state.processed_buf);
-        let result = session.push(state, tx, &processed[..count]);
-        state.processed_buf = processed;
-        result
-    } else {
-        Err(IQ_GAP.into())
+    if !continuous {
+        let _ = finish(state, tx, ClusterEvent::Failed(IQ_GAP.into()));
+    }
+    continuous
+}
+
+pub(super) fn process(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, count: usize) {
+    let Some(mut session) = state.cluster.take() else {
+        return;
     };
+    let processed = std::mem::take(&mut state.processed_buf);
+    let result = session.push(state, tx, &processed[..count]);
+    state.processed_buf = processed;
     state.cluster = Some(session);
     if let Err(error) = result {
         let _ = finish(state, tx, ClusterEvent::Failed(error));

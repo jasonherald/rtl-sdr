@@ -1,5 +1,5 @@
 //! Build a complete plan against the live source before touching hardware.
-use super::{DspState, SourceType, audio};
+use super::{ClusterWindowRequest, DspState, SourceType, audio};
 use sdr_scanner::cluster::{ClusterConfig, ClusterLimits, ClusterRotation, ClusterSquelch};
 use std::ops::RangeInclusive;
 
@@ -36,34 +36,85 @@ fn same_display_center(current: f64, requested: u64) -> bool {
     requested <= MAX_EXACT_HZ && current.to_bits() == (requested as f64).to_bits()
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum StartError {
+    #[error("Cluster scan needs the current live receiver")]
+    WrongSource,
+    #[error("Receiver unavailable")]
+    Missing,
+    #[error("No verified IQ boundary. Use sequential scanning on this source.")]
+    Unverified,
+    #[error("Receiver sample rate is unverified")]
+    Rate,
+    #[error("Receiver center changed")]
+    Moved,
+    #[error("Receiver or audio tap already in use")]
+    Busy,
+    #[error("Cluster scan cannot use FM IF noise reduction yet (#1120)")]
+    NoiseReduction,
+    #[error("No supported cluster range for this converter")]
+    Converter,
+    #[error("Scanner panel closed")]
+    PanelClosed,
+    #[error("Recording already in use")]
+    Recording,
+    #[error("Transcription tap already in use")]
+    Transcription,
+    #[error("Cluster snapshot contains a locked-out bookmark")]
+    LockedOut,
+}
+
+/// Engine clients have their own speech feed. The bookmark panel alone
+/// can reuse a live transcription tap and hand off manual recordings.
+pub(super) fn check_engine(
+    state: &DspState,
+    request: &ClusterWindowRequest,
+) -> Result<(), StartError> {
+    check_source(state, request.source_id, request.center_hz)?;
+    if audio::recording_active(state) {
+        return Err(StartError::Recording);
+    }
+    if state.transcription_tx.is_some() {
+        return Err(StartError::Transcription);
+    }
+    if request
+        .channels
+        .iter()
+        .any(|ch| state.scanner.is_locked_out(&ch.key))
+    {
+        return Err(StartError::LockedOut);
+    }
+    Ok(())
+}
+
 pub(super) fn check_source(
     state: &DspState,
     source_id: crate::messages::SourceSelectionId,
     center_hz: u64,
-) -> Result<(), String> {
+) -> Result<(), StartError> {
     if !state.running || state.source_id != source_id {
-        return Err("Cluster scan needs the current live receiver".into());
+        return Err(StartError::WrongSource);
     }
-    let source = state.source.as_ref().ok_or("Receiver unavailable")?;
+    let source = state.source.as_ref().ok_or(StartError::Missing)?;
     match state.source_type {
         SourceType::Airspy => {}
         SourceType::RtlSdr if source.read_segment().is_some() => {}
-        _ => return Err("No verified IQ boundary. Use sequential scanning on this source.".into()),
+        _ => return Err(StartError::Unverified),
     }
     let rate = source.sample_rate();
     if !rate.is_finite()
         || rate.to_bits() != state.sample_rate.to_bits()
         || state.frontend.sample_rate().to_bits() != state.sample_rate.to_bits()
     {
-        return Err("Receiver sample rate is unverified".into());
+        return Err(StartError::Rate);
     }
     if !same_display_center(state.center_freq, center_hz) {
-        return Err("Receiver center changed".into());
+        return Err(StartError::Moved);
     }
     check_ownership(state)
 }
 
-fn check_ownership(state: &DspState) -> Result<(), String> {
+fn check_ownership(state: &DspState) -> Result<(), StartError> {
     if state.scanner_active()
         || state.acars_pre_lock.is_some()
         || state.orbcomm_enabled
@@ -71,13 +122,12 @@ fn check_ownership(state: &DspState) -> Result<(), String> {
         || state.wefax_image.is_some()
         || state.sstv_image.is_some()
         || state.lrpt_image.is_some()
-        || audio::recording_active(state)
         || state.audio_tap_tx.is_some()
     {
-        return Err("Receiver, recording or audio tap already in use".into());
+        return Err(StartError::Busy);
     }
     if state.radio.if_chain().fm_if_nr_enabled() {
-        return Err("Cluster scan cannot use FM IF noise reduction yet (#1120)".into());
+        return Err(StartError::NoiseReduction);
     }
     Ok(())
 }
