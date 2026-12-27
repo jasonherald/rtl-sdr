@@ -43,6 +43,7 @@ fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
             let background = Complex::new(noise(), noise());
             match scene {
                 Scene::Noise => background,
+                Scene::Grid(signal) => background + carrier(signal.hz) * AMPLITUDE,
                 Scene::Overlap => background + carrier(-STEP) * 0.38 + carrier(STEP) * 0.24,
                 Scene::Neighbor => background + carrier(3 * STEP) * 0.8,
                 _ => background + carrier(STEP) * AMPLITUDE,

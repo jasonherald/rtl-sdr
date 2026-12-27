@@ -3,6 +3,9 @@
 use super::{DetectorError, ScannerChannel};
 use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+mod contrast;
+use contrast::{Contrast, packed_channels};
+
 const MAX_BIN_HZ: f64 = 250.0;
 const MIN_CHANNEL_BINS: f64 = 12.0;
 const MAX_FFT: u32 = 131_072;
@@ -166,11 +169,14 @@ pub(super) fn plan(
     }
     let len = (bins as u32).max(64).next_power_of_two();
     let strips = unoccupied_strips(&passbands, len, rate);
+    let packed = packed_channels(&passbands, f64::from(len) / rate);
     let bands = passbands
         .iter()
-        .map(|passband| {
+        .zip(packed)
+        .map(|(passband, packed)| {
             let (low, high) = passband.bins(len, rate);
-            Band::new(passband.index, low, high, &strips)
+            let contrast = packed.then(|| Contrast::new(low, high, f64::from(len) + 0.5));
+            Band::new(passband.index, low, high, &strips, contrast)
         })
         .collect::<Result<_, _>>()?;
     Ok((len, bands))
@@ -201,33 +207,48 @@ pub(super) struct Band {
     high: Edge,
     width: f64,
     references: Vec<usize>,
+    contrast: Option<Contrast>,
     gate: Gate,
 }
 
 impl Band {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn new(index: usize, low: f64, high: f64, strips: &[usize]) -> Result<Self, DetectorError> {
+    fn new(
+        index: usize,
+        low: f64,
+        high: f64,
+        strips: &[usize],
+        contrast: Option<Contrast>,
+    ) -> Result<Self, DetectorError> {
         let split = strips.partition_point(|&start| start < low as usize);
         let first = split.saturating_sub(REFERENCES_PER_SIDE);
         let end = (split + REFERENCES_PER_SIDE).min(strips.len());
         let width = high - low;
-        // Do not borrow noise from the other end of a busy receiver window.
+        // Prefer nearby unoccupied strips, as required on sparse windows.
         let reach = ((width * 6.0) as usize).max(STRIP_BINS * REFERENCES_PER_SIDE);
         let left = (low as usize).saturating_sub(reach);
         let right = high.ceil() as usize + reach;
-        let references: Vec<_> = strips[first..end]
+        let mut references: Vec<_> = strips[first..end]
             .iter()
             .copied()
             .filter(|start| (left..right).contains(start))
             .collect();
         if references.len() < MIN_REFERENCES {
-            return Err(DetectorError::InsufficientReference { index });
+            // Only bridge a dense run when there is measured
+            // background on BOTH sides. Every strip still excludes every
+            // planned passband, including the target and its neighbors.
+            let per_side = (split - first).min(end - split);
+            if contrast.is_none() || per_side < MIN_REFERENCES {
+                return Err(DetectorError::InsufficientReference { index });
+            }
+            references = strips[split - per_side..split + per_side].to_vec();
         }
         Ok(Self {
             low: Edge::new(low),
             high: Edge::new(high),
             width,
             references,
+            contrast,
             gate: Gate::default(),
         })
     }
@@ -248,7 +269,13 @@ impl Band {
 
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn update(&mut self, prefix: &[f64]) -> bool {
-        let signal = (self.high.integral(prefix) - self.low.integral(prefix)) / self.width;
+        let low = self.low.integral(prefix);
+        let high = self.high.integral(prefix);
+        let localized = self
+            .contrast
+            .as_ref()
+            .is_none_or(|c| c.accepts(prefix, low, high));
+        let signal = (high - low) / self.width;
         // Median strip power is robust to a strong adjacent channel
         // occupying a few strips. select_nth_unstable_by is in-place.
         let mut scratch = [0.0; REFERENCES_PER_SIDE * 2];
@@ -267,13 +294,68 @@ impl Band {
         let floor = (prefix[right] - prefix[left]) * MIN_REFERENCE_FRACTION
             + prefix[prefix.len() - 2] * 1e-13;
         let reference = (median / STRIP_BINS as f64).max(floor);
-        self.gate.update(signal, reference)
+        // Rejected edge energy is not evidence of a quiet interval for
+        // short-call verification, even while it stays below nomination.
+        let candidate = self
+            .gate
+            .update(if localized { signal } else { 0.0 }, reference);
+        if !localized && signal > self.gate.noise * HOLD_RATIO {
+            self.gate.quiet = 0;
+        }
+        candidate
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symmetric_fallback_requires_measured_strips_on_both_sides() {
+        // The nearest strips are beyond six channel widths. Test the
+        // minimum on each side separately from the ordinary local path.
+        let strips = [0, 8, 16, 24, 700, 708, 716, 724];
+        let plan = |refs: &[usize], packed: bool| {
+            Band::new(
+                7,
+                300.0,
+                340.0,
+                refs,
+                packed.then(|| Contrast::new(300.0, 340.0, 1024.5)),
+            )
+        };
+        for refs in [&strips[1..], &strips[..7]] {
+            assert!(matches!(
+                plan(refs, true),
+                Err(DetectorError::InsufficientReference { index: 7 })
+            ));
+        }
+        assert!(plan(&strips, false).is_err());
+        assert_eq!(plan(&strips, true).expect("bracketed").references, strips);
+    }
+
+    #[test]
+    fn a_rejected_edge_is_not_quiet_history_for_fast_confirmation() {
+        let mut band = Band::new(
+            0,
+            40.0,
+            80.0,
+            &[0, 8, 16, 24],
+            Some(Contrast::new(40.0, 80.0, 118.5)),
+        )
+        .expect("local references");
+        let mut prefix = [0.0; 120];
+        // All the energy is at the low edge, then moves to the center.
+        prefix[40..].fill(1.0);
+        prefix[41..].fill(2.0);
+        for _ in 0..5 {
+            assert!(!band.update(&prefix));
+        }
+        prefix[40..61].fill(0.0);
+        assert!(!band.update(&prefix));
+        assert!(band.update(&prefix));
+        assert!(!band.onset());
+    }
 
     #[test]
     fn onset_needs_uninterrupted_quiet_before_the_attack() {

@@ -13,6 +13,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod grid;
 #[cfg(target_os = "linux")]
 mod live;
 mod replay;
@@ -33,6 +34,7 @@ enum Scene {
     Call,
     Third,
     Wide(u16),
+    Grid(grid::Signal),
     Short,
     Blip,
     Noise,
@@ -63,6 +65,9 @@ fn configure(rig: &mut Rig, rate: f64, device: SourceType) {
 }
 
 fn channels_for(scene: Scene) -> Vec<ScannerChannel> {
+    if let Scene::Grid(signal) = scene {
+        return signal.channels();
+    }
     let mut channels = vec![bookmark(-STEP), bookmark(STEP)];
     if scene == Scene::Third {
         channels.insert(1, bookmark(0));
@@ -141,7 +146,7 @@ fn prepare_replay(rate: f64, device: SourceType, scene: Scene) -> (Rig, Arc<Atom
     if scene == Scene::Third {
         rig.state.center_freq = f64::from(CENTER.strict_add_signed(GAP));
     }
-    if matches!(scene, Scene::Wide(_)) {
+    if matches!(scene, Scene::Wide(_) | Scene::Grid(_)) {
         rig.command(UiToDsp::SetDecimation(1));
         assert_eq!(rig.state.frontend.decim_ratio(), 1);
     }
@@ -167,6 +172,9 @@ fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
             "stalled {device:?} {rate} {mode:?}"
         );
         pairs = next;
+        if let Scene::Grid(signal) = scene {
+            signal.check_owner(&rig.state);
+        }
         if scene == Scene::Short {
             let n = rig.state.audio_frames_written as usize;
             active_frames += rig.state.audio_buf[..n]
@@ -212,8 +220,12 @@ fn measurement_row(
         || "none,".into(),
         |(at, owner)| format!("{:.2},{owner}", at as f64 * 1000.0 / rate - ONSET_MS as f64),
     );
+    let scenario = match scene {
+        Scene::Grid(signal) => signal.label(),
+        _ => format!("{scene:?}"),
+    };
     format!(
-        "scan,{device:?},{rate},{mode:?},{scene:?},{},{cpu},{:.2},{latency}",
+        "scan,{device:?},{rate},{mode:?},{scenario},{},{cpu},{:.2},{latency}",
         m.tunes,
         ms / m.wall.as_secs_f64() / 1000.0
     )
@@ -227,6 +239,7 @@ fn check(m: &Measurement, rate: f64, mode: Mode, scene: Scene) {
     }
     let expected = match scene {
         Scene::Call | Scene::Third | Scene::Wide(_) => Some(STEP),
+        Scene::Grid(signal) => signal.expected(),
         Scene::Overlap => Some(-STEP),
         Scene::Short if mode == Mode::Cluster => Some(STEP),
         Scene::Short => m.first.map(|_| STEP),
@@ -312,13 +325,14 @@ fn rate_matrix() {
 fn channel_scaling() {
     for &rate in sdr_source_airspy::DEFAULT_SAMPLE_RATES {
         for count in [2, 8, 32, 64] {
-            let scene = Scene::Wide(count);
-            let m = run(rate, SourceType::Airspy, Mode::Cluster, scene);
-            eprintln!(
-                "\n{}",
-                measurement_row(&m, rate, SourceType::Airspy, Mode::Cluster, scene)
-            );
-            check(&m, rate, Mode::Cluster, scene);
+            for scene in [Scene::Wide(count), grid::dense(count)] {
+                let m = run(rate, SourceType::Airspy, Mode::Cluster, scene);
+                eprintln!(
+                    "\n{}",
+                    measurement_row(&m, rate, SourceType::Airspy, Mode::Cluster, scene)
+                );
+                check(&m, rate, Mode::Cluster, scene);
+            }
         }
     }
 }
