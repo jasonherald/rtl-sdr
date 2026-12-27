@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::sync::atomic::Ordering;
 
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{ReadOutcome, Source};
 use sdr_server_rtltcp::protocol::{Command, CommandOp};
 use sdr_types::{Complex, SourceError};
 
@@ -374,19 +374,32 @@ impl Source for RtlTcpSource {
         self.set_sample_rate_hz(hz)
     }
 
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
         if output.is_empty() {
-            return Ok(0);
+            return Ok(ReadOutcome::Idle);
         }
         // Convert I/Q bytes to Complex samples directly under the lock,
         // no intermediate `Vec` copy. Hot path — avoids one allocation
         // + one memcpy per pull. 8-bit unsigned-offset I/Q: byte 0..=255
         // with zero at 127.5, scaled to f32 in [-1, 1).
-        let mut rx = self
+        let rx = self
             .shared
             .rx_buf
             .lock()
             .map_err(|_| SourceError::NotRunning)?;
+        let stopped = || self.shared.shutdown.load(Ordering::Acquire);
+        let (mut rx, _) = self
+            .shared
+            .rx_ready
+            .wait_timeout_while(rx, max_wait, |buf| buf.len() < 2 && !stopped())
+            .map_err(|_| SourceError::NotRunning)?;
+        if stopped() {
+            return Err(SourceError::ReadFailed("rtl_tcp manager exited".into()));
+        }
         let take_pairs = (rx.len() / 2).min(output.len());
         let take_bytes = take_pairs * 2;
         for i in 0..take_pairs {
@@ -398,7 +411,7 @@ impl Source for RtlTcpSource {
             );
         }
         rx.drain(..take_bytes);
-        Ok(take_pairs)
+        Ok(ReadOutcome::from_count(take_pairs))
     }
 
     /// Route the workspace-wide "set gain" message to the remote dongle

@@ -30,8 +30,12 @@ impl Source for RecordingSource {
     fn set_sample_rate(&mut self, _rate: f64) -> Result<(), sdr_types::SourceError> {
         Ok(())
     }
-    fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
-        Ok(0)
+    fn read_samples(
+        &mut self,
+        _output: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, sdr_types::SourceError> {
+        Ok(ReadOutcome::Idle)
     }
     fn set_direct_sampling(&mut self, mode: i32) -> Result<(), sdr_types::SourceError> {
         self.calls.push(format!("set_direct_sampling({mode})"));
@@ -453,8 +457,12 @@ impl Source for MiniLikeSource {
     fn stop(&mut self) -> Result<(), sdr_types::SourceError> {
         Ok(())
     }
-    fn read_samples(&mut self, _buf: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
-        Ok(0)
+    fn read_samples(
+        &mut self,
+        _buf: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, sdr_types::SourceError> {
+        Ok(ReadOutcome::Idle)
     }
     fn sample_rate(&self) -> f64 {
         self.rate

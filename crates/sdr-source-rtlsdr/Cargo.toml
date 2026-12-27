@@ -13,5 +13,8 @@ librtlsdr-rs.workspace = true
 rusb.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+sdr-pipeline = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

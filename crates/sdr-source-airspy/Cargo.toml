@@ -12,5 +12,8 @@ sdr-pipeline.workspace = true
 libairspy-rs.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+sdr-pipeline = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

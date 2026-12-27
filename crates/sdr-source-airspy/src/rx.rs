@@ -8,6 +8,7 @@ use libairspy_rs::{Device, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
 use sdr_types::{Complex, SourceError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// The firmware's 32 KiB ADC buffer fits in one unpacked transfer.
 const BOARD_BLOCKS: usize = 1;
@@ -162,8 +163,12 @@ impl Stream {
         &mut self,
         device: &impl BiasDevice,
         output: &mut [Complex],
+        max_wait: Duration,
     ) -> Result<usize, SourceError> {
-        if let Some(count) = self.read(output)
+        if output.is_empty() {
+            return Ok(0);
+        }
+        if let Some(count) = self.read(output, max_wait)
             && (count != 0 || device.streaming())
         {
             return Ok(count);
@@ -180,20 +185,18 @@ impl Stream {
     }
 
     /// Some(0) means temporarily empty. None means inspect the driver report.
-    fn read(&mut self, output: &mut [Complex]) -> Option<usize> {
+    fn read(&mut self, output: &mut [Complex], max_wait: Duration) -> Option<usize> {
         if self.dead.load(Ordering::Acquire) {
             return None;
         }
         if self.current.is_none() {
-            match self.blocks.try_recv() {
+            match self.blocks.recv_timeout(max_wait) {
                 Ok(block) => {
                     self.read_loss = block.lost;
                     self.current = Some(block);
                 }
-                Err(mpsc::TryRecvError::Empty) => return Some(0),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return None;
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return Some(0),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
             }
         }
         let Some(block) = self.current.as_mut() else {

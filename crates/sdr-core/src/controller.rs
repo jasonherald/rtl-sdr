@@ -22,7 +22,7 @@ use sdr_dsp::apt::{AptDecoder, AptLine, READY_QUEUE_CAP};
 use sdr_dsp::channel::RxVfo;
 use sdr_dsp::wefax::{WefaxDecoder, WefaxLine, WefaxPresenceDetector, WefaxState};
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{ReadOutcome, Source};
 use sdr_radio::lrpt_decoder::{LrptDecoder, LrptDownlink};
 
 use crate::sink_slot::{
@@ -157,7 +157,11 @@ fn run_controller(
     fft_shared: &SharedFftBuffer,
 ) {
     while state.shutdown_reply.is_none() {
-        let cmd = if state.running {
+        // A finished rtl_tcp manager cannot deliver any more IQ. Leave
+        // the session available for an explicit retry, stop or takeover.
+        let waiting_for_retry =
+            state.source_type == SourceType::RtlTcp && state.last_rtl_tcp_state.needs_user_action();
+        let cmd = if state.running && !waiting_for_retry {
             match ui_rx.try_recv() {
                 Ok(cmd) => cmd,
                 Err(mpsc::TryRecvError::Disconnected) => break,
@@ -189,6 +193,9 @@ fn run_controller(
         let _ = reply.send(report);
     }
 }
+
+/// Bound the additional time an idle input can delay a queued UI command.
+const SOURCE_READ_WAIT: Duration = Duration::from_millis(10);
 
 /// Poll cadence for the `rtl_tcp` connection-state check. 500 ms
 /// matches the UI-side stats poll on the server panel and is fast
@@ -1795,20 +1802,23 @@ fn process_iq_block(
         return;
     };
 
-    let read = source.read_samples(&mut state.iq_buf);
-    let loss = source.iq_loss();
-    state.iq_loss.observe(loss, dsp_tx, false);
-    let iq_count = match read {
-        Ok(0) => {
-            // File sources return Ok(0) at EOF — stop playback cleanly
-            if state.source_type == SourceType::File {
-                tracing::info!("file source reached EOF");
-                stop_source(state, dsp_tx);
+    let loss;
+    let iq_count = match source.read_samples(&mut state.iq_buf, SOURCE_READ_WAIT) {
+        Ok(ReadOutcome::Idle) => {
+            if state.iq_loss.status_due() {
+                state.iq_loss.observe(source.iq_loss(), dsp_tx, false);
             }
-            std::thread::yield_now();
             return;
         }
-        Ok(n) => {
+        Ok(ReadOutcome::EndOfStream) => {
+            tracing::info!("source reached EOF");
+            stop_source(state, dsp_tx);
+            return;
+        }
+        Ok(ReadOutcome::Samples { count, .. }) => {
+            loss = source.iq_loss();
+            state.iq_loss.observe(loss, dsp_tx, false);
+            let n = count.get();
             state.iq_samples_read = state.iq_samples_read.saturating_add(n as u64);
             // Periodic rate diagnostic. Logs IQ read rate + audio
             // output rate side-by-side so USB-vs-DSP bottlenecks
@@ -1845,22 +1855,24 @@ fn process_iq_block(
             n
         }
         Err(e) => {
-            // Fatal errors (USB reader death, device lost) — stop the pipeline
-            if matches!(
-                e,
-                sdr_types::SourceError::ReadFailed(_) | sdr_types::SourceError::NotRunning
-            ) {
-                tracing::error!("fatal source error: {e}");
-                let message = format!("Source error: {e}");
-                let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
-                    DspToUi::ReceiverFailed(message)
-                } else {
-                    DspToUi::Error(message)
-                });
-                stop_source(state, dsp_tx);
-            } else {
-                tracing::warn!("source read error: {e}");
+            // A terminal rtl_tcp denial requires a user decision. Keep
+            // the sticky commands available for Retry and Take control.
+            if source
+                .rtl_tcp_connection_state()
+                .is_some_and(|s| s.needs_user_action())
+            {
+                state.rtl_tcp_poll_at = std::time::Instant::now();
+                poll_rtl_tcp_connection_state(state, dsp_tx);
+                return;
             }
+            tracing::error!("fatal source error: {e}");
+            let message = format!("Source error: {e}");
+            let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
+                DspToUi::ReceiverFailed(message)
+            } else {
+                DspToUi::Error(message)
+            });
+            stop_source(state, dsp_tx);
             return;
         }
     };

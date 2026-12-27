@@ -67,19 +67,21 @@ SDR_COMPARE_AIRSPY=1 cargo test --release --locked -p sdr-core --lib --features 
   controller::tests::cluster::comparison::live::airspy_dwell -- --exact --ignored --nocapture --test-threads=1
 ```
 
-| MS/s | List | Mode | Confirmed visits | Delivered IQ | Thread CPU |
+Each cell compares **polling / bounded wait** on the same receiver and driver (`libairspy-rs` 0.4.5). Each configuration ran once per version. Thread CPU is the time the thread running the controller spent on CPU divided by elapsed wall time, expressed as a percentage of one core. It excludes driver worker threads and the GUI.
+
+| MS/s | List | Mode | Confirmed visits | Delivered IQ (%) | Thread CPU (%) |
 | ---: | --- | --- | ---: | ---: | ---: |
-| 2.5 | Nearby | Sequential | 14 | 67.90% | 95.60% |
-| 2.5 | Nearby | Cluster | 1 | 99.88% | 99.70% |
-| 2.5 | Wider | Sequential | 14 | 67.63% | 96.13% |
-| 2.5 | Wider | Cluster | 13 | 65.70% | 96.96% |
-| 10 | Nearby | Sequential | 16 | 83.03% | 95.65% |
-| 10 | Nearby | Cluster | 1 | 99.81% | 99.23% |
-| 10 | Wider | Sequential | 16 | 82.57% | 95.18% |
-| 10 | Wider | Cluster | 16 | 83.56% | 95.47% |
+| 2.5 | Nearby | Sequential | 14 / 14 | 67.90 / 67.82 | 95.60 / 3.89 |
+| 2.5 | Nearby | Cluster | 1 / 1 | 99.88 / 99.85 | 99.70 / 2.17 |
+| 2.5 | Wider | Sequential | 14 / 14 | 67.63 / 67.47 | 96.13 / 3.95 |
+| 2.5 | Wider | Cluster | 13 / 12 | 65.70 / 65.51 | 96.96 / 1.98 |
+| 10 | Nearby | Sequential | 16 / 16 | 83.03 / 82.95 | 95.65 / 7.47 |
+| 10 | Nearby | Cluster | 1 / 1 | 99.81 / 99.76 | 99.23 / 5.18 |
+| 10 | Wider | Sequential | 16 / 16 | 82.57 / 82.74 | 95.18 / 7.64 |
+| 10 | Wider | Cluster | 16 / 16 | 83.56 / 83.43 | 95.47 / 5.09 |
 
-Visits count confirmed channel or window announcements, including initial acquisition. A visit to the current center can reuse the existing tune. Delivered IQ is the number of pairs read divided by the nominal input rate times elapsed seconds. It includes time spent switching frequencies. **Driver and bridge loss counters stayed at zero**, including after stop. Time without samples during retuning still reduces coverage. Adding the distant bookmark removed most of the single-window benefit.
+Visits count confirmed channel or window announcements, including initial acquisition. A visit to the current center can reuse the existing tune. Delivered IQ is the number of pairs read divided by the nominal input rate times elapsed seconds. It includes time spent switching frequencies. **Driver and bridge loss counters stayed at zero**, including after stop. Time without samples during retuning still reduces coverage. Adding the distant bookmark removed most of the single-window benefit. The wider Cluster run at 2.5 MS/s recorded one fewer visit during the short observation.
 
-Live CPU is test-thread time divided by elapsed wall time, including polling. The [Airspy queue](../../crates/sdr-source-airspy/src/rx.rs) can return an empty read immediately. The controller yields and retries. Address the wait behavior in [#1102](https://github.com/jasonherald/rtl-sdr/issues/1102) and [#1065](https://github.com/jasonherald/rtl-sdr/issues/1065) before considering parallel channel processing. Keep tuning, sample order and speaker ownership serialized. Recheck command responsiveness, loss and first audio after changing the wait.
+In the [polling baseline](https://github.com/jasonherald/rtl-sdr/pull/1130), the controller yielded and retried on an empty queue. The [Airspy adapter](../../crates/sdr-source-airspy/src/rx.rs) now waits up to 10 ms for the next block and wakes as soon as it arrives. The callback can keep delivering blocks without waiting for the controller. The controller checks for commands between reads and samples loss counters on delivery, on idle status ticks and at shutdown. All 190 replay cases matched the baseline on tune count, first audio and channel selection, including the missed 70 ms bursts.
 
 Live voice timing and RTL-SDR hardware remain unverified. A controlled RF source with a known onset would let us compare the full receiver paths, particularly for short transmissions and calls starting at different points in the rotation.

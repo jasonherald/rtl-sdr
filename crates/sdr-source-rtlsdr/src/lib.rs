@@ -22,7 +22,7 @@ mod stream;
 pub use bias::{apply_bias_tee_idle, idle_bias_target};
 
 use librtlsdr_rs::{RtlSdrDevice, TunerType};
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{ReadOutcome as SourceRead, Source};
 use sdr_types::{Complex, SourceError};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -196,13 +196,16 @@ struct RingSlot {
     state: AtomicU8,
 }
 
-/// Lock-free SPSC ring buffer for USB data blocks.
+/// SPSC ring buffer for USB data blocks.
 ///
 /// The writer (USB reader thread) fills empty slots, the reader (DSP
 /// thread via `read_samples`) consumes full slots. No copies, no
 /// allocations in steady state.
 struct UsbRingBuffer {
     slots: Vec<RingSlot>,
+    // Only used to synchronize sleep with publication and reader exit.
+    reader_exited: Mutex<bool>,
+    ready: std::sync::Condvar,
     write_idx: AtomicUsize,
     read_idx: AtomicUsize,
     /// Set to true by the reader thread on fatal USB error or panic.
@@ -222,6 +225,8 @@ impl UsbRingBuffer {
             .collect();
         Self {
             slots,
+            reader_exited: Mutex::new(false),
+            ready: std::sync::Condvar::new(),
             write_idx: AtomicUsize::new(0),
             read_idx: AtomicUsize::new(0),
             error: AtomicBool::new(false),
@@ -733,25 +738,18 @@ impl Source for RtlSdrSource {
         Ok(())
     }
 
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: Duration,
+    ) -> Result<SourceRead, SourceError> {
         let ring = self.ring.as_ref().ok_or(SourceError::NotRunning)?;
-        // Check if the reader thread died (USB error or mutex poisoned)
-        if ring.error.load(Ordering::Acquire)
-            || self
-                .reader_thread
-                .as_ref()
-                .is_some_and(std::thread::JoinHandle::is_finished)
-        {
-            return Err(SourceError::ReadFailed(
-                "USB reader thread died".to_string(),
-            ));
+        if output.is_empty() {
+            return Ok(SourceRead::Idle);
         }
-        let idx = ring.read_idx.load(Ordering::Relaxed) % ring.slots.len();
-        let slot = &ring.slots[idx];
-
-        if slot.state.load(Ordering::Acquire) != RING_SLOT_FULL {
-            return Ok(0); // No data available yet
-        }
+        let Some(slot) = ring.wait_for_slot(max_wait)? else {
+            return Ok(SourceRead::Idle);
+        };
 
         let len = slot.len.load(Ordering::Relaxed);
         let consumed = slot.consumed.load(Ordering::Relaxed);
@@ -792,7 +790,7 @@ impl Source for RtlSdrSource {
             slot.consumed.store(new_consumed, Ordering::Relaxed);
         }
 
-        Ok(count)
+        Ok(SourceRead::from_count(count))
     }
 
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), SourceError> {

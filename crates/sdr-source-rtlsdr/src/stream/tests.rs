@@ -18,7 +18,10 @@ fn fixture(slots: usize) -> (RtlSdrSource, Arc<UsbRingBuffer>) {
 
 fn read(source: &mut RtlSdrSource, samples: usize) -> usize {
     let mut out = [Complex::default(); SLOT_BYTES];
-    source.read_samples(&mut out[..samples]).expect("read ring")
+    source
+        .read_samples(&mut out[..samples], std::time::Duration::ZERO)
+        .expect("read ring")
+        .sample_count()
 }
 
 #[test]
@@ -100,11 +103,13 @@ fn fill_new(buf: &mut [u8]) -> Result<usize, RtlSdrError> {
 
 fn expect_new(source: &mut RtlSdrSource) {
     let mut samples = [Complex::default(); 4];
-    let until = Instant::now() + WAIT_LIMIT;
-    while source.read_samples(&mut samples).expect("fresh stream") == 0 {
-        assert!(Instant::now() < until, "reader did not fill its first slot");
-        std::thread::yield_now();
-    }
+    assert_eq!(
+        source
+            .read_samples(&mut samples, WAIT_LIMIT)
+            .expect("fresh stream")
+            .sample_count(),
+        samples.len()
+    );
     assert!(samples.iter().all(|s| s.re > 0.0 && s.im > 0.0));
 }
 
@@ -272,7 +277,7 @@ fn assert_retired(source: &mut RtlSdrSource) {
     assert!(!source.running.load(Ordering::Acquire));
     assert!(source.read_segment().is_none());
     assert!(matches!(
-        source.read_samples(&mut [Complex::default(); 1]),
+        source.read_samples(&mut [Complex::default(); 1], std::time::Duration::ZERO),
         Err(SourceError::NotRunning)
     ));
 }
@@ -334,4 +339,27 @@ fn failed_reader_start_after_reset_keeps_the_old_partial_slot_retired() {
         matches!(result, Err(SourceError::ReadFailed(message)) if message.contains("reader spawn failed"))
     );
     assert_retired(&mut source);
+}
+
+#[test]
+fn usb_read_waits_for_data_and_wakes_on_unplug() {
+    use sdr_pipeline::read_contract::{during_wait, idle_read_waits};
+    use sdr_pipeline::source_manager::ReadOutcome as SourceRead;
+
+    let mut source = RtlSdrSource::new(0);
+    let (tx, rx) = mpsc::channel();
+    source
+        .start_reader(move |buf| {
+            rx.recv_timeout(WAIT_LIMIT)
+                .map_err(|_| RtlSdrError::Usb(rusb::Error::NoDevice))?;
+            buf[..2].copy_from_slice(&[OLD, NEW]);
+            Ok(2)
+        })
+        .expect("start");
+    idle_read_waits(&mut source);
+    let result = during_wait(&mut source, || tx.send(()).expect("USB transfer"));
+    assert_eq!(result.expect("slot"), SourceRead::from_count(1));
+    let result = during_wait(&mut source, move || drop(tx));
+    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+    source.stop_reader().expect("join");
 }

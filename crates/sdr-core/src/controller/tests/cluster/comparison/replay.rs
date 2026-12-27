@@ -118,7 +118,11 @@ impl Source for Replay {
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
         Some(IqLossSnapshot::default())
     }
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
         let start = self.cursor.load(Ordering::Relaxed);
         let end = self.end.min(start + output.len());
         let block = &mut output[..end - start];
@@ -141,7 +145,7 @@ impl Source for Replay {
             }
         }
         self.cursor.store(end, Ordering::Relaxed);
-        Ok(end - start)
+        Ok(ReadOutcome::from_count(end - start))
     }
 }
 
@@ -158,7 +162,10 @@ fn fresh_tunes_switch_translation_without_rewinding_or_advancing_on_error() {
         assert_eq!(source.read_segment(), initial);
         let pos = clock.load(Ordering::Relaxed) % samples(RTL_RATE, PERIOD_MS);
         assert_eq!(
-            source.read_samples(&mut block).expect("read after tune"),
+            source
+                .read_samples(&mut block, std::time::Duration::ZERO)
+                .expect("read after tune")
+                .sample_count(),
             block.len()
         );
         assert_eq!(block, source.translations[index][pos..pos + block.len()]);
@@ -197,7 +204,10 @@ fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
     let mut previous = 0;
     let mut last = 0;
     loop {
-        let n = source.read_samples(&mut block).expect("short call replay");
+        let n = source
+            .read_samples(&mut block, std::time::Duration::ZERO)
+            .expect("short call replay")
+            .sample_count();
         if n == 0 {
             break;
         }

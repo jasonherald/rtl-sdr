@@ -443,6 +443,7 @@ struct SharedState {
     /// would be lower overhead but adds unsafe, and this matches the
     /// simplicity of the sibling `NetworkSource`.
     rx_buf: Mutex<VecDeque<u8>>,
+    rx_ready: std::sync::Condvar,
 
     /// Running count of bytes dropped to keep `rx_buf` under its cap,
     /// for observability / UI "consumer too slow" indicators.
@@ -516,6 +517,7 @@ impl SharedState {
             state: Mutex::new(ConnectionState::Disconnected),
             tuner: Mutex::new(None),
             rx_buf: Mutex::new(VecDeque::with_capacity(RECV_CHUNK_BYTES)),
+            rx_ready: std::sync::Condvar::new(),
             command_sink: Mutex::new(None),
             pending_stream: Mutex::new(None),
             last_center_freq_hz: AtomicU32::new(0),
@@ -605,7 +607,8 @@ impl RtlTcpSource {
         let handle = thread::Builder::new()
             .name("rtl_tcp-client".into())
             .spawn(move || {
-                connection_manager(host, port, shared, config);
+                let _exit = manager::ManagerExit(&shared);
+                connection_manager(host, port, Arc::clone(&shared), config);
             })
             .map_err(SourceError::Io)?;
         self.manager = Some(handle);

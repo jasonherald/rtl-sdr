@@ -16,7 +16,12 @@ fn airspy_empty_live_queue_waits_but_a_missing_worker_or_report_fails() {
         let mut device = Mock::default();
         let mut stream = Stream::start(&mut device, 2_500_000).expect("start");
         let mut out = [Complex::default()];
-        assert_eq!(stream.read_run(&device, &mut out).expect("live queue"), 0);
+        assert_eq!(
+            stream
+                .read_run(&device, &mut out, Duration::ZERO)
+                .expect("live queue"),
+            0
+        );
         assert!(!stream.reported);
         if disconnected {
             device.callbacks.clear();
@@ -24,7 +29,7 @@ fn airspy_empty_live_queue_waits_but_a_missing_worker_or_report_fails() {
             device.stopped = true;
         }
         let error = stream
-            .read_run(&device, &mut out)
+            .read_run(&device, &mut out, Duration::ZERO)
             .expect_err("terminated RX");
         assert!(
             matches!(error, SourceError::ReadFailed(why) if why.contains("without a termination report"))
@@ -39,7 +44,7 @@ fn airspy_dead_callback_never_delivers_stale_partial_iq() {
     let receiver = source.test_receiver.as_mut().expect("mock receiver");
     assert!(!receiver.callbacks[0](&Samples::Int16(&[1, 2]), 0));
     let err = source
-        .read_samples(&mut [Complex::default()])
+        .read_samples(&mut [Complex::default()], std::time::Duration::ZERO)
         .expect_err("terminated RX");
     assert!(matches!(err, SourceError::ReadFailed(why) if why.contains("sample format")));
     source.stop().expect("clean stop");
@@ -104,7 +109,7 @@ fn airspy_stop_keeps_final_queue_loss_and_clears_gain_even_on_failed_finish() {
         }
         assert!(source.stream.is_none() && source.gain.confirmed.is_none());
         assert!(matches!(
-            source.read_samples(&mut [Complex::default()]),
+            source.read_samples(&mut [Complex::default()], std::time::Duration::ZERO),
             Err(SourceError::NotRunning)
         ));
         source.stop().expect("idempotent");
@@ -128,7 +133,7 @@ fn airspy_stop_reports_only_unread_failures_and_always_reports_cleanup() {
                     .dead
                     .store(true, Ordering::Release);
                 let error = source
-                    .read_samples(&mut [Complex::default()])
+                    .read_samples(&mut [Complex::default()], std::time::Duration::ZERO)
                     .expect_err("terminated RX");
                 assert!(error.to_string().contains("stalled"));
             }
@@ -149,7 +154,7 @@ fn airspy_missing_session_still_retires_the_reader() {
     let mut source = live_adapter();
     source.test_receiver = None;
     assert!(matches!(
-        source.read_samples(&mut [Complex::default()]),
+        source.read_samples(&mut [Complex::default()], std::time::Duration::ZERO),
         Err(SourceError::NotRunning)
     ));
     source.stop().expect("clean stop");
@@ -165,7 +170,10 @@ fn airspy_partial_reads_keep_the_loss_position_of_their_own_block() {
     let mut out = vec![Complex::default(); 65_536];
     for expected in [65_528, 65_536] {
         assert_eq!(
-            source.read_samples(&mut out).expect("queued samples"),
+            source
+                .read_samples(&mut out, std::time::Duration::ZERO)
+                .expect("queued samples")
+                .sample_count(),
             expected
         );
         let loss = source.iq_loss().expect("loss totals");
@@ -173,7 +181,13 @@ fn airspy_partial_reads_keep_the_loss_position_of_their_own_block() {
         assert_eq!(loss.queued.driver, 19);
     }
     for _ in 0..2 {
-        assert_eq!(source.read_samples(&mut out[..1]).expect("partial read"), 1);
+        assert_eq!(
+            source
+                .read_samples(&mut out[..1], std::time::Duration::ZERO)
+                .expect("partial read")
+                .sample_count(),
+            1
+        );
         assert_eq!(source.iq_loss().expect("loss totals").read.driver, 19);
     }
 }

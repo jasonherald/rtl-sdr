@@ -133,7 +133,10 @@ fn read_samples_releases_an_odd_length_slot() {
     source.ring = Some(Arc::clone(&ring));
 
     let mut out = vec![Complex::default(); 8];
-    let n = source.read_samples(&mut out).expect("read");
+    let n = source
+        .read_samples(&mut out, std::time::Duration::ZERO)
+        .expect("read")
+        .sample_count();
     assert_eq!(n, ODD_LEN / IQ_PAIR_BYTES, "whole pairs are converted");
     assert_eq!(
         ring.slots[0].state.load(Ordering::Acquire),
@@ -142,7 +145,10 @@ fn read_samples_releases_an_odd_length_slot() {
     );
     assert_eq!(ring.read_idx.load(Ordering::Relaxed), 1);
     assert_eq!(
-        source.read_samples(&mut out).expect("read"),
+        source
+            .read_samples(&mut out, std::time::Duration::ZERO)
+            .expect("read")
+            .sample_count(),
         0,
         "nothing left"
     );
