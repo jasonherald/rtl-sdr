@@ -1199,6 +1199,7 @@ fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
         apply_scanner_commands(state, &tx, cmds);
     };
     assert!(state.scanner_retune_failed);
+    assert!(state.transcript_owner.is_none());
     scanner::deliver_carrier(&mut state, &tx, true);
     tick(&mut state, SETTLE_MS);
     scanner::deliver_carrier(&mut state, &tx, true);
@@ -1207,6 +1208,10 @@ fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
     state.source = Some(Box::new(RecordingSource::default()));
     tick(&mut state, DWELL_MS);
     assert!(!state.scanner_retune_failed);
+    assert_eq!(
+        state.transcript_owner.as_ref().unwrap().frequency_hz,
+        channels[1].key.frequency_hz
+    );
     assert_eq!(state.scanner.state(), ScannerState::Retuning);
     scanner::deliver_carrier(&mut state, &tx, true);
     tick(&mut state, SETTLE_MS);

@@ -55,14 +55,7 @@ const DEFAULT_FFT_SIZE: usize = 2048;
 /// number in either place.
 const DIAG_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Minimum interval between successive
-/// "transcription channel full; retrying squelch edge next block"
-/// warnings. Without throttling, the warning fires on every DSP
-/// block the edge stays pending — at typical block cadence
-/// that's 100+ lines/sec for as long as the worker is decoding,
-/// which buries the rest of the trace log. The suppressed-count
-/// is reported alongside the next emitted warning so the
-/// operator can see the burst magnitude without the line spam.
+/// Rate limit retries logged while a worker is busy with inference.
 const TRANSCRIPTION_FULL_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Default FFT display rate in FPS (matches SDR++ default of 20).
@@ -410,6 +403,9 @@ struct DspState {
 
     /// Transcription audio tap — when Some, audio is copied to this channel.
     transcription_tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,
+    /// Current confirmed visit, retained if transcription starts mid-call.
+    transcript_owner: sdr_transcription::TranscriptOwner,
+    transcript_boundary_pending: bool,
 
     /// Generic audio tap — when Some, post-demod audio is downsampled
     /// to 16 kHz mono f32 and dropped into this channel. Distinct
@@ -468,15 +464,7 @@ struct DspState {
     /// Next wall-clock deadline for the periodic diagnostic log.
     diag_log_at: std::time::Instant,
 
-    /// Last wall-clock instant we emitted the
-    /// "transcription channel full; retrying squelch edge next
-    /// block" warning. Used to throttle the warning to one per
-    /// `TRANSCRIPTION_FULL_WARN_INTERVAL` window — without this,
-    /// a backed-up worker (sherpa Moonshine inference taking 1–2
-    /// seconds, Whisper taking 5+) would log on every DSP block
-    /// the edge stays pending, drowning the rest of the trace
-    /// log at 100+ lines/sec. Per FYI-flood reported during PR
-    /// for issues #538 / #539.
+    /// Most recent warning about a pending channel change or squelch edge.
     transcription_full_warn_at: std::time::Instant,
     /// Count of warnings suppressed by the throttle since the
     /// last emitted warning. Logged alongside the next warn so
@@ -887,6 +875,8 @@ impl DspState {
             iq_writer: None,
             iq_loss: iq_loss::Status::default(),
             transcription_tx: None,
+            transcript_owner: None,
+            transcript_boundary_pending: false,
             audio_tap_tx: None,
             audio_tap_phase: 0,
             squelch_was_open: false,
@@ -2143,129 +2133,8 @@ fn process_iq_block(
                         );
                         scanner::deliver_carrier(state, dsp_tx, scanner_open);
 
-                        // Send audio copy to transcription worker BEFORE volume
-                        // scaling so recognition isn't affected by the volume knob. Also
-                        // emit squelch edge events on open/close transitions so offline
-                        // sherpa backends can use them as Auto Break segmentation
-                        // boundaries. Edge events are NFM-only — WFM and other modes
-                        // don't have meaningful squelch transitions for speech.
-                        if let Some(ref tx) = state.transcription_tx {
-                            let mut send_error = false;
-                            // True unless we tried to send an edge event and hit
-                            // `TrySendError::Full`. Squelch edges are one-shot
-                            // state transitions — if we advance the transcription
-                            // tracker without the downstream having received the
-                            // edge, the Auto Break state machine misses the
-                            // transition entirely and gets stuck in
-                            // Idle/Recording until the 30s safety flush fires.
-                            // Retry on the next block by leaving the tracker
-                            // unchanged.
-                            let mut advance_transcription_tracker = true;
-
-                            if now_open != state.transcription_squelch_was_open
-                                && state.radio.current_mode() == sdr_types::DemodMode::Nfm
-                            {
-                                let edge = if now_open {
-                                    sdr_transcription::TranscriptionInput::SquelchOpened
-                                } else {
-                                    sdr_transcription::TranscriptionInput::SquelchClosed
-                                };
-                                match tx.try_send(edge) {
-                                    Ok(()) => {}
-                                    Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                                        send_error = true;
-                                    }
-                                    Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                                        // Backend is busy (likely decoding an
-                                        // earlier segment). Don't advance the
-                                        // tracker so we retry this edge on the
-                                        // next audio block instead of silently
-                                        // dropping it.
-                                        advance_transcription_tracker = false;
-                                        // Throttle the warning to one per
-                                        // `TRANSCRIPTION_FULL_WARN_INTERVAL`
-                                        // window — a backed-up worker can
-                                        // hold this edge pending for many
-                                        // blocks, and an unthrottled warn
-                                        // floods the trace log. The
-                                        // suppressed-count gets reported
-                                        // alongside the next emitted
-                                        // warning so the burst magnitude
-                                        // stays observable. Note: the
-                                        // counter is incremented ONLY on
-                                        // the suppressed path — the event
-                                        // that actually triggers the warn
-                                        // is reported as the warn itself
-                                        // and is not added to
-                                        // `suppressed_in_window`. So
-                                        // `suppressed_in_window=0` means
-                                        // "the warn is firing for the
-                                        // first event in this window;
-                                        // nothing extra was hidden". Per
-                                        // `CodeRabbit` round 1 on PR #559.
-                                        if state.transcription_full_warn_at.elapsed()
-                                            >= TRANSCRIPTION_FULL_WARN_INTERVAL
-                                        {
-                                            let suppressed = state.transcription_full_suppressed;
-                                            tracing::warn!(
-                                                ?now_open,
-                                                suppressed_in_window = suppressed,
-                                                "transcription channel full; retrying squelch edge next block"
-                                            );
-                                            state.transcription_full_suppressed = 0;
-                                            state.transcription_full_warn_at =
-                                                std::time::Instant::now();
-                                        } else {
-                                            state.transcription_full_suppressed = state
-                                                .transcription_full_suppressed
-                                                .saturating_add(1);
-                                        }
-                                    }
-                                }
-                            }
-                            if advance_transcription_tracker {
-                                state.transcription_squelch_was_open = now_open;
-                            }
-
-                            // Skip the sample send while a squelch edge is
-                            // pending retry (i.e. we hit `TrySendError::Full`
-                            // above and chose not to advance the tracker).
-                            // Without this, if the worker drains one slot
-                            // between the failed edge `try_send` and this
-                            // sample `try_send`, audio for the new state
-                            // would arrive BEFORE the missing
-                            // `SquelchOpened` / `SquelchClosed` edge — Auto
-                            // Break would keep buffering the new utterance
-                            // into the previous segment until the edge
-                            // finally lands on the next block. Per
-                            // `CodeRabbit` round 2 on PR #558.
-                            if !send_error && advance_transcription_tracker {
-                                let mut interleaved = Vec::with_capacity(audio_count * 2);
-                                for s in &state.audio_buf[..audio_count] {
-                                    interleaved.push(s.l);
-                                    interleaved.push(s.r);
-                                }
-                                if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = tx
-                                    .try_send(sdr_transcription::TranscriptionInput::Samples(
-                                        interleaved,
-                                    ))
-                                {
-                                    send_error = true;
-                                }
-                            }
-
-                            if send_error {
-                                state.transcription_tx = None;
-                                tracing::info!(
-                                    "transcription receiver disconnected, disabling tap"
-                                );
-                            }
-                        }
-                        // No `else` branch — the scanner block above
-                        // advances `state.squelch_was_open` itself, so
-                        // edge tracking stays correct whether or not
-                        // the transcription tap is wired. Per CodeRabbit
-                        // round 1 on PR #558.
+                        // Keep ownership, squelch edges and pre-volume PCM ordered.
+                        transcription::send_block(state, now_open, audio_count);
 
                         // Generic audio tap: downsample to 16 kHz mono
                         // and try_send. Pre-volume (like the transcription

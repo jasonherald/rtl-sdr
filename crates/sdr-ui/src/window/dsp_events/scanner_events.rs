@@ -41,25 +41,6 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
     state
         .scanner_target
         .replace(key.clone().map(ScannerTarget::Tuned));
-    // Buffer the channel name + hop time for lazy marker
-    // emission. The transcription text-event handler will
-    // consume this when the next transcribed line arrives
-    // — that way markers only appear when there's actual
-    // audio to attribute. If the scanner hops past a quiet
-    // channel before any text fires, the next channel's
-    // name overwrites the buffer and the silent channel
-    // never gets a marker. If transcription is off, no
-    // text events fire at all, so the buffered hop simply
-    // stays unconsumed (gets overwritten on each hop) and
-    // no markers ever appear in the panel. The hop time
-    // is captured here (`jiff::Timestamp::now()`) — not at
-    // render time — so the marker reflects when the
-    // scanner actually switched, even if the transcription
-    // backend lags by a few seconds. Per issue #517 +
-    // initial-smoke feedback on PR #558 + CodeRabbit
-    // round 1 on PR #558.
-    *state.pending_channel_marker.borrow_mut() =
-        key.as_ref().map(|_| (jiff::Timestamp::now(), name.clone()));
     if key.is_some() {
         // Update the cached tuning state so downstream
         // reads (bandwidth notify's status-bar rewrite,
@@ -111,7 +92,6 @@ pub(super) fn on_scanner_retune_failed(
     state
         .scanner_target
         .replace(Some(ScannerTarget::Rejected(key)));
-    state.pending_channel_marker.take();
     spectrum.clear_scanner_active_channel();
     panel.active_channel_row.set_subtitle(&message);
     panel.lockout_row.set_visible(true);
@@ -246,7 +226,7 @@ fn end_previous_pass(ctx: &DspEventCtx) {
 
 /// A late successful hop changed the receiver before the stop. Mirror
 /// only settings inherited by subsequent commands, without reviving its
-/// scanner labels, lockout target, transcript marker or Doppler state.
+/// scanner labels, lockout target or Doppler state.
 pub(super) fn on_scanner_stopped(ctx: &DspEventCtx, tune: crate::messages::ScannerTune) {
     let state = &ctx.state;
     let voice = (tune.voice_squelch, tune.voice_squelch_open);
@@ -506,9 +486,6 @@ mod tests {
                 .and_then(ScannerTarget::tuned_key)
                 .is_some()
         );
-        state
-            .pending_channel_marker
-            .replace(Some((jiff::Timestamp::now(), "Meteor".into())));
         let rejected = sdr_scanner::ChannelKey {
             name: "unavailable".into(),
             frequency_hz: 146_520_000,
@@ -517,7 +494,6 @@ mod tests {
         let target = state.scanner_target.borrow();
         assert_eq!(target.as_ref().map(ScannerTarget::key), Some(&rejected));
         assert!(target.as_ref().and_then(ScannerTarget::tuned_key).is_none());
-        assert!(state.pending_channel_marker.borrow().is_none());
         assert_eq!(
             panel.active_channel_row.subtitle().as_deref(),
             Some("Tune failed — unavailable")

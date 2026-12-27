@@ -4,15 +4,15 @@
 //! pass (issue #820).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
 use sherpa_onnx::OfflineRecognizer;
 
 use crate::backend::{TranscriptionEvent, TranscriptionInput};
+use crate::backends::audio_input::AudioInput;
+use crate::denoise;
 use crate::sherpa_model;
-use crate::vad::VoiceActivityDetector;
-use crate::{denoise, resampler};
 
 use super::super::host::{AUDIO_RECV_TIMEOUT, SessionParams};
 use super::super::silero_vad::SherpaSileroVad;
@@ -106,93 +106,24 @@ fn session_io_loop_vad(params: SessionIoVadParams) {
         return;
     };
 
-    let mut mono_buf: Vec<f32> = Vec::with_capacity(SESSION_MONO_BUFFER_CAPACITY);
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            tracing::info!("sherpa offline session I/O thread cancelled");
-            drain_vad_on_exit(&mut vad, &decode_tx);
-            return;
-        }
-
-        let input = match audio_rx.recv_timeout(AUDIO_RECV_TIMEOUT) {
-            Ok(d) => d,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        let outcome = process_vad_input(VadIntake {
-            input,
-            vad: &mut vad,
-            mono_buf: &mut mono_buf,
-            audio_rx: &audio_rx,
-            cancel: &cancel,
-            decode_tx: &decode_tx,
-            noise_gate_ratio,
-            audio_enhancement,
-        });
-        if outcome.is_break() {
-            return;
-        }
+    AudioInput {
+        rx: &audio_rx,
+        cancel: &cancel,
+        timeout: AUDIO_RECV_TIMEOUT,
     }
-
-    drain_vad_on_exit(&mut vad, &decode_tx);
-    tracing::info!("sherpa offline session I/O thread ended (audio channel disconnected)");
-}
-
-/// Borrowed working set for one [`process_vad_input`] call — a named
-/// bundle per the 8-parameter gate (#820; `SpectrumShared` /
-/// `ClientSetupDeps` precedent).
-struct VadIntake<'a> {
-    input: TranscriptionInput,
-    vad: &'a mut SherpaSileroVad,
-    mono_buf: &'a mut Vec<f32>,
-    audio_rx: &'a mpsc::Receiver<TranscriptionInput>,
-    cancel: &'a Arc<AtomicBool>,
-    decode_tx: &'a mpsc::Sender<DecodeRequest>,
-    noise_gate_ratio: f32,
-    audio_enhancement: denoise::AudioEnhancement,
-}
-
-/// Process one received input: resample + coalesce queued frames,
-/// denoise, feed Silero, and forward finalized segments. `Break` =
-/// the session is over (cancel fired — exit drain already run — or
-/// the decoder hung up). Split out of [`session_io_loop_vad`] per
-/// the 50-NLOC gate (#820; the loop was a pre-existing over-gate
-/// function moved by the split).
-fn process_vad_input(intake: VadIntake<'_>) -> std::ops::ControlFlow<()> {
-    let VadIntake {
-        input,
-        vad,
-        mono_buf,
-        audio_rx,
-        cancel,
-        decode_tx,
-        noise_gate_ratio,
-        audio_enhancement,
-    } = intake;
-    let interleaved = match input {
-        TranscriptionInput::Samples(s) => s,
-        TranscriptionInput::SquelchOpened | TranscriptionInput::SquelchClosed => {
-            return std::ops::ControlFlow::Continue(());
-        }
-    };
-
-    mono_buf.clear();
-    resampler::downsample_stereo_to_mono_16k(&interleaved, mono_buf);
-    if coalesce_extra_frames(audio_rx, cancel, mono_buf).is_break() {
-        drain_vad_on_exit(vad, decode_tx);
-        return std::ops::ControlFlow::Break(());
-    }
-
-    if mono_buf.is_empty() {
-        return std::ops::ControlFlow::Continue(());
-    }
-
-    denoise::apply(mono_buf, audio_enhancement, noise_gate_ratio);
-
-    vad.accept(mono_buf);
-
-    forward_ready_segments(vad, cancel, decode_tx)
+    .run_vad(
+        &mut vad,
+        Vec::with_capacity(SESSION_MONO_BUFFER_CAPACITY),
+        |mono| denoise::apply(mono, audio_enhancement, noise_gate_ratio),
+        |mono, channel| {
+            decode_tx
+                .send(DecodeRequest {
+                    mono,
+                    channel: channel.clone(),
+                })
+                .is_ok()
+        },
+    );
 }
 
 /// Build the per-session Silero VAD and emit the `Ready` event.
@@ -223,70 +154,4 @@ fn init_session_vad(
         return None;
     }
     Some(vad)
-}
-
-/// Drain whatever else is already queued on the audio channel into
-/// `mono_buf` so one VAD `accept` call sees the coalesced audio.
-/// `Break` = cancel fired mid-drain; the caller runs the exit drain
-/// and returns. Split out per the 50-NLOC gate (#820).
-fn coalesce_extra_frames(
-    audio_rx: &mpsc::Receiver<TranscriptionInput>,
-    cancel: &Arc<AtomicBool>,
-    mono_buf: &mut Vec<f32>,
-) -> std::ops::ControlFlow<()> {
-    while let Ok(extra) = audio_rx.try_recv() {
-        if cancel.load(Ordering::Relaxed) {
-            return std::ops::ControlFlow::Break(());
-        }
-        if let TranscriptionInput::Samples(s) = extra {
-            resampler::downsample_stereo_to_mono_16k(&s, mono_buf);
-        }
-    }
-    std::ops::ControlFlow::Continue(())
-}
-
-/// Forward every segment Silero has finalized to the decoder.
-/// `Break` = the session is over (cancel fired — the VAD exit drain
-/// has already run — or the decoder hung up). Split out per the
-/// 50-NLOC gate (#820).
-fn forward_ready_segments(
-    vad: &mut SherpaSileroVad,
-    cancel: &Arc<AtomicBool>,
-    decode_tx: &mpsc::Sender<DecodeRequest>,
-) -> std::ops::ControlFlow<()> {
-    while let Some(segment) = vad.pop_segment() {
-        if cancel.load(Ordering::Relaxed) {
-            drain_vad_on_exit(vad, decode_tx);
-            return std::ops::ControlFlow::Break(());
-        }
-        // Send non-blocking-wise: the decode channel is unbounded so
-        // this never blocks — worst case the decoder falls behind
-        // and memory grows, but the real-world queue depth is tiny
-        // (one in-flight decode + a handful queued).
-        if decode_tx.send(DecodeRequest { mono: segment }).is_err() {
-            // Host thread exited early — nothing more to do.
-            return std::ops::ControlFlow::Break(());
-        }
-    }
-    std::ops::ControlFlow::Continue(())
-}
-
-/// Flush the VAD on session exit and forward every remaining segment —
-/// including any in-flight utterance Silero hadn't yet finalized.
-///
-/// Without the explicit `flush` call, a user stopping transcription
-/// mid-speech would lose the last utterance because `pop_segment`
-/// only returns segments that VAD already marked complete. `flush`
-/// forces finalization so the final `while let` sees that segment.
-///
-/// Runs on the session I/O thread — forwards via `decode_tx` for the
-/// host thread to decode.
-fn drain_vad_on_exit(vad: &mut SherpaSileroVad, decode_tx: &mpsc::Sender<DecodeRequest>) {
-    vad.flush();
-    while let Some(segment) = vad.pop_segment() {
-        if decode_tx.send(DecodeRequest { mono: segment }).is_err() {
-            return;
-        }
-    }
-    vad.reset();
 }

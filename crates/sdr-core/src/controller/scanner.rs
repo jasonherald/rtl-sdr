@@ -232,7 +232,7 @@ fn tune_scanner_channel(
               on the common-case hit path"
 )]
 pub(super) fn emit_scanner_active_channel(
-    state: &DspState,
+    state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
     key: Option<sdr_scanner::ChannelKey>,
 ) {
@@ -246,6 +246,7 @@ pub(super) fn emit_scanner_active_channel(
              degrading to idle payload; likely an UpdateScannerChannels race"
         );
     }
+    super::transcription::set_owner(state, channel.as_ref().map(|c| &c.key));
     let msg = match channel {
         Some(c) => DspToUi::ScannerActiveChannelChanged {
             freq_hz: c.key.frequency_hz,

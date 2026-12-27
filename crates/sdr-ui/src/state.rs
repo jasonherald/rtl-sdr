@@ -200,27 +200,6 @@ pub struct AppState {
     pub(crate) scanner_handoff: ScannerHandoff,
     /// Gate widgets mirrored from DSP state must never send a new command.
     pub(crate) suppress_gate_notify: Cell<bool>,
-    /// Channel hop buffered for lazy emission of a transcript
-    /// channel-marker (#517). Written by the
-    /// `DspToUi::ScannerActiveChannelChanged` handler when the
-    /// scanner switches to a non-idle channel; consumed by the
-    /// `TranscriptionEvent::Text` handler when the next
-    /// transcribed text arrives. The lazy approach skips marker
-    /// emission entirely when (a) transcription is OFF (no
-    /// `TranscriptionEvent::Text` ever fires, so the buffered
-    /// hop stays unconsumed), and (b) the scanner hops past a
-    /// channel without producing any audio (the next channel
-    /// overwrites the buffered hop before it's consumed).
-    /// Squashes runs of empty-channel hops to a single marker
-    /// at the next channel that actually produces text.
-    ///
-    /// Stored as `(switched_at, channel_name)` so the marker
-    /// renders the actual hop time rather than render time —
-    /// otherwise a busy transcription backend with seconds of
-    /// buffered audio would stamp markers with a clock that
-    /// drifts past the real channel switch. Per `CodeRabbit`
-    /// round 1 on PR #558.
-    pub pending_channel_marker: RefCell<Option<(jiff::Timestamp, String)>>,
     /// Last converter row value, including any edit awaiting DSP acceptance.
     pub(crate) converter_offset_mhz: Cell<f64>,
     /// The DSP returns one confirmation per edit in FIFO order, even if
@@ -725,7 +704,6 @@ impl AppState {
             scanner_target: RefCell::new(None),
             scanner_handoff: ScannerHandoff::default(),
             suppress_gate_notify: Cell::new(false),
-            pending_channel_marker: RefCell::new(None),
             // Initialize to `RTL_TCP_STATE_DISC_DISCONNECTED` — same
             // as the connection manager's initial state so the first
             // real transition into ControllerBusy / AuthRequired /

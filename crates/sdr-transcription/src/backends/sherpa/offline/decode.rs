@@ -24,6 +24,7 @@ use super::super::host::{AUDIO_RECV_TIMEOUT, SHERPA_SAMPLE_RATE_HZ};
 /// produce a transcription event.
 pub(super) struct DecodeRequest {
     pub mono: Vec<f32>,
+    pub channel: crate::TranscriptOwner,
 }
 
 /// Decoder service loop — runs on the sherpa-host thread alongside a
@@ -58,7 +59,7 @@ pub(super) fn decoder_service_loop(
                     emit_stop_notification(decode_rx, event_tx);
                     return;
                 }
-                decode_segment(recognizer, &request.mono, event_tx);
+                decode_segment(recognizer, request, event_tx);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -89,7 +90,11 @@ pub(super) fn emit_stop_notification(
         format!("[transcription stopped — {dropped} pending segment(s) discarded]")
     };
     tracing::info!(%timestamp, dropped, "sherpa offline session stop notification");
-    let _ = event_tx.send(TranscriptionEvent::Text { timestamp, text });
+    let _ = event_tx.send(TranscriptionEvent::Text {
+        timestamp,
+        text,
+        channel: None,
+    });
 }
 
 /// Batch-decode a single speech segment and emit a `Text` event if
@@ -116,12 +121,16 @@ pub(super) fn emit_stop_notification(
 /// observability layer.
 fn decode_segment(
     recognizer: &OfflineRecognizer,
-    segment: &[f32],
+    request: DecodeRequest,
     event_tx: &mpsc::Sender<TranscriptionEvent>,
 ) {
+    let DecodeRequest {
+        mono: segment,
+        channel,
+    } = request;
     let segment_len = segment.len();
     let stream = recognizer.create_stream();
-    stream.accept_waveform(SHERPA_SAMPLE_RATE_HZ, segment);
+    stream.accept_waveform(SHERPA_SAMPLE_RATE_HZ, &segment);
     recognizer.decode(&stream);
 
     let result = stream.get_result();
@@ -161,7 +170,11 @@ fn decode_segment(
             text_chars = text.chars().count(),
             "offline recognizer committed utterance"
         );
-        let _ = event_tx.send(TranscriptionEvent::Text { timestamp, text });
+        let _ = event_tx.send(TranscriptionEvent::Text {
+            timestamp,
+            text,
+            channel,
+        });
     }
 }
 

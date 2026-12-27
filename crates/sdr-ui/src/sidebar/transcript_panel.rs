@@ -234,29 +234,37 @@ pub struct TranscriptPanel {
     pub clear_button: gtk4::Button,
 }
 
-/// Append a channel-marker divider line to a transcript
-/// `gtk4::TextView`. Called from the wiring layer's
-/// `DspToUi::ScannerActiveChannelChanged` handler whenever the
-/// scanner switches to a non-idle channel — gives the reader a
-/// navigation anchor so transcribed text from different channels
-/// doesn't bleed together visually. Per issue #517.
-///
-/// Format: `─── HH:MM:SS · {channel_name} ───`. Styled dim +
-/// italic via a lazily-installed `channel_marker` `TextTag` on
-/// the buffer's tag table so it stands apart from regular
-/// transcript rows.
-///
-/// Freestanding rather than a method on `TranscriptPanel` so the
-/// call site in `window.rs::handle_dsp_message` only has to
-/// thread a `&gtk4::TextView` clone (cheap — GTK widgets are
-/// Rc-internal) instead of the whole panel.
-///
-/// `switched_at` is the wall-clock instant the scanner emitted
-/// `ScannerActiveChannelChanged` — captured at hop time and
-/// passed through here. Render time can lag by seconds when the
-/// transcription backend is busy, so using `jiff::Timestamp::now()`
-/// inside this helper would stamp markers with the wrong time on
-/// busy passes. Per `CodeRabbit` round 1 on PR #558.
+/// Insert a divider for the first final line of each scanner visit. The scanner
+/// may already be several hops ahead by the time this result reaches GTK.
+pub(crate) fn append_transcribed_line(
+    tv: &gtk4::TextView,
+    last: &mut sdr_transcription::TranscriptOwner,
+    channel: sdr_transcription::TranscriptOwner,
+    timestamp: &str,
+    text: &str,
+) {
+    let buf = tv.buffer();
+    if let Some(owner) = &channel
+        && (buf.char_count() == 0
+            || !last
+                .as_ref()
+                .is_some_and(|prev| std::sync::Arc::ptr_eq(prev, owner)))
+    {
+        let switched_at =
+            jiff::Timestamp::try_from(owner.switched_at).unwrap_or_else(|_| jiff::Timestamp::now());
+        push_channel_marker(tv, switched_at, &owner.name);
+    }
+    *last = channel;
+    let mut end = buf.end_iter();
+    buf.insert(&mut end, &format!("[{timestamp}] {text}\n"));
+    let mark = buf.create_mark(None, &buf.end_iter(), false);
+    tv.scroll_to_mark(&mark, 0.0, false, 0.0, 0.0);
+    buf.delete_mark(&mark);
+}
+
+/// Insert a divider above the first final transcript line for this visit.
+/// The DSP records the switch time when it confirms the hop. Inference may
+/// finish several hops later, and a quiet visit never needs a divider.
 pub fn push_channel_marker(
     text_view: &gtk4::TextView,
     switched_at: jiff::Timestamp,

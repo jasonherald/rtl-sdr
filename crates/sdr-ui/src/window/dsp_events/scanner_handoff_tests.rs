@@ -39,13 +39,17 @@ fn scanning() -> (DspEventCtx, mpsc::Receiver<UiToDsp>) {
 }
 
 fn hop(freq: u32) -> DspToUi {
+    named_hop(freq, "Simplex")
+}
+
+fn named_hop(freq: u32, name: &str) -> DspToUi {
     DspToUi::ScannerActiveChannelChanged {
         key: Some(sdr_scanner::ChannelKey {
-            name: "Simplex".into(),
+            name: name.into(),
             frequency_hz: u64::from(freq),
         }),
         freq_hz: u64::from(freq),
-        name: "Simplex".into(),
+        name: name.into(),
         demod_mode: DemodMode::Nfm,
         bandwidth: 12_500.0,
         ctcss: Some(CtcssMode::Tone(123.0)),
@@ -102,7 +106,6 @@ fn assert_center(ctx: &DspEventCtx, hz: u32) {
         spectrum::frequency_axis::format_frequency(f64::from(hz))
     );
     assert!(ctx.state.scanner_target.borrow().is_none());
-    assert!(ctx.state.pending_channel_marker.borrow().is_none());
 }
 
 #[gtk4::test]
@@ -260,7 +263,6 @@ fn late_scanner_hop_stays_retired_across_rapid_restarts() {
     for _ in 0..2 {
         sw.set_active(false);
         assert!(ctx.state.scanner_target.borrow().is_none());
-        assert!(ctx.state.pending_channel_marker.borrow().is_none());
         assert!(!ctx.scanner_panel.lockout_row.is_visible());
         assert_eq!(
             ctx.scanner_panel.active_channel_row.subtitle().as_deref(),
@@ -276,12 +278,10 @@ fn late_scanner_hop_stays_retired_across_rapid_restarts() {
         assert!(sw.is_active());
         assert_eq!(ctx.state.center_frequency.get(), old);
         assert!(ctx.state.scanner_target.borrow().is_none());
-        assert!(ctx.state.pending_channel_marker.borrow().is_none());
     }
     handle_dsp_message(hop(MANUAL), &ctx);
     assert_eq!(ctx.state.center_frequency.get(), f64::from(MANUAL));
     assert!(ctx.state.scanner_target.borrow().is_some());
-    assert!(ctx.state.pending_channel_marker.borrow().is_some());
 }
 
 #[gtk4::test]
@@ -456,4 +456,56 @@ fn late_scanner_hop_passes_only_the_inherited_voice_gate_to_a_replacement() {
     // stop with no other missed event must not repaint these controls.
     handle_dsp_message(stopped(), &ctx);
     assert_center(&ctx, MANUAL);
+}
+
+fn simplex_visit() -> std::sync::Arc<sdr_transcription::TranscriptChannel> {
+    std::sync::Arc::new(sdr_transcription::TranscriptChannel {
+        name: "Simplex".into(),
+        frequency_hz: HOP.into(),
+        switched_at: std::time::UNIX_EPOCH,
+    })
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn delayed_transcript_uses_its_visit_even_after_a_quiet_hop() {
+    use sdr_transcription::TranscriptionEvent;
+
+    let (ctx, _rx) = scanning();
+    let panel = sidebar::build_transcript_panel(&ctx.state.config);
+    let buf = panel.text_view.buffer();
+    let log = || buf.text(&buf.start_iter(), &buf.end_iter(), false);
+    let (tx, results) = mpsc::channel();
+    let mut render = crate::window::transcript::test_event_drain(&panel, results);
+    let line = |channel, text: &str| {
+        tx.send(TranscriptionEvent::Text {
+            timestamp: "12:34:56".into(),
+            text: text.into(),
+            channel,
+        })
+        .unwrap();
+    };
+    handle_dsp_message(hop(HOP), &ctx);
+    let first = Some(simplex_visit());
+    line(first.clone(), "delayed");
+    handle_dsp_message(named_hop(MANUAL, "Quiet"), &ctx);
+    assert_eq!(ctx.state.center_frequency.get(), f64::from(MANUAL));
+    render();
+    let time = jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let marker = format!("─── {} · Simplex ───\n", time.strftime("%H:%M:%S"));
+    assert_eq!(log().as_str(), format!("{marker}[12:34:56] delayed\n"));
+    line(first.clone(), "same visit");
+    render();
+    assert_eq!(log().matches(&marker).count(), 1);
+    buf.set_text("");
+    line(first, "after clear");
+    render();
+    assert!(log().starts_with(&marker));
+    handle_dsp_message(hop(HOP), &ctx);
+    line(Some(simplex_visit()), "return");
+    line(None, "manual");
+    render();
+    assert_eq!(log().matches(&marker).count(), 2);
+    assert!(log().ends_with("[12:34:56] return\n[12:34:56] manual\n"));
+    assert!(!log().contains("Quiet"));
 }

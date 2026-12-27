@@ -83,8 +83,8 @@ pub use backend::{
     AUTO_BREAK_MIN_SEGMENT_MS_DEFAULT, AUTO_BREAK_MIN_SEGMENT_MS_MAX,
     AUTO_BREAK_MIN_SEGMENT_MS_MIN, AUTO_BREAK_TAIL_MS_DEFAULT, AUTO_BREAK_TAIL_MS_MAX,
     AUTO_BREAK_TAIL_MS_MIN, BackendConfig, BackendError, BackendHandle, ModelChoice,
-    SegmentationMode, TranscriptionBackend, TranscriptionEvent, TranscriptionInput,
-    VAD_THRESHOLD_DEFAULT, VAD_THRESHOLD_MAX, VAD_THRESHOLD_MIN,
+    SegmentationMode, TranscriptChannel, TranscriptOwner, TranscriptionBackend, TranscriptionEvent,
+    TranscriptionInput, VAD_THRESHOLD_DEFAULT, VAD_THRESHOLD_MAX, VAD_THRESHOLD_MIN,
 };
 
 #[cfg(feature = "whisper")]

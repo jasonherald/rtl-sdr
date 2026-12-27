@@ -106,7 +106,7 @@ fn reset_mode_session_boundaries(
     dsp_tx: &mpsc::Sender<DspToUi>,
     mode: DemodMode,
 ) {
-    state.transcription_tx = None;
+    super::stop_transcription(state);
     // Same hard-boundary treatment for the generic
     // audio tap. A recognizer session downstream
     // treats every mode change as an utterance
@@ -123,7 +123,6 @@ fn reset_mode_session_boundaries(
     // from before the mode switch.
     state.audio_tap_phase = 0;
     state.squelch_was_open = false;
-    state.transcription_squelch_was_open = false;
     // Mode switch rebuilds the AF chain + CTCSS
     // detector + voice squelch — edge trackers
     // must match the new closed state.

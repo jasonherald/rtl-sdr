@@ -1,17 +1,17 @@
 //! Streaming session loop for Zipformer (and future Parakeet-TDT).
 //!
-//! Runs on the sherpa-host worker thread. Owns nothing — all state
-//! lives in the caller-provided `OnlineRecognizer` reference and a
-//! per-session `OnlineStream`.
+//! Runs on the sherpa-host worker thread. Each visit with audio gets a
+//! fresh `OnlineStream` from the shared `OnlineRecognizer`.
 
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 
-use crate::backend::{TranscriptionEvent, TranscriptionInput};
+use crate::backend::TranscriptionEvent;
+use crate::backends::audio_input::{AudioInput, BatchEnd};
 use crate::sherpa_model::{self, ModelFilePaths, SherpaModel};
-use crate::{denoise, resampler};
+use crate::{TranscriptOwner, denoise};
 
 use super::host::{AUDIO_RECV_TIMEOUT, SHERPA_SAMPLE_RATE_HZ, SessionParams};
 
@@ -70,8 +70,7 @@ pub(super) fn build_recognizer_config(
     config
 }
 
-/// One transcription session. Creates a fresh stream from `recognizer`,
-/// runs the feed loop until cancelled or the audio channel disconnects.
+/// Feed each visit until cancelled or the audio channel disconnects.
 pub(super) fn run_session(recognizer: &OnlineRecognizer, params: SessionParams) {
     let SessionParams {
         cancel,
@@ -92,143 +91,107 @@ pub(super) fn run_session(recognizer: &OnlineRecognizer, params: SessionParams) 
         return;
     }
 
-    let stream = recognizer.create_stream();
-
     if event_tx.send(TranscriptionEvent::Ready).is_err() {
         return;
     }
-
-    let mut mono_buf: Vec<f32> = Vec::with_capacity(SESSION_MONO_BUFFER_CAPACITY);
-    let mut last_partial = String::new();
-
+    let input = AudioInput {
+        rx: &audio_rx,
+        cancel: &cancel,
+        timeout: AUDIO_RECV_TIMEOUT,
+    };
+    let mut session = StreamingSession {
+        recognizer,
+        event_tx,
+        channel: None,
+        stream: None,
+        last_partial: String::new(),
+    };
+    let mut mono = Vec::with_capacity(SESSION_MONO_BUFFER_CAPACITY);
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            tracing::info!("sherpa session cancelled");
-            finalize_session(recognizer, &stream, &last_partial, &event_tx);
+        // Squelch close commits the current hypothesis even when static
+        // prevents the model's own silence-based endpoint (#853).
+        let end = input.batch(&mut mono, true);
+        if !mono.is_empty() {
+            denoise::apply(&mut mono, audio_enhancement, noise_gate_ratio);
+            session.feed(&mono, &cancel);
+        }
+        if cancel.load(Ordering::Relaxed) || end == BatchEnd::Closed {
+            session.finish(false);
             return;
         }
+        session.handle_boundary(end, !mono.is_empty());
+    }
+}
 
-        let input = match audio_rx.recv_timeout(AUDIO_RECV_TIMEOUT) {
-            Ok(d) => d,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        let interleaved = match input {
-            TranscriptionInput::Samples(s) => s,
-            TranscriptionInput::SquelchOpened => continue,
-            // Squelch close IS the utterance boundary on scanner
-            // audio. The tap is pre-gate, so after the squelch
-            // closes the model hears RF STATIC, not silence — and
-            // noise-robust models (Nemotron) keep emitting the odd
-            // token on static, resetting the trailing-blank counter
-            // so the silence-based endpoint rules never fire and
-            // partials never promote to finals. Commit the current
-            // hypothesis and reset the stream here instead of
-            // waiting for an endpoint that may never come. (The
-            // endpoint path below still handles pauses WITHIN a
-            // transmission.) Per issue #853 final-wave smoke.
-            TranscriptionInput::SquelchClosed => {
-                commit_utterance(recognizer, &stream, &mut last_partial, &event_tx);
-                continue;
-            }
-        };
+struct StreamingSession<'a> {
+    recognizer: &'a OnlineRecognizer,
+    event_tx: mpsc::Sender<TranscriptionEvent>,
+    channel: TranscriptOwner,
+    stream: Option<OnlineStream>,
+    last_partial: String,
+}
 
-        mono_buf.clear();
-        resampler::downsample_stereo_to_mono_16k(&interleaved, &mut mono_buf);
-
-        let outcome = drain_pending_audio(&audio_rx, &cancel, &mut mono_buf);
-        if outcome.cancelled {
-            finalize_session(recognizer, &stream, &last_partial, &event_tx);
-            return;
-        }
-
-        if mono_buf.is_empty() && !outcome.squelch_closed {
-            continue;
-        }
-
-        denoise::apply(&mut mono_buf, audio_enhancement, noise_gate_ratio);
-
-        stream.accept_waveform(SHERPA_SAMPLE_RATE_HZ, &mono_buf);
-
-        while recognizer.is_ready(&stream) {
+impl StreamingSession<'_> {
+    fn feed(&mut self, mono: &[f32], cancel: &std::sync::atomic::AtomicBool) {
+        let stream = self
+            .stream
+            .get_or_insert_with(|| self.recognizer.create_stream());
+        stream.accept_waveform(SHERPA_SAMPLE_RATE_HZ, mono);
+        while self.recognizer.is_ready(stream) {
             if cancel.load(Ordering::Relaxed) {
-                finalize_session(recognizer, &stream, &last_partial, &event_tx);
                 return;
             }
-            recognizer.decode(&stream);
+            self.recognizer.decode(stream);
         }
-
-        // Pull the current hypothesis. Compare as &str first so the
-        // hot-loop no-change path (most ticks) allocates zero bytes.
-        // Only update `last_partial` and clone once for the Partial
-        // event when the hypothesis actually changed. `get_result` can
-        // return None on a C-layer serde failure — in that case we
-        // fall through so the endpoint check below still runs and
-        // `last_partial` retains the most recent non-empty text for
-        // the commit fallback.
-        if let Some(result) = recognizer.get_result(&stream) {
+        if let Some(result) = self.recognizer.get_result(stream) {
             let trimmed = result.text.trim();
-            if !trimmed.is_empty() && trimmed != last_partial.as_str() {
-                last_partial.clear();
-                last_partial.push_str(trimmed);
-                let _ = event_tx.send(TranscriptionEvent::Partial {
-                    text: last_partial.clone(),
+            if !trimmed.is_empty() && trimmed != self.last_partial {
+                self.last_partial.clear();
+                self.last_partial.push_str(trimmed);
+                let _ = self.event_tx.send(TranscriptionEvent::Partial {
+                    text: self.last_partial.clone(),
                 });
             }
         }
+    }
 
-        if outcome.squelch_closed || recognizer.is_endpoint(&stream) {
-            commit_utterance(recognizer, &stream, &mut last_partial, &event_tx);
+    fn handle_boundary(&mut self, end: BatchEnd, fed: bool) {
+        if let BatchEnd::Switch(next) = end {
+            self.finish(true);
+            self.channel = next;
+        } else if let Some(stream) = &self.stream
+            && (end == BatchEnd::SquelchClosed || (fed && self.recognizer.is_endpoint(stream)))
+        {
+            commit_utterance(
+                self.recognizer,
+                stream,
+                &mut self.last_partial,
+                &self.event_tx,
+                &self.channel,
+            );
         }
     }
 
-    finalize_session(recognizer, &stream, &last_partial, &event_tx);
-    tracing::info!("sherpa session ended (audio channel disconnected)");
-}
-
-/// What [`drain_pending_audio`] observed while batching.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct DrainOutcome {
-    /// A `SquelchClosed` boundary arrived inside the batch — the
-    /// caller must commit the utterance AFTER feeding the batched
-    /// audio (which belongs to the closing transmission).
-    squelch_closed: bool,
-    /// The cancel flag flipped mid-drain.
-    cancelled: bool,
-}
-
-/// Drain everything already queued on the audio channel into
-/// `mono_buf`, WITHOUT dropping control events: draining stops at a
-/// `SquelchClosed` boundary (later messages belong to the next
-/// transmission and stay queued for the next loop iteration), and
-/// the boundary is reported so the caller commits after feeding.
-/// Split out (recognizer-free) so the no-event-loss contract is unit
-/// testable with a plain channel. Per Codacy round 1 on PR #862 —
-/// the previous inline drain silently discarded squelch events that
-/// arrived while samples were being batched.
-fn drain_pending_audio(
-    audio_rx: &mpsc::Receiver<TranscriptionInput>,
-    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-    mono_buf: &mut Vec<f32>,
-) -> DrainOutcome {
-    let mut outcome = DrainOutcome::default();
-    while let Ok(extra) = audio_rx.try_recv() {
-        if cancel.load(Ordering::Relaxed) {
-            outcome.cancelled = true;
-            return outcome;
-        }
-        match extra {
-            TranscriptionInput::Samples(s) => {
-                resampler::downsample_stereo_to_mono_16k(&s, mono_buf);
+    // A normal endpoint reset can retain unconsumed feature frames.
+    // Finish the old input and start fresh for the next scanner visit.
+    fn finish(&mut self, flush: bool) {
+        if let Some(stream) = self.stream.take() {
+            if flush {
+                stream.input_finished();
+                while self.recognizer.is_ready(&stream) {
+                    self.recognizer.decode(&stream);
+                }
             }
-            TranscriptionInput::SquelchOpened => {}
-            TranscriptionInput::SquelchClosed => {
-                outcome.squelch_closed = true;
-                return outcome;
-            }
+            finalize_session(
+                self.recognizer,
+                &stream,
+                &self.last_partial,
+                &self.event_tx,
+                &self.channel,
+            );
+            self.last_partial.clear();
         }
     }
-    outcome
 }
 
 /// Commit the in-flight utterance: drain any decodable frames so the
@@ -242,6 +205,7 @@ fn commit_utterance(
     stream: &OnlineStream,
     last_partial: &mut String,
     event_tx: &mpsc::Sender<TranscriptionEvent>,
+    channel: &TranscriptOwner,
 ) {
     while recognizer.is_ready(stream) {
         recognizer.decode(stream);
@@ -258,6 +222,7 @@ fn commit_utterance(
         tracing::debug!(%timestamp, text = %last_partial, "sherpa committed utterance");
         let _ = event_tx.send(TranscriptionEvent::Text {
             timestamp,
+            channel: channel.clone(),
             text: last_partial.clone(),
         });
     }
@@ -272,6 +237,7 @@ fn finalize_session(
     stream: &OnlineStream,
     last_partial: &str,
     event_tx: &mpsc::Sender<TranscriptionEvent>,
+    channel: &TranscriptOwner,
 ) {
     let final_text = recognizer
         .get_result(stream)
@@ -284,6 +250,7 @@ fn finalize_session(
         tracing::debug!(%timestamp, text = %final_text, "sherpa finalizing on session end");
         let _ = event_tx.send(TranscriptionEvent::Text {
             timestamp,
+            channel: channel.clone(),
             text: final_text,
         });
     }
@@ -293,8 +260,39 @@ fn finalize_session(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::TranscriptionInput;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+
+    fn read_batch(
+        rx: &mpsc::Receiver<TranscriptionInput>,
+        cancel: &AtomicBool,
+        mono: &mut Vec<f32>,
+    ) -> BatchEnd {
+        AudioInput {
+            rx,
+            cancel,
+            timeout: AUDIO_RECV_TIMEOUT,
+        }
+        .batch(mono, true)
+    }
+
+    #[test]
+    fn drain_stops_at_scanner_and_manual_boundaries() {
+        let (tx, rx) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let next = Some(crate::backend::test_channel("B", 146_530_000));
+        tx.send(samples(6)).unwrap();
+        tx.send(TranscriptionInput::ChannelChanged(next.clone()))
+            .unwrap();
+        tx.send(samples(12)).unwrap();
+        tx.send(TranscriptionInput::ChannelChanged(None)).unwrap();
+        let mut mono = Vec::new();
+        assert_eq!(read_batch(&rx, &cancel, &mut mono), BatchEnd::Switch(next));
+        assert_eq!(mono.len(), 2);
+        assert_eq!(read_batch(&rx, &cancel, &mut mono), BatchEnd::Switch(None));
+        assert_eq!(mono.len(), 4);
+    }
 
     /// Interleaved stereo at the pipeline AF rate downsamples to at
     /// least one mono sample per frame pair — enough to observe that
@@ -316,10 +314,9 @@ mod tests {
         tx.send(samples(64)).unwrap();
 
         let mut mono = Vec::new();
-        let outcome = drain_pending_audio(&rx, &cancel, &mut mono);
+        let outcome = read_batch(&rx, &cancel, &mut mono);
 
-        assert!(outcome.squelch_closed, "boundary must be reported");
-        assert!(!outcome.cancelled);
+        assert_eq!(outcome, BatchEnd::SquelchClosed);
         assert!(!mono.is_empty(), "pre-boundary audio batched");
         // The post-boundary batch is still queued for the next loop
         // iteration.
@@ -335,9 +332,9 @@ mod tests {
         tx.send(samples(64)).unwrap();
 
         let mut mono = Vec::new();
-        let outcome = drain_pending_audio(&rx, &cancel, &mut mono);
+        let outcome = read_batch(&rx, &cancel, &mut mono);
 
-        assert_eq!(outcome, DrainOutcome::default());
+        assert_eq!(outcome, BatchEnd::More);
         assert!(rx.try_recv().is_err(), "channel fully drained");
         assert_ne!(mono, [] as [f32; 0]);
     }
@@ -349,7 +346,7 @@ mod tests {
         tx.send(samples(64)).unwrap();
 
         let mut mono = Vec::new();
-        let outcome = drain_pending_audio(&rx, &cancel, &mut mono);
-        assert!(outcome.cancelled);
+        let outcome = read_batch(&rx, &cancel, &mut mono);
+        assert_eq!(outcome, BatchEnd::Closed);
     }
 }

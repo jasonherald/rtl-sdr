@@ -2,20 +2,15 @@
 
 use super::{DspToUi, mpsc, stop_any_recording};
 
-use super::DspState;
+use super::{DspState, TRANSCRIPTION_FULL_WARN_INTERVAL};
+use sdr_transcription::{TranscriptChannel, TranscriptionInput};
+use std::sync::Arc;
 
 /// Stop the transcription tap. Returns `true` if it was active.
 pub(super) fn stop_transcription(state: &mut DspState) -> bool {
-    if state.transcription_tx.take().is_some() {
-        // Mirror the reset from the explicit DisableTranscription
-        // handler — next EnableTranscription starts fresh.
-        // Scanner tracker stays intact (the two are independent
-        // since the scanner ↔ transcription mutex was removed).
-        state.transcription_squelch_was_open = false;
-        true
-    } else {
-        false
-    }
+    state.transcript_boundary_pending = false;
+    state.transcription_squelch_was_open = false;
+    state.transcription_tx.take().is_some()
 }
 
 /// Handler for `UiToDsp::EnableTranscription`, extracted from `handle_command`
@@ -51,6 +46,8 @@ pub(super) fn handle_enable_transcription(
     // PR #558.
     state.transcription_squelch_was_open = false;
     state.transcription_tx = Some(tx);
+    state.transcript_boundary_pending = state.transcript_owner.is_some();
+    send_pending_boundary(state);
     tracing::info!("transcription audio tap enabled");
 }
 
@@ -60,6 +57,105 @@ pub(super) fn handle_enable_transcription(
 /// leaves the edge tracker cleared.
 pub(super) fn handle_disable_transcription(state: &mut DspState) {
     stop_transcription(state);
-    state.transcription_squelch_was_open = false;
     tracing::info!("transcription audio tap disabled");
+}
+
+/// Called only for a confirmed hop or a return to manual reception.
+/// Repeated selection of the same bookmark keeps its Auto Break tail.
+pub(super) fn set_owner(state: &mut DspState, key: Option<&sdr_scanner::ChannelKey>) {
+    match (state.transcript_owner.as_deref(), key) {
+        (None, None) => return,
+        (Some(old), Some(new)) if old.name == new.name && old.frequency_hz == new.frequency_hz => {
+            return;
+        }
+        _ => {}
+    }
+    state.transcript_owner = key.map(|key| {
+        Arc::new(TranscriptChannel {
+            name: key.name.clone(),
+            frequency_hz: key.frequency_hz,
+            switched_at: std::time::SystemTime::now(),
+        })
+    });
+    state.transcript_boundary_pending = state.transcription_tx.is_some();
+    state.transcription_squelch_was_open = false;
+    send_pending_boundary(state);
+}
+
+// Only the latest unsent visit is needed. No edges or PCM from any
+// intervening visit can enter the queue while a boundary is pending.
+fn send_pending_boundary(state: &mut DspState) -> bool {
+    if state.transcript_boundary_pending {
+        let change = TranscriptionInput::ChannelChanged(state.transcript_owner.clone());
+        if !try_send(state, change) {
+            return false;
+        }
+        state.transcript_boundary_pending = false;
+    }
+    true
+}
+
+fn try_send(state: &mut DspState, input: TranscriptionInput) -> bool {
+    let Some(tx) = &state.transcription_tx else {
+        return false;
+    };
+    match tx.try_send(input) {
+        Ok(()) => true,
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            stop_transcription(state);
+            tracing::info!("transcription receiver disconnected, disabling tap");
+            false
+        }
+        Err(mpsc::TrySendError::Full(input)) => {
+            if !matches!(input, TranscriptionInput::Samples(_)) {
+                warn_full(state);
+            }
+            false
+        }
+    }
+}
+
+fn warn_full(state: &mut DspState) {
+    if state.transcription_full_warn_at.elapsed() >= TRANSCRIPTION_FULL_WARN_INTERVAL {
+        let suppressed = std::mem::take(&mut state.transcription_full_suppressed);
+        tracing::warn!(
+            suppressed_in_window = suppressed,
+            "transcription queue full, retrying boundary next block"
+        );
+        state.transcription_full_warn_at = std::time::Instant::now();
+    } else {
+        state.transcription_full_suppressed = state.transcription_full_suppressed.saturating_add(1);
+    }
+}
+
+pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
+    if state.transcription_tx.is_none() || !send_pending_boundary(state) {
+        return;
+    }
+    let open = open && !state.scanner_muted && !state.scanner_retune_failed;
+    if open != state.transcription_squelch_was_open
+        && state.radio.current_mode() == sdr_types::DemodMode::Nfm
+    {
+        let edge = if open {
+            TranscriptionInput::SquelchOpened
+        } else {
+            TranscriptionInput::SquelchClosed
+        };
+        if !try_send(state, edge) {
+            return;
+        }
+    }
+    state.transcription_squelch_was_open = open;
+    // Keep the real post-close tail for Auto Break on the same channel.
+    // Never feed settle transients, idle dwell or a rejected tune to ASR.
+    if state.scanner_retune_failed
+        || (state.scanner_muted && state.scanner.state() != sdr_scanner::ScannerState::Hanging)
+    {
+        return;
+    }
+    let samples = state.audio_buf[..count]
+        .iter()
+        .flat_map(|s| [s.l, s.r])
+        .collect();
+    try_send(state, TranscriptionInput::Samples(samples));
 }
