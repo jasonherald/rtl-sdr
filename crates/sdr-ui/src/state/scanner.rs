@@ -51,7 +51,6 @@ impl ScannerHandoff {
             _ if next.stops == 0 => {}
             UiToDsp::SetScannerEnabled(true) => next.restarted = true,
             UiToDsp::Tune { .. } => next.edits.center = true,
-            UiToDsp::SetVfoOffset(_) => next.edits.offset = true,
             UiToDsp::SetDemodMode(_) => next.edits.mode = true,
             UiToDsp::SetBandwidth(_) => next.edits.bandwidth = true,
             UiToDsp::SetCtcssMode(_) => next.edits.ctcss = true,
@@ -77,7 +76,7 @@ impl ScannerHandoff {
         }
     }
 
-    // Spectrum gestures send directly to the DSP sender.
+    // Covers both direct spectrum gestures and AppState commands.
     pub(super) fn note_offset(&self) {
         let mut pending = self.0.get();
         if pending.stops != 0 {
@@ -115,7 +114,7 @@ impl ScannerHandoff {
             ) => true,
             // A centering hop can echo zero immediately before the
             // channel event. Don't erase a newer offset or dial gesture.
-            DspToUi::VfoOffsetChanged(_) => {
+            DspToUi::VfoOffsetAdjusted(_) => {
                 pending.restarted || pending.edits.center || pending.edits.offset
             }
             _ => false,

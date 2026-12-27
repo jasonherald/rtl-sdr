@@ -93,17 +93,28 @@ fn on_spectrum_click(
     );
     drop(vfo);
 
-    // Send VFO offset to DSP thread for actual tuning
-    if let Err(e) = dsp_tx.send(UiToDsp::SetVfoOffset(offset)) {
-        tracing::warn!("click-to-tune DSP send failed: {e}");
-    }
+    send_vfo_gesture(shared, dsp_tx, offset, None);
+    area.queue_draw();
+}
 
-    // Notify the UI so the frequency display and status bar update.
+/// Only a queued offset will have a receiver reply. Notify GTK after
+/// releasing the overlay borrow and successfully sending the offset.
+fn send_vfo_gesture(
+    shared: &SpectrumShared,
+    dsp_tx: &std::sync::mpsc::Sender<UiToDsp>,
+    offset: f64,
+    bandwidth: Option<f64>,
+) {
+    if let Err(e) = dsp_tx.send(UiToDsp::SetVfoOffset(offset)) {
+        tracing::warn!("VFO gesture DSP send failed: {e}");
+        return;
+    }
+    if let Some(width) = bandwidth {
+        let _ = dsp_tx.send(UiToDsp::SetBandwidth(width));
+    }
     if let Some(cb) = shared.vfo_offset_callback.borrow().as_ref() {
         cb(offset);
     }
-
-    area.queue_draw();
 }
 
 /// Scanner-locked click: map the click's X fraction onto the
@@ -276,11 +287,8 @@ fn on_drag_update(
         let delta_hz = vfo.pixels_to_hz(offset_x, width);
         vfo.offset_hz = start_offset.get() + delta_hz;
         let offset = vfo.offset_hz;
-        let _ = dsp_tx.send(UiToDsp::SetVfoOffset(offset));
         drop(vfo);
-        if let Some(cb) = shared.vfo_offset_callback.borrow().as_ref() {
-            cb(offset);
-        }
+        send_vfo_gesture(shared, dsp_tx, offset, None);
         area.queue_draw();
     } else if let Some(handle) = vfo.bw_dragging
         && !vfo.bandwidth_locked
@@ -294,12 +302,9 @@ fn on_drag_update(
             start_offset.get(),
         );
         let offset = vfo.offset_hz;
-        let _ = dsp_tx.send(UiToDsp::SetVfoOffset(offset));
-        let _ = dsp_tx.send(UiToDsp::SetBandwidth(vfo.bandwidth_hz));
+        let width = vfo.bandwidth_hz;
         drop(vfo);
-        if let Some(cb) = shared.vfo_offset_callback.borrow().as_ref() {
-            cb(offset);
-        }
+        send_vfo_gesture(shared, dsp_tx, offset, Some(width));
         area.queue_draw();
     }
 }
@@ -416,6 +421,27 @@ mod tests {
             offset_hz: 0.0,
             ..VfoState::default()
         }
+    }
+
+    #[test]
+    fn vfo_gesture_registers_one_reply_only_after_sending() {
+        use super::super::build::new_spectrum_shared;
+        use super::UiToDsp;
+        let shared = new_spectrum_shared();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let offsets = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = offsets.clone();
+        shared
+            .vfo_offset_callback
+            .replace(Some(Box::new(move |offset| {
+                seen.borrow_mut().push(offset);
+            })));
+        super::send_vfo_gesture(&shared, &tx, 250.0, Some(12_500.0));
+        assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(250.0))));
+        assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetBandwidth(12_500.0))));
+        drop(rx);
+        super::send_vfo_gesture(&shared, &tx, 500.0, None);
+        assert_eq!(offsets.borrow().as_slice(), &[250.0]);
     }
 
     #[test]

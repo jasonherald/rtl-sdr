@@ -238,6 +238,7 @@ fn sync_scanner_channel_gates(
 /// Discard the previous pass without restoring its reference onto the
 /// scanner channel, even if it happens to match the same downlink.
 fn end_previous_pass(ctx: &DspEventCtx) {
+    ctx.state.last_doppler_target_hz.set(None);
     if ctx.state.doppler_tracker.borrow_mut().set_active(None) {
         ctx.status_bar.update_doppler(None);
     }
@@ -419,7 +420,7 @@ mod tests {
         assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), -20_000.0);
         assert_eq!(tracker.borrow().user_reference_offset_hz(), 500.0);
 
-        handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+        handle_dsp_message(DspToUi::VfoOffsetAdjusted(0.0), &ctx);
         handle_dsp_message(
             DspToUi::ScannerActiveChannelChanged {
                 freq_hz: key.frequency_hz,

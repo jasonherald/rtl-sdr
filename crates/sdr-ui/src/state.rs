@@ -153,6 +153,12 @@ pub struct AppState {
     /// VFO baseline for Doppler and WEFAX. Requests update it immediately
     /// and receiver replies reconcile resets, clamps and refused tunes.
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
+    /// Explicit center and offset requests share the same FIFO. Each gets
+    /// one applied-offset reply, including unchanged and refused commands.
+    vfo_replies_pending: Cell<usize>,
+    /// A correction outside the passband can differ from the applied
+    /// offset. Avoid resending the same unreachable target every tick.
+    pub(crate) last_doppler_target_hz: Cell<Option<f64>>,
     /// A confirmed scanner tune ends the current satellite pass without
     /// restoring the old reference offset onto the new channel.
     pub(crate) doppler_tracker: RefCell<crate::doppler_tracker::DopplerTracker>,
@@ -692,9 +698,9 @@ impl AppState {
         ui_tx: mpsc::Sender<UiToDsp>,
         config: std::sync::Arc<sdr_config::ConfigManager>,
     ) -> Rc<Self> {
-        let satellite_catalog = Rc::new(sdr_sat::SatelliteCatalog::new(
-            &config.satellite_overrides(),
-        ));
+        let overrides = config.satellite_overrides();
+        let satellite_catalog = Rc::new(sdr_sat::SatelliteCatalog::new(&overrides));
+        let recent_keep = crate::acars_config::default_recent_keep() as usize;
         let state = Rc::new(Self {
             is_running: Cell::new(false),
             play_after_stop: Cell::new(None),
@@ -708,6 +714,8 @@ impl AppState {
             tune_id: Cell::new(0),
             airspy_request: Cell::new(None),
             last_dispatched_vfo_offset_hz: Cell::new(0.0),
+            vfo_replies_pending: Cell::new(0),
+            last_doppler_target_hz: Cell::new(None),
             doppler_tracker: RefCell::default(),
             doppler_paused_for_scanner: Cell::new(false),
             demod_mode: Cell::new(DemodMode::Wfm),
@@ -766,9 +774,7 @@ impl AppState {
             // Default-on; loaded from config in `connect_display_panel`.
             waterfall_user_enabled: Cell::new(true),
             waterfall_window_minimized: Cell::new(false),
-            acars_recent: RefCell::new(VecDeque::with_capacity(
-                crate::acars_config::default_recent_keep() as usize,
-            )),
+            acars_recent: RefCell::new(VecDeque::with_capacity(recent_keep)),
             acars_total_count: Cell::new(0),
             acars_channel_stats: RefCell::new(Vec::new()),
             acars_pre_lock_state: RefCell::new(None),
@@ -814,12 +820,22 @@ impl AppState {
     /// Send a command to the DSP thread, logging on failure.
     pub fn send_dsp(&self, msg: UiToDsp) {
         let converter_edit = matches!(msg, UiToDsp::SetConverterOffset(_));
+        let center_tune = matches!(msg, UiToDsp::Tune { .. });
+        let offset = match &msg {
+            UiToDsp::SetVfoOffset(hz) => Some(*hz),
+            _ => None,
+        };
         let handoff = self.scanner_handoff.after_command(&msg);
         if let Err(e) = self.ui_tx.send(msg) {
             tracing::warn!("failed to send DSP command: {e}");
             return;
         }
         self.scanner_handoff.commit(handoff);
+        if center_tune {
+            self.expect_vfo_reply();
+        } else if let Some(hz) = offset {
+            self.note_vfo_request(hz);
+        }
         if converter_edit {
             self.converter_edits_pending
                 .set(self.converter_edits_pending.get() + 1);
@@ -886,9 +902,27 @@ impl AppState {
         }
     }
 
+    fn expect_vfo_reply(&self) {
+        self.vfo_replies_pending
+            .set(self.vfo_replies_pending.get() + 1);
+        self.last_doppler_target_hz.set(None);
+    }
+
+    pub(crate) fn vfo_pending(&self) -> bool {
+        self.vfo_replies_pending.get() != 0
+    }
+
+    /// Earlier replies are superseded by the newer pending command.
+    pub(crate) fn finish_vfo_request(&self) -> bool {
+        self.vfo_replies_pending
+            .set(self.vfo_replies_pending.get().saturating_sub(1));
+        !self.vfo_pending()
+    }
+
     /// Track both spectrum gestures and commands from the rest of GTK.
     /// Receiver echoes also update the baseline, without recording an edit.
     pub(crate) fn note_vfo_request(&self, hz: f64) {
+        self.expect_vfo_reply();
         self.scanner_handoff.note_offset();
         self.last_dispatched_vfo_offset_hz.set(hz);
         if let Some(mut request) = self.airspy_request.get() {
@@ -907,7 +941,6 @@ impl AppState {
     }
 
     pub fn dispatch_vfo_offset(&self, hz: f64) {
-        self.note_vfo_request(hz);
         self.send_dsp(UiToDsp::SetVfoOffset(hz));
     }
 }

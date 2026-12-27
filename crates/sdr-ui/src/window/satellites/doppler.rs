@@ -206,12 +206,10 @@ fn wire_doppler_master_switch(
         });
 }
 
-/// Airspy tunes and scanner stops have ordered replies. Wait for them
-/// before seeding a pass or queuing a correction behind a retune.
+/// A new center is visible before the DSP reports the applied offset.
+/// Wait for all queued tunes and edits before seeding or moving a pass.
 fn tuning_pauses_doppler(state: &AppState) -> bool {
-    state.doppler_paused_for_scanner.get()
-        || state.scanner_handoff.pending()
-        || state.airspy_request.get().is_some()
+    state.doppler_paused_for_scanner.get() || state.scanner_handoff.pending() || state.vfo_pending()
 }
 
 /// One recompute-tick of the Doppler tracker: re-propagate the active
@@ -269,11 +267,15 @@ fn doppler_recompute_tick(
     // Status bar updates every tick — the kHz/0.1
     // format hides sub-100-Hz jitter naturally.
     status_bar.update_doppler(Some(doppler));
-    // Rate-limit against the latest offset. Dispatch updates it eagerly
-    // so a second tick need not wait for the receiver's echo.
-    let baseline = state.last_dispatched_vfo_offset_hz.get();
+    // Keep the applied baseline for pass acquisition and the last
+    // requested correction for rate limiting, even after a DSP clamp.
+    let baseline = state
+        .last_doppler_target_hz
+        .get()
+        .unwrap_or_else(|| state.last_dispatched_vfo_offset_hz.get());
     if (live - baseline).abs() > DOPPLER_DISPATCH_THRESHOLD_HZ {
         state.dispatch_vfo_offset(live);
+        state.last_doppler_target_hz.set(Some(live));
     }
     glib::ControlFlow::Continue
 }

@@ -152,7 +152,8 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::IqRecordingStopped(summary) => on_iq_recording_stopped(ctx, &summary),
         DspToUi::DemodModeChanged(new_mode) => on_demod_mode_changed(ctx, new_mode),
         DspToUi::BandwidthChanged(bw) => on_bandwidth_changed(ctx, bw),
-        DspToUi::VfoOffsetChanged(offset) => on_vfo_echo(&ctx.tune_ctx, offset),
+        DspToUi::VfoOffsetChanged(offset) => on_vfo_reply(&ctx.tune_ctx, offset),
+        DspToUi::VfoOffsetAdjusted(offset) => on_vfo_adjusted(&ctx.tune_ctx, offset),
         DspToUi::CtcssSustainedChanged(sustained) => on_ctcss_sustained_changed(ctx, sustained),
         DspToUi::VoiceSquelchOpenChanged(open) => on_voice_squelch_open_changed(ctx, open),
         DspToUi::RtlTcpConnectionState(conn_state) => on_rtl_tcp_connection_state(ctx, &conn_state),
@@ -669,18 +670,17 @@ fn on_airspy_tune_rejected(
     on_vfo_offset_changed(ctx, vfo_hz);
 }
 
-/// The Airspy tune reply precedes any echo for a gesture queued after it.
-/// Until then an older echo, including the tune's zero, would undo that edit.
-fn on_vfo_echo(ctx: &super::TuneCtx, offset: f64) {
-    if ctx
-        .state
-        .airspy_request
-        .get()
-        .is_some_and(|r| r.later_vfo_hz.is_some())
-    {
-        return;
+fn on_vfo_reply(ctx: &super::TuneCtx, offset: f64) {
+    if ctx.state.finish_vfo_request() {
+        on_vfo_offset_changed(ctx, offset);
     }
-    on_vfo_offset_changed(ctx, offset);
+}
+
+fn on_vfo_adjusted(ctx: &super::TuneCtx, offset: f64) {
+    if !ctx.state.vfo_pending() {
+        ctx.state.last_doppler_target_hz.set(None);
+        on_vfo_offset_changed(ctx, offset);
+    }
 }
 
 /// Mirror an offset from the receiver or a reconciled tune.

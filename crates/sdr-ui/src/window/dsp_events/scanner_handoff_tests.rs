@@ -110,9 +110,9 @@ fn assert_center(ctx: &DspEventCtx, hz: u32) {
 fn late_scanner_hop_does_not_overwrite_a_newer_manual_tune() {
     let (ctx, rx) = scanning();
     ctx.state.note_vfo_request(60_000.0);
-    ctx.spectrum_handle.set_vfo_offset(60_000.0);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(60_000.0), &ctx);
     let id = manual(&ctx, &rx);
-    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(0.0), &ctx);
     handle_dsp_message(hop(HOP), &ctx);
     assert_center(&ctx, MANUAL);
     handle_dsp_message(stopped(), &ctx);
@@ -126,6 +126,8 @@ fn late_scanner_hop_does_not_overwrite_a_newer_manual_tune() {
     assert_eq!(ctx.radio_panel.voice_squelch_threshold_row.value(), 8.0);
     assert!(rx.try_recv().is_err(), "mirrors must not issue commands");
     handle_dsp_message(DspToUi::AirspyTuneAccepted { id }, &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    assert!(!ctx.state.vfo_pending());
     assert_center(&ctx, MANUAL);
     assert!(ctx.state.airspy_request.get().is_none());
 }
@@ -162,6 +164,8 @@ fn late_scanner_hop_leaves_the_airspy_rejection_path_intact() {
         },
         &ctx,
     );
+    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    assert!(!ctx.state.vfo_pending());
     assert_center(&ctx, HOP);
     assert_mode(&ctx, DemodMode::Nfm, 12_500.0);
     assert!(ctx.state.airspy_request.get().is_none());
@@ -186,7 +190,7 @@ fn late_scanner_hop_preserves_satellite_mode_and_doppler() {
         rx.try_iter()
             .any(|m| matches!(m, UiToDsp::SetVfoOffset(975.0)))
     );
-    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(0.0), &ctx);
     handle_dsp_message(hop(HOP), &ctx);
     handle_dsp_message(stopped(), &ctx);
     assert_center(&ctx, sat.downlink_hz.try_into().unwrap());
@@ -390,7 +394,7 @@ fn late_scanner_hop_keeps_independent_bandwidth_and_offset_edits() {
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetBandwidth(16_000.0))));
     ctx.state.note_vfo_request(1_250.0);
     ctx.spectrum_handle.set_vfo_offset(1_250.0);
-    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(0.0), &ctx);
     handle_dsp_message(hop(HOP), &ctx);
     handle_dsp_message(stopped(), &ctx);
     assert_mode(&ctx, DemodMode::Nfm, 16_000.0);

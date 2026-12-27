@@ -967,6 +967,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::Tune { id, freq_hz } => {
             source::handle_tune(state, dsp_tx, id, freq_hz);
+            let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
         }
 
         UiToDsp::SetDemodMode(mode) => {
@@ -1076,6 +1077,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::SetVfoOffset(offset) => {
             source::handle_set_vfo_offset(state, dsp_tx, offset);
+            let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
         }
 
         UiToDsp::SetNbLevel(level) => {

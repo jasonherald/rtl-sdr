@@ -128,3 +128,25 @@ fn vfo_clamp_updates_the_baseline_without_sending_another_request() {
     assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 37_500.0);
     assert!(rx.try_recv().is_err());
 }
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn vfo_older_replies_and_automatic_changes_cannot_consume_a_later_edit() {
+    adw::init().expect("GTK display");
+    let (tune, rx) = receiver();
+    let ctx = dispatcher(tune, &sidebar::build_panels());
+    ctx.state.dispatch_vfo_offset(1_000.0);
+    ctx.state.dispatch_vfo_offset(60_000.0);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(1_000.0))));
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(60_000.0))));
+    handle_dsp_message(DspToUi::VfoOffsetChanged(1_000.0), &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(750.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 60_000.0);
+    assert!(ctx.state.vfo_pending());
+    handle_dsp_message(DspToUi::VfoOffsetChanged(37_500.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 37_500.0);
+    assert!(!ctx.state.vfo_pending());
+    handle_dsp_message(DspToUi::VfoOffsetAdjusted(18_750.0), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 18_750.0);
+    assert!(rx.try_recv().is_err());
+}

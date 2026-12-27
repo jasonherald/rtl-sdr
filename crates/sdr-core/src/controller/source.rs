@@ -667,7 +667,7 @@ pub(super) fn rebuild_vfo(state: &mut DspState) -> Result<bool, String> {
     Ok(offset_clamped)
 }
 
-/// [`rebuild_vfo`] plus the `VfoOffsetChanged` echo when the retained
+/// [`rebuild_vfo`] plus the `VfoOffsetAdjusted` echo when the retained
 /// offset was clamped, so the UI overlay / frequency readout follow the
 /// engine after a decimation, sample-rate or demod-mode transition.
 pub(super) fn rebuild_vfo_echoing(
@@ -675,7 +675,7 @@ pub(super) fn rebuild_vfo_echoing(
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> Result<(), String> {
     if rebuild_vfo(state)? {
-        let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
+        let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(state.vfo_offset));
     }
     Ok(())
 }
@@ -1083,12 +1083,12 @@ pub(super) fn handle_tune(
             reject_airspy_tune(state, dsp_tx, id, freq);
             stop_if_airspy_lost(state, dsp_tx, &e);
         } else if state.wefax_decoder.is_none() {
-            commit_tune(state, dsp_tx, freq);
+            commit_tune(state, freq);
         }
         tracing::warn!("tune failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
     } else {
-        commit_center_tune(state, dsp_tx, freq);
+        commit_center_tune(state, freq);
         if state.source_type == SourceType::Airspy {
             let _ = dsp_tx.send(DspToUi::AirspyTuneAccepted { id });
         }
@@ -1227,37 +1227,37 @@ fn try_live_tune(
     if state.scanner.is_enabled() {
         super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
     }
-    commit_tune(state, dsp_tx, freq);
+    if commit_tune(state, freq) {
+        let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(0.0));
+    }
     super::reset_wefax_decoder(state);
     Ok(())
 }
 
 /// Manual tunes and sequential scanner hops select the carrier at center.
 /// Compare the actual received frequencies before clearing the old offset.
-pub(super) fn commit_center_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
+pub(super) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
     super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
-    commit_tune(state, dsp_tx, freq);
+    commit_tune(state, freq)
 }
 
-fn commit_tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, freq: f64) {
+/// Return whether this retune cleared a nonzero VFO. Automatic callers
+/// report that transition separately from ordered UI command replies.
+fn commit_tune(state: &mut DspState, freq: f64) -> bool {
     on_tune_change(state);
     state.center_freq = freq;
     // No explicit Orbcomm invalidation needed here (issue #865, CR
     // round 1) — `orbcomm_decode_tap` self-checks its tracked
     // geometry against the live `state.center_freq` every call and
     // rebuilds on a mismatch.
-    // A centre-frequency tune is a fresh start for the VFO: the
-    // UI already zeroes its overlay offset on every tune path
-    // (`set_center_frequency`), but the engine kept demodulating
-    // at `center + old_offset`. Reset here and echo so the
-    // header / status bar / overlay all agree. Per #764.
-    if state.vfo_offset != 0.0 {
-        state.vfo_offset = 0.0;
-        if let Some(vfo) = &mut state.vfo {
-            vfo.set_offset(0.0);
-        }
-        let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(0.0));
+    if state.vfo_offset == 0.0 {
+        return false;
     }
+    state.vfo_offset = 0.0;
+    if let Some(vfo) = &mut state.vfo {
+        vfo.set_offset(0.0);
+    }
+    true
 }
 
 /// Answer every Airspy edit, even when a recording or geometry lock
@@ -1535,12 +1535,6 @@ pub(super) fn handle_set_vfo_offset(
     if let Some(vfo) = &mut state.vfo {
         vfo.set_offset(offset);
     }
-    // Echo so UI paths that trigger this indirectly
-    // (reset-to-defaults button, future scanner / scripting
-    // hooks) reflect the new offset in their overlay /
-    // frequency readout without optimistically guessing
-    // locally. Matches the `BandwidthChanged` echo above.
-    let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(offset));
 }
 
 /// Handler for `UiToDsp::SetSourceType`, extracted from `handle_command`

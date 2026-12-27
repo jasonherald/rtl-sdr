@@ -342,11 +342,12 @@ fn airspy_tune_reset_echo_cannot_erase_a_later_vfo_gesture() {
     let id = ctx.state.airspy_request.get().unwrap().id;
     ctx.state.note_vfo_request(1_250.0);
     ctx.spectrum_handle.set_vfo_offset(1_250.0);
-    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
     handle_dsp_message(DspToUi::AirspyTuneAccepted { id }, &ctx);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
     assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 1_250.0);
     assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 1_250.0);
     handle_dsp_message(DspToUi::VfoOffsetChanged(1_250.0), &ctx);
+    assert!(!ctx.state.vfo_pending());
     assert_display(&ctx.tune_ctx, 146_520_000.0, 1_250.0, 146_521_250);
     assert!(rx.try_recv().is_err());
 }

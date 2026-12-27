@@ -48,7 +48,7 @@ fn accepted_hop_clears_the_mixer_and_echoes_zero_before_the_channel() {
             .filter(|event| {
                 matches!(
                     event,
-                    DspToUi::VfoOffsetChanged(_) | DspToUi::ScannerActiveChannelChanged { .. }
+                    DspToUi::VfoOffsetAdjusted(_) | DspToUi::ScannerActiveChannelChanged { .. }
                 )
             })
             .collect::<Vec<_>>();
@@ -56,7 +56,7 @@ fn accepted_hop_clears_the_mixer_and_echoes_zero_before_the_channel() {
             matches!(
                 updates.as_slice(),
                 [
-                    DspToUi::VfoOffsetChanged(0.0),
+                    DspToUi::VfoOffsetAdjusted(0.0),
                     DspToUi::ScannerActiveChannelChanged {
                         key: Some(_),
                         freq_hz: 146_520_000,
@@ -90,7 +90,7 @@ fn already_centered_hop_does_not_emit_a_redundant_offset() {
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, DspToUi::VfoOffsetChanged(_)))
+            .any(|event| matches!(event, DspToUi::VfoOffsetAdjusted(_)))
     );
 }
 
@@ -108,7 +108,7 @@ fn rejected_hop_keeps_the_previous_center_and_offset() {
         );
         assert!(!events.iter().any(|event| matches!(
             event,
-            DspToUi::VfoOffsetChanged(_)
+            DspToUi::VfoOffsetAdjusted(_)
                 | DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
         )));
     }
@@ -168,7 +168,7 @@ fn invalid_channel_filter_rejects_the_hop_before_hardware_tuning() {
         );
         assert!(!events.iter().any(|event| matches!(
             event,
-            DspToUi::VfoOffsetChanged(_)
+            DspToUi::VfoOffsetAdjusted(_)
                 | DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
         )));
     }
