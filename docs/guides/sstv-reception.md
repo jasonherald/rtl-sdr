@@ -60,6 +60,9 @@ To record ISS passes, enable **Auto-record satellite passes** and check
 The eye menu on any ISS pass lets you include or exclude that satellite
 regardless of the protocol checkbox. Select **Use protocol setting** to
 clear the override. The master switch and minimum elevation still apply.
+Excluding the ISS while the receiver is switching over cancels both the
+queued image capture and its optional WAV. A recording already in
+progress continues until the pass ends.
 
 ## Your first pass
 
