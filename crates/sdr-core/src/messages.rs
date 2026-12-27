@@ -102,13 +102,16 @@ pub enum SatelliteTuneError {
 }
 
 impl SatelliteTuneError {
-    /// The radio could not get back to the previous channel. The DSP
+    /// The radio lost the tune or the reader could not resume. The DSP
     /// stops streaming and GTK must avoid re-arming other decoders.
     #[must_use]
     pub fn stops_playback(&self) -> bool {
         matches!(
             self,
-            Self::Source(sdr_types::SourceError::TuneRestoreFailed { .. })
+            Self::Source(
+                sdr_types::SourceError::TuneRestoreFailed { .. }
+                    | sdr_types::SourceError::ReadFailed(_)
+            )
         )
     }
 }

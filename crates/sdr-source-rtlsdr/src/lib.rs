@@ -18,6 +18,7 @@
 //! the signal processing pipeline.
 
 mod bias;
+mod stream;
 pub use bias::{apply_bias_tee_idle, idle_bias_target};
 
 use librtlsdr_rs::{RtlSdrDevice, TunerType};
@@ -182,6 +183,9 @@ pub const SAMPLE_RATES: &[f64] = &[
 struct RingSlot {
     data: Mutex<Vec<u8>>,
     len: AtomicUsize,
+    /// The producer publishes this flag with the slot. A gap only
+    /// reaches the DSP thread when it consumes the first affected pair.
+    discontinuity: AtomicBool,
     /// Bytes consumed by the reader so far within the current fill.
     /// Touched only by the reader thread (single-consumer) — the
     /// atomic is for memory-visibility / `Sync` rather than for
@@ -211,6 +215,7 @@ impl UsbRingBuffer {
             .map(|_| RingSlot {
                 data: Mutex::new(vec![0u8; slot_size]),
                 len: AtomicUsize::new(0),
+                discontinuity: AtomicBool::new(false),
                 consumed: AtomicUsize::new(0),
                 state: AtomicU8::new(RING_SLOT_EMPTY),
             })
@@ -241,6 +246,9 @@ pub struct RtlSdrSource {
     running: Arc<AtomicBool>,
     ring: Option<Arc<UsbRingBuffer>>,
     reader_thread: Option<std::thread::JoinHandle<()>>,
+    /// Consumer position only. USB retries cannot tell us how many IQ
+    /// pairs were lost, so do not add them to recording loss counters.
+    read_segment: u64,
     /// Most-recent tuner-gain value the controller / UI dispatched
     /// at us, in tenths of dB. `None` means nothing has been
     /// dispatched yet — `start()` falls back to the
@@ -276,104 +284,6 @@ pub struct RtlSdrSource {
     /// `R82XX_MIN_TUNER_FREQ_HZ` fails outright, so the replay was
     /// never reached and Q-branch users could not Play below 24 MHz.
     direct_sampling_mode: i32,
-}
-
-/// USB reader-thread main loop.
-///
-/// Issues one [`librtlsdr_rs::RtlSdrReader::read_sync`] per ring slot,
-/// straight into the slot's buffer (no per-transfer allocation or
-/// copy), until `cancel` flips false or [`classify_read`] reports a fatal
-/// result. Transient timeouts / empty transfers are retried within
-/// [`MAX_CONSECUTIVE_SOFT_READ_FAILURES`]; the old iterator fused on the
-/// first `Ok(0)` or `Err` and left the ring reporting "no data" forever
-/// (#740). Pulled out of the closure inside `RtlSdrSource::start` so the
-/// start path stays under clippy's too-many-lines threshold.
-fn run_reader_thread(
-    reader: &librtlsdr_rs::RtlSdrReader,
-    ring_writer: &Arc<UsbRingBuffer>,
-    cancel: &Arc<AtomicBool>,
-) {
-    tracing::info!("USB reader thread started (ring slots={RING_SLOTS})");
-
-    // First-buffer stats: sanity check that real USB data is
-    // flowing (not all zeros, not all 127) and what its rough
-    // amplitude looks like. Periodic heartbeat: confirms the
-    // stream stays alive at the expected throughput.
-    let mut buffers_seen = 0u32;
-    let mut bytes_total: u64 = 0;
-    let mut last_stats_log = std::time::Instant::now();
-    let mut retry_budget = ReadRetryBudget::default();
-
-    while cancel.load(Ordering::Acquire) {
-        // Find an empty slot; back off briefly if the ring is full
-        // (DSP can't keep up). Checking cancel here bounds
-        // worst-case shutdown latency to one in-flight USB read
-        // (~65 ms typical, up to one read timeout on stalled
-        // hardware).
-        let idx = ring_writer.write_idx.load(Ordering::Relaxed) % ring_writer.slots.len();
-        let slot = &ring_writer.slots[idx];
-
-        while slot.state.load(Ordering::Acquire) != RING_SLOT_EMPTY {
-            if !cancel.load(Ordering::Acquire) {
-                tracing::debug!("USB reader thread stopping (ring-full wait)");
-                return;
-            }
-            std::thread::sleep(RING_FULL_BACKOFF);
-        }
-
-        let Ok(mut data) = slot.data.lock() else {
-            tracing::error!("ring slot mutex poisoned");
-            ring_writer.error.store(true, Ordering::Release);
-            break;
-        };
-
-        // Read directly into the slot.
-        let n = match classify_read(
-            reader.read_sync(&mut data[..RAW_BUF_SIZE]),
-            &mut retry_budget,
-        ) {
-            ReadOutcome::Data(n) => n,
-            ReadOutcome::Retry => {
-                drop(data);
-                continue;
-            }
-            ReadOutcome::Fatal(msg) => {
-                tracing::warn!("{msg}");
-                ring_writer.error.store(true, Ordering::Release);
-                break;
-            }
-        };
-
-        buffers_seen = buffers_seen.saturating_add(1);
-        bytes_total = bytes_total.saturating_add(n as u64);
-        if buffers_seen == 1 {
-            log_buffer_stats(&data[..n], "first USB buffer received");
-        }
-        if last_stats_log.elapsed() >= Duration::from_secs(5) {
-            let mb = bytes_total as f64 / 1_048_576.0;
-            tracing::debug!(
-                buffers_seen,
-                mb_total = format!("{mb:.2}"),
-                "USB reader thread heartbeat"
-            );
-            // Amplitude stats every 5 sec (info level so they're
-            // visible without bumping log verbosity). Lets us
-            // see how the IQ-byte distribution changes after
-            // bias-T toggles, gain changes, frequency retunes,
-            // and during a satellite pass — captures the
-            // saturation / quiet-noise / real-signal shapes
-            // that the previous "log only the first buffer"
-            // approach missed.
-            log_buffer_stats(&data[..n], "periodic USB buffer stats");
-            last_stats_log = std::time::Instant::now();
-        }
-
-        drop(data);
-        slot.len.store(n, Ordering::Relaxed);
-        slot.state.store(RING_SLOT_FULL, Ordering::Release);
-        ring_writer.write_idx.fetch_add(1, Ordering::Relaxed);
-    }
-    tracing::debug!("USB reader thread stopped");
 }
 
 /// Histogram-style amplitude stats for one USB buffer.
@@ -489,6 +399,7 @@ impl RtlSdrSource {
             running: Arc::new(AtomicBool::new(false)),
             ring: None,
             reader_thread: None,
+            read_segment: 0,
             last_tuner_gain_tenths_db: None,
             last_gain_manual: None,
             rtl_agc_enabled: false,
@@ -603,6 +514,9 @@ impl Source for RtlSdrSource {
         // ("AGC off by default") + the LNA-saturation bug found
         // during the #626 RtlSdrReader-split smoke test.
         const FIRST_TIME_TUNER_GAIN_TENTHS_DB: i32 = 297;
+        if self.device.is_some() || self.reader_thread.is_some() {
+            return Err(SourceError::AlreadyRunning);
+        }
         let initial_gain_tenths_db = self
             .last_tuner_gain_tenths_db
             .unwrap_or(FIRST_TIME_TUNER_GAIN_TENTHS_DB);
@@ -748,42 +662,16 @@ impl Source for RtlSdrSource {
             self.last_tuner_gain_tenths_db = Some(initial_gain_tenths_db);
         }
 
-        // Set running BEFORE spawning so the reader thread sees it immediately.
-        self.running.store(true, Ordering::Release);
-
-        // Create the ring buffer and spawn the USB reader thread.
-        // The reader uses sdr-rtlsdr's `RtlSdrReader` —
-        // a streaming-focused handle acquired cheaply from the
-        // device, holding its own `Arc<DeviceHandle>` clone — so
-        // the parent thread retains `self.device = Some(device)`
-        // for control methods (`set_center_freq`, etc.) that the
-        // satellite auto-record + UI tune both call mid-stream
-        // without restarting the source. Per #626 round 4
-        // (RtlSdrReader split).
-        let ring = Arc::new(UsbRingBuffer::new(RING_SLOTS, RAW_BUF_SIZE));
-        let ring_writer = Arc::clone(&ring);
-        let cancel = Arc::clone(&self.running);
         let reader = device.reader();
-
-        let thread = std::thread::Builder::new()
-            .name("usb-reader".into())
-            .spawn(move || run_reader_thread(&reader, &ring_writer, &cancel))
-            .map_err(|e| SourceError::OpenFailed(format!("failed to spawn USB reader: {e}")))?;
-
-        self.ring = Some(ring);
-        self.reader_thread = Some(thread);
+        self.start_reader(move |buf| reader.read_sync(buf))?;
         self.device = Some(device);
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
-        self.running.store(false, Ordering::Relaxed);
-        if let Some(thread) = self.reader_thread.take() {
-            let _ = thread.join();
-        }
-        self.ring = None;
-        self.device = None; // Drop closes the device
-        Ok(())
+        let stopped = self.stop_reader();
+        self.device = None;
+        stopped
     }
 
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
@@ -817,6 +705,14 @@ impl Source for RtlSdrSource {
         tune_with_recovery(self.frequency, frequency_hz, |hz| self.tune(hz))
     }
 
+    fn tune_fresh(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
+        self.reopen_at(frequency_hz)
+    }
+
+    fn read_segment(&self) -> Option<u64> {
+        self.ring.as_ref().map(|_| self.read_segment)
+    }
+
     fn sample_rates(&self) -> &[f64] {
         SAMPLE_RATES
     }
@@ -840,7 +736,12 @@ impl Source for RtlSdrSource {
     fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
         let ring = self.ring.as_ref().ok_or(SourceError::NotRunning)?;
         // Check if the reader thread died (USB error or mutex poisoned)
-        if ring.error.load(Ordering::Acquire) {
+        if ring.error.load(Ordering::Acquire)
+            || self
+                .reader_thread
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished)
+        {
             return Err(SourceError::ReadFailed(
                 "USB reader thread died".to_string(),
             ));
@@ -874,6 +775,9 @@ impl Source for RtlSdrSource {
         // at `len - 1` forever, the writer would spin on it and reads
         // would return `Ok(0)` with no error (#742). The reader trims to
         // pairs at the source (#785); this is the consumer-side guard.
+        if count > 0 && consumed == 0 && slot.discontinuity.load(Ordering::Relaxed) {
+            self.read_segment = self.read_segment.wrapping_add(1);
+        }
         let new_consumed = consumed + count * IQ_PAIR_BYTES;
         let drained = new_consumed + len % IQ_PAIR_BYTES >= len;
         if drained {

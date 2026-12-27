@@ -8,6 +8,12 @@ use sdr_scanner::cluster::{
 };
 use sdr_types::SourceError;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Continuity {
+    Airspy(IqLoss),
+    Rtl(u64),
+}
+
 pub(super) struct Session {
     receiver: ClusterReceiver,
     events: mpsc::Sender<ClusterEvent>,
@@ -15,7 +21,7 @@ pub(super) struct Session {
     owner: Option<usize>,
     end: u64,
     settle: usize,
-    loss: IqLoss,
+    continuity: Continuity,
 }
 
 fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
@@ -55,12 +61,12 @@ fn check_source(state: &DspState, request: &ClusterWindowRequest) -> Result<(), 
     if !state.running || state.source_id != request.source_id {
         return Err("Cluster scan needs the current live receiver".into());
     }
-    // RTL-SDR can deliver pre-tune IQ from its reader ring and does
-    // not report read-side gaps. A settle timeout cannot prove freshness.
-    if state.source_type != SourceType::Airspy {
-        return Err("Cluster scan requires Airspy stream boundaries. Use sequential scanning on this source.".into());
-    }
     let source = state.source.as_ref().ok_or("Receiver unavailable")?;
+    match state.source_type {
+        SourceType::Airspy => {}
+        SourceType::RtlSdr if source.read_segment().is_some() => {}
+        _ => return Err("No verified IQ boundary. Use sequential scanning on this source.".into()),
+    }
     let rate = source.sample_rate();
     if !rate.is_finite()
         || rate.to_bits() != state.sample_rate.to_bits()
@@ -128,21 +134,41 @@ fn prepare(state: &DspState, request: &ClusterWindowRequest) -> Result<ClusterRe
 }
 
 /// Confirm the live stream only after all fallible path setup.
-fn confirm_stream(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) -> Result<IqLoss, String> {
+fn confirm_stream(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) -> Result<Continuity, String> {
     let source = state.source.as_mut().ok_or("Receiver unavailable")?;
-    if let Err(e) = source.tune_now(state.center_freq) {
+    let rtl = state.source_type == SourceType::RtlSdr;
+    let previous = source.read_segment();
+    let result = if rtl {
+        source.tune_fresh(state.center_freq)
+    } else {
+        source.tune_now(state.center_freq)
+    };
+    if let Err(e) = result {
         if matches!(
             e,
-            SourceError::TuneRestoreFailed { .. } | SourceError::NotRunning
+            SourceError::TuneRestoreFailed { .. }
+                | SourceError::NotRunning
+                | SourceError::ReadFailed(_)
         ) {
             stop_source(state, tx);
         }
         return Err(e.to_string());
     }
-    source
-        .iq_loss()
-        .map(|loss| loss.read)
-        .ok_or_else(|| "No IQ continuity marker".into())
+    if rtl {
+        let segment = source
+            .read_segment()
+            .filter(|id| Some(*id) != previous)
+            .ok_or("RTL-SDR did not start a fresh IQ stream")?;
+        // The new USB stream must not inherit pre-tune IQ correction or
+        // decimation history. Keep the user's display and RF settings.
+        source::rebuild_frontend(state)?;
+        Ok(Continuity::Rtl(segment))
+    } else {
+        source
+            .iq_loss()
+            .map(|loss| Continuity::Airspy(loss.read))
+            .ok_or_else(|| "No IQ continuity marker".into())
+    }
 }
 
 pub(super) fn start(
@@ -151,8 +177,8 @@ pub(super) fn start(
     request: ClusterWindowRequest,
 ) {
     let prepared = prepare(state, &request)
-        .and_then(|receiver| confirm_stream(state, tx).map(|loss| (receiver, loss)));
-    let (receiver, loss) = match prepared {
+        .and_then(|receiver| confirm_stream(state, tx).map(|marker| (receiver, marker)));
+    let (receiver, continuity) = match prepared {
         Ok(pair) => pair,
         Err(error) => {
             let _ = request.events.send(ClusterEvent::Rejected(error));
@@ -176,12 +202,18 @@ pub(super) fn start(
         speech: request.speech,
         end: 0,
         settle,
-        loss,
+        continuity,
     }));
 }
 
 pub(super) fn stop(state: &mut DspState) {
     finish(state, ClusterEvent::Stopped);
+}
+
+const IQ_GAP: &str = "Cluster scan interrupted by a gap in the IQ stream";
+
+pub(super) fn interrupted(state: &mut DspState) {
+    finish(state, ClusterEvent::Failed(IQ_GAP.into()));
 }
 
 pub(super) fn frontend_failed(state: &mut DspState, error: &sdr_types::DspError) {
@@ -317,10 +349,16 @@ pub(super) fn process(
     let Some(mut session) = state.cluster.take() else {
         return;
     };
-    let result = if Some(session.loss) == loss {
+    let continuous = match session.continuity {
+        Continuity::Airspy(previous) => loss == Some(previous),
+        Continuity::Rtl(segment) => {
+            state.source.as_ref().and_then(|s| s.read_segment()) == Some(segment)
+        }
+    };
+    let result = if continuous {
         session.push(state, tx, count)
     } else {
-        Err("Cluster scan interrupted by a gap in the IQ stream".into())
+        Err(IQ_GAP.into())
     };
     match result {
         Ok(()) => state.cluster = Some(session),
