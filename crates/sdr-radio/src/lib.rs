@@ -646,6 +646,20 @@ impl RadioModule {
         self.if_chain.rearm_auto_squelch();
     }
 
+    /// Preferences retained across demodulator changes, even when the
+    /// current mode does not support the corresponding filter.
+    pub fn software_agc_preference(&self) -> bool {
+        self.software_agc_enabled
+    }
+
+    pub fn high_pass_preference(&self) -> bool {
+        self.high_pass_enabled
+    }
+
+    pub fn deemphasis_mode(&self) -> DeemphasisMode {
+        self.deemp_mode
+    }
+
     /// Set the deemphasis mode.
     ///
     /// # Errors

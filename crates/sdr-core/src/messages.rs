@@ -37,6 +37,8 @@ impl IqRecordingSummary {
 }
 
 use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
+mod cluster;
+pub use cluster::{ClusterEvent, ClusterSpeech, ClusterWindowRequest};
 
 /// Why the scanner↔recording mutex fired. Surfaced to the UI
 /// via `DspToUi::ScannerMutexStopped` so the appropriate toast
@@ -930,6 +932,8 @@ pub enum UiToDsp {
     // --- Scanner (#317) ---
     /// Master scanner on/off toggle.
     SetScannerEnabled(bool),
+    /// Explicit engine-only session on the current local capture (#888).
+    StartClusterWindow(Box<ClusterWindowRequest>),
     /// Replace the scanner's channel list. UI projects bookmarks
     /// with `scan_enabled = true` into `ScannerChannel`s (folding
     /// defaults + overrides at projection time) and dispatches

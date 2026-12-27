@@ -17,6 +17,7 @@ repository.workspace = true
 # The UI depends on sdr-core. sdr-core depends on no UI code.
 
 [dependencies]
+arrayvec.workspace = true
 sdr-acars.workspace = true
 sdr-orbcomm.workspace = true
 sdr-types.workspace = true
@@ -58,7 +59,6 @@ slowrx.workspace = true
 sdr-sink-audio = { workspace = true, features = ["pipewire"] }
 
 [dev-dependencies]
-arrayvec = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 

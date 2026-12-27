@@ -121,7 +121,6 @@ impl IqFrontend {
     /// # Errors
     ///
     /// Returns `DspError::InvalidParameter` if `fft_size` is 0 or `decim_ratio` is invalid.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub fn new(
         sample_rate: f64,
         decim_ratio: u32,
@@ -134,22 +133,7 @@ impl IqFrontend {
                 "decimation ratio must be >= 1".to_string(),
             ));
         }
-        let fft_engine = RustFftEngine::new(fft_size)?;
-
-        // Pre-compute window coefficients
-        let fft_window_buf: Vec<f32> = (0..fft_size)
-            .map(|i| {
-                let n = i as f64;
-                let big_n = fft_size as f64;
-                let w = match fft_window {
-                    FftWindow::Rectangular => window::rectangular(n, big_n),
-                    FftWindow::Blackman => window::blackman(n, big_n),
-                    FftWindow::Nuttall => window::nuttall(n, big_n),
-                };
-                w as f32
-            })
-            .collect();
-
+        let (fft_engine, fft_window_buf) = Self::display_fft(fft_size, fft_window)?;
         let effective_sample_rate = sample_rate / f64::from(decim_ratio);
 
         let decimator = if decim_ratio > 1 {
@@ -198,6 +182,49 @@ impl IqFrontend {
             dc_scratch: Vec::new(),
             fft_work: vec![Complex::default(); fft_size],
         })
+    }
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn display_fft(
+        fft_size: usize,
+        fft_window: FftWindow,
+    ) -> Result<(RustFftEngine, Vec<f32>), DspError> {
+        let fft_engine = RustFftEngine::new(fft_size)?;
+
+        // Pre-compute window coefficients
+        let fft_window_buf: Vec<f32> = (0..fft_size)
+            .map(|i| {
+                let n = i as f64;
+                let big_n = fft_size as f64;
+                let w = match fft_window {
+                    FftWindow::Rectangular => window::rectangular(n, big_n),
+                    FftWindow::Blackman => window::blackman(n, big_n),
+                    FftWindow::Nuttall => window::nuttall(n, big_n),
+                };
+                w as f32
+            })
+            .collect();
+
+        Ok((fft_engine, fft_window_buf))
+    }
+
+    /// Change only the display FFT. Preserve decimator, DC blocker and
+    /// IQ correction history so downstream audio receives continuous IQ.
+    ///
+    /// # Errors
+    ///
+    /// An invalid FFT size leaves the running display and stream untouched.
+    pub fn set_display_fft(&mut self, size: usize, window: FftWindow) -> Result<(), DspError> {
+        let (engine, coefficients) = Self::display_fft(size, window)?;
+        self.fft_size = size;
+        self.fft_engine = engine;
+        self.fft_window_buf = coefficients;
+        self.window_coherent_gain = window.coherent_gain();
+        self.fft_accum.resize(size, Complex::default());
+        self.fft_work.resize(size, Complex::default());
+        self.fft_output.resize(size, 0.0);
+        self.set_fft_rate(self.fft_rate);
+        Ok(())
     }
 
     /// Get the input sample rate.

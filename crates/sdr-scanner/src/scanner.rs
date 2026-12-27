@@ -192,6 +192,12 @@ impl Scanner {
         self.enabled
     }
 
+    /// Session lockouts also apply when moving between scan modes.
+    #[must_use]
+    pub fn is_locked_out(&self, key: &ChannelKey) -> bool {
+        self.locked_out.contains(key)
+    }
+
     /// Feed an event, receive zero or more commands. Commands
     /// are returned in order of emission — caller applies them
     /// in sequence.

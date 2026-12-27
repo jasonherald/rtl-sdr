@@ -115,6 +115,16 @@ impl ClusterDetector {
         })
     }
 
+    /// The first FFT completes before the first full stride. This is
+    /// called only at reset or immediately after a frame boundary.
+    pub(super) fn next_interval(&self) -> usize {
+        if self.elapsed == 0 {
+            self.frame.len()
+        } else {
+            self.stride
+        }
+    }
+
     /// Discard partial samples, noise history and nominations at a stream
     /// discontinuity. The next frame starts a fresh sample clock.
     pub fn reset(&mut self) {

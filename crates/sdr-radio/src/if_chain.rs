@@ -147,6 +147,11 @@ impl IfChain {
         self.squelch_enabled
     }
 
+    /// Configured manual threshold for a separate, fresh receive path.
+    pub fn squelch_level(&self) -> f32 {
+        self.squelch.diagnostic_snapshot().level_db
+    }
+
     /// Set the squelch threshold in dB.
     pub fn set_squelch_level(&mut self, db: f32) {
         self.squelch.set_level(db);

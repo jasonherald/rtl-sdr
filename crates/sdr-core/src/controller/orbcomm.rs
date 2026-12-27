@@ -286,7 +286,7 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    if state.scanner.is_enabled() {
+    if state.scanner_active() {
         tracing::warn!("Orbcomm engage rejected: scanner is running");
         let _ = dsp_tx.send(DspToUi::Error(
             "Orbcomm enable ignored: the scanner is running. Disable the scanner first."
