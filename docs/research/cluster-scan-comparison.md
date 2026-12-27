@@ -4,7 +4,7 @@ In the [#888](https://github.com/jasonherald/rtl-sdr/issues/888) replay, Cluster
 
 ## Reproduce the comparison
 
-Run the two synthetic benchmarks from the workspace root. They keep the speaker offline and the display FFT off, and use no speech recognition worker, USB receiver or saved configuration. The command explicitly skips the separate hardware check.
+Run the synthetic benchmarks from the workspace root. They keep the speaker offline and the display FFT off, and use no speech recognition worker, USB receiver or saved configuration. The command explicitly skips the separate hardware check.
 
 ```sh
 cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
@@ -62,6 +62,44 @@ The **Wide** cases hold decimation at 1, with one 12.5 kHz channel every 25 kHz,
 | 10 MS/s | 13.41% | 12.52% | 12.39% | 12.55% | 57.63 ms | 7.93× |
 
 The [detector](../../crates/sdr-scanner/src/cluster/detector.rs) computes one FFT and a cumulative power table per interval. Each channel reads from that table. Increasing the number of watched channels had little effect here. This measures one active caller and a single audio path. It does not estimate the cost of parallel demodulators or speech recognizers.
+
+## Range Search detector feasibility
+
+The [#1135](https://github.com/jasonherald/rtl-sdr/issues/1135) fixture packs 64 NFM filters, each 12.5 kHz wide, into one window. At 2.5 MS/s with 250 kHz guards the filters fit at both 25 kHz and 12.5 kHz spacing. On [the original revision](https://github.com/jasonherald/rtl-sdr/commit/fc9f58a70b2f178527f70598c92b03ac8c54b902), the detector ran out of local noise references at index 6 in the tighter layout.
+
+### Window planning rules
+
+- Use the confirmed complex rate after decimation and validate the proposed center with `ClusterDetector::new`. A geometric fit alone cannot guarantee enough clean reference spectrum. Replan with fewer channels or a different legal center on `InsufficientReference`. No channel may silently disappear.
+- The [band planner](../../crates/sdr-scanner/src/cluster/detector/band.rs) excludes all planned passbands plus four FFT bins on each edge. It prefers at least four nearby strips of eight unused bins each. A strip must fit completely. Filters with equal width and a nonnegative gap smaller than 16 bins have too little room for a guarded strip between them.
+- For such neighbors only, a channel short of local references may use the closest **equal number** of unused strips on either side, at least four and at most twelve per side. A fully covered capture fails. Reference quality can still vary across a wide band.
+- For closely spaced filters, the middle half of the channel must have over four times the power in both outer quarters combined. This extra check rejects energy concentrated on a shared boundary and reduces sensitivity to elevated background near the middle of the capture. A wide or off-center signal can be missed. A rejected edge does not count as quiet RF for fast confirmation. These checks nominate candidates. The receiver still verifies squelch and selects a single speaker.
+
+### Replay results
+
+Run the release comparison above and the integration suite below. Both use generated IQ. The detector fixture centers both grids symmetrically on 146 MHz. The controller puts the packed grid above that tune so it can retain the same center, with the sparse control straddling DC as in **Wide**. The replay uses temporary channel lists through the existing Cluster controller. Range controls and multi-window search are separate work.
+
+```sh
+cargo test --locked -p sdr-scanner --test dense_search
+cargo test --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
+  controller::tests::cluster::comparison::grid::
+```
+
+| Check at 2.5 MS/s | Result |
+| --- | --- |
+| Single-channel detector trials, 64 per spacing | 128 correct nominations, 0 misses, 0 extra channel nominations |
+| Controller sweep, 64 per spacing | 128 correct audible owners per run, 0 misses, 0 wrong owners |
+| Adjacent and halfway controller controls | 0 confirmed owners and 0 audible hits in 3 cases |
+
+The separate detector tests cover quiet and changing noise, a louder noise floor near the middle of the band, DC, two simultaneous calls, weak and strong neighbors, ambiguous boundaries and stream resets. The fixtures do not establish a live false alarm rate.
+
+The table compares **Wide** and **Dense** in the same five release runs on the Linux system above. Each 520 ms input used decimation 1 and the same active frequency 12.5 kHz above center. Every case used one tune and produced first audio at 57.63 ms. Percentages are medians of one test thread's CPU time relative to signal duration. Speed is the median real-time multiple at 64 channels.
+
+| MS/s | Spacing (kHz) | 2 channels | 8 channels | 32 channels | 64 channels | 64-channel speed |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2.5 | 25 | 4.98% | 4.97% | 4.98% | 4.94% | 20.18× |
+| 2.5 | 12.5 | 4.77% | 4.78% | 4.60% | 4.60% | 21.42× |
+| 10 | 25 | 12.62% | 12.76% | 12.63% | 12.45% | 7.98× |
+| 10 | 12.5 | 12.81% | 12.45% | 12.44% | 12.44% | 8.00× |
 
 ## Live Airspy check
 
