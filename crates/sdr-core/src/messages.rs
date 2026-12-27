@@ -66,7 +66,9 @@ pub struct ScannerTune {
     pub mode: DemodMode,
     pub bandwidth: f64,
     pub ctcss: CtcssMode,
+    pub ctcss_sustained: bool,
     pub voice_squelch: VoiceSquelchMode,
+    pub voice_squelch_open: bool,
 }
 
 /// How the SSTV decoder found an image's start — and so how sure it is

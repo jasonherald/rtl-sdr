@@ -11,7 +11,7 @@ use super::super::{
     update_bandwidth_row_range_for_mode,
 };
 use super::DspEventCtx;
-use crate::state::ScannerTarget;
+use crate::state::{ScannerStop, ScannerTarget};
 
 /// `DspToUi::ScannerActiveChannelChanged` arm of [`handle_dsp_message`], split out per
 /// the 50-NLOC gate (#817).
@@ -70,11 +70,7 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         #[allow(clippy::cast_precision_loss)]
         let freq_f64 = freq_hz as f64;
         state.center_frequency.set(freq_f64);
-        // Discard the previous pass without restoring its reference onto
-        // the new channel, even if it matches the same downlink.
-        if state.doppler_tracker.borrow_mut().set_active(None) {
-            ctx.status_bar.update_doppler(None);
-        }
+        end_previous_pass(ctx);
         state.last_dispatched_vfo_offset_hz.set(0.0);
         // Push the active-channel context to the
         // scanner-axis lock — drives the highlight
@@ -87,8 +83,8 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         sync_scanner_channel_widgets(ctx, freq_hz, demod_mode, bandwidth, &name);
         sync_scanner_channel_gates(
             ctx,
-            Some(ctcss.unwrap_or(sdr_radio::af_chain::CtcssMode::Off)),
-            voice_squelch,
+            Some((ctcss.unwrap_or(sdr_radio::af_chain::CtcssMode::Off), false)),
+            voice_squelch.map(|mode| (mode, false)),
         );
         scanner_panel.lockout_row.set_visible(true);
     } else {
@@ -218,25 +214,33 @@ fn sync_scanner_bandwidth(
 /// on. Split out per the 50-NLOC gate (#817).
 fn sync_scanner_channel_gates(
     ctx: &DspEventCtx,
-    ctcss: Option<sdr_radio::af_chain::CtcssMode>,
-    voice_squelch: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
+    ctcss: Option<(sdr_radio::af_chain::CtcssMode, bool)>,
+    voice_squelch: Option<(sdr_dsp::voice_squelch::VoiceSquelchMode, bool)>,
 ) {
     let radio = &ctx.radio_panel;
     // Gate notifications normally issue DSP commands. A mirror must
     // never queue those behind a bookmark or a newer scanner hop.
     let previous = ctx.state.suppress_gate_notify.replace(true);
-    if let Some(mode) = ctcss {
+    if let Some((mode, sustained)) = ctcss {
         let idx = sidebar::radio_panel::RadioPanel::ctcss_index_from_mode(mode);
         radio.ctcss_row.set_selected(idx);
-        radio.set_ctcss_sustained(false);
+        radio.set_ctcss_sustained(sustained);
     }
-    if let Some(mode) = voice_squelch {
+    if let Some((mode, open)) = voice_squelch {
         let idx = sidebar::radio_panel::RadioPanel::voice_squelch_index_from_mode(mode);
         radio.voice_squelch_row.set_selected(idx);
         radio.apply_voice_squelch_mode_ui(mode);
-        radio.set_voice_squelch_open(false);
+        radio.set_voice_squelch_open(open);
     }
     ctx.state.suppress_gate_notify.set(previous);
+}
+
+/// Discard the previous pass without restoring its reference onto the
+/// scanner channel, even if it happens to match the same downlink.
+fn end_previous_pass(ctx: &DspEventCtx) {
+    if ctx.state.doppler_tracker.borrow_mut().set_active(None) {
+        ctx.status_bar.update_doppler(None);
+    }
 }
 
 /// A late successful hop changed the receiver before the stop. Mirror
@@ -244,18 +248,27 @@ fn sync_scanner_channel_gates(
 /// scanner labels, lockout target, transcript marker or Doppler state.
 pub(super) fn on_scanner_stopped(ctx: &DspEventCtx, tune: crate::messages::ScannerTune) {
     let state = &ctx.state;
-    let Some(edits) = state.scanner_handoff.finish() else {
-        return;
+    let voice = (tune.voice_squelch, tune.voice_squelch_open);
+    let edits = match state.scanner_handoff.finish() {
+        None => return,
+        Some(ScannerStop::InheritVoice) => {
+            sync_scanner_channel_gates(ctx, None, Some(voice));
+            return;
+        }
+        Some(ScannerStop::Reconcile(edits)) => edits,
     };
     if !edits.center {
+        end_previous_pass(ctx);
         state.center_frequency.set(tune.center_hz);
         ctx.spectrum_handle.set_center_frequency(tune.center_hz);
-        let offset = if edits.offset {
-            state.last_dispatched_vfo_offset_hz.get()
-        } else {
-            state.last_dispatched_vfo_offset_hz.set(tune.vfo_hz);
-            tune.vfo_hz
-        };
+    }
+    // The hop can consume the only VFO reset echo. A later center tune
+    // inherits that reset unless a new gesture or pass owns the offset.
+    if !edits.offset && state.doppler_tracker.borrow().active().is_none() {
+        state.last_dispatched_vfo_offset_hz.set(tune.vfo_hz);
+    }
+    if !edits.center {
+        let offset = state.last_dispatched_vfo_offset_hz.get();
         ctx.radio_panel
             .update_distance_frequency(tune.center_hz + offset);
         super::on_vfo_offset_changed(&ctx.tune_ctx, offset);
@@ -270,8 +283,8 @@ pub(super) fn on_scanner_stopped(ctx: &DspEventCtx, tune: crate::messages::Scann
     }
     sync_scanner_channel_gates(
         ctx,
-        (!edits.ctcss).then_some(tune.ctcss),
-        (!edits.voice).then_some(tune.voice_squelch),
+        (!edits.ctcss).then_some((tune.ctcss, tune.ctcss_sustained)),
+        (!edits.voice).then_some(voice),
     );
 }
 

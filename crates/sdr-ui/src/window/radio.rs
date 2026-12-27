@@ -310,7 +310,9 @@ fn wire_af_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
 
     wire_notch_rows(panels, state);
 
-    wire_gate_rows(panels, state);
+    wire_ctcss_rows(panels, state);
+    wire_voice_mode(panels, state);
+    wire_voice_threshold(panels, state);
 }
 
 /// Notch filter enable/frequency rows.
@@ -336,9 +338,7 @@ fn wire_notch_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
         });
 }
 
-/// CTCSS tone/threshold + voice-squelch mode/threshold rows.
-/// Split out per the 50-NLOC gate (#817).
-fn wire_gate_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
+fn wire_ctcss_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
     // CTCSS tone selector
     let state_ctcss = Rc::clone(state);
     let radio_for_ctcss = panels.radio.clone();
@@ -366,7 +366,9 @@ fn wire_gate_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
             #[allow(clippy::cast_possible_truncation)]
             state_ctcss_thresh.send_dsp(UiToDsp::SetCtcssThreshold(row.value() as f32));
         });
+}
 
+fn wire_voice_mode(panels: &SidebarPanels, state: &Rc<AppState>) {
     // Voice squelch mode
     //
     // On mode change: tell the AF chain to rebuild its detector,
@@ -413,8 +415,9 @@ fn wire_gate_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
             radio_for_vs.apply_voice_squelch_mode_ui(mode);
             radio_for_vs.set_voice_squelch_open(false);
         });
+}
 
-    // Voice squelch threshold
+fn wire_voice_threshold(panels: &SidebarPanels, state: &Rc<AppState>) {
     let state_vs_thresh = Rc::clone(state);
     let voice_selector = panels.radio.voice_squelch_row.clone();
     panels

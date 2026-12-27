@@ -270,30 +270,7 @@ fn apply_tune_target(
     }
     ctx.freq_selector.set_frequency(freq_hz);
     ctx.spectrum_handle.set_center_frequency(freq_f64);
-    // Always queue the mode before the requested width. The DSP's
-    // `SetDemodMode` handler resets `state.bandwidth` to the new
-    // mode's `default_bandwidth` (e.g. 12.5 kHz for NFM) — see
-    // `crates/sdr-core/src/controller.rs::SetDemodMode`. So the
-    // explicit `SetBandwidth(bw_hz)` MUST land *after* the mode
-    // switch, otherwise SetDemodMode silently overwrites it and
-    // the satellite auto-record path (e.g. NOAA APT at 38 kHz)
-    // ends up at NFM's 12.5 kHz default — a 12.5 kHz channel
-    // filter throws away most of APT's ~38 kHz signal energy and
-    // the decoder hears static. Per silent-fail investigation
-    // following the NOAA 15 pass.
-    if let Some(idx) = demod_selector::demod_mode_to_index(mode) {
-        if state.scanner_handoff.pending() {
-            // The receiver may have changed mode without GTK seeing the
-            // hop. Even an unchanged selection must send this mode once.
-            let prior = state.suppress_demod_notify.replace(true);
-            ctx.demod_dropdown.set_selected(idx);
-            state.suppress_demod_notify.set(prior);
-            state.send_dsp(UiToDsp::SetDemodMode(mode));
-        } else {
-            ctx.demod_dropdown.set_selected(idx);
-        }
-    }
-    state.send_dsp(UiToDsp::SetBandwidth(bw_hz));
+    dispatch_target_filter(ctx, mode, bw_hz);
     // Update the bandwidth row's allowed range for the new mode
     // BEFORE setting the value. The dropdown notify above only
     // queues `SetDemodMode` to the DSP; the range update only
@@ -318,6 +295,34 @@ fn apply_tune_target(
         reason = reason,
         "TUNE_DISPATCH_COMPLETE"
     );
+}
+
+fn dispatch_target_filter(ctx: &TuneCtx, mode: sdr_types::DemodMode, bw_hz: f64) {
+    let state = &ctx.state;
+    // Always queue the mode before the requested width. The DSP's
+    // `SetDemodMode` handler resets `state.bandwidth` to the new
+    // mode's `default_bandwidth` (e.g. 12.5 kHz for NFM) — see
+    // `crates/sdr-core/src/controller.rs::SetDemodMode`. So the
+    // explicit `SetBandwidth(bw_hz)` MUST land *after* the mode
+    // switch, otherwise SetDemodMode silently overwrites it and
+    // the satellite auto-record path (e.g. NOAA APT at 38 kHz)
+    // ends up at NFM's 12.5 kHz default — a 12.5 kHz channel
+    // filter throws away most of APT's ~38 kHz signal energy and
+    // the decoder hears static. Per silent-fail investigation
+    // following the NOAA 15 pass.
+    if let Some(idx) = demod_selector::demod_mode_to_index(mode) {
+        if state.scanner_handoff.pending() {
+            // The receiver may have changed mode without GTK seeing the
+            // hop. Even an unchanged selection must send this mode once.
+            let prior = state.suppress_demod_notify.replace(true);
+            ctx.demod_dropdown.set_selected(idx);
+            state.suppress_demod_notify.set(prior);
+            state.send_dsp(UiToDsp::SetDemodMode(mode));
+        } else {
+            ctx.demod_dropdown.set_selected(idx);
+        }
+    }
+    state.send_dsp(UiToDsp::SetBandwidth(bw_hz));
 }
 
 /// Build the main application window and return the shared

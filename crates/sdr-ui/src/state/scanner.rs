@@ -16,6 +16,13 @@ pub(super) struct Pending {
     edits: Edits,
 }
 
+/// During a restart only the device-level voice gate carries over to
+/// channels with no override. The next accepted hop owns the dial.
+pub(crate) enum ScannerStop {
+    InheritVoice,
+    Reconcile(Edits),
+}
+
 /// Each control can be changed independently after requesting a stop.
 #[derive(Default, Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)]
@@ -82,6 +89,16 @@ impl ScannerHandoff {
     pub(crate) fn stale(&self, event: &DspToUi) -> bool {
         let mut pending = self.0.get();
         if pending.stops == 0 {
+            // Only a successful replacement hop supersedes the missed
+            // one. Idle and rejected channels leave the radio untouched.
+            if pending.missed_hop
+                && matches!(
+                    event,
+                    DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+                )
+            {
+                self.0.set(Pending::default());
+            }
             return false;
         }
         match event {
@@ -106,13 +123,25 @@ impl ScannerHandoff {
     }
 
     /// Only reconcile an actual hop missed by GTK, after the final stop.
-    pub(crate) fn finish(&self) -> Option<Edits> {
+    pub(crate) fn finish(&self) -> Option<ScannerStop> {
         let mut pending = self.0.take();
         pending.stops = pending.stops.checked_sub(1)?;
         if pending.stops != 0 {
             self.0.set(pending);
             return None;
         }
-        (pending.missed_hop && !pending.restarted).then_some(pending.edits)
+        if !pending.missed_hop {
+            return None;
+        }
+        if pending.restarted {
+            // If the new rotation turns out to be empty, its stop reply
+            // still needs to reconcile the last successful tune.
+            self.0.set(Pending {
+                missed_hop: true,
+                ..Pending::default()
+            });
+            return (!pending.edits.voice).then_some(ScannerStop::InheritVoice);
+        }
+        Some(ScannerStop::Reconcile(pending.edits))
     }
 }

@@ -54,14 +54,20 @@ fn hop(freq: u32) -> DspToUi {
 }
 
 fn stopped() -> DspToUi {
-    DspToUi::ScannerStopped(ScannerTune {
+    DspToUi::ScannerStopped(snapshot())
+}
+
+fn snapshot() -> ScannerTune {
+    ScannerTune {
         center_hz: f64::from(HOP),
         vfo_hz: 0.0,
         mode: DemodMode::Nfm,
         bandwidth: 12_500.0,
         ctcss: CtcssMode::Tone(123.0),
+        ctcss_sustained: false,
         voice_squelch: VoiceSquelchMode::Snr { threshold_db: 8.0 },
-    })
+        voice_squelch_open: false,
+    }
 }
 
 fn manual(ctx: &DspEventCtx, rx: &mpsc::Receiver<UiToDsp>) -> u64 {
@@ -103,10 +109,15 @@ fn assert_center(ctx: &DspEventCtx, hz: u32) {
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn late_scanner_hop_does_not_overwrite_a_newer_manual_tune() {
     let (ctx, rx) = scanning();
+    ctx.state.note_vfo_request(60_000.0);
+    ctx.spectrum_handle.set_vfo_offset(60_000.0);
     let id = manual(&ctx, &rx);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
     handle_dsp_message(hop(HOP), &ctx);
     assert_center(&ctx, MANUAL);
     handle_dsp_message(stopped(), &ctx);
+    assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 0.0);
+    assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 0.0);
     assert_mode(&ctx, DemodMode::Nfm, 12_500.0);
     assert_eq!(
         sidebar::RadioPanel::ctcss_mode_from_index(ctx.radio_panel.ctcss_row.selected()),
@@ -240,8 +251,17 @@ fn late_scanner_hop_cannot_replace_bookmark_profile_or_skip_an_unchanged_mode() 
 fn late_scanner_hop_stays_retired_across_rapid_restarts() {
     let (ctx, _rx) = scanning();
     let sw = &ctx.scanner_panel.master_switch;
+    handle_dsp_message(hop(145_500_000), &ctx);
+    assert!(ctx.scanner_panel.lockout_row.is_visible());
     for _ in 0..2 {
         sw.set_active(false);
+        assert!(ctx.state.scanner_target.borrow().is_none());
+        assert!(ctx.state.pending_channel_marker.borrow().is_none());
+        assert!(!ctx.scanner_panel.lockout_row.is_visible());
+        assert_eq!(
+            ctx.scanner_panel.active_channel_row.subtitle().as_deref(),
+            Some(sidebar::scanner_panel::ACTIVE_CHANNEL_PLACEHOLDER)
+        );
         sw.set_active(true);
     }
     let old = ctx.state.center_frequency.get();
@@ -264,9 +284,12 @@ fn late_scanner_hop_stays_retired_across_rapid_restarts() {
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn late_scanner_hop_is_the_actual_tune_on_an_ordinary_stop() {
     let (ctx, _rx) = scanning();
+    let sat = sdr_sat::KNOWN_SATELLITES[0];
+    assert!(ctx.state.doppler_tracker.borrow_mut().set_active(Some(sat)));
     ctx.scanner_panel.master_switch.set_active(false);
     handle_dsp_message(hop(HOP), &ctx);
     handle_dsp_message(stopped(), &ctx);
+    assert!(ctx.state.doppler_tracker.borrow().active().is_none());
     assert_center(&ctx, HOP);
     assert_mode(&ctx, DemodMode::Nfm, 12_500.0);
 }
@@ -320,4 +343,113 @@ fn late_scanner_hop_keeps_an_edited_voice_threshold_in_the_selected_units() {
         CtcssMode::Tone(123.0)
     );
     assert!(rx.try_recv().is_err());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn late_scanner_hop_preserves_gate_edges_before_the_stop_reply() {
+    let (ctx, rx) = scanning();
+    ctx.scanner_panel.master_switch.set_active(false);
+    handle_dsp_message(hop(HOP), &ctx);
+    handle_dsp_message(DspToUi::CtcssSustainedChanged(true), &ctx);
+    handle_dsp_message(DspToUi::VoiceSquelchOpenChanged(true), &ctx);
+    handle_dsp_message(
+        DspToUi::ScannerStopped(ScannerTune {
+            ctcss_sustained: true,
+            voice_squelch_open: true,
+            ..snapshot()
+        }),
+        &ctx,
+    );
+    for row in [
+        &ctx.radio_panel.ctcss_status_row,
+        &ctx.radio_panel.voice_squelch_status_row,
+    ] {
+        assert!(
+            row.subtitle()
+                .is_some_and(|text| text.ends_with("gate open"))
+        );
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::SetScannerEnabled(false))
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn late_scanner_hop_keeps_independent_bandwidth_and_offset_edits() {
+    let (ctx, rx) = scanning();
+    handle_dsp_message(hop(145_500_000), &ctx);
+    ctx.radio_panel.bandwidth_row.set_value(16_000.0);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::SetScannerEnabled(false))
+    ));
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetBandwidth(16_000.0))));
+    ctx.state.note_vfo_request(1_250.0);
+    ctx.spectrum_handle.set_vfo_offset(1_250.0);
+    handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
+    handle_dsp_message(hop(HOP), &ctx);
+    handle_dsp_message(stopped(), &ctx);
+    assert_mode(&ctx, DemodMode::Nfm, 16_000.0);
+    assert_eq!(ctx.state.center_frequency.get(), f64::from(HOP));
+    assert_eq!(ctx.freq_selector.frequency(), u64::from(HOP) + 1_250);
+    assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 1_250.0);
+    assert!(rx.try_recv().is_err());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn late_scanner_hop_is_reconciled_when_the_restart_has_no_channels() {
+    let (ctx, _rx) = scanning();
+    let sw = &ctx.scanner_panel.master_switch;
+    let old = ctx.state.center_frequency.get();
+    sw.set_active(false);
+    sw.set_active(true);
+    handle_dsp_message(hop(HOP), &ctx);
+    handle_dsp_message(stopped(), &ctx);
+    assert_eq!(ctx.state.center_frequency.get(), old);
+    handle_dsp_message(DspToUi::ScannerEmptyRotation, &ctx);
+    assert!(!sw.is_active());
+    handle_dsp_message(stopped(), &ctx);
+    assert_center(&ctx, HOP);
+    assert_mode(&ctx, DemodMode::Nfm, 12_500.0);
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn late_scanner_hop_passes_only_the_inherited_voice_gate_to_a_replacement() {
+    let (ctx, rx) = scanning();
+    let sw = &ctx.scanner_panel.master_switch;
+    sw.set_active(false);
+    sw.set_active(true);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::SetScannerEnabled(false))
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UiToDsp::SetScannerEnabled(true))
+    ));
+    handle_dsp_message(hop(HOP), &ctx);
+    handle_dsp_message(stopped(), &ctx);
+    let mut next = hop(MANUAL);
+    if let DspToUi::ScannerActiveChannelChanged { voice_squelch, .. } = &mut next {
+        *voice_squelch = None;
+    }
+    handle_dsp_message(next, &ctx);
+    assert_eq!(ctx.state.center_frequency.get(), f64::from(MANUAL));
+    assert_eq!(
+        ctx.radio_panel.voice_squelch_row.selected(),
+        sidebar::RadioPanel::voice_squelch_index_from_mode(snapshot().voice_squelch)
+    );
+    assert_eq!(ctx.radio_panel.voice_squelch_threshold_row.value(), 8.0);
+    assert!(rx.try_recv().is_err());
+    sw.set_active(false);
+    // The successful replacement consumed the deferred hop. A plain
+    // stop with no other missed event must not repaint these controls.
+    handle_dsp_message(stopped(), &ctx);
+    assert_center(&ctx, MANUAL);
 }

@@ -1,4 +1,6 @@
 use super::*;
+use sdr_dsp::voice_squelch::VoiceSquelchMode;
+use sdr_radio::af_chain::CtcssMode;
 use sdr_types::DemodMode;
 
 fn start_scan(
@@ -172,11 +174,7 @@ fn invalid_channel_filter_rejects_the_hop_before_hardware_tuning() {
     }
 }
 
-#[test]
-fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_idle() {
-    use sdr_dsp::voice_squelch::VoiceSquelchMode;
-    use sdr_radio::af_chain::CtcssMode;
-
+fn stop_tune_and_stop_again() -> Vec<DspToUi> {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
@@ -198,7 +196,12 @@ fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_i
     ] {
         handle_command(&mut state, &tx, cmd);
     }
-    let events: Vec<_> = drain(&rx)
+    drain(&rx)
+}
+
+#[test]
+fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_idle() {
+    let events: Vec<_> = stop_tune_and_stop_again()
         .into_iter()
         .filter(|m| {
             matches!(
@@ -215,7 +218,9 @@ fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_i
         bandwidth: 12_500.0,
         vfo_hz: 0.0,
         ctcss: CtcssMode::Tone(123.0),
+        ctcss_sustained: false,
         voice_squelch: VoiceSquelchMode::Snr { threshold_db: 8.0 },
+        voice_squelch_open: false,
     };
     let after = crate::messages::ScannerTune {
         center_hz: 162_550_000.0,

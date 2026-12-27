@@ -13,7 +13,7 @@ use sdr_types::DemodMode;
 use crate::messages::UiToDsp;
 
 mod scanner;
-pub(crate) use scanner::ScannerHandoff;
+pub(crate) use scanner::{ScannerHandoff, ScannerStop};
 
 /// Default center frequency in Hz (100 MHz — FM broadcast band).
 const DEFAULT_CENTER_FREQUENCY_HZ: f64 = 100_000_000.0;

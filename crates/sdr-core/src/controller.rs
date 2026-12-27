@@ -1426,7 +1426,9 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
                     mode: state.radio.current_mode(),
                     bandwidth: state.bandwidth,
                     ctcss: state.radio.ctcss_mode(),
+                    ctcss_sustained: state.radio.ctcss_sustained(),
                     voice_squelch: state.radio.voice_squelch_mode(),
+                    voice_squelch_open: state.radio.voice_squelch_open(),
                 }));
             }
         }
