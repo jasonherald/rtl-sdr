@@ -137,21 +137,35 @@ fn rtl_recovery_preserves_playback_but_failed_reader_restart_stops_it() {
     }
 }
 
+fn assert_satellite_reply(rig: &Rig, expected_error: Option<String>, running: bool) {
+    let reply = rig
+        .ui
+        .try_iter()
+        .find_map(|event| match event {
+            DspToUi::SatelliteTuneResult(result) => Some(result),
+            _ => None,
+        })
+        .expect("satellite handoff response");
+    if let Some(expected) = expected_error {
+        let error = reply.unwrap_err();
+        assert_eq!(error.stops_playback(), !running);
+        assert!(
+            matches!(error, crate::messages::SatelliteTuneError::Source(e)
+            if e.to_string() == expected)
+        );
+    } else {
+        reply.unwrap();
+    }
+}
+
 #[test]
 fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
-    for (failure, accepted, running) in [
-        (None, true, true),
-        (
-            Some(SourceError::TuneFailed("restored".into())),
-            false,
-            true,
-        ),
-        (
-            Some(SourceError::ReadFailed("USB reset".into())),
-            false,
-            false,
-        ),
+    for (failure, running) in [
+        (None, true),
+        (Some(SourceError::TuneFailed("restored".into())), true),
+        (Some(SourceError::ReadFailed("USB reset".into())), false),
     ] {
+        let accepted = failure.is_none();
         let expected = failure.as_ref().map(ToString::to_string);
         let mut rig = with_handoff(None, false, failure);
         let out = rig.start(false);
@@ -174,22 +188,7 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
             Err(mpsc::TryRecvError::Disconnected)
         ));
         assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
-        let reply = rig
-            .ui
-            .try_iter()
-            .find_map(|event| match event {
-                DspToUi::SatelliteTuneResult(result) => Some(result),
-                _ => None,
-            })
-            .expect("satellite handoff response");
-        assert_eq!(reply.is_ok(), accepted);
-        if let Err(error) = reply {
-            assert_eq!(error.stops_playback(), !running);
-            assert!(
-                matches!(error, crate::messages::SatelliteTuneError::Source(e)
-                if Some(e.to_string()) == expected)
-            );
-        }
+        assert_satellite_reply(&rig, expected, running);
     }
 }
 
