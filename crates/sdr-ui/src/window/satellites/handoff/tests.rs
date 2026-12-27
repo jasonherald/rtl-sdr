@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
+mod cancellation;
+
 fn imaging_receiver() -> (Rc<AppState>, mpsc::Receiver<UiToDsp>) {
     let (tx, rx) = mpsc::channel();
     let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
