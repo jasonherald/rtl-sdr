@@ -6,17 +6,12 @@ use super::ScanCluster;
 use crate::ScannerChannel;
 use sdr_dsp::fft::{FftEngine, RustFftEngine};
 use sdr_dsp::window;
-use sdr_types::{Complex, DemodMode, DspError, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
+use sdr_types::{Complex, DspError};
 
 mod band;
 use band::Band;
 
-// At most 100 looks per second. Even the narrowest channel needs at
-// least twelve bins across the passband. Cap memory for bad rate reports.
 const LOOKS_PER_SECOND: f64 = 100.0;
-const MAX_BIN_HZ: f64 = 250.0;
-const MIN_CHANNEL_BINS: f64 = 12.0;
-const MAX_FFT: u32 = 131_072;
 
 /// Why this window needs replanning or a sequential fallback.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +41,8 @@ pub struct ChannelActivity {
 
 /// A sample-clocked detector independent of the display FFT and its gates.
 /// All transforms, filter geometry and scratch buffers are prepared at setup.
+/// The caller owns settling and must verify each nomination before routing
+/// audio. This library stage of #888 leaves sequential scanning unchanged.
 pub struct ClusterDetector {
     fft: RustFftEngine,
     frame: Vec<Complex>,
@@ -77,30 +74,27 @@ impl ClusterDetector {
         if !cluster.center_range_hz.contains(&center_hz) {
             return Err(DetectorError::InvalidCenter);
         }
-        let indices = &cluster.channel_indices;
-        let len = fft_length(channels, indices, sample_rate_hz)?;
-        let mut bands = Vec::with_capacity(indices.len());
-        let mut activity = Vec::with_capacity(indices.len());
-        for &index in indices {
-            bands.push(Band::new(
-                &channels[index],
-                index,
-                center_hz,
-                sample_rate_hz,
-                len,
-            )?);
-            activity.push(ChannelActivity {
-                channel_index: index,
+        let (len, bands) = band::plan(
+            channels,
+            &cluster.channel_indices,
+            center_hz,
+            sample_rate_hz,
+        )?;
+        let activity = cluster
+            .channel_indices
+            .iter()
+            .map(|&channel_index| ChannelActivity {
+                channel_index,
                 candidate: false,
-            });
-        }
+            })
+            .collect();
 
         #[allow(clippy::cast_possible_truncation)]
         let window: Vec<_> = (0..len)
             .map(|i| window::blackman_harris(f64::from(i), f64::from(len)) as f32)
             .collect();
         let len = len as usize;
-        // fft_length bounds the rate by MAX_FFT * MAX_BIN_HZ.
+        // The band planner bounds the rate by MAX_FFT * MAX_BIN_HZ.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let stride = (sample_rate_hz / LOOKS_PER_SECOND).ceil() as usize;
         Ok(Self {
@@ -216,34 +210,6 @@ fn remove_dc_and_window(frame: &mut [Complex], window: &[f32], weight: f64) {
     for (sample, &w) in frame.iter_mut().zip(window) {
         *sample = (*sample - dc) * w;
     }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn fft_length(
-    channels: &[ScannerChannel],
-    indices: &[usize],
-    rate: f64,
-) -> Result<u32, DetectorError> {
-    if indices.is_empty() || !indices.windows(2).all(|pair| pair[0] < pair[1]) {
-        return Err(DetectorError::InvalidMembership);
-    }
-    let mut bin_hz = MAX_BIN_HZ;
-    for &index in indices {
-        let ch = channels
-            .get(index)
-            .ok_or(DetectorError::InvalidMembership)?;
-        if ch.demod_mode != DemodMode::Nfm
-            || !(NFM_MIN_BANDWIDTH..=NFM_MAX_BANDWIDTH).contains(&ch.bandwidth)
-        {
-            return Err(DetectorError::UnsupportedChannel { index });
-        }
-        bin_hz = bin_hz.min(ch.bandwidth / MIN_CHANNEL_BINS);
-    }
-    let bins = (rate / bin_hz).ceil();
-    if !rate.is_finite() || rate <= 0.0 || bins > f64::from(MAX_FFT) {
-        return Err(DetectorError::UnsupportedRate);
-    }
-    Ok((bins as u32).max(64).next_power_of_two())
 }
 
 #[cfg(test)]

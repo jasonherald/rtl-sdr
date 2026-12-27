@@ -1,6 +1,7 @@
 use super::*;
+use crate::cluster::tests::nfm as channel;
 use crate::cluster::{ClusterLimits, plan_clusters};
-use crate::{ChannelKey, DEFAULT_DWELL_MS, DEFAULT_HANG_MS};
+use sdr_types::DemodMode;
 
 // At 256 kS/s a 1024-point transform has 250 Hz bins, so this offset
 // falls halfway between bins. One stride is exactly 10 ms.
@@ -8,22 +9,6 @@ const RATE: u32 = 256_000;
 const CENTER: u64 = 146_000_000;
 const OFFSET: u64 = 30_125;
 const STEP: usize = 2_560;
-
-fn channel(frequency_hz: u64) -> ScannerChannel {
-    ScannerChannel {
-        key: ChannelKey {
-            name: frequency_hz.to_string(),
-            frequency_hz,
-        },
-        demod_mode: DemodMode::Nfm,
-        bandwidth: 12_500.0,
-        ctcss: None,
-        voice_squelch: None,
-        priority: 0,
-        dwell_ms: DEFAULT_DWELL_MS,
-        hang_ms: DEFAULT_HANG_MS,
-    }
-}
 
 fn window(channels: &[ScannerChannel]) -> ScanCluster {
     let limits = ClusterLimits {
@@ -228,4 +213,55 @@ fn long_transforms_never_skip_or_repeat_an_update() {
         d.push(chunk, |end, _| ends.push(end)).expect("valid IQ");
     }
     assert_eq!(ends, [8192, 16384, 24576]);
+}
+
+#[test]
+fn a_distant_carrier_does_not_hide_a_weak_call() {
+    let channels = [
+        channel(CENTER - OFFSET),
+        channel(CENTER + OFFSET),
+        channel(CENTER + 90_000),
+    ];
+    let mut d =
+        ClusterDetector::new(&channels, &window(&channels), CENTER, f64::from(RATE)).expect("fits");
+    let mut iq = tone(-30_125.0, RATE, RATE / 20);
+    for (sample, weak) in iq.iter_mut().zip(tone(30_125.0, RATE, RATE / 20)) {
+        *sample += weak * 0.0001;
+    }
+    let mut last = [false; 3];
+    d.push(&iq, |_, frame| {
+        last = [frame[0].candidate, frame[1].candidate, frame[2].candidate];
+    })
+    .expect("valid IQ");
+    assert_eq!(last, [true, true, false]);
+}
+
+#[test]
+fn planned_passbands_cannot_supply_noise_references() {
+    // Each channel alone has room for reference strips but together
+    // the four occupy every bin.
+    let channels = [0, 1, 2, 3].map(|i| channel(CENTER - 18_750 + i * 12_500));
+    assert!(matches!(
+        ClusterDetector::new(&channels, &window(&channels), CENTER, 50_000.0),
+        Err(DetectorError::InsufficientReference { .. })
+    ));
+}
+
+#[test]
+fn fft_failure_clears_an_active_partial_stream_before_returning() {
+    let mut d = detector();
+    let iq = carrier(30_125.0);
+    assert!(!tick(&mut d, &iq).1);
+    assert!(tick(&mut d, &iq).1);
+    d.push(&iq[..500], |_, _| unreachable!()).expect("partial");
+    // A backend expecting a different length fails on the next frame.
+    let original = std::mem::replace(&mut d.fft, RustFftEngine::new(64).expect("FFT"));
+    assert!(matches!(
+        d.push(&iq[500..], |_, _| unreachable!()),
+        Err(DspError::BufferTooSmall { .. })
+    ));
+    assert!(!d.activity[0].candidate);
+    d.fft = original;
+    assert_eq!(tick(&mut d, &iq), (1024, false));
+    assert_eq!(tick(&mut d, &iq), (3584, true));
 }

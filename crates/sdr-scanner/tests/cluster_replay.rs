@@ -56,6 +56,19 @@ fn mix_nfm(iq: &mut [Complex], call_ms: Range<usize>, offset_hz: f32, gain: f32)
     }
 }
 
+fn detector(channels: &[ScannerChannel]) -> ClusterDetector {
+    let limits = ClusterLimits {
+        capture_rate_hz: RATE,
+        edge_guard_hz: 16_000,
+        vfo_span_hz: RATE,
+        min_center_hz: CENTER,
+        max_center_hz: CENTER,
+    };
+    let plan = plan_clusters(channels, limits).expect("fixed capture");
+    assert_eq!(plan.len(), 1);
+    ClusterDetector::new(channels, &plan[0], CENTER, f64::from(RATE)).expect("NFM detector")
+}
+
 fn replay(iq: &[Complex]) -> [Vec<u64>; 5] {
     let mut channels = [
         channel("short call", -18_750),
@@ -65,17 +78,7 @@ fn replay(iq: &[Complex]) -> [Vec<u64>; 5] {
         channel("different tone", 18_750),
     ];
     channels[4].ctcss = Some(CtcssMode::Tone(123.0));
-    let limits = ClusterLimits {
-        capture_rate_hz: RATE,
-        edge_guard_hz: 16_000,
-        vfo_span_hz: RATE,
-        min_center_hz: CENTER,
-        max_center_hz: CENTER,
-    };
-    let plan = plan_clusters(&channels, limits).expect("fixed capture");
-    assert_eq!(plan.len(), 1);
-    let mut detector =
-        ClusterDetector::new(&channels, &plan[0], CENTER, f64::from(RATE)).expect("NFM detector");
+    let mut detector = detector(&channels);
     let mut edges: [Vec<u64>; 5] = Default::default();
     let mut updates = 0;
     // Block boundaries deliberately drift relative to the detector clock.
@@ -84,8 +87,9 @@ fn replay(iq: &[Complex]) -> [Vec<u64>; 5] {
             .push(block, |end_sample, activity| {
                 updates += 1;
                 assert_eq!(activity.len(), channels.len());
-                for item in activity {
-                    let history = &mut edges[item.channel_index];
+                for (index, item) in activity.iter().enumerate() {
+                    assert_eq!(item.channel_index, index);
+                    let history = &mut edges[index];
                     let was_active = history.len() % 2 == 1;
                     if item.candidate != was_active {
                         history.push(end_sample);
@@ -145,4 +149,32 @@ fn overlapping_calls_keep_independent_candidate_edges_in_noise() {
     // Both bookmarks see the carrier, even though 100 Hz fails the
     // second bookmark's 123 Hz gate at the later verification stage.
     assert_eq!(weak, wrong_tone);
+}
+
+#[test]
+fn simultaneous_neighbors_do_not_set_the_noise_floor_for_each_other() {
+    let mut iq = noise_recording();
+    let offsets = [-31_250, -18_750, -6_250, 6_250, 18_750, 31_250];
+    // Five contiguous 12.5 kHz calls and one silent bookmark. The
+    // middle channel is weaker than either of its immediate neighbors.
+    for (offset, gain) in offsets.into_iter().zip([0.18, 0.15, 0.03, 0.15, 0.18]) {
+        mix_nfm(&mut iq, 125..275, f32::from(offset), gain);
+    }
+    let channels = offsets.map(|offset| channel("adjacent", offset));
+    let mut detector = detector(&channels);
+    let mut frames = 0;
+    let ms = PER_MS as u64;
+    detector
+        .push(&iq, |end, activity| {
+            assert!(!activity[5].candidate);
+            if (160 * ms..270 * ms).contains(&end) {
+                assert!(
+                    activity[..5].iter().all(|ch| ch.candidate),
+                    "{end} {activity:?}"
+                );
+                frames += 1;
+            }
+        })
+        .expect("valid IQ");
+    assert_eq!(frames, 11);
 }

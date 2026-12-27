@@ -1,6 +1,12 @@
 //! Fractional channel integration and local noise tracking in linear power.
 
 use super::{DetectorError, ScannerChannel};
+use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
+
+const MAX_BIN_HZ: f64 = 250.0;
+const MIN_CHANNEL_BINS: f64 = 12.0;
+const MAX_FFT: u32 = 131_072;
+const STRIP_BINS: usize = 8;
 
 const REFERENCES_PER_SIDE: usize = 12;
 const MIN_REFERENCES: usize = 4;
@@ -13,6 +19,7 @@ const HOLD_RATIO: f64 = 4.0;
 // At the open threshold even a noiseless carrier should need more
 // power per bin than the window's far sidelobes (about -92 dB).
 const MIN_REFERENCE_FRACTION: f64 = 1e-10;
+const SIDELOBE_BINS: usize = 32;
 
 /// Signed FFT bin centers run from -N/2 through N/2. An edge halfway
 /// through a bin consumes that fraction of the bin's linear energy.
@@ -66,57 +73,136 @@ impl Gate {
     }
 }
 
-pub(super) struct Band {
-    low: Edge,
-    high: Edge,
-    width: f64,
-    reference_width: usize,
-    references: Vec<usize>,
-    gate: Gate,
+/// RF geometry checked once before sizing the FFT or computing bin indices.
+struct Passband {
+    index: usize,
+    offset: f64,
+    bandwidth: f64,
 }
 
-impl Band {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub(super) fn new(
+impl Passband {
+    fn new(
         channel: &ScannerChannel,
         index: usize,
         center: u64,
         rate: f64,
-        len: u32,
     ) -> Result<Self, DetectorError> {
-        // Subtract before converting so even large RF coordinates retain
-        // the sign and exact integer-Hz offset.
-        let distance = u32::try_from(channel.frequency_hz().abs_diff(center))
-            .map_err(|_| DetectorError::UnsupportedChannel { index })?;
-        if 2.0 * f64::from(distance) + channel.bandwidth > rate {
-            return Err(DetectorError::UnsupportedChannel { index });
+        let error = DetectorError::UnsupportedChannel { index };
+        // Subtract before converting so large RF coordinates retain the
+        // exact integer-Hz offset. All supported rates fit comfortably in u32.
+        let Ok(distance) = u32::try_from(channel.frequency_hz().abs_diff(center)) else {
+            return Err(error);
+        };
+        let bandwidth = channel.bandwidth;
+        if channel.demod_mode != DemodMode::Nfm
+            || !(NFM_MIN_BANDWIDTH..=NFM_MAX_BANDWIDTH).contains(&bandwidth)
+            || 2.0 * f64::from(distance) + bandwidth > rate
+        {
+            return Err(error);
         }
         let offset = if channel.frequency_hz() < center {
             -f64::from(distance)
         } else {
             f64::from(distance)
         };
-        let bins_per_hz = f64::from(len) / rate;
-        let middle = f64::from(len) * 0.5 + 0.5 + offset * bins_per_hz;
-        let width = channel.bandwidth * bins_per_hz;
-        let low = middle - width * 0.5;
-        let high = middle + width * 0.5;
+        Ok(Self {
+            index,
+            offset,
+            bandwidth,
+        })
+    }
 
-        // Use independent strips outside the main lobe. At a capture edge
-        // all reference strips may legitimately come from the same side.
-        let reference_width = ((width / 4.0).ceil() as usize).max(8);
-        let left = (low as usize).saturating_sub(GUARD_BINS);
-        let right = high.ceil() as usize + GUARD_BINS;
-        let mut references = Vec::with_capacity(REFERENCES_PER_SIDE * 2);
-        for i in 0..REFERENCES_PER_SIDE {
-            if let Some(start) = left.checked_sub((i + 1) * reference_width) {
-                references.push(start);
-            }
-            let start = right + i * reference_width;
-            if start + reference_width <= len as usize {
-                references.push(start);
-            }
-        }
+    fn bins(&self, len: u32, rate: f64) -> (f64, f64) {
+        let bins_per_hz = f64::from(len) / rate;
+        let middle = f64::from(len) * 0.5 + 0.5 + self.offset * bins_per_hz;
+        let half = self.bandwidth * bins_per_hz * 0.5;
+        (middle - half, middle + half)
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(super) fn plan(
+    channels: &[ScannerChannel],
+    indices: &[usize],
+    center: u64,
+    rate: f64,
+) -> Result<(u32, Vec<Band>), DetectorError> {
+    if indices.is_empty() || !indices.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(DetectorError::InvalidMembership);
+    }
+    if !rate.is_finite() || rate <= 0.0 || rate > MAX_BIN_HZ * f64::from(MAX_FFT) {
+        return Err(DetectorError::UnsupportedRate);
+    }
+    let mut bin_hz = MAX_BIN_HZ;
+    let mut passbands = Vec::with_capacity(indices.len());
+    for &index in indices {
+        let ch = channels
+            .get(index)
+            .ok_or(DetectorError::InvalidMembership)?;
+        let passband = Passband::new(ch, index, center, rate)?;
+        bin_hz = bin_hz.min(passband.bandwidth / MIN_CHANNEL_BINS);
+        passbands.push(passband);
+    }
+    let bins = (rate / bin_hz).ceil();
+    if bins > f64::from(MAX_FFT) {
+        return Err(DetectorError::UnsupportedRate);
+    }
+    let len = (bins as u32).max(64).next_power_of_two();
+    let strips = unoccupied_strips(&passbands, len, rate);
+    let bands = passbands
+        .iter()
+        .map(|passband| {
+            let (low, high) = passband.bins(len, rate);
+            Band::new(passband.index, low, high, &strips)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((len, bands))
+}
+
+/// Find full strips of unused spectrum once for the entire tuned window.
+/// Reserve a guard around every passband, even when the channel is quiet.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn unoccupied_strips(passbands: &[Passband], len: u32, rate: f64) -> Vec<usize> {
+    let mut free = vec![true; len as usize];
+    for passband in passbands {
+        let (low, high) = passband.bins(len, rate);
+        let first = (low as usize).saturating_sub(GUARD_BINS);
+        let end = (high.ceil() as usize + GUARD_BINS).min(free.len());
+        free[first..end].fill(false);
+    }
+    free.as_chunks::<STRIP_BINS>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, bins)| bins.iter().all(|&available| available))
+        .map(|(i, _)| i * STRIP_BINS)
+        .collect()
+}
+
+pub(super) struct Band {
+    low: Edge,
+    high: Edge,
+    width: f64,
+    references: Vec<usize>,
+    gate: Gate,
+}
+
+impl Band {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn new(index: usize, low: f64, high: f64, strips: &[usize]) -> Result<Self, DetectorError> {
+        let split = strips.partition_point(|&start| start < low as usize);
+        let first = split.saturating_sub(REFERENCES_PER_SIDE);
+        let end = (split + REFERENCES_PER_SIDE).min(strips.len());
+        let width = high - low;
+        // Do not borrow noise from the other end of a busy receiver window.
+        let reach = ((width * 6.0) as usize).max(STRIP_BINS * REFERENCES_PER_SIDE);
+        let left = (low as usize).saturating_sub(reach);
+        let right = high.ceil() as usize + reach;
+        let references: Vec<_> = strips[first..end]
+            .iter()
+            .copied()
+            .filter(|start| (left..right).contains(start))
+            .collect();
         if references.len() < MIN_REFERENCES {
             return Err(DetectorError::InsufficientReference { index });
         }
@@ -124,7 +210,6 @@ impl Band {
             low: Edge::new(low),
             high: Edge::new(high),
             width,
-            reference_width,
             references,
             gate: Gate::default(),
         })
@@ -142,14 +227,19 @@ impl Band {
         let mut scratch = [0.0; REFERENCES_PER_SIDE * 2];
         let powers = &mut scratch[..self.references.len()];
         for (power, &start) in powers.iter_mut().zip(&self.references) {
-            *power = prefix[start + self.reference_width] - prefix[start];
+            *power = prefix[start + STRIP_BINS] - prefix[start];
         }
         // An adjacent call can occupy exactly half of the strips in
         // a narrow capture. Use the lower median in that case.
         let mid = (powers.len() - 1) / 2;
         let median = *powers.select_nth_unstable_by(mid, f64::total_cmp).1;
-        let floor = prefix[prefix.len() - 2] * MIN_REFERENCE_FRACTION;
-        let reference = (median / self.reference_width as f64).max(floor);
+        // A strong carrier only raises the sidelobe floor nearby. The
+        // much smaller whole-transform term protects against roundoff.
+        let left = self.low.bin.saturating_sub(SIDELOBE_BINS);
+        let right = (self.high.bin + SIDELOBE_BINS + 1).min(prefix.len() - 1);
+        let floor = (prefix[right] - prefix[left]) * MIN_REFERENCE_FRACTION
+            + prefix[prefix.len() - 2] * 1e-13;
+        let reference = (median / STRIP_BINS as f64).max(floor);
         self.gate.update(signal, reference)
     }
 }
