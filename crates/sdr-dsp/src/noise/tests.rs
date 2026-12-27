@@ -695,6 +695,37 @@ const REARM_DISABLED_MANUAL_DB: f32 = -50.0;
 const REARM_SETTLED_MARGIN_DB: f32 = 1.0;
 
 #[test]
+fn auto_squelch_ready_only_after_first_threshold_decision() {
+    // Quiet enough for the capped floor estimate to converge during warmup.
+    const QUIET_AMPLITUDE: f32 = 1e-4;
+    let mut squelch = PowerSquelch::new(REARM_DISABLED_MANUAL_DB);
+    assert!(squelch.is_ready());
+    squelch.set_auto_squelch(true);
+    assert!(!squelch.is_ready());
+    let quiet = [Complex::new(QUIET_AMPLITUDE, 0.0); TEST_BLOCK_LEN];
+    let mut output = [Complex::default(); TEST_BLOCK_LEN];
+    for _ in 0..NOISE_FLOOR_SETTLE_BLOCKS {
+        squelch.process(&quiet, &mut output).unwrap();
+        assert!(squelch.is_open());
+        assert!(!squelch.is_ready());
+    }
+
+    squelch.process(&[], &mut output).unwrap();
+    squelch
+        .process(&[Complex::new(f32::NAN, 0.0)], &mut output)
+        .unwrap();
+    assert!(!squelch.is_ready());
+    squelch.process(&quiet, &mut output).unwrap();
+    assert!(squelch.is_ready());
+    assert!(!squelch.is_open());
+
+    squelch.rearm_auto_squelch();
+    assert!(!squelch.is_ready());
+    squelch.set_auto_squelch(false);
+    assert!(squelch.is_ready());
+}
+
+#[test]
 fn test_auto_squelch_tracks_noise_floor() {
     let mut squelch = PowerSquelch::new(-100.0);
     squelch.set_auto_squelch(true);
