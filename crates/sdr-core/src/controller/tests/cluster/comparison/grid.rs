@@ -6,6 +6,7 @@ pub(super) struct Signal {
     count: u16,
     pub(super) hz: i32,
     dense: bool,
+    owner: Option<i32>,
 }
 
 impl Signal {
@@ -40,68 +41,65 @@ impl Signal {
     }
 
     pub(super) fn expected(self) -> Option<i32> {
-        (0..i32::from(self.count))
-            .any(|i| self.offset(i) == self.hz)
-            .then_some(self.hz)
+        self.owner
     }
 }
 
-fn check_centers(indices: &[i32]) {
-    for dense in [false, true] {
-        let mut signal = Signal {
-            count: 64,
-            hz: 0,
-            dense,
-        };
-        for &index in indices {
-            signal.hz = signal.offset(index);
-            let scene = Scene::Grid(signal);
-            let m = run(AIRSPY_RATE, SourceType::Airspy, Mode::Cluster, scene);
-            check(&m, AIRSPY_RATE, Mode::Cluster, scene);
-        }
-    }
+fn check_signal(signal: Signal) {
+    let scene = Scene::Grid(signal);
+    let m = run(AIRSPY_RATE, SourceType::Airspy, Mode::Cluster, scene);
+    check(&m, AIRSPY_RATE, Mode::Cluster, scene);
 }
 
 #[test]
-fn edge_and_middle_calls_open_the_correct_channel_with_display_off() {
-    check_centers(&[0, 31, 32, 63]);
+fn every_center_owns_its_call_with_display_off() {
+    for dense in [false, true] {
+        for index in 0..64 {
+            let hz = if dense {
+                (index + 1) * STEP
+            } else {
+                (2 * index - 63) * STEP
+            };
+            check_signal(Signal {
+                count: 64,
+                hz,
+                dense,
+                owner: Some(hz),
+            });
+        }
+    }
 }
 
 #[test]
 fn adjacent_and_halfway_carriers_do_not_open_a_channel() {
     for hz in [STEP / 2, STEP * 32 + STEP / 2, STEP * 65] {
-        let scene = Scene::Grid(Signal {
+        check_signal(Signal {
             count: 64,
             hz,
             dense: true,
+            owner: None,
         });
-        let m = run(AIRSPY_RATE, SourceType::Airspy, Mode::Cluster, scene);
-        check(&m, AIRSPY_RATE, Mode::Cluster, scene);
     }
 }
 
 #[test]
-#[ignore = "full release sweep of both 64-channel grids"]
-fn every_center_owns_its_call() {
-    check_centers(&(0..64).collect::<Vec<_>>());
+fn off_center_carriers_open_only_the_nearest_channel() {
+    let center = STEP * 32;
+    for error in [-5_000, -4_000, 4_000, 5_000] {
+        check_signal(Signal {
+            count: 64,
+            hz: center + error,
+            dense: true,
+            owner: Some(center),
+        });
+    }
 }
 
-#[test]
-#[ignore = "release comparison with the Wide scaling control"]
-fn dense_channel_scaling() {
-    for &rate in sdr_source_airspy::DEFAULT_SAMPLE_RATES {
-        for count in [2, 8, 32, 64] {
-            let scene = Scene::Grid(Signal {
-                count,
-                hz: STEP,
-                dense: true,
-            });
-            let m = run(rate, SourceType::Airspy, Mode::Cluster, scene);
-            eprintln!(
-                "\n{}",
-                measurement_row(&m, rate, SourceType::Airspy, Mode::Cluster, scene)
-            );
-            check(&m, rate, Mode::Cluster, scene);
-        }
-    }
+pub(super) fn dense(count: u16) -> Scene {
+    Scene::Grid(Signal {
+        count,
+        hz: STEP,
+        dense: true,
+        owner: Some(STEP),
+    })
 }

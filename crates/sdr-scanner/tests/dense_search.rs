@@ -209,3 +209,17 @@ fn a_modulated_call_survives_a_louder_local_background_and_frequency_error() {
         assert_eq!(row, &[28]);
     }
 }
+
+#[test]
+fn off_center_calls_on_either_side_stay_with_the_closest_channel() {
+    let mut rx = detector(&channels(DENSE));
+    for (i, center) in [
+        (0, offset(0, DENSE)),
+        (29, offset(29, DENSE)),
+        (63, offset(63, DENSE)),
+    ] {
+        for error in [-5_000, -4_000, -3_000, -2_000, 2_000, 3_000, 4_000, 5_000] {
+            assert_calls(&mut rx, &[(center + error, 0.85)], &[i]);
+        }
+    }
+}

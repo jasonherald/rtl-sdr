@@ -3,6 +3,9 @@
 use super::{DetectorError, ScannerChannel};
 use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+mod contrast;
+use contrast::{Contrast, packed_channels};
+
 const MAX_BIN_HZ: f64 = 250.0;
 const MIN_CHANNEL_BINS: f64 = 12.0;
 const MAX_FFT: u32 = 131_072;
@@ -17,9 +20,6 @@ const RELEASE: u8 = 3;
 // leading edge. Require consecutive quiet looks before the attack.
 const QUIET_LOOKS: u8 = 3;
 // Ratios of mean channel power to nearby spectral density, not IF squelch dB.
-// A concentrated signal must exceed the equal-area outer half by 6 dB.
-// This also rejects raised in-band noise between distant reference strips.
-const CORE_RATIO: f64 = 4.0;
 const OPEN_RATIO: f64 = 8.0;
 const HOLD_RATIO: f64 = 4.0;
 // At the open threshold even a noiseless carrier should need more
@@ -175,7 +175,8 @@ pub(super) fn plan(
         .zip(packed)
         .map(|(passband, packed)| {
             let (low, high) = passband.bins(len, rate);
-            Band::new(passband.index, low, high, &strips, packed)
+            let contrast = packed.then(|| Contrast::new(low, high, f64::from(len) + 0.5));
+            Band::new(passband.index, low, high, &strips, contrast)
         })
         .collect::<Result<_, _>>()?;
     Ok((len, bands))
@@ -201,36 +202,12 @@ fn unoccupied_strips(passbands: &[Passband], len: u32, rate: f64) -> Vec<usize> 
         .collect()
 }
 
-// Adjacent equal-width filters with too little space for a full guarded
-// reference strip share an ambiguous edge. Keep indices in snapshot order
-// even on a downward sweep. Leave sparse and overlapping pairs alone.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "small fixed FFT guard and strip widths"
-)]
-fn packed_channels(passbands: &[Passband], bins_per_hz: f64) -> Vec<bool> {
-    let min_gap = (2 * GUARD_BINS + STRIP_BINS) as f64;
-    let mut order: Vec<_> = (0..passbands.len()).collect();
-    order.sort_unstable_by(|&a, &b| passbands[a].offset.total_cmp(&passbands[b].offset));
-    let mut packed = vec![false; passbands.len()];
-    for pair in order.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let (left, right) = (&passbands[a], &passbands[b]);
-        let gap = (right.offset - left.offset - left.bandwidth) * bins_per_hz;
-        if left.bandwidth.to_bits() == right.bandwidth.to_bits() && (0.0..min_gap).contains(&gap) {
-            packed[a] = true;
-            packed[b] = true;
-        }
-    }
-    packed
-}
-
 pub(super) struct Band {
     low: Edge,
     high: Edge,
     width: f64,
     references: Vec<usize>,
-    core: Option<(Edge, Edge)>,
+    contrast: Option<Contrast>,
     gate: Gate,
 }
 
@@ -241,7 +218,7 @@ impl Band {
         low: f64,
         high: f64,
         strips: &[usize],
-        packed: bool,
+        contrast: Option<Contrast>,
     ) -> Result<Self, DetectorError> {
         let split = strips.partition_point(|&start| start < low as usize);
         let first = split.saturating_sub(REFERENCES_PER_SIDE);
@@ -261,7 +238,7 @@ impl Band {
             // background on BOTH sides. Every strip still excludes every
             // planned passband, including the target and its neighbors.
             let per_side = (split - first).min(end - split);
-            if !packed || per_side < MIN_REFERENCES {
+            if contrast.is_none() || per_side < MIN_REFERENCES {
                 return Err(DetectorError::InsufficientReference { index });
             }
             references = strips[split - per_side..split + per_side].to_vec();
@@ -271,12 +248,7 @@ impl Band {
             high: Edge::new(high),
             width,
             references,
-            core: packed.then(|| {
-                (
-                    Edge::new(low + width * 0.25),
-                    Edge::new(high - width * 0.25),
-                )
-            }),
+            contrast,
             gate: Gate::default(),
         })
     }
@@ -297,15 +269,13 @@ impl Band {
 
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn update(&mut self, prefix: &[f64]) -> bool {
-        let total = self.high.integral(prefix) - self.low.integral(prefix);
-        // A carrier on a shared boundary can light up both filters, and
-        // broadband noise can be louder here than at the clean flanks.
-        // A tie at a boundary goes to neither channel.
-        let centered = self.core.as_ref().is_none_or(|(low, high)| {
-            let inner = high.integral(prefix) - low.integral(prefix);
-            inner > CORE_RATIO * (total - inner)
-        });
-        let signal = total / self.width;
+        let low = self.low.integral(prefix);
+        let high = self.high.integral(prefix);
+        let localized = self
+            .contrast
+            .as_ref()
+            .is_none_or(|c| c.accepts(prefix, low, high));
+        let signal = (high - low) / self.width;
         // Median strip power is robust to a strong adjacent channel
         // occupying a few strips. select_nth_unstable_by is in-place.
         let mut scratch = [0.0; REFERENCES_PER_SIDE * 2];
@@ -328,8 +298,8 @@ impl Band {
         // short-call verification, even while it stays below nomination.
         let candidate = self
             .gate
-            .update(if centered { signal } else { 0.0 }, reference);
-        if !centered && signal > self.gate.noise * HOLD_RATIO {
+            .update(if localized { signal } else { 0.0 }, reference);
+        if !localized && signal > self.gate.noise * HOLD_RATIO {
             self.gate.quiet = 0;
         }
         candidate
@@ -345,7 +315,15 @@ mod tests {
         // The nearest strips are beyond six channel widths. Test the
         // minimum on each side separately from the ordinary local path.
         let strips = [0, 8, 16, 24, 700, 708, 716, 724];
-        let plan = |refs: &[usize], packed| Band::new(7, 300.0, 340.0, refs, packed);
+        let plan = |refs: &[usize], packed: bool| {
+            Band::new(
+                7,
+                300.0,
+                340.0,
+                refs,
+                packed.then(|| Contrast::new(300.0, 340.0, 1024.5)),
+            )
+        };
         for refs in [&strips[1..], &strips[..7]] {
             assert!(matches!(
                 plan(refs, true),
@@ -358,14 +336,22 @@ mod tests {
 
     #[test]
     fn a_rejected_edge_is_not_quiet_history_for_fast_confirmation() {
-        let mut band = Band::new(0, 40.0, 80.0, &[0, 8, 16, 24], true).expect("local references");
+        let mut band = Band::new(
+            0,
+            40.0,
+            80.0,
+            &[0, 8, 16, 24],
+            Some(Contrast::new(40.0, 80.0, 118.5)),
+        )
+        .expect("local references");
         let mut prefix = [0.0; 120];
         // All the energy is at the low edge, then moves to the center.
-        prefix[42..].fill(1.0);
+        prefix[40..].fill(1.0);
+        prefix[41..].fill(2.0);
         for _ in 0..5 {
             assert!(!band.update(&prefix));
         }
-        prefix[42..61].fill(0.0);
+        prefix[40..61].fill(0.0);
         assert!(!band.update(&prefix));
         assert!(band.update(&prefix));
         assert!(!band.onset());

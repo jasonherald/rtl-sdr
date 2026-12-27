@@ -72,11 +72,12 @@ The [#1135](https://github.com/jasonherald/rtl-sdr/issues/1135) fixture packs 64
 - Use the confirmed complex rate after decimation and validate the proposed center with `ClusterDetector::new`. A geometric fit alone cannot guarantee enough clean reference spectrum. Replan with fewer channels or a different legal center on `InsufficientReference`. No channel may silently disappear.
 - The [band planner](../../crates/sdr-scanner/src/cluster/detector/band.rs) excludes all planned passbands plus four FFT bins on each edge. It prefers at least four nearby strips of eight unused bins each. A strip must fit completely. Filters with equal width and a nonnegative gap smaller than 16 bins have too little room for a guarded strip between them.
 - For such neighbors only, a channel short of local references may use the closest **equal number** of unused strips on either side, at least four and at most twelve per side. A fully covered capture fails. Reference quality can still vary across a wide band.
-- For closely spaced filters, the middle half of the channel must have over four times the power in both outer quarters combined. This extra check rejects energy concentrated on a shared boundary and reduces sensitivity to elevated background near the middle of the capture. A wide or off-center signal can be missed. A rejected edge does not count as quiet RF for fast confirmation. These checks nominate candidates. The receiver still verifies squelch and selects a single speaker.
+- For closely spaced filters, compare three overlapping half-width regions (left, middle and right). A region must carry over four times the power in the remainder of the channel. An offset call outside the middle region can qualify on either side when that half also carries over twice the power in the adjacent half-width across the edge. That check requires a fully sampled neighboring region.
+- These tests distinguish off-center calls from signals split evenly across a boundary. A very wide signal, a strong neighbor or energy near a tie can still prevent a nomination. A rejected edge does not count as quiet RF for fast confirmation. The receiver still verifies squelch and selects a single speaker.
 
 ### Replay results
 
-Run the release comparison above and the integration suite below. Both use generated IQ. The detector fixture centers both grids symmetrically on 146 MHz. The controller puts the packed grid above that tune so it can retain the same center, with the sparse control straddling DC as in **Wide**. The replay uses temporary channel lists through the existing Cluster controller. Range controls and multi-window search are separate work.
+Run the release comparison above for scaling. The two normal test commands below include all 128 detector positions and the full controller sweep. Both use generated IQ. The detector fixture centers both grids symmetrically on 146 MHz. The controller puts the packed grid above that tune so it can retain the same center, with the sparse control straddling DC as in **Wide**. The replay uses temporary channel lists through the existing Cluster controller. Range controls and multi-window search are separate work.
 
 ```sh
 cargo test --locked -p sdr-scanner --test dense_search
@@ -88,6 +89,8 @@ cargo test --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
 | --- | --- |
 | Single-channel detector trials, 64 per spacing | 128 correct nominations, 0 misses, 0 extra channel nominations |
 | Controller sweep, 64 per spacing | 128 correct audible owners per run, 0 misses, 0 wrong owners |
+| Packed detector with frequency error | 24 correct nominations at offsets of ±2, ±3, ±4 and ±5 kHz on the first, interior and last channels |
+| Controller calls at ±4 and ±5 kHz offset | 4 correct audible owners, 0 wrong owners |
 | Adjacent and halfway controller controls | 0 confirmed owners and 0 audible hits in 3 cases |
 
 The separate detector tests cover quiet and changing noise, a louder noise floor near the middle of the band, DC, two simultaneous calls, weak and strong neighbors, ambiguous boundaries and stream resets. The fixtures do not establish a live false alarm rate.
@@ -96,10 +99,10 @@ The table compares **Wide** and **Dense** in the same five release runs on the L
 
 | MS/s | Spacing (kHz) | 2 channels | 8 channels | 32 channels | 64 channels | 64-channel speed |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2.5 | 25 | 4.98% | 4.97% | 4.98% | 4.94% | 20.18× |
-| 2.5 | 12.5 | 4.77% | 4.78% | 4.60% | 4.60% | 21.42× |
-| 10 | 25 | 12.62% | 12.76% | 12.63% | 12.45% | 7.98× |
-| 10 | 12.5 | 12.81% | 12.45% | 12.44% | 12.44% | 8.00× |
+| 2.5 | 25 | 4.98% | 4.98% | 4.78% | 4.97% | 20.31× |
+| 2.5 | 12.5 | 4.78% | 4.94% | 4.94% | 4.89% | 20.40× |
+| 10 | 25 | 13.28% | 12.87% | 12.98% | 13.01% | 7.62× |
+| 10 | 12.5 | 12.86% | 12.74% | 12.54% | 12.64% | 7.82× |
 
 ## Live Airspy check
 
