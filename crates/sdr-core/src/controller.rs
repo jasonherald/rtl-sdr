@@ -2383,7 +2383,7 @@ fn process_iq_block(
             }
         }
         Err(e) => {
-            cluster::stop(state);
+            cluster::frontend_failed(state, &e);
             tracing::warn!("frontend processing error: {e}");
         }
     }

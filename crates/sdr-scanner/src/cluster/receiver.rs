@@ -218,10 +218,9 @@ impl ClusterReceiver {
         let audible = previous
             .audible
             .filter(|&old| count > 0 && selection.audible == Some(old));
-        let silence = self.advance_audio_clock();
+        count = self.advance_audio_clock(audible.map(|_| count));
         if audible.is_none() {
-            self.audio[..silence].fill(Stereo::default());
-            count = silence;
+            self.audio[..count].fill(Stereo::default());
         }
         Ok(ClusterBlock {
             end_sample,
@@ -246,11 +245,17 @@ impl ClusterReceiver {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    fn advance_audio_clock(&mut self) -> usize {
+    fn advance_audio_clock(&mut self, audible_frames: Option<usize>) -> usize {
         self.audio_phase += self.input.len() as f64 * AUDIO_RATE;
-        let frames = (self.audio_phase / self.detector.sample_rate_hz).floor();
-        self.audio_phase -= frames * self.detector.sample_rate_hz;
-        frames as usize
+        // An IF decimator can defer a sample across a block boundary.
+        // Count actual PCM during a call and reconcile any remainder in
+        // silence, even if a handoff discards that decimator's history.
+        let frames = audible_frames.unwrap_or_else(|| {
+            let due = (self.audio_phase / self.detector.sample_rate_hz).floor() as usize;
+            due.min(self.audio.len())
+        });
+        self.audio_phase -= frames as f64 * self.detector.sample_rate_hz;
+        frames
     }
 }
 

@@ -22,9 +22,13 @@ const MANUAL: ClusterSquelch = ClusterSquelch::Manual(-40.0);
 const CHUNKS: &[usize] = &[1, 997, 8_191, 33, 2_003, 511];
 
 fn receiver(channels: &[ScannerChannel], squelch: ClusterSquelch) -> ClusterReceiver {
+    receiver_at(channels, squelch, RATE)
+}
+
+fn receiver_at(channels: &[ScannerChannel], squelch: ClusterSquelch, rate: u32) -> ClusterReceiver {
     let limits = ClusterLimits {
-        capture_rate_hz: RATE,
-        vfo_span_hz: RATE,
+        capture_rate_hz: rate,
+        vfo_span_hz: rate,
         edge_guard_hz: 10_000,
         min_center_hz: CENTER,
         max_center_hz: CENTER,
@@ -36,14 +40,19 @@ fn receiver(channels: &[ScannerChannel], squelch: ClusterSquelch) -> ClusterRece
         priority_interruption: true,
         ..ClusterConfig::default()
     };
-    ClusterReceiver::new(channels, &plan[0], CENTER, f64::from(RATE), config).expect("receiver")
+    ClusterReceiver::new(channels, &plan[0], CENTER, f64::from(rate), config).expect("receiver")
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "unit amplitude IQ")]
 fn mix(iq: &mut [Complex], offset: i16, audio: f64, tone: f64) {
+    mix_at(iq, offset, audio, tone, RATE);
+}
+
+#[allow(clippy::cast_possible_truncation, reason = "unit amplitude IQ")]
+fn mix_at(iq: &mut [Complex], offset: i16, audio: f64, tone: f64, rate: u32) {
     // Integrate a 1.5 kHz voice deviation and 350 Hz CTCSS deviation directly.
     for (sample, n) in iq.iter_mut().zip(0_u32..) {
-        let t = TAU * f64::from(n) / f64::from(RATE);
+        let t = TAU * f64::from(n) / f64::from(rate);
         let phase = f64::from(offset) * t
             - (1_500.0 / audio) * (audio * t).cos()
             - (350.0 / tone) * (tone * t).cos();
@@ -236,4 +245,37 @@ fn silence_and_disabled_squelch_advance_without_opening_a_path() {
         );
         assert!(frames.iter().any(|frame| frame.selection.advance));
     }
+}
+
+#[test]
+fn airspy_handoff_reconciles_fractional_frames_at_the_first_silent_interval() {
+    const AIRSPY_RATE: u32 = 2_500_000;
+    const PER_MS: usize = AIRSPY_RATE as usize / 1_000;
+    let mut iq = vec![Complex::default(); 650 * PER_MS];
+    mix_at(&mut iq, LOWER, LOWER_AUDIO, 100.0, AIRSPY_RATE);
+    // Interrupt just as the IF decimator defers a sample to the next block.
+    mix_at(
+        &mut iq[370 * PER_MS..],
+        UPPER,
+        UPPER_AUDIO,
+        100.0,
+        AIRSPY_RATE,
+    );
+    let mut rx = receiver_at(&pair(), MANUAL, AIRSPY_RATE);
+    let mut emitted = 0_u64;
+    let mut changes = Vec::new();
+    rx.push(&iq, |block| {
+        emitted += block.audio.len() as u64;
+        let expected = block.end_sample * u64::from(AUDIO_RATE) / u64::from(AIRSPY_RATE);
+        if block.audible.is_none() {
+            assert_eq!(emitted, expected, "silent interval at {}", block.end_sample);
+        } else {
+            assert!(emitted.abs_diff(expected) <= 1);
+        }
+        if changes.last() != Some(&block.audible) {
+            changes.push(block.audible);
+        }
+    })
+    .expect("continuous Airspy IQ across the priority handoff");
+    assert_eq!(changes, [None, Some(1), None, Some(0)]);
 }

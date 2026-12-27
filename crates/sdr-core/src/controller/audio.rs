@@ -423,32 +423,39 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
             .audio_sink
             .write_samples(&state.audio_buf[..audio_count])
     {
-        // Terminal failures: surface to UI once and stop the sink.
-        if matches!(e, SinkError::Disconnected | SinkError::NotRunning) {
-            tracing::warn!(
-                sink_type = ?state.audio_sink_type,
-                "audio sink died: {e}"
-            );
-            // Distinct event for the network sink so the
-            // settings panel's status row can update
-            // independently of the toast for local
-            // device failures. Per issue #247.
-            if matches!(state.audio_sink_type, AudioSinkType::Network) {
-                let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Error {
-                    message: format!("{e}"),
-                }));
-            } else {
-                let _ = dsp_tx.send(DspToUi::Error(
-                    "Audio output lost — restart playback".to_string(),
-                ));
-            }
-            let _ = state.audio_sink.stop();
-            // Latch — see the docstring on
-            // `audio_sink_offline` for the
-            // full one-shot rationale.
-            state.audio_sink_offline = true;
-        } else {
-            tracing::debug!("audio write: {e}");
-        }
+        handle_sink_error(state, dsp_tx, &e);
     }
 }
+
+fn handle_sink_error(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &SinkError) {
+    // Terminal failures: surface to UI once and stop the sink.
+    if matches!(e, SinkError::Disconnected | SinkError::NotRunning) {
+        tracing::warn!(
+            sink_type = ?state.audio_sink_type,
+            "audio sink died: {e}"
+        );
+        // Distinct event for the network sink so the
+        // settings panel's status row can update
+        // independently of the toast for local
+        // device failures. Per issue #247.
+        if matches!(state.audio_sink_type, AudioSinkType::Network) {
+            let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Error {
+                message: format!("{e}"),
+            }));
+        } else {
+            let _ = dsp_tx.send(DspToUi::Error(
+                "Audio output lost — restart playback".to_string(),
+            ));
+        }
+        let _ = state.audio_sink.stop();
+        // Latch — see the docstring on
+        // `audio_sink_offline` for the
+        // full one-shot rationale.
+        state.audio_sink_offline = true;
+    } else {
+        tracing::debug!("audio write: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

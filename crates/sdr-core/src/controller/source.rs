@@ -601,13 +601,8 @@ pub(super) fn rebuild_frontend(state: &mut DspState) -> Result<(), String> {
     Ok(())
 }
 
-/// Copy every user setting that lives outside `IqFrontend::new`'s
-/// constructor arguments onto a freshly built frontend. The single place
-/// to extend when a new persisted frontend flag is added — `SetFftSize`,
-/// `SetWindowFunction` and `rebuild_frontend` all replace the frontend and
-/// previously each carried its own (drifting) copy of this list; the
-/// IQ-correction flag was missing from two of them. Per `CodeRabbit`
-/// round 1 on PR #781 / #692.
+/// Restore user settings after rebuilding the receive path. Display-only
+/// changes update the FFT in place and leave the signal path untouched.
 pub(super) fn apply_persisted_frontend_settings(state: &DspState, frontend: &mut IqFrontend) {
     frontend.set_invert_iq(state.invert_iq);
     frontend.set_iq_correction(state.iq_correction);
@@ -1410,18 +1405,8 @@ pub(super) fn handle_set_fft_size(
     size: usize,
 ) {
     tracing::debug!(fft_size = size, "set FFT size");
-    match IqFrontend::new(
-        state.frontend.sample_rate(),
-        state.frontend.decim_ratio(),
-        size,
-        state.window_fn,
-        state.dc_blocking,
-    ) {
-        Ok(mut new_frontend) => {
-            apply_persisted_frontend_settings(state, &mut new_frontend);
-            state.frontend = new_frontend;
-            state.fft_buf = vec![0.0; size];
-        }
+    match state.frontend.set_display_fft(size, state.window_fn) {
+        Ok(()) => state.fft_buf.resize(size, 0.0),
         Err(e) => {
             tracing::warn!("set FFT size failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("FFT size failed: {e}")));
@@ -1466,19 +1451,11 @@ pub(super) fn handle_set_window_function(
     window: sdr_pipeline::iq_frontend::FftWindow,
 ) {
     tracing::debug!(?window, "set window function");
-    state.window_fn = window;
-    match IqFrontend::new(
-        state.frontend.sample_rate(),
-        state.frontend.decim_ratio(),
-        state.frontend.fft_size(),
-        window,
-        state.dc_blocking,
-    ) {
-        Ok(mut new_frontend) => {
-            apply_persisted_frontend_settings(state, &mut new_frontend);
-            state.fft_buf = vec![0.0; new_frontend.fft_size()];
-            state.frontend = new_frontend;
-        }
+    match state
+        .frontend
+        .set_display_fft(state.frontend.fft_size(), window)
+    {
+        Ok(()) => state.window_fn = window,
         Err(e) => {
             tracing::warn!("set window function failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Window function failed: {e}")));

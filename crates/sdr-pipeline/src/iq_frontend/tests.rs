@@ -514,3 +514,51 @@ fn test_fft_set_enabled_idempotent() {
         "idempotent set_fft_enabled(true) must not reset cadence; got {fft_count}"
     );
 }
+
+#[test]
+fn display_fft_edits_preserve_the_receive_filters_and_partial_decimation() {
+    let prepare = || {
+        let mut fe =
+            IqFrontend::new(TEST_SAMPLE_RATE, 4, TEST_FFT_SIZE, FftWindow::Nuttall, true).unwrap();
+        fe.set_iq_correction(true);
+        fe.set_invert_iq(true);
+        fe.set_fft_rate(10.0);
+        fe.set_fft_enabled(false);
+        fe
+    };
+    let mut baseline = prepare();
+    let mut edited = prepare();
+    let input = vec![Complex::new(0.6, -0.3); TEST_FFT_SIZE + 3];
+    let mut expected = vec![Complex::default(); input.len()];
+    let mut actual = expected.clone();
+    let mut spectrum = vec![0.0; TEST_FFT_SIZE * 2];
+    for step in 0..4 {
+        match step {
+            1 => edited
+                .set_display_fft(TEST_FFT_SIZE * 2, FftWindow::Blackman)
+                .unwrap(),
+            2 => assert!(edited.set_display_fft(0, FftWindow::Nuttall).is_err()),
+            3 => edited
+                .set_display_fft(TEST_FFT_SIZE, FftWindow::Rectangular)
+                .unwrap(),
+            _ => {}
+        }
+        let (n, _) = baseline
+            .process(&input, &mut expected, &mut spectrum)
+            .unwrap();
+        assert_eq!(
+            edited.process(&input, &mut actual, &mut spectrum).unwrap(),
+            (n, false)
+        );
+        assert_eq!(actual[..n], expected[..n]);
+        assert_eq!(edited.fft_rate().to_bits(), 10.0_f64.to_bits());
+        assert!(!edited.fft_enabled());
+    }
+    edited.set_fft_enabled(true);
+    assert!(
+        edited
+            .process(&input, &mut actual, &mut spectrum)
+            .unwrap()
+            .1
+    );
+}
