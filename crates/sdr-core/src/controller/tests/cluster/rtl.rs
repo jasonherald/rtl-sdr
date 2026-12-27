@@ -100,7 +100,7 @@ fn rtl_discards_a_backlog_then_releases_the_owner_before_post_gap_audio() {
     }
     assert!(out.events.try_recv().is_err());
     assert!(out.speech.try_recv().is_err());
-    rig.acquire(&out, Input::Lower, 0);
+    rig.acquire_fresh_lower(&out);
     rig.read(Input::Lower);
     assert_packet(&rig, &out.speech.try_recv().unwrap(), 0, 1.0);
     rig.read(Input::Gap);

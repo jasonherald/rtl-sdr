@@ -94,6 +94,15 @@ fn panel_uses_confirmed_nfm_ownership_for_pre_volume_asr_and_manual_return() {
     assert!(
         matches!(worker.try_recv(), Ok(ChannelChanged(Some(a))) if a.frequency_hz == bookmark(-OFFSET).key.frequency_hz)
     );
+    // The lower channel arrived after quiet. Its confirmed opening is
+    // delivered after the owner boundary, before the next live read.
+    assert!(matches!(worker.try_recv(), Ok(SquelchOpened)));
+    for _ in 0..4 {
+        assert!(
+            matches!(worker.try_recv(), Ok(Samples(pcm)) if pcm.iter().any(|s| s.abs()>PCM_FLOOR))
+        );
+    }
+    assert!(worker.try_recv().is_err());
     rig.command(UiToDsp::SetScannerEnabled(false));
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
     assert_eq!(rig.state.radio.current_mode(), DemodMode::Wfm);

@@ -97,9 +97,6 @@ impl ClusterDetector {
             .map(|i| window::blackman_harris(f64::from(i), f64::from(len)) as f32)
             .collect();
         let len = len as usize;
-        // The band planner bounds the rate by MAX_FFT * MAX_BIN_HZ.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let stride = (sample_rate_hz / LOOKS_PER_SECOND).ceil() as usize;
         Ok(Self {
             fft: RustFftEngine::new(len)?,
             frame: vec![Complex::default(); len],
@@ -109,10 +106,35 @@ impl ClusterDetector {
             bands,
             activity,
             sample_rate_hz,
-            stride: stride.max(len),
+            stride: Self::nominal_stride(sample_rate_hz).max(len),
             position: 0,
             elapsed: 0,
         })
+    }
+
+    // The band planner bounds the rate by MAX_FFT * MAX_BIN_HZ.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(super) fn nominal_stride(rate: f64) -> usize {
+        (rate / LOOKS_PER_SECOND).ceil() as usize
+    }
+
+    /// Return a slot only on the actual rising edge, never on a later
+    /// retry or a carrier that was active when the window opened.
+    pub(super) fn onset_slot(&self, index: usize) -> Option<usize> {
+        // Narrow filters can require a longer FFT. Keep those on
+        // standard verification so the pre-roll stays near 30 ms.
+        if self.stride > Self::nominal_stride(self.sample_rate_hz) {
+            return None;
+        }
+        let slot = self
+            .activity
+            .iter()
+            .position(|a| a.channel_index == index)?;
+        self.bands[slot].onset().then_some(slot)
+    }
+
+    pub(super) fn sustained(&self, slot: usize) -> bool {
+        self.bands[slot].sustained()
     }
 
     /// The first FFT completes before the first full stride. This is

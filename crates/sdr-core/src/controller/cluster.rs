@@ -196,6 +196,10 @@ fn begin(
         reset_manual_path(state);
         return;
     }
+    state.audio_buf.clear();
+    state
+        .audio_buf
+        .reserve(rotation.max_frames_per_read(state.iq_buf.len()));
     state.cluster = Some(Box::new(Session {
         rotation,
         home,

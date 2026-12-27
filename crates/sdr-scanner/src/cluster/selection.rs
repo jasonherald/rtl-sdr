@@ -10,6 +10,8 @@ use sdr_radio::RadioModule;
 use sdr_radio::af_chain::CtcssMode;
 use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+mod onset;
+
 // Leave room for voice integration and a fresh threshold decision
 // after the last pass-through calibration block.
 const POST_CALIBRATION_MS: f64 = 250.0;
@@ -36,8 +38,8 @@ pub struct Selection {
     /// Confirmed speaker/transcript owner, retained during hang and
     /// tentative priority checks. Never announce an unverified candidate.
     pub owner: Option<usize>,
-    /// Only this channel can supply audio and transcript samples. Never
-    /// replay the verification interval, even when it ends in success.
+    /// Only this confirmed channel can supply audio and transcript samples.
+    /// A receiver can release its verified onset after confirmation.
     pub audible: Option<usize>,
     /// One idle dwell completed. Rotate if another window exists. With
     /// a single window keep feeding the same stream without retuning.

@@ -66,6 +66,37 @@ fn frame<const N: usize>(
 }
 
 #[test]
+fn idle_selector_cannot_authorize_buffered_audio() {
+    let mut s = selector(&[0]);
+    assert_eq!(s.verify_onset(0, OPEN, true), None);
+    assert_eq!(s.selection(), Selection::default());
+}
+
+#[test]
+fn full_buffer_cannot_bypass_settling() {
+    let mut s = selector(&[0]);
+    let pending = frame(&mut s, 10, [true], None);
+    assert_eq!(pending.selected, Some(0));
+    assert_eq!(frame(&mut s, 39, [true], Some(OPEN)), pending);
+    assert_eq!(s.verify_onset(0, OPEN, true), None);
+    assert_eq!(s.selection().owner, None);
+    assert_eq!(s.selection().audible, None);
+    // The early request also leaves standard provisional verification intact.
+    assert_eq!(frame(&mut s, 139, [true], Some(OPEN)), pending);
+    assert_eq!(frame(&mut s, 140, [true], Some(OPEN)).owner, Some(0));
+}
+
+#[test]
+fn fresh_priority_cannot_release_audio_over_a_held_call() {
+    let mut s = interrupt_normal();
+    let held = frame(&mut s, 110, [true, true], Some(PRIORITY));
+    assert_eq!(frame(&mut s, 140, [true, true], Some(PRIORITY)), held);
+    assert_eq!(s.verify_onset(1, PRIORITY, true), None);
+    assert_eq!(s.selection().owner, Some(0));
+    assert_eq!(s.selection().audible, None);
+}
+
+#[test]
 fn rejects_invalid_snapshots_and_gate_settings() {
     let ch = channel(0);
     let detector =

@@ -136,6 +136,14 @@ impl ClusterRotation {
         self.max_frames
     }
 
+    /// Stereo frames to reserve for one read, including delayed audio
+    /// from earlier reads. Each speech packet still covers one interval.
+    #[must_use]
+    pub fn max_frames_per_read(&self, pairs: usize) -> usize {
+        self.max_frames
+            .saturating_mul(ClusterReceiver::max_intervals(self.rate, pairs))
+    }
+
     /// Feed only confirmed, settled IQ. On `true`, discard the remainder
     /// of this read and confirm the new visit before feeding more samples.
     /// On error, abandon the rotation.

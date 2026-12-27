@@ -12,6 +12,9 @@ use sdr_radio::{DeemphasisMode, RadioError, RadioModule, af_chain::CtcssMode};
 use sdr_types::{Complex, DemodMode, DspError, Stereo};
 use std::sync::Arc;
 
+mod onset;
+use onset::{Decision, PreRoll};
+
 const AUDIO_RATE: f64 = 48_000.0;
 const RESAMPLER_MARGIN: usize = 16;
 
@@ -67,7 +70,9 @@ pub enum ReceiveError {
     InvalidSamples,
 }
 
-/// A completed interval. The selection applies at its *end*. Only
+/// A completed interval. `end_sample` is the original IQ boundary.
+/// The selection is the decision at release, which can follow the
+/// captured interval when a fresh call has just been confirmed. Only
 /// `audible` identifies the owner of the enclosed stereo 48 kHz audio.
 /// When absent the speaker gets silence and transcription gets no speech.
 pub struct ClusterBlock<'a> {
@@ -91,7 +96,8 @@ pub struct ClusterReceiver {
     path: Option<Path>,
     input: Vec<Complex>,
     audio: Vec<Stereo>,
-    audio_phase: f64,
+    clock: AudioClock,
+    onset: PreRoll,
 }
 
 impl ClusterReceiver {
@@ -127,29 +133,39 @@ impl ClusterReceiver {
         selector.set_squelch_active(config.squelch != ClusterSquelch::Disabled);
         let input = Vec::with_capacity(detector.stride);
         let silence = output_len(detector.stride, AUDIO_RATE, rate);
-        let mut receiver = Self {
+        // Validate the shared IF and resampling ratio at setup. Keep the
+        // untouched first path ready for a possible first nomination.
+        let first = window.channel_indices[0];
+        let path = Path::new(first, &channels[first], center_hz, &detector, config)?;
+        let frames = path
+            .radio
+            .max_output_samples(path.baseband.len())
+            .max(silence);
+        Ok(Self {
             detector,
             selector,
             channels,
             config,
             center_hz,
             current: Selection::default(),
-            path: None,
+            path: Some(path),
             input,
-            audio: Vec::new(),
-            audio_phase: 0.0,
-        };
-        // Validate the shared IF and resampling ratio at setup. Keep the
-        // untouched first path ready for a possible first nomination.
-        let first = window.channel_indices[0];
-        let path = receiver.prepare(first)?;
-        // Every path in this window has the same NFM IF and AF rates.
-        let frames = path.radio.max_output_samples(path.baseband.len());
-        receiver
-            .audio
-            .resize(frames.max(silence), Stereo::default());
-        receiver.path = Some(path);
-        Ok(receiver)
+            audio: vec![Stereo::default(); frames],
+            clock: AudioClock {
+                phase: 0.0,
+                rate,
+                frames,
+            },
+            onset: PreRoll::new(frames),
+        })
+    }
+
+    // A read can finish a partially filled interval with its first
+    // sample. Later boundaries are at least one nominal stride apart.
+    pub(super) fn max_intervals(rate: f64, pairs: usize) -> usize {
+        pairs
+            .div_ceil(ClusterDetector::nominal_stride(rate))
+            .saturating_add(onset::HISTORY)
     }
 
     /// Upper bound for one output interval, including resampler headroom.
@@ -162,15 +178,18 @@ impl ClusterReceiver {
     pub fn reset(&mut self) {
         self.detector.reset();
         self.selector.reset();
+        self.onset.reset();
         self.current = Selection::default();
         self.path = None;
         self.input.clear();
         self.audio.fill(Stereo::default());
-        self.audio_phase = 0.0;
+        self.clock.phase = 0.0;
     }
 
     /// Process any number of intervals from a contiguous, settled stream.
-    /// Never feed the confirming or closing interval to either consumer.
+    /// During a fresh manual-squelch probe up to three intervals can
+    /// be deferred. They are released together on confirmation, or as
+    /// silence on rejection. A closing interval always remains muted.
     /// On error the receiver is reset. Discard any earlier queued output
     /// at a stream boundary before accepting a new generation.
     pub fn push(
@@ -202,8 +221,8 @@ impl ClusterReceiver {
             self.input.extend_from_slice(&iq[..n]);
             iq = &iq[n..];
             if self.input.len() == size {
-                let stop = match self.process_interval() {
-                    Ok(block) => emit(block),
+                let stop = match self.process_interval(&mut emit) {
+                    Ok(stop) => stop,
                     Err(error) => {
                         self.reset();
                         return Err(error);
@@ -218,7 +237,10 @@ impl ClusterReceiver {
         Ok(false)
     }
 
-    fn process_interval(&mut self) -> Result<ClusterBlock<'_>, ReceiveError> {
+    fn process_interval(
+        &mut self,
+        emit: &mut impl FnMut(ClusterBlock<'_>) -> bool,
+    ) -> Result<bool, ReceiveError> {
         let previous = self.current;
         let mut count = 0;
         let mut gates = None;
@@ -234,55 +256,87 @@ impl ClusterReceiver {
         })?;
         let (end_sample, selection) = frame.ok_or(SelectionError::StaleFrame)?;
         let selection = selection?;
-        if selection.selected != previous.selected
+        let decision = self.onset.check(&self.detector, &mut self.selector, gates);
+        let confirmed = match decision {
+            Decision::Confirmed(verified) => Some(verified),
+            _ => None,
+        };
+        self.select_path(confirmed.unwrap_or(selection))?;
+        let audible = self
+            .current
+            .audible
+            .filter(|&index| count > 0 && (previous.audible == Some(index) || confirmed.is_some()));
+        if matches!(decision, Decision::Hold) {
+            self.onset
+                .hold(end_sample, self.current, &self.audio[..count]);
+            return Ok(false);
+        }
+        self.onset
+            .release(confirmed, &mut self.clock, self.detector.stride, emit);
+        count = self.clock.advance(self.input.len(), audible.map(|_| count));
+        if audible.is_none() {
+            self.audio[..count].fill(Stereo::default());
+        }
+        Ok(emit(ClusterBlock {
+            end_sample,
+            selection: self.current,
+            audible,
+            audio: &self.audio[..count],
+        }))
+    }
+
+    fn select_path(&mut self, selection: Selection) -> Result<(), ReceiveError> {
+        if self.current.selected.is_none()
+            && let Some(index) = selection.selected
+            && matches!(self.config.squelch, ClusterSquelch::Manual(_))
+        {
+            self.onset.start(&self.detector, index);
+        }
+        if selection.selected != self.current.selected
             && self.path.as_ref().map(|p| p.index) != selection.selected
         {
             self.path = selection
                 .selected
-                .map(|index| self.prepare(index))
+                .map(|index| {
+                    Path::new(
+                        index,
+                        &self.channels[index],
+                        self.center_hz,
+                        &self.detector,
+                        self.config,
+                    )
+                })
                 .transpose()?;
         }
         self.current = selection;
-        let audible = previous
-            .audible
-            .filter(|&old| count > 0 && selection.audible == Some(old));
-        count = self.advance_audio_clock(audible.map(|_| count));
-        if audible.is_none() {
-            self.audio[..count].fill(Stereo::default());
-        }
-        Ok(ClusterBlock {
-            end_sample,
-            selection,
-            audible,
-            audio: &self.audio[..count],
-        })
+        Ok(())
     }
+}
 
-    fn prepare(&self, index: usize) -> Result<Path, ReceiveError> {
-        let ch = &self.channels[index];
-        // The detector checked the whole passband and bounds the rate
-        // far below i32::MAX. Subtract before conversion for RF precision.
-        let delta = i128::from(ch.frequency_hz()) - i128::from(self.center_hz);
-        let offset =
-            i32::try_from(delta).map_err(|_| DetectorError::UnsupportedChannel { index })?;
-        Path::new(index, ch, f64::from(offset), &self.detector, self.config)
-    }
+// Advance once per released interval, including rejected pre-roll.
+// Deferred intervals always span one full detector stride.
+struct AudioClock {
+    phase: f64,
+    rate: f64,
+    frames: usize,
+}
 
+impl AudioClock {
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    fn advance_audio_clock(&mut self, audible_frames: Option<usize>) -> usize {
-        self.audio_phase += self.input.len() as f64 * AUDIO_RATE;
+    fn advance(&mut self, pairs: usize, audible_frames: Option<usize>) -> usize {
+        self.phase += pairs as f64 * AUDIO_RATE;
         // An IF decimator can defer a sample across a block boundary.
         // Count actual PCM during a call and reconcile any remainder in
         // silence, even if a handoff discards that decimator's history.
         let frames = audible_frames.unwrap_or_else(|| {
-            let due = (self.audio_phase / self.detector.sample_rate_hz).floor() as usize;
-            due.min(self.audio.len())
+            let due = (self.phase / self.rate).floor() as usize;
+            due.min(self.frames)
         });
-        self.audio_phase -= frames as f64 * self.detector.sample_rate_hz;
+        self.phase -= frames as f64 * self.rate;
         frames
     }
 }
@@ -307,10 +361,14 @@ impl Path {
     fn new(
         index: usize,
         ch: &ScannerChannel,
-        offset: f64,
+        center_hz: u64,
         detector: &ClusterDetector,
         config: ClusterConfig,
     ) -> Result<Self, ReceiveError> {
+        // Subtract before conversion for RF precision.
+        let delta = i128::from(ch.frequency_hz()) - i128::from(center_hz);
+        let offset =
+            i32::try_from(delta).map_err(|_| DetectorError::UnsupportedChannel { index })?;
         let mut radio = RadioModule::new(AUDIO_RATE)?;
         radio.set_mode(DemodMode::Nfm)?;
         let rate = detector.sample_rate_hz;
@@ -337,7 +395,7 @@ impl Path {
         radio.set_voice_squelch_mode(ch.voice_squelch.unwrap_or(config.device_voice))?;
         Ok(Self {
             index,
-            vfo: RxVfo::new(rate, if_rate, ch.bandwidth, offset)?,
+            vfo: RxVfo::new(rate, if_rate, ch.bandwidth, f64::from(offset))?,
             radio,
             baseband: vec![Complex::default(); output_len(detector.stride, if_rate, rate)],
         })

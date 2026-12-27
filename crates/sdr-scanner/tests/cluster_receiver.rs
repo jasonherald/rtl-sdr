@@ -1,6 +1,8 @@
 //! Settled wideband IQ through the complete single-speaker receiver.
 
 mod common;
+#[path = "cluster_receiver/onset.rs"]
+mod onset;
 use common::{CENTER, channel};
 use sdr_radio::af_chain::CtcssMode;
 use sdr_scanner::ScannerChannel;
@@ -87,8 +89,8 @@ fn replay(rx: &mut ClusterReceiver, mut iq: &[Complex], chunks: &[usize]) -> Vec
                 emitted,
                 block.end_sample * u64::from(AUDIO_RATE) / u64::from(RATE)
             );
-            // Neither a successful probe nor a closing gate can release
-            // the PCM from the interval that established that transition.
+            // These cases use standard verification (see onset.rs for
+            // fresh calls). Keep both transition intervals silent.
             let next = block.selection.audible;
             let routed = next.filter(|&index| Some(index) == prior);
             assert_eq!(block.audible, routed, "at sample {}", block.end_sample);
