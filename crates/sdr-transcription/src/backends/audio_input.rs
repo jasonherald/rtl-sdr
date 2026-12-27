@@ -90,14 +90,14 @@ impl AudioInput<'_> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::backend::test_channel;
     use TranscriptionInput::{ChannelChanged, Samples, SquelchClosed, SquelchOpened};
 
     // Hold all samples until flush, like a detector with speech in progress.
     #[derive(Default)]
-    struct BufferedVad {
+    pub(in crate::backends) struct BufferedVad {
         audio: Vec<f32>,
         ready: Option<Vec<f32>>,
         resets: usize,

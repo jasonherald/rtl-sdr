@@ -17,7 +17,7 @@ use crate::backend::{
     TranscriptionEvent, TranscriptionInput,
 };
 use crate::backends::earshot_vad::EarshotVad;
-use crate::{TranscriptOwner, denoise, model};
+use crate::{denoise, model};
 
 /// Bounded channel capacity for audio buffers from DSP → backend.
 /// Each buffer is ~1024-4096 stereo samples (~20-80 ms). At
@@ -242,47 +242,62 @@ fn run_worker_inner(
     // UI slider doesn't break, but it's no longer read here — the VAD
     // subsumes its purpose. A follow-up PR can retire the slider.
     let _ = silence_threshold; // preserved for API compatibility
-    AudioInput {
+    let input = AudioInput {
         rx: audio_rx,
         cancel,
         timeout: AUDIO_RECV_TIMEOUT,
-    }
-    .run_vad(
-        &mut EarshotVad::new(),
-        Vec::with_capacity(CHUNK_SAMPLES * 2),
-        |_| {},
-        |mut segment, channel| {
-            if cancel.load(Ordering::Relaxed) {
-                return false;
-            }
-            decode_and_emit_segment(
-                &mut state,
-                &mut segment,
-                event_tx,
-                noise_gate_ratio,
-                audio_enhancement,
-                channel,
-            );
-            true
-        },
-    );
+    };
+    transcribe(&input, &mut EarshotVad::new(), event_tx, |segment| {
+        decode_segment(&mut state, segment, noise_gate_ratio, audio_enhancement)
+    });
     Ok(())
 }
 
-/// Denoise a VAD-completed speech segment, run Whisper inference,
-/// filter hallucinations, and emit the result on `event_tx` as a
-/// `TranscriptionEvent::Text`. Extracted so the main audio loop and
-/// the on-exit flush path share one implementation — they need
-/// identical behavior but differ in what they do on error (the main
-/// loop continues, the flush path returns either way).
-fn decode_and_emit_segment(
+/// Keep the detector's owner with the segment through inference. A cancelled
+/// session or closed UI should not start more inference on a backlog.
+fn transcribe(
+    input: &AudioInput<'_>,
+    vad: &mut impl crate::vad::VoiceActivityDetector,
+    event_tx: &mpsc::Sender<TranscriptionEvent>,
+    mut decode: impl FnMut(&mut [f32]) -> Option<String>,
+) {
+    input.run_vad(
+        vad,
+        Vec::with_capacity(CHUNK_SAMPLES * 2),
+        |_| {},
+        |mut segment, channel| {
+            if input.cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            let Some(text) = decode(&mut segment) else {
+                return true;
+            };
+            if input.cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            if text.is_empty() || is_hallucination(&text) {
+                return true;
+            }
+            let timestamp = crate::util::wall_clock_timestamp();
+            tracing::debug!(%timestamp, %text, "transcribed segment");
+            event_tx
+                .send(TranscriptionEvent::Text {
+                    timestamp,
+                    text,
+                    channel: channel.clone(),
+                })
+                .is_ok()
+        },
+    );
+}
+
+/// Denoise one VAD segment and combine the text from Whisper's subsegments.
+fn decode_segment(
     state: &mut whisper_rs::WhisperState,
     segment: &mut [f32],
-    event_tx: &mpsc::Sender<TranscriptionEvent>,
     noise_gate_ratio: f32,
     audio_enhancement: denoise::AudioEnhancement,
-    channel: &TranscriptOwner,
-) {
+) -> Option<String> {
     // Audio enhancement dispatcher (#281) — routes to
     // `enhance_speech` (default voice-band), `spectral_denoise`
     // (broadband), or no-op (Off) based on the user-selected
@@ -332,7 +347,7 @@ fn decode_and_emit_segment(
 
     if let Err(e) = state.full(params, segment) {
         tracing::warn!("whisper inference failed: {e}");
-        return;
+        return None;
     }
 
     let n_segments = state.full_n_segments();
@@ -352,15 +367,7 @@ fn decode_and_emit_segment(
         }
     }
 
-    if !combined.is_empty() && !is_hallucination(&combined) {
-        let timestamp = crate::util::wall_clock_timestamp();
-        tracing::debug!(%timestamp, %combined, "transcribed segment");
-        let _ = event_tx.send(TranscriptionEvent::Text {
-            timestamp,
-            text: combined,
-            channel: channel.clone(),
-        });
-    }
+    Some(combined)
 }
 
 /// Common hallucination phrases Whisper produces on silence/noise.
@@ -392,6 +399,9 @@ fn is_hallucination(text: &str) -> bool {
         .iter()
         .any(|h| lower.trim().eq_ignore_ascii_case(h))
 }
+
+#[cfg(test)]
+mod ownership_tests;
 
 #[cfg(test)]
 mod tests {

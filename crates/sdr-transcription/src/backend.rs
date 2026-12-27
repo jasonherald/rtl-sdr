@@ -197,6 +197,8 @@ pub enum TranscriptionEvent {
         /// Transcribed text (trimmed, non-empty).
         text: String,
     },
+    /// A log entry about the session itself, independent of any audio.
+    Notice { timestamp: String, text: String },
     /// Fatal error — backend will exit after sending this.
     Error(String),
 }

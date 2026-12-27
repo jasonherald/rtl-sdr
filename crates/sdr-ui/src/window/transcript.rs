@@ -361,7 +361,7 @@ fn stop_transcription_session(deps: &SessionDeps) {
 pub(super) fn test_event_drain(
     panel: &sidebar::TranscriptPanel,
     rx: std::sync::mpsc::Receiver<sdr_transcription::TranscriptionEvent>,
-) -> impl FnMut() {
+) -> impl FnMut() -> bool {
     let ui = SessionTickUi {
         status: panel.status_label.clone(),
         progress: panel.progress_bar.clone(),
@@ -376,7 +376,7 @@ pub(super) fn test_event_drain(
         live_line: panel.live_line_label.downgrade(),
     };
     let mut last = None;
-    move || assert!(drain_transcription_events(&rx, &ui, &mut last).is_none())
+    move || drain_transcription_events(&rx, &ui, &mut last).is_none()
 }
 
 /// Drain pending backend events for one poll tick of an active
@@ -405,16 +405,14 @@ fn drain_transcription_events(
                 ui.status.set_css_classes(&["success"]);
                 ui.progress.set_visible(false);
             }
+            #[cfg(feature = "sherpa")]
             Ok(TranscriptionEvent::Partial { text }) => {
-                #[cfg(feature = "sherpa")]
                 show_live_partial(&text, &ui.model_row, &ui.display_mode_row, &ui.live_line);
-                #[cfg(not(feature = "sherpa"))]
-                {
-                    // Whisper never emits Partial, but
-                    // the enum variant is compiled in.
-                    // Defensive no-op.
-                    let _ = text;
-                }
+            }
+            #[cfg(not(feature = "sherpa"))]
+            Ok(TranscriptionEvent::Partial { .. }) => {}
+            Ok(TranscriptionEvent::Notice { timestamp, text }) => {
+                sidebar::transcript_panel::append_log_line(&ui.tv, &timestamp, &text);
             }
             Ok(TranscriptionEvent::Text {
                 timestamp,
@@ -436,14 +434,13 @@ fn drain_transcription_events(
                 teardown_failed_session(ui, &msg);
                 return Some(glib::ControlFlow::Break);
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 on_transcription_channel_closed(ui);
                 return Some(glib::ControlFlow::Break);
             }
         }
     }
-    None
 }
 
 /// Channel-disconnect handling: distinguish a normal user stop from a

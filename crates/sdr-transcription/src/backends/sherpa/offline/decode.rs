@@ -33,12 +33,12 @@ pub(super) struct DecodeRequest {
 /// drops its sender (clean session end) or `cancel` fires.
 ///
 /// On cancellation, the loop counts any remaining requests in the
-/// channel, drops them, and emits a single `Text` event noting the
+/// channel, drops them, and emits a single `Notice` event noting the
 /// stop time and discard count so the user sees why the transcript
 /// ended mid-flight.
 ///
 /// (`pub(super)`: called by both session modules.) Returns nothing — results are pushed directly to `event_tx` as
-/// `TranscriptionEvent::Text`.
+/// `TranscriptionEvent::Text` or `TranscriptionEvent::Notice`.
 pub(super) fn decoder_service_loop(
     recognizer: &OfflineRecognizer,
     decode_rx: &mpsc::Receiver<DecodeRequest>,
@@ -68,7 +68,7 @@ pub(super) fn decoder_service_loop(
 }
 
 /// Drain any queued `DecodeRequest`s from `decode_rx` without decoding
-/// them and emit a single `Text` event describing the stop. Called
+/// them and emit a single `Notice` event describing the stop. Called
 /// from [`decoder_service_loop`] when the user cancels mid-session.
 ///
 /// If the queue had pending segments, the transcript shows how many
@@ -90,11 +90,7 @@ pub(super) fn emit_stop_notification(
         format!("[transcription stopped — {dropped} pending segment(s) discarded]")
     };
     tracing::info!(%timestamp, dropped, "sherpa offline session stop notification");
-    let _ = event_tx.send(TranscriptionEvent::Text {
-        timestamp,
-        text,
-        channel: None,
-    });
+    let _ = event_tx.send(TranscriptionEvent::Notice { timestamp, text });
 }
 
 /// Batch-decode a single speech segment and emit a `Text` event if

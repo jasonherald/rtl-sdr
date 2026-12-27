@@ -50,12 +50,12 @@ pub trait VoiceActivityDetector {
 
     /// Force the detector to finalize any in-flight speech segment so
     /// the next [`Self::pop_segment`] call can return it. Called at
-    /// session end to prevent the last utterance being dropped if the
-    /// user stops transcription mid-speech.
+    /// a channel change or session end so the old owner keeps the last
+    /// utterance even when speech is still in progress.
     fn flush(&mut self);
 
     /// Drop all buffered audio and reset detector state.
-    /// Called between transcription sessions.
+    /// Called between scanner visits after draining the previous owner.
     fn reset(&mut self);
 }
 
