@@ -42,7 +42,7 @@ const NOISE_FLOOR_INITIAL_DB: f32 = -120.0;
 
 /// Number of blocks required before the noise floor estimate is considered
 /// settled and the slow alpha is used.
-const NOISE_FLOOR_SETTLE_BLOCKS: u32 = 50;
+pub const NOISE_FLOOR_SETTLE_BLOCKS: u32 = 50;
 
 /// Maximum allowed rise in the noise floor estimate per block during settling (dB).
 /// Prevents strong signals at startup from biasing the floor estimate high.

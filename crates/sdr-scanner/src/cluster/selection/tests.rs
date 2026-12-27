@@ -1,5 +1,5 @@
 use super::*;
-use crate::cluster::tests::nfm;
+use crate::cluster::{ScanCluster, tests::nfm};
 
 const RATE: f64 = 200_000.0;
 const SNR: VoiceSquelchMode = VoiceSquelchMode::Snr { threshold_db: 6.0 };
@@ -33,10 +33,21 @@ fn channel(priority: u8) -> ScannerChannel {
     }
 }
 
+fn for_window(
+    channels: &[ScannerChannel],
+    cluster: &ScanCluster,
+    rate: f64,
+    voice: VoiceSquelchMode,
+) -> Result<ClusterSelector, SelectionError> {
+    let detector =
+        ClusterDetector::new(channels, cluster, cluster.center_hz, rate).expect("valid detector");
+    ClusterSelector::new(channels, &detector, voice)
+}
+
 fn selector(priorities: &[u8]) -> ClusterSelector {
     let channels: Vec<_> = priorities.iter().copied().map(channel).collect();
     let cluster = window(&(0..channels.len()).collect::<Vec<_>>());
-    ClusterSelector::new(&channels, &cluster, RATE, VoiceSquelchMode::Off).expect("valid snapshot")
+    for_window(&channels, &cluster, RATE, VoiceSquelchMode::Off).expect("valid snapshot")
 }
 
 fn frame<const N: usize>(
@@ -57,18 +68,13 @@ fn frame<const N: usize>(
 #[test]
 fn rejects_invalid_snapshots_and_gate_settings() {
     let ch = channel(0);
-    for indices in [&[][..], &[0, 0], &[1, 0], &[0, 2]] {
-        assert!(matches!(
-            ClusterSelector::new(&[ch.clone(), ch.clone()], &window(indices), RATE, SNR),
-            Err(SelectionError::InvalidMembership)
-        ));
-    }
-    for rate in [0.0, f64::NAN, f64::INFINITY, -RATE, f64::MAX] {
-        assert!(matches!(
-            ClusterSelector::new(std::slice::from_ref(&ch), &window(&[0]), rate, SNR),
-            Err(SelectionError::InvalidRate)
-        ));
-    }
+    let detector =
+        ClusterDetector::new(&[ch.clone(), ch.clone()], &window(&[1]), 146_000_000, RATE)
+            .expect("valid detector");
+    assert!(matches!(
+        ClusterSelector::new(std::slice::from_ref(&ch), &detector, SNR),
+        Err(SelectionError::InvalidMembership)
+    ));
     for bad in [
         ScannerChannel {
             demod_mode: DemodMode::Am,
@@ -90,7 +96,7 @@ fn rejects_invalid_snapshots_and_gate_settings() {
         },
     ] {
         assert!(matches!(
-            ClusterSelector::new(&[ch.clone(), bad], &window(&[1]), RATE, SNR),
+            ClusterSelector::new(&[ch.clone(), bad], &detector, SNR),
             Err(SelectionError::InvalidChannel { index: 1 })
         ));
     }
@@ -99,8 +105,8 @@ fn rejects_invalid_snapshots_and_gate_settings() {
 #[test]
 fn sparse_bookmarks_use_original_indices_and_stale_frames_are_atomic() {
     let channels = [channel(0), channel(0), channel(1), channel(9)];
-    let mut s = ClusterSelector::new(&channels, &window(&[1, 2, 3]), RATE, VoiceSquelchMode::Off)
-        .expect("sparse");
+    let mut s =
+        for_window(&channels, &window(&[1, 2, 3]), RATE, VoiceSquelchMode::Off).expect("sparse");
     let mut activity = [1, 2, 3].map(|channel_index| ChannelActivity {
         channel_index,
         candidate: true,
@@ -146,8 +152,7 @@ fn longest_dwell_rounds_up_at_fractional_rates_and_repeats_without_retuning() {
             ..channel(1)
         },
     ];
-    let mut s = ClusterSelector::new(&channels, &window(&[0, 1]), RATE + 0.5, SNR)
-        .expect("fractional rate");
+    let mut s = for_window(&channels, &window(&[0, 1]), RATE + 0.5, SNR).expect("fractional rate");
     let quiet = [0, 1].map(|channel_index| ChannelActivity {
         channel_index,
         candidate: false,
@@ -207,7 +212,7 @@ fn settle_carrier_is_provisional_across_missing_reports() {
 fn verifies_live_gate_configuration_including_inherited_voice() {
     let mut ch = channel(0);
     ch.ctcss = Some(CtcssMode::Tone(100.0));
-    let mut s = ClusterSelector::new(&[ch], &window(&[0]), RATE, SNR).expect("tone");
+    let mut s = for_window(&[ch], &window(&[0]), RATE, SNR).expect("tone");
     let right = GateReport {
         ctcss: CtcssMode::Tone(100.0),
         voice: SNR,
@@ -287,7 +292,7 @@ fn confirmed_call_follows_live_gates_and_its_own_hang_time() {
         frame(&mut s, 119, [true, true], Some(OPEN)).audible,
         Some(0)
     );
-    assert_eq!(frame(&mut s, 120, [false, true], None), hanging);
+    assert_eq!(frame(&mut s, 120, [false, true], Some(CLOSED)), hanging);
     assert_eq!(frame(&mut s, 169, [false, true], Some(CLOSED)), hanging);
     let next = frame(&mut s, 170, [false, true], Some(CLOSED));
     assert_eq!(next.selected, Some(1));
@@ -299,8 +304,7 @@ fn confirmed_call_follows_live_gates_and_its_own_hang_time() {
 fn zero_hang_ends_immediately_even_before_the_longest_idle_dwell() {
     let mut ch = channel(0);
     ch.hang_ms = 0;
-    let mut s =
-        ClusterSelector::new(&[ch], &window(&[0]), RATE, VoiceSquelchMode::Off).expect("no hang");
+    let mut s = for_window(&[ch], &window(&[0]), RATE, VoiceSquelchMode::Off).expect("no hang");
     frame(&mut s, 10, [true], None);
     frame(&mut s, 50, [true], Some(OPEN));
     let expired = frame(&mut s, 60, [true], Some(CLOSED));
@@ -357,8 +361,9 @@ fn failed_priority_is_silent_and_revalidates_the_old_path_before_resuming() {
 #[test]
 fn failed_interruption_cannot_resurrect_an_ended_call_or_reuse_its_gates() {
     let mut s = interrupt_normal();
-    let ended = frame(&mut s, 110, [false, true], None);
-    assert_eq!(ended.owner, None);
+    let holding = frame(&mut s, 110, [false, true], None);
+    assert_eq!(holding.owner, Some(0));
+    assert_eq!(frame(&mut s, 160, [false, true], None).owner, None);
     let rejected = frame(&mut s, 850, [false, true], None);
     assert_eq!(rejected.selected, None);
     assert!(rejected.advance);
@@ -366,7 +371,10 @@ fn failed_interruption_cannot_resurrect_an_ended_call_or_reuse_its_gates() {
     let mut s = interrupt_normal();
     let returning = frame(&mut s, 110, [true, false], None);
     assert_eq!(returning.owner, Some(0));
-    let gone = frame(&mut s, 120, [false, false], Some(OPEN));
+    let quiet = frame(&mut s, 120, [false, false], Some(OPEN));
+    assert_eq!(quiet.owner, Some(0));
+    assert_eq!(quiet.audible, None);
+    let gone = frame(&mut s, 170, [false, false], Some(OPEN));
     assert_eq!(gone.owner, None);
     assert_eq!(gone.audible, None);
 }
@@ -410,4 +418,59 @@ fn fresh_priority_gets_a_turn_if_previous_call_reopens_after_hang() {
     let next = frame(&mut s, 120, [true, true], Some(OPEN));
     assert_eq!(next.owner, None);
     assert_eq!(next.selected, Some(1));
+}
+
+#[test]
+fn no_fresh_gate_mutes_without_starting_or_restarting_hang() {
+    let mut s = selector(&[0]);
+    frame(&mut s, 10, [true], None);
+    frame(&mut s, 50, [true], Some(OPEN));
+    // No close edge. The call survives missing reports beyond the hang time.
+    for ms in [60, 200] {
+        let waiting = frame(&mut s, ms, [false], None);
+        assert_eq!(waiting.owner, Some(0));
+        assert_eq!(waiting.audible, None);
+    }
+    assert_eq!(frame(&mut s, 210, [true], Some(OPEN)).audible, Some(0));
+    // A real close starts the countdown. No later block can restart it.
+    let hanging = frame(&mut s, 220, [false], Some(CLOSED));
+    assert_eq!(frame(&mut s, 260, [false], None), hanging);
+    assert!(frame(&mut s, 270, [false], None).advance);
+}
+
+#[test]
+fn short_detector_dropout_during_a_failed_probe_preserves_the_owner() {
+    let mut s = interrupt_normal();
+    assert_eq!(frame(&mut s, 110, [false, true], None).owner, Some(0));
+    // The priority nomination also disappears. Return in silence even
+    // though the normal channel is still between detector nominations.
+    let returning = frame(&mut s, 120, [false, false], None);
+    assert_eq!(returning.owner, Some(0));
+    assert_eq!(returning.selected, Some(0));
+    assert_eq!(returning.audible, None);
+    assert_eq!(frame(&mut s, 130, [false, false], Some(OPEN)), returning);
+    assert_eq!(frame(&mut s, 150, [true, false], Some(OPEN)), returning);
+    assert_eq!(
+        frame(&mut s, 250, [true, false], Some(OPEN)).audible,
+        Some(0)
+    );
+}
+
+#[test]
+fn failed_probe_reacquires_only_if_the_drop_was_shorter_than_hang() {
+    for (recovery, expected_owner) in [(159, Some(0)), (160, None)] {
+        let mut s = interrupt_normal();
+        frame(&mut s, 110, [false, true], None);
+        let restored = frame(&mut s, recovery, [true, true], None);
+        assert_eq!(restored.owner, expected_owner);
+        let rejected = frame(&mut s, 170, [true, false], None);
+        assert_eq!(rejected.owner, expected_owner);
+        assert_eq!(rejected.audible, None);
+        // After expiry, the new nomination gets an ordinary fresh probe.
+        assert_eq!(rejected.selected, Some(0));
+        assert_eq!(
+            frame(&mut s, 210, [true, false], Some(OPEN)).audible,
+            Some(0)
+        );
+    }
 }

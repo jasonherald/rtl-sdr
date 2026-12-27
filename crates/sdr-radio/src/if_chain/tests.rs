@@ -212,7 +212,7 @@ fn test_if_chain_squelch_reports_open_when_disabled() {
 
 #[test]
 fn squelch_ready_requires_an_active_gate_past_warmup() {
-    const WARMUP_BLOCKS: usize = 50;
+    use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
     let mut chain = IfChain::new().unwrap();
     assert!(!chain.squelch_ready());
     chain.set_squelch_enabled(true);
@@ -222,7 +222,7 @@ fn squelch_ready_requires_an_active_gate_past_warmup() {
     chain.set_auto_squelch_enabled(true);
     let input = [Complex::new(1.0, 0.0)];
     let mut output = [Complex::default()];
-    for _ in 0..WARMUP_BLOCKS {
+    for _ in 0..NOISE_FLOOR_SETTLE_BLOCKS {
         chain.process(&input, &mut output).unwrap();
         assert!(chain.squelch_open());
         assert!(!chain.squelch_ready());

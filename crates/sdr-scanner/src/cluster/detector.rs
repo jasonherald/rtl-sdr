@@ -50,8 +50,11 @@ pub struct ClusterDetector {
     window_sum: f64,
     prefix: Vec<f64>,
     bands: Vec<Band>,
-    activity: Vec<ChannelActivity>,
-    stride: usize,
+    // Selection consumes the same ordered membership and timing used
+    // for nominations, including FFTs longer than the nominal interval.
+    pub(super) activity: Vec<ChannelActivity>,
+    pub(super) sample_rate_hz: f64,
+    pub(super) stride: usize,
     position: usize,
     elapsed: u64,
 }
@@ -105,6 +108,7 @@ impl ClusterDetector {
             prefix: vec![0.0; len + 2],
             bands,
             activity,
+            sample_rate_hz,
             stride: stride.max(len),
             position: 0,
             elapsed: 0,

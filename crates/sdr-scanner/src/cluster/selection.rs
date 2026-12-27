@@ -1,19 +1,22 @@
 //! One receive path per tuned window. A detector nomination can request
 //! the path, but only a verified channel can own audio or transcription.
 
-use super::{ChannelActivity, ScanCluster};
+use super::{ChannelActivity, ClusterDetector};
 use crate::{SETTLE_MS, ScannerChannel, scanner::PROVISIONAL_CONFIRM_MS};
+use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
 use sdr_dsp::tone_detect::{CTCSS_MIN_HITS, CTCSS_WINDOW_MS, ctcss_tone_index};
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::RadioModule;
 use sdr_radio::af_chain::CtcssMode;
 use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+// Leave room for voice integration and a fresh threshold decision
+// after the last pass-through calibration block.
+const POST_CALIBRATION_MS: f64 = 250.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
-    #[error("Use the detector's finite positive sample rate")]
-    InvalidRate,
-    #[error("Expected a nonempty window in original bookmark order")]
+    #[error("Channel snapshot or detector frame does not match window membership")]
     InvalidMembership,
     #[error("Unsupported NFM channel or gate configuration at bookmark {index}")]
     InvalidChannel { index: usize },
@@ -110,6 +113,7 @@ impl Member {
         index: usize,
         channel: &ScannerChannel,
         rate: f64,
+        warmup_budget: u64,
         device_voice: VoiceSquelchMode,
     ) -> Result<Self, SelectionError> {
         let ctcss = channel.ctcss.unwrap_or(CtcssMode::Off);
@@ -122,22 +126,21 @@ impl Member {
         {
             return Err(SelectionError::InvalidChannel { index });
         }
-        // Allow 50 auto-squelch startup blocks at the nominal 10 ms
-        // cadence, plus voice integration and settling. A tone needs
-        // consecutive full windows and may start in a partial one.
-        let budget_ms = match ctcss {
-            CtcssMode::Off => 750.0,
+        // A tone needs consecutive full windows and may start in a partial one.
+        let budget = match ctcss {
+            CtcssMode::Off => warmup_budget,
             CtcssMode::Tone(_) => {
                 let windows = u32::try_from(CTCSS_MIN_HITS + 1).unwrap_or(u32::MAX);
-                f64::from(CTCSS_WINDOW_MS) * f64::from(windows)
-                    + f64::from(SETTLE_MS + PROVISIONAL_CONFIRM_MS)
+                let ms = f64::from(CTCSS_WINDOW_MS) * f64::from(windows)
+                    + f64::from(SETTLE_MS + PROVISIONAL_CONFIRM_MS);
+                warmup_budget.max(samples(rate, ms))
             }
         };
         Ok(Self {
             index,
             priority: channel.priority > 0,
             hang: samples(rate, f64::from(channel.hang_ms)),
-            budget: samples(rate, budget_ms),
+            budget,
             ctcss,
             voice,
             attempted: false,
@@ -151,11 +154,44 @@ fn samples(rate: f64, ms: f64) -> u64 {
     (rate * ms / 1_000.0).ceil() as u64
 }
 
+/// While another path is being verified only the detector can see the
+/// old channel. Give brief RF dropouts the same grace as its live gate.
+#[derive(Clone, Copy)]
+struct Held {
+    slot: usize,
+    missing_since: Option<u64>,
+}
+
+impl Held {
+    fn track(
+        mut self,
+        clock: u64,
+        activity: &[ChannelActivity],
+        members: &[Member],
+    ) -> Option<Self> {
+        let hang = members[self.slot].hang;
+        if self
+            .missing_since
+            .is_some_and(|since| clock - since >= hang)
+        {
+            return None;
+        }
+        if activity[self.slot].candidate {
+            self.missing_since = None;
+        } else if hang == 0 {
+            return None;
+        } else {
+            self.missing_since.get_or_insert(clock);
+        }
+        Some(self)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Probe {
     slot: usize,
     since: u64,
-    held: Option<usize>,
+    held: Option<Held>,
     provisional: bool,
 }
 
@@ -196,7 +232,7 @@ pub struct ClusterSelector {
     confirm: u64,
     interrupt: bool,
     enabled: bool,
-    displaced: Option<usize>,
+    displaced: Option<Held>,
 }
 
 impl ClusterSelector {
@@ -205,26 +241,30 @@ impl ClusterSelector {
     /// Rebuild on replanning, membership, gate configuration or rate changes.
     pub fn new(
         channels: &[ScannerChannel],
-        cluster: &ScanCluster,
-        sample_rate_hz: f64,
+        detector: &ClusterDetector,
         device_voice: VoiceSquelchMode,
     ) -> Result<Self, SelectionError> {
-        let rate = sample_rate_hz;
-        if !rate.is_finite() || !(1.0..=f64::from(u32::MAX)).contains(&rate) {
-            return Err(SelectionError::InvalidRate);
-        }
-        let indices = &cluster.channel_indices;
-        if indices.is_empty() || !indices.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(SelectionError::InvalidMembership);
-        }
+        let rate = detector.sample_rate_hz;
+        // One IF block per detector callback. Even a silent narrow member
+        // can increase the FFT stride for every channel in this window.
+        let stride = detector.stride as u64;
+        let warmup_budget = u64::from(NOISE_FLOOR_SETTLE_BLOCKS) * stride
+            + samples(rate, POST_CALIBRATION_MS).max(stride);
         let mut dwell_ms = 0;
-        let mut members = Vec::with_capacity(indices.len());
-        for &index in indices {
+        let mut members = Vec::with_capacity(detector.activity.len());
+        for entry in &detector.activity {
+            let index = entry.channel_index;
             let channel = channels
                 .get(index)
                 .ok_or(SelectionError::InvalidMembership)?;
             dwell_ms = dwell_ms.max(channel.dwell_ms);
-            members.push(Member::new(index, channel, rate, device_voice)?);
+            members.push(Member::new(
+                index,
+                channel,
+                rate,
+                warmup_budget,
+                device_voice,
+            )?);
         }
         let dwell = samples(rate, f64::from(dwell_ms));
         Ok(Self {
@@ -279,6 +319,8 @@ impl ClusterSelector {
 
     /// Consume one detector callback and the preceding selected path's
     /// gate report. Supply `None` if no fresh demodulated block is available.
+    /// Missing reports mute the output. Only a measured closure starts
+    /// hang, which then runs on the sample clock even across missing reports.
     /// Drop the block on error. An invalid frame cannot change ownership.
     /// The caller must discard stale reports on a source or tune change,
     /// even if the new snapshot reuses the same bookmark indices.
@@ -295,7 +337,9 @@ impl ClusterSelector {
                 member.rejected = false;
             }
         }
-        self.displaced = self.displaced.filter(|&slot| activity[slot].candidate);
+        self.displaced = self
+            .displaced
+            .and_then(|old| old.track(self.clock, activity, &self.members));
         if gates
             .as_ref()
             .is_some_and(|g| g.carrier == Carrier::Disabled)
@@ -304,6 +348,10 @@ impl ClusterSelector {
         }
         self.step(activity, gates.as_ref());
         let mut result = self.selection();
+        // A missing block cannot carry audio or establish a new gate edge.
+        if gates.is_none() {
+            result.audible = None;
+        }
         if matches!(self.phase, Phase::Idle) && self.clock >= self.dwell_until {
             result.advance = true;
             self.begin_dwell();
@@ -341,7 +389,7 @@ impl ClusterSelector {
         let index = |slot: usize| self.members[slot].index;
         let selected = self.phase.selected().map(index);
         let owner = match self.phase {
-            Phase::Probe(probe) => probe.held.map(index),
+            Phase::Probe(probe) => probe.held.map(|old| index(old.slot)),
             _ => selected,
         };
         Selection {
@@ -377,11 +425,12 @@ impl ClusterSelector {
             return priority;
         }
         self.displaced
+            .map(|old| old.slot)
             .filter(|&slot| eligible(slot))
             .or_else(|| (0..self.members.len()).find(|&slot| eligible(slot)))
     }
 
-    fn probe(&mut self, slot: usize, held: Option<usize>) {
+    fn probe(&mut self, slot: usize, held: Option<Held>) {
         self.members[slot].attempted = true;
         self.phase = Phase::Probe(Probe {
             slot,
@@ -417,9 +466,12 @@ impl ClusterSelector {
     ) {
         let slot = probe.slot;
         let age = self.clock - probe.since;
-        probe.held = probe.held.filter(|&old| activity[old].candidate);
+        probe.held = probe
+            .held
+            .and_then(|old| old.track(self.clock, activity, &self.members));
         let member = &self.members[slot];
-        if !activity[slot].candidate || age > member.budget {
+        let returning = probe.held.is_some_and(|old| old.slot == slot);
+        if (!activity[slot].candidate && !returning) || age > member.budget {
             self.reject(slot, probe.held, activity);
             return;
         }
@@ -429,14 +481,15 @@ impl ClusterSelector {
             probe.provisional =
                 gate.carrier == Carrier::Open && (probe.provisional || age <= self.settle);
         }
-        if age >= self.settle
+        if activity[slot].candidate
+            && age >= self.settle
             && (!probe.provisional || age >= self.confirm)
             && gates.is_some_and(|g| g.confirms(member))
         {
             self.phase = Phase::Listening(slot);
-            if let Some(old) = probe.held.filter(|&old| old != slot) {
+            if let Some(old) = probe.held.filter(|old| old.slot != slot) {
                 self.displaced = Some(old);
-            } else if self.displaced == Some(slot) {
+            } else if self.displaced.is_some_and(|old| old.slot == slot) {
                 self.displaced = None;
             }
             self.begin_dwell();
@@ -447,18 +500,21 @@ impl ClusterSelector {
         }
     }
 
-    fn reject(&mut self, slot: usize, held: Option<usize>, activity: &[ChannelActivity]) {
+    fn reject(&mut self, slot: usize, held: Option<Held>, activity: &[ChannelActivity]) {
         self.members[slot].rejected = activity[slot].candidate;
-        if let Some(old) = held.filter(|&old| old != slot) {
+        if let Some(old) = held.filter(|old| old.slot != slot) {
             // A failed interruption never hands ownership to the probe.
             // Reacquire the old path before routing either output again.
-            self.probe(old, Some(old));
+            self.probe(old.slot, Some(old));
         } else {
             self.phase = Phase::Idle;
         }
     }
 
     fn follow(&mut self, slot: usize, activity: &[ChannelActivity], gates: Option<&GateReport>) {
+        if gates.is_none() && matches!(self.phase, Phase::Listening(_)) {
+            return;
+        }
         let open = gates.is_some_and(|g| g.confirms(&self.members[slot]));
         let hanging_since = match self.phase {
             Phase::Hanging { since, .. } => Some(since),
@@ -484,11 +540,18 @@ impl ClusterSelector {
                 since: hanging_since.unwrap_or(self.clock),
             }
         };
-        if self.interrupt
+        if open
+            && self.interrupt
             && !self.members[slot].priority
             && let Some(next) = self.pick(activity, true)
         {
-            self.probe(next, Some(slot));
+            self.probe(
+                next,
+                Some(Held {
+                    slot,
+                    missing_since: None,
+                }),
+            );
         }
     }
 }
