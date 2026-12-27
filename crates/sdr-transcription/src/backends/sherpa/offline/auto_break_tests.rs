@@ -184,9 +184,9 @@ fn phantom_open_with_tail_does_not_cross_min_open_threshold() {
 
 #[test]
 #[allow(clippy::panic)]
-fn emit_stop_notification_drops_queued_requests_and_emits_text() {
+fn emit_stop_notification_drops_queued_requests_and_emits_notice() {
     // Mock queue with three pending segments. emit_stop_notification
-    // should drain all three and emit exactly one Text event whose
+    // should drain all three and emit exactly one Notice event whose
     // body names the discard count.
     let (decode_tx, decode_rx) = mpsc::channel::<DecodeRequest>();
     let (event_tx, event_rx) = mpsc::channel::<TranscriptionEvent>();
@@ -195,6 +195,7 @@ fn emit_stop_notification_drops_queued_requests_and_emits_text() {
         decode_tx
             .send(DecodeRequest {
                 mono: vec![0.0_f32; 1600],
+                channel: None,
             })
             .expect("send to live channel");
     }
@@ -205,16 +206,16 @@ fn emit_stop_notification_drops_queued_requests_and_emits_text() {
     // decode_rx should be empty.
     assert!(decode_rx.try_recv().is_err());
 
-    // event_rx should have exactly one Text event mentioning the count.
+    // event_rx should have exactly one Notice event mentioning the count.
     match event_rx.try_recv() {
-        Ok(TranscriptionEvent::Text { text, timestamp }) => {
+        Ok(TranscriptionEvent::Notice { text, timestamp }) => {
             assert!(
                 text.contains("3 pending"),
                 "stop notification text should mention the discard count, got: {text}"
             );
             assert_eq!(timestamp.len(), 8, "timestamp should be HH:MM:SS");
         }
-        other => panic!("expected a Text stop notification, got: {other:?}"),
+        other => panic!("expected a stop notification, got: {other:?}"),
     }
     assert!(
         event_rx.try_recv().is_err(),
@@ -224,7 +225,7 @@ fn emit_stop_notification_drops_queued_requests_and_emits_text() {
 
 #[test]
 #[allow(clippy::panic)]
-fn emit_stop_notification_empty_queue_still_emits_single_text() {
+fn emit_stop_notification_empty_queue_still_emits_single_notice() {
     // Zero pending segments — we still emit a stop marker so the
     // transcript shows when the user stopped, just without a count.
     let (_decode_tx, decode_rx) = mpsc::channel::<DecodeRequest>();
@@ -233,10 +234,10 @@ fn emit_stop_notification_empty_queue_still_emits_single_text() {
     emit_stop_notification(&decode_rx, &event_tx);
 
     match event_rx.try_recv() {
-        Ok(TranscriptionEvent::Text { text, .. }) => {
+        Ok(TranscriptionEvent::Notice { text, .. }) => {
             assert_eq!(text, "[transcription stopped]");
         }
-        other => panic!("expected a Text stop notification, got: {other:?}"),
+        other => panic!("expected a stop notification, got: {other:?}"),
     }
 }
 
@@ -403,4 +404,34 @@ fn max_segment_cap_during_holdoff_keeps_pending_close_edge() {
         deadline.is_some(),
         "tail deadline must survive a cap flush in HoldingOff"
     );
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn owner_change_ends_tail_and_recording_before_delayed_decode() {
+    use crate::backend::test_channel;
+    use TranscriptionInput::{ChannelChanged, Samples, SquelchOpened};
+    let (tx, requests, _events, handle) = spawn_auto_break_loop(&Arc::new(AtomicBool::new(false)));
+    let first = Some(test_channel("A", 146_520_000));
+    let next = Some(test_channel("C", 146_520_000));
+    tx.send(ChannelChanged(first.clone())).unwrap();
+    send_burst(&tx, 500);
+    tx.send(ChannelChanged(Some(test_channel("B", 146_530_000))))
+        .unwrap();
+    // A sub-threshold open must not be combined with C's transmission.
+    send_burst(&tx, 50);
+    tx.send(ChannelChanged(next.clone())).unwrap();
+    tx.send(SquelchOpened).unwrap();
+    tx.send(Samples(samples_for_ms(700))).unwrap();
+    tx.send(ChannelChanged(None)).unwrap();
+    send_burst(&tx, 600);
+    drop(tx);
+    handle.join().unwrap();
+
+    // Simulate a busy decoder that only sees these after the scanner stops.
+    let queued: Vec<_> = requests
+        .try_iter()
+        .map(|r| (r.channel, r.mono.len()))
+        .collect();
+    assert_eq!(queued, [(first, 8_000), (next, 11_200), (None, 9_600)]);
 }

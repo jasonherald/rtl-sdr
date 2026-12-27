@@ -1,5 +1,6 @@
 use super::*;
 mod airspy_rx;
+mod transcript_ownership;
 
 fn rate_request(id: u64, rate_hz: f64) -> UiToDsp {
     UiToDsp::SetSampleRate {

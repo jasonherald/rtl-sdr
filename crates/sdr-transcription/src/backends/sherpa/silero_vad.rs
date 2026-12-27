@@ -26,7 +26,7 @@ use super::host::SHERPA_SAMPLE_RATE_HZ;
 const SILERO_MIN_SILENCE_DURATION: f32 = 0.25;
 const SILERO_MIN_SPEECH_DURATION: f32 = 0.25;
 const SILERO_MAX_SPEECH_DURATION: f32 = 20.0;
-const SILERO_WINDOW_SIZE: i32 = 512;
+const SILERO_WINDOW_SIZE: u16 = 512;
 
 /// Internal buffer size for the detector, in seconds of audio.
 /// 30 seconds is well above `SILERO_MAX_SPEECH_DURATION`, giving
@@ -57,7 +57,7 @@ impl SherpaSileroVad {
             min_silence_duration: SILERO_MIN_SILENCE_DURATION,
             min_speech_duration: SILERO_MIN_SPEECH_DURATION,
             max_speech_duration: SILERO_MAX_SPEECH_DURATION,
-            window_size: SILERO_WINDOW_SIZE,
+            window_size: i32::from(SILERO_WINDOW_SIZE),
         };
 
         // Silero VAD is ~2 MB and per-chunk inference is trivial; always
@@ -93,9 +93,19 @@ impl SherpaSileroVad {
     }
 }
 
+/// Sherpa makes a single speech decision per accept call and locates
+/// speech onset relative to the end of that call. Feeding a whole queued
+/// visit at once can lose all but the last fraction of a second. Pass at
+/// most one window at a time. Sherpa buffers any fractional window.
+fn feed_silero(samples: &[f32], mut accept: impl FnMut(&[f32])) {
+    for window in samples.chunks(usize::from(SILERO_WINDOW_SIZE)) {
+        accept(window);
+    }
+}
+
 impl VoiceActivityDetector for SherpaSileroVad {
     fn accept(&mut self, samples: &[f32]) {
-        self.inner.accept_waveform(samples);
+        feed_silero(samples, |window| self.inner.accept_waveform(window));
     }
 
     fn pop_segment(&mut self) -> Option<Vec<f32>> {
@@ -117,5 +127,26 @@ impl VoiceActivityDetector for SherpaSileroVad {
 
     fn reset(&mut self) {
         self.inner.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backlogged_speech_reaches_silero_one_window_at_a_time_including_the_tail() {
+        let window = usize::from(SILERO_WINDOW_SIZE);
+        let samples: Vec<_> = (0..5_137_u16).map(f32::from).collect();
+        let mut sizes = Vec::new();
+        let mut received = Vec::new();
+        feed_silero(&samples, |chunk| {
+            sizes.push(chunk.len());
+            received.extend_from_slice(chunk);
+        });
+        assert_eq!(sizes.len(), 11);
+        assert_eq!(sizes[..10], [window; 10]);
+        assert_eq!(sizes[10], 17);
+        assert_eq!(received, samples);
     }
 }

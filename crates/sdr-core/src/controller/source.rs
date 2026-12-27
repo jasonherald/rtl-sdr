@@ -1013,7 +1013,7 @@ pub(super) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
     }
     tracing::info!("stopping DSP pipeline");
     // Disconnect transcription tap so the worker stops receiving audio.
-    state.transcription_tx = None;
+    super::stop_transcription(state);
     // Same treatment for the generic audio tap — the DSP pipeline
     // is tearing down and any registered FFI consumer is about to
     // see a `Disconnected` on their next pull regardless.

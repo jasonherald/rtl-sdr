@@ -14,6 +14,7 @@ use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
 use super::{AppState, Duration, Rc, RefCell, adw, glib, sidebar};
+use crate::sidebar::transcript_panel::append_transcribed_line;
 
 /// Weak handles to every transcription settings row that gets locked
 /// during an active session. Single source of truth for the
@@ -281,7 +282,7 @@ fn begin_session_event_loop(
     let display_mode_row_weak = deps.panel.display_mode_row.downgrade();
     #[cfg(feature = "sherpa")]
     let live_line_weak = deps.panel.live_line_label.downgrade();
-    let state_for_marker = Rc::clone(&deps.state);
+    let mut last_channel = None;
     let session_rows = Rc::clone(&deps.session_rows);
     let alive = Rc::new(std::cell::Cell::new(true));
     *deps.session_alive.borrow_mut() = Some(Rc::clone(&alive));
@@ -310,7 +311,6 @@ fn begin_session_event_loop(
             tv,
             enable_row: enable_row_weak.clone(),
             session_rows: Rc::clone(&session_rows),
-            state: Rc::clone(&state_for_marker),
             #[cfg(feature = "sherpa")]
             model_row: model_row_weak.clone(),
             #[cfg(feature = "sherpa")]
@@ -318,25 +318,19 @@ fn begin_session_event_loop(
             #[cfg(feature = "sherpa")]
             live_line: live_line_weak.clone(),
         };
-        if let Some(flow) = drain_transcription_events(&event_rx, &ui) {
+        if let Some(flow) = drain_transcription_events(&event_rx, &ui, &mut last_channel) {
             return flow;
         }
         glib::ControlFlow::Continue
     });
 }
 
-/// Hand the backend's audio sender to the DSP tap and reset the
-/// per-session UI state. Drops any channel-marker buffered while
-/// transcription was off — the first text event after re-enable
-/// should attribute to the *next* hop, not whichever channel the
-/// scanner happened to land on during the off period (CR round 1 on
-/// PR #558).
+/// Attach the DSP tap, which supplies the current channel before its first samples.
 fn attach_session_audio_tap(deps: &SessionDeps) {
     if let Some(audio_tx) = deps.engine.borrow().audio_sender() {
         deps.state
             .send_dsp(crate::messages::UiToDsp::EnableTranscription(audio_tx));
     }
-    *deps.state.pending_channel_marker.borrow_mut() = None;
     deps.panel.status_label.set_text("Starting...");
     deps.panel.status_label.set_visible(true);
 }
@@ -350,10 +344,6 @@ fn stop_transcription_session(deps: &SessionDeps) {
     deps.session_rows.unlock();
     deps.state
         .send_dsp(crate::messages::UiToDsp::DisableTranscription);
-    // Drop any pending channel-marker so a stray scanner hop that
-    // landed during the live session doesn't poison the next
-    // enable's first text event. Per CodeRabbit round 1 on PR #558.
-    *deps.state.pending_channel_marker.borrow_mut() = None;
     deps.engine.borrow_mut().shutdown_nonblocking();
     deps.panel.status_label.set_text("");
     deps.panel.status_label.set_visible(false);
@@ -367,69 +357,90 @@ fn stop_transcription_session(deps: &SessionDeps) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn test_event_drain(
+    panel: &sidebar::TranscriptPanel,
+    rx: std::sync::mpsc::Receiver<sdr_transcription::TranscriptionEvent>,
+) -> impl FnMut() -> bool {
+    let ui = SessionTickUi {
+        status: panel.status_label.clone(),
+        progress: panel.progress_bar.clone(),
+        tv: panel.text_view.clone(),
+        enable_row: panel.enable_row.downgrade(),
+        session_rows: Rc::new(SessionRowWeaks::from_panel(panel)),
+        #[cfg(feature = "sherpa")]
+        model_row: panel.model_row.downgrade(),
+        #[cfg(feature = "sherpa")]
+        display_mode_row: panel.display_mode_row.downgrade(),
+        #[cfg(feature = "sherpa")]
+        live_line: panel.live_line_label.downgrade(),
+    };
+    let mut last = None;
+    move || drain_transcription_events(&rx, &ui, &mut last).is_none()
+}
+
 /// Drain pending backend events for one poll tick of an active
 /// transcription session. Returns `Some(Break)` on a terminal event
 /// (fatal error, channel disconnect) and `None` when the queue is
 /// drained and polling should continue. Split out per the 50-NLOC
 /// gate (#817).
-#[allow(clippy::too_many_arguments)]
 fn drain_transcription_events(
     event_rx: &std::sync::mpsc::Receiver<sdr_transcription::TranscriptionEvent>,
     ui: &SessionTickUi,
+    last_channel: &mut sdr_transcription::TranscriptOwner,
 ) -> Option<glib::ControlFlow> {
     use sdr_transcription::TranscriptionEvent;
 
     loop {
         match event_rx.try_recv() {
-            Ok(event) => match event {
-                TranscriptionEvent::Downloading { progress_pct } => {
-                    ui.status
-                        .set_text(&format!("Downloading model ({progress_pct}%)..."));
-                    ui.status.set_visible(true);
-                    ui.progress.set_fraction(f64::from(progress_pct) / 100.0);
-                    ui.progress.set_visible(true);
-                }
-                TranscriptionEvent::Ready => {
-                    ui.status.set_text("Listening...");
-                    ui.status.set_css_classes(&["success"]);
-                    ui.progress.set_visible(false);
-                }
-                TranscriptionEvent::Partial { text } => {
-                    #[cfg(feature = "sherpa")]
-                    show_live_partial(&text, &ui.model_row, &ui.display_mode_row, &ui.live_line);
-                    #[cfg(not(feature = "sherpa"))]
-                    {
-                        // Whisper never emits Partial, but
-                        // the enum variant is compiled in.
-                        // Defensive no-op.
-                        let _ = text;
-                    }
-                }
-                TranscriptionEvent::Text { timestamp, text } => {
-                    append_transcribed_line(&ui.tv, &ui.state, &timestamp, &text);
-                    // An utterance committed — the live
-                    // line is now stale. Clear and hide
-                    // it so the next Partial starts fresh.
-                    #[cfg(feature = "sherpa")]
-                    clear_live_line(&ui.live_line);
-                }
-                TranscriptionEvent::Error(msg) => {
-                    // Fatal — backend has exited.
-                    // Mirror the synchronous start()
-                    // failure teardown so the UI
-                    // isn't left locked.
-                    teardown_failed_session(ui, &msg);
-                    return Some(glib::ControlFlow::Break);
-                }
-            },
-            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            Ok(TranscriptionEvent::Downloading { progress_pct }) => {
+                ui.status
+                    .set_text(&format!("Downloading model ({progress_pct}%)..."));
+                ui.status.set_visible(true);
+                ui.progress.set_fraction(f64::from(progress_pct) / 100.0);
+                ui.progress.set_visible(true);
+            }
+            Ok(TranscriptionEvent::Ready) => {
+                ui.status.set_text("Listening...");
+                ui.status.set_css_classes(&["success"]);
+                ui.progress.set_visible(false);
+            }
+            #[cfg(feature = "sherpa")]
+            Ok(TranscriptionEvent::Partial { text }) => {
+                show_live_partial(&text, &ui.model_row, &ui.display_mode_row, &ui.live_line);
+            }
+            #[cfg(not(feature = "sherpa"))]
+            Ok(TranscriptionEvent::Partial { .. }) => {}
+            Ok(TranscriptionEvent::Notice { timestamp, text }) => {
+                sidebar::transcript_panel::append_log_line(&ui.tv, &timestamp, &text);
+            }
+            Ok(TranscriptionEvent::Text {
+                timestamp,
+                text,
+                channel,
+            }) => {
+                append_transcribed_line(&ui.tv, last_channel, channel, &timestamp, &text);
+                // An utterance committed — the live
+                // line is now stale. Clear and hide
+                // it so the next Partial starts fresh.
+                #[cfg(feature = "sherpa")]
+                clear_live_line(&ui.live_line);
+            }
+            Ok(TranscriptionEvent::Error(msg)) => {
+                // Fatal — backend has exited.
+                // Mirror the synchronous start()
+                // failure teardown so the UI
+                // isn't left locked.
+                teardown_failed_session(ui, &msg);
+                return Some(glib::ControlFlow::Break);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 on_transcription_channel_closed(ui);
                 return Some(glib::ControlFlow::Break);
             }
         }
     }
-    None
 }
 
 /// Channel-disconnect handling: distinguish a normal user stop from a
@@ -483,7 +494,6 @@ struct SessionTickUi {
     tv: gtk4::TextView,
     enable_row: glib::WeakRef<adw::SwitchRow>,
     session_rows: Rc<SessionRowWeaks>,
-    state: Rc<AppState>,
     #[cfg(feature = "sherpa")]
     model_row: glib::WeakRef<adw::ComboRow>,
     #[cfg(feature = "sherpa")]
@@ -507,23 +517,6 @@ fn teardown_failed_session(ui: &SessionTickUi, msg: &str) {
     ui.progress.set_visible(false);
     #[cfg(feature = "sherpa")]
     clear_live_line(&ui.live_line);
-}
-
-/// Append a finalized utterance to the transcript log. Drains the
-/// pending channel-marker (#517) BEFORE inserting — the marker
-/// belongs ABOVE the text it precedes, and lazy emission means
-/// markers only land when there's actual audio to attribute (a
-/// quiet channel never produces a divider). Auto-scrolls to the end.
-fn append_transcribed_line(tv: &gtk4::TextView, state: &Rc<AppState>, timestamp: &str, text: &str) {
-    if let Some((switched_at, channel_name)) = state.pending_channel_marker.borrow_mut().take() {
-        sidebar::transcript_panel::push_channel_marker(tv, switched_at, &channel_name);
-    }
-    let buf = tv.buffer();
-    let mut end = buf.end_iter();
-    buf.insert(&mut end, &format!("[{timestamp}] {text}\n"));
-    let mark = buf.create_mark(None, &buf.end_iter(), false);
-    tv.scroll_to_mark(&mark, 0.0, false, 0.0, 0.0);
-    buf.delete_mark(&mark);
 }
 
 /// Clear + hide the live partial line (stale once an utterance

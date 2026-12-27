@@ -53,19 +53,34 @@ pub const AUTO_BREAK_MIN_SEGMENT_MS_MAX: u32 = 2000;
 /// dropping them is an accuracy improvement, not a loss.
 pub const AUTO_BREAK_MIN_SEGMENT_MS_DEFAULT: u32 = 400;
 
-/// Frames sent from the DSP controller into a transcription backend.
-///
-/// Carries both raw audio samples and segmentation-boundary hints. The
-/// boundary variants are emitted by `sdr-core::controller` only when the
-/// current demod mode is NFM — backends never need to gate on mode
-/// themselves.
-///
-/// Backends that don't care about squelch-based segmentation (Whisper,
-/// streaming Zipformer, offline sherpa in `SegmentationMode::Vad`)
-/// pattern-match on `Samples` and drop the other variants.
+/// One confirmed scanner visit. Share the same allocation across every
+/// utterance of this visit, including results queued for later inference.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TranscriptChannel {
+    pub name: String,
+    pub frequency_hz: u64,
+    pub switched_at: std::time::SystemTime,
+}
+
+/// Manual reception has no scanner owner.
+pub type TranscriptOwner = Option<std::sync::Arc<TranscriptChannel>>;
+
+#[cfg(test)]
+pub(crate) fn test_channel(name: &str, frequency_hz: u64) -> std::sync::Arc<TranscriptChannel> {
+    std::sync::Arc::new(TranscriptChannel {
+        name: name.into(),
+        frequency_hz,
+        switched_at: std::time::SystemTime::UNIX_EPOCH,
+    })
+}
+
+/// Ordered DSP input. All backends honor owner boundaries. Squelch
+/// transitions are optional segmentation hints within a single owner.
 #[derive(Debug, Clone)]
 pub enum TranscriptionInput {
-    /// Interleaved-stereo f32 PCM at 48 kHz. Always emitted, gap-free.
+    /// Flush the previous owner before processing any following audio.
+    ChannelChanged(TranscriptOwner),
+    /// Interleaved-stereo f32 PCM at 48 kHz.
     Samples(Vec<f32>),
 
     /// Radio squelch just opened. Edge event, emitted exactly once per
@@ -175,11 +190,15 @@ pub enum TranscriptionEvent {
     /// Transcribed text from one inference pass (or one committed
     /// streaming utterance).
     Text {
+        /// Owner of the decoded samples, captured before inference.
+        channel: TranscriptOwner,
         /// Wall-clock timestamp in "HH:MM:SS" format.
         timestamp: String,
         /// Transcribed text (trimmed, non-empty).
         text: String,
     },
+    /// A log entry about the session itself, independent of any audio.
+    Notice { timestamp: String, text: String },
     /// Fatal error — backend will exit after sending this.
     Error(String),
 }

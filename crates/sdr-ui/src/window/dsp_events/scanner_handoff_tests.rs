@@ -39,13 +39,17 @@ fn scanning() -> (DspEventCtx, mpsc::Receiver<UiToDsp>) {
 }
 
 fn hop(freq: u32) -> DspToUi {
+    named_hop(freq, "Simplex")
+}
+
+fn named_hop(freq: u32, name: &str) -> DspToUi {
     DspToUi::ScannerActiveChannelChanged {
         key: Some(sdr_scanner::ChannelKey {
-            name: "Simplex".into(),
+            name: name.into(),
             frequency_hz: u64::from(freq),
         }),
         freq_hz: u64::from(freq),
-        name: "Simplex".into(),
+        name: name.into(),
         demod_mode: DemodMode::Nfm,
         bandwidth: 12_500.0,
         ctcss: Some(CtcssMode::Tone(123.0)),
@@ -102,7 +106,6 @@ fn assert_center(ctx: &DspEventCtx, hz: u32) {
         spectrum::frequency_axis::format_frequency(f64::from(hz))
     );
     assert!(ctx.state.scanner_target.borrow().is_none());
-    assert!(ctx.state.pending_channel_marker.borrow().is_none());
 }
 
 #[gtk4::test]
@@ -260,7 +263,6 @@ fn late_scanner_hop_stays_retired_across_rapid_restarts() {
     for _ in 0..2 {
         sw.set_active(false);
         assert!(ctx.state.scanner_target.borrow().is_none());
-        assert!(ctx.state.pending_channel_marker.borrow().is_none());
         assert!(!ctx.scanner_panel.lockout_row.is_visible());
         assert_eq!(
             ctx.scanner_panel.active_channel_row.subtitle().as_deref(),
@@ -276,12 +278,10 @@ fn late_scanner_hop_stays_retired_across_rapid_restarts() {
         assert!(sw.is_active());
         assert_eq!(ctx.state.center_frequency.get(), old);
         assert!(ctx.state.scanner_target.borrow().is_none());
-        assert!(ctx.state.pending_channel_marker.borrow().is_none());
     }
     handle_dsp_message(hop(MANUAL), &ctx);
     assert_eq!(ctx.state.center_frequency.get(), f64::from(MANUAL));
     assert!(ctx.state.scanner_target.borrow().is_some());
-    assert!(ctx.state.pending_channel_marker.borrow().is_some());
 }
 
 #[gtk4::test]
@@ -457,3 +457,5 @@ fn late_scanner_hop_passes_only_the_inherited_voice_gate_to_a_replacement() {
     handle_dsp_message(stopped(), &ctx);
     assert_center(&ctx, MANUAL);
 }
+
+mod transcript;

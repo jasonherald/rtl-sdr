@@ -88,6 +88,7 @@ pub(super) enum AutoBreakState {
 /// tail timer — on flush, the loop calls `take_buffer` and hands the
 /// audio off to `decode_segment`.
 pub(super) struct AutoBreakMachine {
+    channel: crate::TranscriptOwner,
     state: AutoBreakState,
     /// Accumulated stereo interleaved f32 samples at 48 kHz.
     buffer: Vec<f32>,
@@ -112,6 +113,7 @@ impl AutoBreakMachine {
     pub(super) fn new(thresholds: super::super::host::AutoBreakThresholds) -> Self {
         Self {
             state: AutoBreakState::Idle,
+            channel: None,
             buffer: Vec::new(),
             closed_len_samples: 0,
             thresholds,
@@ -347,7 +349,7 @@ pub(super) fn session_io_loop_auto_break(params: SessionIoAutoBreakParams) {
     loop {
         if cancel.load(Ordering::Relaxed) {
             tracing::info!("sherpa Auto Break I/O thread cancelled");
-            drain_auto_break_on_exit(
+            let _ = finish_auto_break_segment(
                 &mut machine,
                 noise_gate_ratio,
                 audio_enhancement,
@@ -419,6 +421,13 @@ fn handle_channel_event(
             decode_tx,
             pending_flush_deadline,
         ),
+        Ok(TranscriptionInput::ChannelChanged(next)) => {
+            // A different bookmark cannot reopen the old owner's tail.
+            finish_auto_break_segment(machine, noise_gate_ratio, audio_enhancement, decode_tx)?;
+            machine.channel = next;
+            *pending_flush_deadline = None;
+            std::ops::ControlFlow::Continue(())
+        }
         Ok(TranscriptionInput::SquelchOpened) => {
             machine.on_squelch_opened();
             *pending_flush_deadline = None;
@@ -438,7 +447,8 @@ fn handle_channel_event(
         ),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             tracing::info!("sherpa Auto Break I/O thread ended (channel disconnected)");
-            drain_auto_break_on_exit(machine, noise_gate_ratio, audio_enhancement, decode_tx);
+            let _ =
+                finish_auto_break_segment(machine, noise_gate_ratio, audio_enhancement, decode_tx);
             std::ops::ControlFlow::Break(())
         }
     }
@@ -483,8 +493,14 @@ pub(super) fn handle_samples_arm(
         // verbatim by the split).
         let resume_state = machine.state();
         machine.reset_after_force_flush(resume_state);
-        if dispatch_auto_break_segment(&stereo_buf, noise_gate_ratio, audio_enhancement, decode_tx)
-            .is_err()
+        if dispatch_auto_break_segment(
+            &stereo_buf,
+            &machine.channel,
+            noise_gate_ratio,
+            audio_enhancement,
+            decode_tx,
+        )
+        .is_err()
         {
             return std::ops::ControlFlow::Break(());
         }
@@ -537,6 +553,7 @@ fn handle_tail_expiry(
             let stereo_buf = machine.take_buffer();
             if dispatch_auto_break_segment(
                 &stereo_buf,
+                &machine.channel,
                 noise_gate_ratio,
                 audio_enhancement,
                 decode_tx,
@@ -563,6 +580,7 @@ fn handle_tail_expiry(
 /// can stop cleanly instead of spinning on dead sends.
 fn dispatch_auto_break_segment(
     stereo_buf: &[f32],
+    channel: &crate::TranscriptOwner,
     noise_gate_ratio: f32,
     audio_enhancement: denoise::AudioEnhancement,
     decode_tx: &mpsc::Sender<DecodeRequest>,
@@ -575,58 +593,24 @@ fn dispatch_auto_break_segment(
     resampler::downsample_stereo_to_mono_16k(stereo_buf, &mut mono_buf);
     denoise::apply(&mut mono_buf, audio_enhancement, noise_gate_ratio);
     decode_tx
-        .send(DecodeRequest { mono: mono_buf })
+        .send(DecodeRequest {
+            mono: mono_buf,
+            channel: channel.clone(),
+        })
         .map_err(|_| ())
 }
 
-/// Finalize an Auto Break session on cancellation or channel disconnect.
-///
-/// Mirrors the `drain_vad_on_exit` semantics from the VAD path: if the
-/// user stops transcription mid-transmission (including the hard stop
-/// triggered by a demod mode change), whatever is in the buffer is
-/// either forwarded as a legitimate final utterance or discarded as a
-/// sub-threshold fragment, applying the same length-gate rules the
-/// tail timeout path uses. Without this, the final utterance was
-/// silently thrown away whenever the session ended during `Recording`
-/// or `HoldingOff`.
-///
-/// Runs on the session I/O thread — forwards via `decode_tx` for the
-/// host thread to decode.
-fn drain_auto_break_on_exit(
+/// Finish the current owner immediately on a hop or session exit. A
+/// recording closes now. A tail keeps its original pre-close snapshot.
+/// Both follow the normal length gates and decoder-disconnect handling.
+fn finish_auto_break_segment(
     machine: &mut AutoBreakMachine,
     noise_gate_ratio: f32,
     audio_enhancement: denoise::AudioEnhancement,
     decode_tx: &mpsc::Sender<DecodeRequest>,
-) {
-    if matches!(machine.state(), AutoBreakState::Idle) {
-        return;
-    }
-
-    let duration = machine.transmission_duration_ms();
-    if duration < machine.thresholds.min_open_ms {
-        tracing::debug!(
-            ms = duration,
-            "Auto Break: discarded phantom open on session exit"
-        );
-    } else if duration < machine.thresholds.min_segment_ms {
-        tracing::debug!(
-            ms = duration,
-            "Auto Break: discarded sub-min segment on session exit"
-        );
-    } else {
-        tracing::info!(
-            ms = duration,
-            "Auto Break: flushing in-flight segment on session exit"
-        );
-        let stereo_buf = machine.take_buffer();
-        let _ = dispatch_auto_break_segment(
-            &stereo_buf,
-            noise_gate_ratio,
-            audio_enhancement,
-            decode_tx,
-        );
-    }
-    machine.reset_after_force_flush(AutoBreakState::Idle);
+) -> std::ops::ControlFlow<()> {
+    machine.on_squelch_closed();
+    handle_tail_expiry(machine, noise_gate_ratio, audio_enhancement, decode_tx)
 }
 
 #[cfg(test)]

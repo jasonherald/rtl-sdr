@@ -217,13 +217,6 @@ pub(super) fn clear_scanner_active_channel_ui(
 
 fn clear_scanner_rows(active: &adw::ActionRow, lockout: &adw::ActionRow, state: &AppState) {
     *state.scanner_target.borrow_mut() = None;
-    // Drop any buffered channel-marker hop so the next transcript
-    // text doesn't inherit a divider from a channel that's no
-    // longer active. Reaches every stop path that funnels through
-    // this helper (`ScannerActiveChannelChanged { key: None }`,
-    // `ScannerEmptyRotation`, `ScannerMutexStopped`). Per
-    // CodeRabbit round 1 on PR #558.
-    *state.pending_channel_marker.borrow_mut() = None;
     active.set_subtitle(sidebar::scanner_panel::ACTIVE_CHANNEL_PLACEHOLDER);
     lockout.set_visible(false);
 }

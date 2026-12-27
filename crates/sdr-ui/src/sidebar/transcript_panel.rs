@@ -234,35 +234,68 @@ pub struct TranscriptPanel {
     pub clear_button: gtk4::Button,
 }
 
-/// Append a channel-marker divider line to a transcript
-/// `gtk4::TextView`. Called from the wiring layer's
-/// `DspToUi::ScannerActiveChannelChanged` handler whenever the
-/// scanner switches to a non-idle channel — gives the reader a
-/// navigation anchor so transcribed text from different channels
-/// doesn't bleed together visually. Per issue #517.
-///
-/// Format: `─── HH:MM:SS · {channel_name} ───`. Styled dim +
-/// italic via a lazily-installed `channel_marker` `TextTag` on
-/// the buffer's tag table so it stands apart from regular
-/// transcript rows.
-///
-/// Freestanding rather than a method on `TranscriptPanel` so the
-/// call site in `window.rs::handle_dsp_message` only has to
-/// thread a `&gtk4::TextView` clone (cheap — GTK widgets are
-/// Rc-internal) instead of the whole panel.
-///
-/// `switched_at` is the wall-clock instant the scanner emitted
-/// `ScannerActiveChannelChanged` — captured at hop time and
-/// passed through here. Render time can lag by seconds when the
-/// transcription backend is busy, so using `jiff::Timestamp::now()`
-/// inside this helper would stamp markers with the wrong time on
-/// busy passes. Per `CodeRabbit` round 1 on PR #558.
+/// Insert a divider for the first final line of each scanner visit. The scanner
+/// may already be several hops ahead by the time this result reaches GTK.
+pub(crate) fn append_transcribed_line(
+    tv: &gtk4::TextView,
+    last: &mut sdr_transcription::TranscriptOwner,
+    channel: sdr_transcription::TranscriptOwner,
+    timestamp: &str,
+    text: &str,
+) {
+    let buf = tv.buffer();
+    match &channel {
+        Some(owner)
+            if buf.char_count() == 0
+                || !last
+                    .as_ref()
+                    .is_some_and(|prev| std::sync::Arc::ptr_eq(prev, owner)) =>
+        {
+            let switched_at = jiff::Timestamp::try_from(owner.switched_at)
+                .unwrap_or_else(|_| jiff::Timestamp::now());
+            push_channel_marker(tv, switched_at, &owner.name);
+        }
+        // Manual reception has no hop time. Use the first manual line's
+        // timestamp, and only separate it from a visible scanner section.
+        None if last.is_some() && buf.char_count() > 0 => {
+            insert_divider(&buf, timestamp, "Manual reception");
+        }
+        _ => {}
+    }
+    *last = channel;
+    append_log_line(tv, timestamp, text);
+}
+
+pub(crate) fn append_log_line(tv: &gtk4::TextView, timestamp: &str, text: &str) {
+    let buf = tv.buffer();
+    let mut end = buf.end_iter();
+    buf.insert(&mut end, &format!("[{timestamp}] {text}\n"));
+    let mark = buf.create_mark(None, &buf.end_iter(), false);
+    tv.scroll_to_mark(&mark, 0.0, false, 0.0, 0.0);
+    buf.delete_mark(&mark);
+}
+
+/// Insert a divider above the first final transcript line for this visit.
+/// The DSP records the switch time when it confirms the hop. Inference may
+/// finish several hops later, and a quiet visit never needs a divider.
 pub fn push_channel_marker(
     text_view: &gtk4::TextView,
     switched_at: jiff::Timestamp,
     channel_name: &str,
 ) {
     let buf = text_view.buffer();
+    let local = switched_at.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let timestamp = local.strftime("%H:%M:%S");
+    insert_divider(&buf, &timestamp.to_string(), channel_name);
+    // Auto-scroll to the bottom so the new marker is visible
+    // even when the user hasn't manually scrolled along. Same
+    // idiom as the regular transcript-text insert.
+    let mark = buf.create_mark(None, &buf.end_iter(), false);
+    text_view.scroll_to_mark(&mark, 0.0, false, 0.0, 0.0);
+    buf.delete_mark(&mark);
+}
+
+fn insert_divider(buf: &gtk4::TextBuffer, timestamp: &str, channel_name: &str) {
     let tag_table = buf.tag_table();
     let tag = tag_table.lookup("channel_marker").unwrap_or_else(|| {
         let new_tag = gtk4::TextTag::builder()
@@ -274,8 +307,6 @@ pub fn push_channel_marker(
         new_tag
     });
 
-    let local = switched_at.to_zoned_datetime(jiff::tz::TimeZone::system());
-    let timestamp = local.strftime("%H:%M:%S");
     let marker_text = format!("─── {timestamp} · {channel_name} ───\n");
 
     let start_offset = buf.end_iter().offset();
@@ -284,13 +315,6 @@ pub fn push_channel_marker(
     let start_iter = buf.iter_at_offset(start_offset);
     let end_iter = buf.end_iter();
     buf.apply_tag(&tag, &start_iter, &end_iter);
-
-    // Auto-scroll to the bottom so the new marker is visible
-    // even when the user hasn't manually scrolled along. Same
-    // idiom as the regular transcript-text insert.
-    let mark = buf.create_mark(None, &buf.end_iter(), false);
-    text_view.scroll_to_mark(&mark, 0.0, false, 0.0, 0.0);
-    buf.delete_mark(&mark);
 }
 
 mod build;
