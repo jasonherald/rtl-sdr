@@ -20,5 +20,8 @@ tracing.workspace = true
 # in sdr-server-rtltcp and sdr-transcription.
 socket2.workspace = true
 
+[dev-dependencies]
+sdr-pipeline = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

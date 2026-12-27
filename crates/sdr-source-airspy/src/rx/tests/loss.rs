@@ -95,8 +95,9 @@ fn airspy_driver_final_and_bridge_overrun_survive_rate_change_separately() {
     receiver.after_join = Some(finished(7));
     assert_eq!(
         source
-            .read_samples(&mut [Complex::default()])
-            .expect("read"),
+            .read_samples(&mut [Complex::default()], std::time::Duration::ZERO)
+            .expect("read")
+            .sample_count(),
         1
     );
     let current = source.iq_loss().expect("read loss");

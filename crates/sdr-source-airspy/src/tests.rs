@@ -133,7 +133,7 @@ fn read_samples_without_start_reports_not_running() {
     let mut source = AirspySource::new();
     let mut out = [Complex::new(0.0, 0.0); 4];
     assert!(matches!(
-        source.read_samples(&mut out),
+        source.read_samples(&mut out, std::time::Duration::ZERO),
         Err(SourceError::NotRunning)
     ));
 }

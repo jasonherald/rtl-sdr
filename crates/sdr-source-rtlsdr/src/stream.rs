@@ -5,6 +5,63 @@ use super::{
     RtlSdrSource, Source, SourceError, UsbRingBuffer, classify_read, log_buffer_stats,
 };
 
+impl UsbRingBuffer {
+    fn wake_reader(&self) {
+        // Pair with the predicate check under the same lock so a slot
+        // published just before the wait cannot lose its notification.
+        let _guard = self
+            .reader_exited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ready.notify_one();
+    }
+
+    pub(super) fn wait_for_slot(
+        &self,
+        max_wait: Duration,
+    ) -> Result<Option<&RingSlot>, SourceError> {
+        let idx = self.read_idx.load(Ordering::Relaxed) % self.slots.len();
+        let slot = &self.slots[idx];
+        let empty = || slot.state.load(Ordering::Acquire) != RING_SLOT_FULL;
+        let failed = || self.error.load(Ordering::Acquire);
+        if empty() {
+            let guard = self
+                .reader_exited
+                .lock()
+                .map_err(|_| SourceError::NotRunning)?;
+            let (exited, _) = self
+                .ready
+                .wait_timeout_while(guard, max_wait, |done| !*done && empty() && !failed())
+                .map_err(|_| SourceError::NotRunning)?;
+            if *exited && !failed() {
+                return Err(SourceError::NotRunning);
+            }
+        }
+        if failed() {
+            return Err(SourceError::ReadFailed("USB reader thread died".into()));
+        }
+        Ok((!empty()).then_some(slot))
+    }
+}
+
+/// Also wakes a blocked DSP read if the USB thread unwinds.
+struct ReaderExit<'a>(&'a UsbRingBuffer, &'a AtomicBool);
+
+impl Drop for ReaderExit<'_> {
+    fn drop(&mut self) {
+        if self.1.load(Ordering::Acquire) {
+            self.0.error.store(true, Ordering::Release);
+        }
+        let mut exited = self
+            .0
+            .reader_exited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *exited = true;
+        self.0.ready.notify_one();
+    }
+}
+
 impl Drop for RtlSdrSource {
     fn drop(&mut self) {
         let _ = self.stop_reader();
@@ -23,6 +80,7 @@ impl RtlSdrSource {
         let thread = std::thread::Builder::new()
             .name("usb-reader".into())
             .spawn(move || {
+                let _exit = ReaderExit(&writer, &cancel);
                 run_reader_thread(read, &writer, &cancel, || {
                     std::thread::sleep(RING_FULL_BACKOFF);
                 });
@@ -172,6 +230,7 @@ fn run_reader_thread(
         slot.len.store(n, Ordering::Relaxed);
         slot.state.store(RING_SLOT_FULL, Ordering::Release);
         ring_writer.write_idx.fetch_add(1, Ordering::Relaxed);
+        ring_writer.wake_reader();
     }
     tracing::debug!("USB reader thread stopped");
 }

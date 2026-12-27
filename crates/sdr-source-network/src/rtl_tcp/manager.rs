@@ -21,6 +21,22 @@ use super::{
     SharedState,
 };
 
+/// A final denial, transport failure or panic must wake the reader.
+/// Reconnect backoff stays inside the manager and keeps waiting for IQ.
+pub(super) struct ManagerExit<'a>(pub(super) &'a SharedState);
+
+impl Drop for ManagerExit<'_> {
+    fn drop(&mut self) {
+        let _guard = self
+            .0
+            .rx_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.0.shutdown.store(true, Ordering::Release);
+        self.0.rx_ready.notify_one();
+    }
+}
+
 /// Background thread body: reconnect loop + data-read pump.
 pub(super) fn connection_manager(
     host: String,

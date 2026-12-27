@@ -127,7 +127,10 @@ fn session_end_clears_rx_buf_and_rearms_overflow() {
 fn read_samples_with_empty_output_returns_zero() {
     let mut src = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
     let mut output: [Complex; 0] = [];
-    let n = src.read_samples(&mut output).unwrap();
+    let n = src
+        .read_samples(&mut output, std::time::Duration::ZERO)
+        .unwrap()
+        .sample_count();
     assert_eq!(n, 0);
 }
 
@@ -136,7 +139,10 @@ fn read_samples_with_no_data_returns_zero() {
     let mut src = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
     // Source was never started, no bytes buffered.
     let mut output = [Complex::default(); 4];
-    let n = src.read_samples(&mut output).unwrap();
+    let n = src
+        .read_samples(&mut output, std::time::Duration::ZERO)
+        .unwrap()
+        .sample_count();
     assert_eq!(n, 0);
 }
 
@@ -150,7 +156,10 @@ fn read_samples_converts_8bit_offset_iq() {
     let mut out = [Complex::default(); 3];
     // Call read_samples via the trait impl, matching public API.
     let mut mutable_src = src;
-    let n = mutable_src.read_samples(&mut out).unwrap();
+    let n = mutable_src
+        .read_samples(&mut out, std::time::Duration::ZERO)
+        .unwrap()
+        .sample_count();
     assert_eq!(n, 3);
     // Midscale pair → near zero.
     assert!(out[0].re.abs() < 0.01);
@@ -173,7 +182,10 @@ fn read_samples_handles_partial_pair_at_end() {
     }
     let mut out = [Complex::default(); 2];
     let mut src = src;
-    let n = src.read_samples(&mut out).unwrap();
+    let n = src
+        .read_samples(&mut out, std::time::Duration::ZERO)
+        .unwrap()
+        .sample_count();
     assert_eq!(n, 1, "should only consume the complete pair");
     // The trailing 200 stays queued — drained on the next call.
     let remaining = src.shared.rx_buf.lock().unwrap().len();
@@ -320,4 +332,19 @@ fn rx_dropped_bytes_is_observable() {
         append_with_cap_to_shared(&src.shared, &mut rx, &[0xFFu8; 100]);
     }
     assert_eq!(src.rx_dropped_bytes(), 100);
+}
+
+#[test]
+fn rtl_tcp_waits_for_a_whole_pair_or_manager_exit() {
+    use sdr_pipeline::read_contract::{during_wait, idle_read_waits};
+    use sdr_pipeline::source_manager::ReadOutcome;
+
+    let mut source = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
+    let shared = source.shared.clone();
+    pump::enqueue(&shared, &[42]);
+    idle_read_waits(&mut source);
+    let result = during_wait(&mut source, || pump::enqueue(&shared, &[99]));
+    assert_eq!(result.expect("pair"), ReadOutcome::from_count(1));
+    let result = during_wait(&mut source, || drop(manager::ManagerExit(&shared)));
+    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
 }

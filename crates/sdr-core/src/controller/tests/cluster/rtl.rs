@@ -51,9 +51,13 @@ impl Source for RtlReceiver {
     fn set_sample_rate(&mut self, _: f64) -> Result<(), SourceError> {
         unreachable!("an in-window scan must preserve the capture rate")
     }
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
         let before = self.inner.loss.read;
-        let n = self.inner.read_samples(output)?;
+        let n = self.inner.read_samples(output, max_wait)?;
         if self.inner.loss.read != before {
             self.segment = self.segment.map(|id| id + 1);
         }

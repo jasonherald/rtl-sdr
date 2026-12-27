@@ -28,7 +28,7 @@ pub use rtl_tcp::{
     DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, RtlTcpConfig, RtlTcpSource, TunerInfo,
 };
 
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{ReadOutcome, Source};
 use sdr_types::{Complex, Protocol, SampleFormat, SourceError};
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -38,10 +38,8 @@ use std::time::{Duration, Instant};
 /// thread in `start()` (#744).
 pub const DEFAULT_NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Bound on a single socket read so a silent peer cannot park the DSP
-/// thread inside `read_samples` — UI commands are only drained between
-/// blocks, so Stop / sample-rate changes / quit would hang (#744). A
-/// timeout surfaces as "no data" (`Ok(0)`), not an error.
+/// Default for standalone reads through `NetworkSource::read_samples_impl`.
+/// The pipeline supplies its own per-read budget.
 pub const DEFAULT_NETWORK_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Receive buffer for UDP datagrams. `recvfrom` silently truncates a
@@ -242,41 +240,69 @@ impl NetworkSource {
     /// Returns the number of Complex samples written.
     /// Carries incomplete sample bytes across calls for TCP streams.
     pub fn read_samples_impl(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+        self.read_for(output, self.read_timeout)
+    }
+
+    fn receive(&mut self, wait: Duration) -> std::io::Result<usize> {
+        let conn = self
+            .connection
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotConnected)?;
+        let socket = match conn {
+            NetworkConnection::Tcp(stream) => socket2::SockRef::from(stream),
+            NetworkConnection::Udp(socket) => socket2::SockRef::from(socket),
+        };
+        // A zero socket timeout would disable the timeout on some hosts.
+        if wait.is_zero() {
+            socket.set_nonblocking(true)?;
+        } else {
+            socket.set_read_timeout(Some(wait))?;
+        }
+        let result = match conn {
+            NetworkConnection::Tcp(stream) => {
+                let mut stream = stream;
+                self.recv_buf.resize(TCP_RECV_CHUNK_BYTES, 0);
+                match stream.read(&mut self.recv_buf) {
+                    Ok(0) => Err(std::io::ErrorKind::UnexpectedEof.into()),
+                    result => result,
+                }
+            }
+            NetworkConnection::Udp(socket) => {
+                // Receive the whole datagram even for a short output slice.
+                self.recv_buf.resize(UDP_RECV_BUFFER_BYTES, 0);
+                socket.recv_from(&mut self.recv_buf).map(|(n, _)| n)
+            }
+        };
+        if wait.is_zero() {
+            socket.set_nonblocking(false)?;
+        }
+        result
+    }
+
+    fn read_for(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: Duration,
+    ) -> Result<usize, SourceError> {
         if output.is_empty() {
             return Ok(0);
         }
+        if self.connection.is_none() {
+            return Err(SourceError::NotRunning);
+        }
         let sample_size = self.sample_format.complex_byte_size();
-
-        // Only hit the socket when the carry cannot satisfy at least one
-        // sample; otherwise hand out what we already hold without
-        // blocking (a large UDP datagram is drained over several calls).
-        if self.carry_buf.len() < sample_size {
-            match &mut self.connection {
-                Some(NetworkConnection::Tcp(stream)) => {
-                    self.recv_buf.resize(TCP_RECV_CHUNK_BYTES, 0);
-                    match stream.read(&mut self.recv_buf) {
-                        Ok(0) => {
-                            // TCP EOF — connection closed
-                            return Err(SourceError::Io(std::io::Error::from(
-                                std::io::ErrorKind::UnexpectedEof,
-                            )));
-                        }
-                        Ok(n) => self.carry_buf.extend_from_slice(&self.recv_buf[..n]),
-                        Err(e) if Self::is_timeout(&e) => return Ok(0),
-                        Err(e) => return Err(SourceError::Io(e)),
-                    }
-                }
-                Some(NetworkConnection::Udp(socket)) => {
-                    // Whole datagram into the large buffer; whatever the
-                    // caller cannot take now is carried, not truncated.
-                    self.recv_buf.resize(UDP_RECV_BUFFER_BYTES, 0);
-                    match socket.recv_from(&mut self.recv_buf) {
-                        Ok((n, _addr)) => self.carry_buf.extend_from_slice(&self.recv_buf[..n]),
-                        Err(e) if Self::is_timeout(&e) => return Ok(0),
-                        Err(e) => return Err(SourceError::Io(e)),
-                    }
-                }
-                None => return Err(SourceError::NotRunning),
+        let start = Instant::now();
+        // Fragments share one deadline. Never wait on the socket when
+        // there is already a complete pair in the carry buffer.
+        while self.carry_buf.len() < sample_size {
+            let remaining = max_wait.saturating_sub(start.elapsed());
+            match self.receive(remaining) {
+                Ok(n) => self.carry_buf.extend_from_slice(&self.recv_buf[..n]),
+                Err(e) if Self::is_timeout(&e) || e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(SourceError::Io(e)),
+            }
+            if start.elapsed() >= max_wait {
+                break;
             }
         }
 
@@ -456,10 +482,17 @@ impl Source for NetworkSource {
         Ok(())
     }
 
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
-        self.read_samples_impl(output)
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: Duration,
+    ) -> Result<ReadOutcome, SourceError> {
+        self.read_for(output, max_wait).map(ReadOutcome::from_count)
     }
 }
+
+#[cfg(test)]
+mod wait_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -603,7 +636,10 @@ mod tests {
         source.start().unwrap();
         let mut out = vec![Complex::default(); 1024];
         let started = Instant::now();
-        let n = source.read_samples(&mut out).unwrap();
+        let n = source
+            .read_samples(&mut out, READ_TIMEOUT)
+            .unwrap()
+            .sample_count();
         assert_eq!(n, 0, "a timeout is \"no data\", not an error");
         assert!(
             started.elapsed() < RETURN_DEADLINE,
@@ -647,7 +683,10 @@ mod tests {
         let mut out = vec![Complex::default(); OUTPUT_SAMPLES];
         let mut total = 0;
         loop {
-            let n = source.read_samples(&mut out).unwrap();
+            let n = source
+                .read_samples(&mut out, READ_TIMEOUT)
+                .unwrap()
+                .sample_count();
             if n == 0 {
                 break;
             }

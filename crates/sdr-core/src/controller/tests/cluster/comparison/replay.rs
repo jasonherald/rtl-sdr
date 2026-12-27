@@ -118,8 +118,18 @@ impl Source for Replay {
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
         Some(IqLossSnapshot::default())
     }
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
+        if output.is_empty() {
+            return Ok(ReadOutcome::Idle);
+        }
         let start = self.cursor.load(Ordering::Relaxed);
+        if start >= self.end {
+            return Ok(ReadOutcome::EndOfStream);
+        }
         let end = self.end.min(start + output.len());
         let block = &mut output[..end - start];
         let wave = &self.translations[self.index];
@@ -141,7 +151,7 @@ impl Source for Replay {
             }
         }
         self.cursor.store(end, Ordering::Relaxed);
-        Ok(end - start)
+        Ok(ReadOutcome::from_count(end - start))
     }
 }
 
@@ -158,7 +168,10 @@ fn fresh_tunes_switch_translation_without_rewinding_or_advancing_on_error() {
         assert_eq!(source.read_segment(), initial);
         let pos = clock.load(Ordering::Relaxed) % samples(RTL_RATE, PERIOD_MS);
         assert_eq!(
-            source.read_samples(&mut block).expect("read after tune"),
+            source
+                .read_samples(&mut block, std::time::Duration::ZERO)
+                .expect("read after tune")
+                .sample_count(),
             block.len()
         );
         assert_eq!(block, source.translations[index][pos..pos + block.len()]);
@@ -197,10 +210,14 @@ fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
     let mut previous = 0;
     let mut last = 0;
     loop {
-        let n = source.read_samples(&mut block).expect("short call replay");
-        if n == 0 {
+        let read = source
+            .read_samples(&mut block, Duration::ZERO)
+            .expect("short call replay");
+        let ReadOutcome::Samples { count, .. } = read else {
+            assert_eq!(read, ReadOutcome::EndOfStream);
             break;
-        }
+        };
+        let n = count.get();
         for (i, sample) in block[..n].iter().enumerate() {
             let present =
                 (samples(rate, ONSET_MS)..samples(rate, SHORT_END_MS)).contains(&(previous + i));
@@ -216,6 +233,18 @@ fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
         previous += n;
         last = n;
     }
+    assert_eq!(
+        source
+            .read_samples(&mut [], Duration::ZERO)
+            .expect("empty output"),
+        ReadOutcome::Idle
+    );
+    assert_eq!(
+        source
+            .read_samples(&mut block, Duration::ZERO)
+            .expect("still at EOF"),
+        ReadOutcome::EndOfStream
+    );
     assert!(last > 0 && last < block.len());
     assert_eq!(previous, samples(rate, DURATION_MS));
     assert_eq!(cursor.load(Ordering::Relaxed), previous);

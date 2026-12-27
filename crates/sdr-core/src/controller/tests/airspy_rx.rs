@@ -6,9 +6,13 @@ use sdr_types::SourceError;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+mod idle;
+
 #[derive(Default)]
 struct Receiver {
     lost: Arc<Mutex<IqLossSnapshot>>,
+    snapshots: Option<mpsc::Sender<()>>,
+    reads: Option<mpsc::Sender<Duration>>,
     blocks: VecDeque<IqLoss>,
     tail: IqLoss,
     at_retune: u64,
@@ -46,9 +50,16 @@ impl Source for Receiver {
         Ok(())
     }
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
+        if let Some(snapshots) = &self.snapshots {
+            let _ = snapshots.send(());
+        }
         Some(*self.lost.lock().unwrap())
     }
-    fn read_samples(&mut self, out: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        out: &mut [Complex],
+        max_wait: Duration,
+    ) -> Result<ReadOutcome, SourceError> {
         if self.read_error {
             Err(SourceError::ReadFailed(
                 "Airspy RX ended. USB device disconnected".into(),
@@ -56,9 +67,13 @@ impl Source for Receiver {
         } else if let Some(marker) = self.blocks.pop_front() {
             self.lost.lock().unwrap().read = marker;
             out[0] = Complex::new(0.25, -0.25);
-            Ok(1)
+            Ok(ReadOutcome::from_count(1))
         } else {
-            Ok(0)
+            if let Some(reads) = &self.reads {
+                let _ = reads.send(max_wait);
+                std::thread::sleep(max_wait);
+            }
+            Ok(ReadOutcome::Idle)
         }
     }
 }
@@ -149,7 +164,10 @@ fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
 
 #[test]
 fn airspy_status_reports_first_and_last_totals_without_per_block_events() {
-    let receiver = Receiver::default();
+    let receiver = Receiver {
+        blocks: [IqLoss::default(); 5].into(),
+        ..Default::default()
+    };
     let lost = receiver.lost.clone();
     let (mut state, tx, rx) = setup(receiver);
     let fft = SharedFftBuffer::new(state.frontend.fft_size());

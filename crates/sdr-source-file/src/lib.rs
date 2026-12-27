@@ -36,7 +36,7 @@ const INT16_BPS: u16 = 16;
 
 /// Int16 normalization divisor.
 const INT16_SCALE: f32 = 32768.0;
-use sdr_pipeline::source_manager::Source;
+use sdr_pipeline::source_manager::{ReadOutcome, Source};
 use sdr_types::{Complex, SourceError};
 use std::path::PathBuf;
 
@@ -78,72 +78,45 @@ impl FileSource {
     /// Each complex sample uses 2 WAV channels (I = ch0, Q = ch1).
     pub fn read_samples_impl(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
         let state = self.reader.as_mut().ok_or(SourceError::NotRunning)?;
-        let mut count = 0;
-
         if state.is_float {
-            loop {
-                let count_before = count;
-                let mut samples = state.reader.samples::<f32>();
-                while count < output.len() {
-                    let re = match samples.next() {
-                        Some(Ok(v)) => v,
-                        Some(Err(e)) => return Err(map_hound_error(e)),
-                        None => break,
-                    };
-                    let im = match samples.next() {
-                        Some(Ok(v)) => v,
-                        Some(Err(e)) => return Err(map_hound_error(e)),
-                        None => {
-                            tracing::warn!("truncated IQ frame: Q sample missing after I");
-                            break;
-                        }
-                    };
-                    output[count] = Complex::new(re, im);
-                    count += 1;
-                }
-                if count >= output.len() || !self.looping {
-                    break;
-                }
-                // Guard: if a full pass produced nothing, the file is empty/corrupt.
-                if count == count_before {
-                    tracing::warn!("looping enabled but no IQ frames available; breaking");
-                    break;
-                }
-                state.reader.seek(0).map_err(SourceError::Io)?;
-            }
+            state.read_frames::<f32>(output, self.looping, |v| v)
         } else {
-            loop {
-                let count_before = count;
-                let mut samples = state.reader.samples::<i16>();
-                while count < output.len() {
-                    let re = match samples.next() {
-                        Some(Ok(v)) => f32::from(v) / INT16_SCALE,
-                        Some(Err(e)) => return Err(map_hound_error(e)),
-                        None => break,
-                    };
-                    let im_raw = match samples.next() {
-                        Some(Ok(v)) => v,
-                        Some(Err(e)) => return Err(map_hound_error(e)),
-                        None => {
-                            tracing::warn!("truncated IQ frame: Q sample missing after I");
-                            break;
-                        }
-                    };
-                    let im = f32::from(im_raw) / INT16_SCALE;
-                    output[count] = Complex::new(re, im);
-                    count += 1;
-                }
-                if count >= output.len() || !self.looping {
-                    break;
-                }
-                if count == count_before {
-                    tracing::warn!("looping enabled but no IQ frames available; breaking");
-                    break;
-                }
-                state.reader.seek(0).map_err(SourceError::Io)?;
-            }
+            state.read_frames::<i16>(output, self.looping, |v| f32::from(v) / INT16_SCALE)
         }
+    }
+}
 
+impl WavReaderState {
+    fn read_frames<T: hound::Sample>(
+        &mut self,
+        output: &mut [Complex],
+        looping: bool,
+        convert: impl Fn(T) -> f32,
+    ) -> Result<usize, SourceError> {
+        let mut count = 0;
+        let mut rewound = false;
+        while count < output.len() {
+            let before = count;
+            let mut samples = self.reader.samples::<T>();
+            for pair in &mut output[count..] {
+                let Some(i) = samples.next().transpose().map_err(map_hound_error)? else {
+                    break;
+                };
+                let Some(q) = samples.next().transpose().map_err(map_hound_error)? else {
+                    tracing::warn!("truncated IQ frame: Q sample missing after I");
+                    break;
+                };
+                *pair = Complex::new(convert(i), convert(q));
+                count += 1;
+            }
+            // A previous read may have landed exactly on EOF. Only an
+            // empty pass after seeking proves there are no frames to loop.
+            if !looping || count == output.len() || (rewound && count == before) {
+                break;
+            }
+            self.reader.seek(0).map_err(SourceError::Io)?;
+            rewound = true;
+        }
         Ok(count)
     }
 }
@@ -228,8 +201,17 @@ impl Source for FileSource {
         Ok(())
     }
 
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
-        self.read_samples_impl(output)
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
+        let count = self.read_samples_impl(output)?;
+        if count == 0 && !output.is_empty() {
+            Ok(ReadOutcome::EndOfStream)
+        } else {
+            Ok(ReadOutcome::from_count(count))
+        }
     }
 
     /// Override the trait's no-op default — route through the
@@ -256,9 +238,8 @@ mod tests {
 
     #[test]
     fn test_start_nonexistent() {
-        let mut source = FileSource::new(
-            &std::env::temp_dir().join(format!("sdr_missing_{}.wav", std::process::id())),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = FileSource::new(&dir.path().join("missing.wav"));
         let err = source.start().unwrap_err();
         // Opening a nonexistent file yields an IO error
         assert!(
@@ -267,22 +248,21 @@ mod tests {
         );
     }
 
-    /// Helper: write a 2-channel float32 WAV to a temp file and return its path.
-    fn write_test_wav(name: &str, sample_rate: u32, samples: &[(f32, f32)]) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("{}_{name}", std::process::id()));
+    fn write_test_wav(sample_rate: u32, samples: &[(f32, f32)]) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
         let spec = hound::WavSpec {
             channels: 2,
             sample_rate,
             bits_per_sample: 32,
             sample_format: hound::SampleFormat::Float,
         };
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        let mut writer = hound::WavWriter::new(&mut file, spec).unwrap();
         for &(i, q) in samples {
             writer.write_sample(i).unwrap();
             writer.write_sample(q).unwrap();
         }
         writer.finalize().unwrap();
-        path
+        file
     }
 
     #[test]
@@ -290,14 +270,17 @@ mod tests {
         let iq: Vec<(f32, f32)> = (0..10)
             .map(|i| (i as f32 * 0.1, -(i as f32) * 0.1))
             .collect();
-        let path = write_test_wav("sdr_test_no_loop.wav", 48_000, &iq);
+        let file = write_test_wav(48_000, &iq);
 
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.start().unwrap();
         assert!((source.sample_rate() - 48_000.0).abs() < f64::EPSILON);
 
         let mut output = vec![Complex::default(); 20];
-        let count = source.read_samples(&mut output).unwrap();
+        let count = source
+            .read_samples(&mut output, std::time::Duration::ZERO)
+            .unwrap()
+            .sample_count();
         // Should read exactly 10 IQ frames (the file length), not more
         assert_eq!(count, 10);
 
@@ -314,22 +297,23 @@ mod tests {
                 "im mismatch at {i}"
             );
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn test_read_samples_with_loop() {
         let iq: Vec<(f32, f32)> = (0..5).map(|i| (i as f32 * 0.2, 0.0)).collect();
-        let path = write_test_wav("sdr_test_with_loop.wav", 48_000, &iq);
+        let file = write_test_wav(48_000, &iq);
 
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.set_looping(true);
         source.start().unwrap();
 
         // Request 12 samples from a 5-sample file with looping
         let mut output = vec![Complex::default(); 12];
-        let count = source.read_samples(&mut output).unwrap();
+        let count = source
+            .read_samples(&mut output, std::time::Duration::ZERO)
+            .unwrap()
+            .sample_count();
         // Should fill all 12 by wrapping around
         assert_eq!(count, 12);
 
@@ -354,24 +338,78 @@ mod tests {
                 "third pass re mismatch at {i}"
             );
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn test_read_samples_empty_file_no_hang() {
-        let path = write_test_wav("sdr_test_empty.wav", 48_000, &[]);
+        let file = write_test_wav(48_000, &[]);
 
-        let mut source = FileSource::new(&path);
+        let mut source = FileSource::new(file.path());
         source.set_looping(true);
         source.start().unwrap();
 
-        // Should return 0 immediately, not hang in an infinite loop
         let mut output = vec![Complex::default(); 10];
-        let count = source.read_samples(&mut output).unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(
+            source
+                .read_samples(&mut output, std::time::Duration::ZERO)
+                .unwrap(),
+            ReadOutcome::EndOfStream
+        );
+    }
 
-        let _ = std::fs::remove_file(&path);
+    #[test]
+    fn int16_loop_normalizes_pairs_across_exact_end_boundaries() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: INT16_BPS,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(&mut file, spec).unwrap();
+        writer.write_sample(i16::MIN).unwrap();
+        writer.write_sample(16384_i16).unwrap();
+        writer.finalize().unwrap();
+        let mut source = FileSource::new(file.path());
+        source.set_looping(true);
+        source.start().unwrap();
+        for _ in 0..2 {
+            let mut out = [Complex::default(); 2];
+            let read = source
+                .read_samples(&mut out, std::time::Duration::ZERO)
+                .unwrap();
+            assert_eq!(read, ReadOutcome::from_count(2));
+            assert_eq!(out, [Complex::new(-1.0, 0.5); 2]);
+        }
+    }
+
+    #[test]
+    fn file_eof_is_end_of_stream() {
+        let file = write_test_wav(48_000, &[(0.5, -0.5)]);
+        let wait = std::time::Duration::from_secs(1);
+        for looping in [false, true] {
+            let mut source = FileSource::new(file.path());
+            source.set_looping(looping);
+            source.start().unwrap();
+            let mut out = [Complex::default()];
+            assert_eq!(
+                source.read_samples(&mut [], wait).unwrap(),
+                ReadOutcome::Idle
+            );
+            assert_eq!(
+                source.read_samples(&mut out, wait).unwrap(),
+                ReadOutcome::from_count(1)
+            );
+            let next = source.read_samples(&mut out, wait).unwrap();
+            assert_eq!(
+                next,
+                if looping {
+                    ReadOutcome::from_count(1)
+                } else {
+                    ReadOutcome::EndOfStream
+                }
+            );
+        }
     }
 
     #[test]

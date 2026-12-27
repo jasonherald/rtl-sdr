@@ -111,9 +111,7 @@ pub(super) fn run_data_pump(
             tolerated_timeouts,
         ) {
             PumpTick::Received(n) => {
-                if let Ok(mut rx) = shared.rx_buf.lock() {
-                    append_with_cap_to_shared(shared, &mut rx, &buf[..n]);
-                }
+                enqueue(shared, &buf[..n]);
             }
             PumpTick::KeepWaiting => {}
             PumpTick::Reconnect => break,
@@ -126,6 +124,13 @@ pub(super) fn run_data_pump(
 
     end_session(shared);
     outcome
+}
+
+pub(super) fn enqueue(shared: &SharedState, data: &[u8]) {
+    if let Ok(mut rx) = shared.rx_buf.lock() {
+        append_with_cap_to_shared(shared, &mut rx, data);
+        shared.rx_ready.notify_one();
+    }
 }
 
 /// What one data-pump read means for the loop. Mirrors the server

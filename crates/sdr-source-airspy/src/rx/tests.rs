@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 mod loss;
 mod termination;
+mod wait;
 
 type Callback = Box<dyn FnMut(&Samples<'_>, u64) -> bool + Send>;
 
@@ -91,7 +92,7 @@ fn deliver(device: &mut Mock, pairs: usize, value: f32) {
 
 fn read(stream: &mut Stream) -> Option<Complex> {
     let mut out = [Complex::default()];
-    let n = stream.read(&mut out).expect("read");
+    let n = stream.read(&mut out, Duration::ZERO).expect("read");
     (n > 0).then_some(out[0])
 }
 
@@ -171,7 +172,7 @@ fn pending() -> (Mock, Option<Stream>) {
     deliver(&mut device, 65_536, 0.25);
     deliver(&mut device, 65_536, 0.5);
     let mut eight = [Complex::default(); 8];
-    assert_eq!(stream.read(&mut eight).expect("partial"), 8);
+    assert_eq!(stream.read(&mut eight, Duration::ZERO).expect("partial"), 8);
     (device, Some(stream))
 }
 
@@ -218,7 +219,7 @@ fn same_hardware_target_preserves_the_partial_block_and_queue() {
         let mut stream = slot.expect("stream kept");
         assert_eq!(
             stream
-                .read(&mut vec![Complex::default(); 65_536])
+                .read(&mut vec![Complex::default(); 65_536], Duration::ZERO)
                 .expect("remainder"),
             65_528
         );
@@ -306,7 +307,7 @@ fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
             Err(SourceError::NotRunning)
         ));
         assert!(matches!(
-            source.read_samples(&mut [Complex::default()]),
+            source.read_samples(&mut [Complex::default()], std::time::Duration::ZERO),
             Err(SourceError::NotRunning)
         ));
     }
@@ -341,11 +342,23 @@ fn adapter_commits_only_successful_changes_and_discards_stale_iq_on_rollback() {
                 Setting::RateIndex(index) => assert_eq!(rate, source.sample_rates[index as usize]),
             }
             let mut out = [Complex::default(); 8];
-            assert_eq!(source.read_samples(&mut out).expect("no previous IQ"), 0);
+            assert_eq!(
+                source
+                    .read_samples(&mut out, std::time::Duration::ZERO)
+                    .expect("no previous IQ")
+                    .sample_count(),
+                0
+            );
             let receiver = source.test_receiver.as_mut().expect("receiver");
             settle(receiver, source.stream.as_mut().expect("running"), false);
             deliver(receiver, 8, -0.25);
-            assert_eq!(source.read_samples(&mut out).expect("fresh"), 8);
+            assert_eq!(
+                source
+                    .read_samples(&mut out, std::time::Duration::ZERO)
+                    .expect("fresh")
+                    .sample_count(),
+                8
+            );
             assert_eq!(out, [Complex::new(-0.5, -0.5); 8]);
         }
     }
@@ -361,9 +374,21 @@ fn adapter_preserves_effective_rate_and_iq_on_equivalent_requests() {
         .expect("same rate index");
     assert_eq!(source.sample_rate(), 2_500_000.0);
     let mut out = vec![Complex::default(); 65_536];
-    assert_eq!(source.read_samples(&mut out).expect("partial"), 65_528);
+    assert_eq!(
+        source
+            .read_samples(&mut out, std::time::Duration::ZERO)
+            .expect("partial")
+            .sample_count(),
+        65_528
+    );
     assert_eq!(out[0], Complex::new(0.5, 0.5));
-    assert_eq!(source.read_samples(&mut out).expect("queued"), 65_536);
+    assert_eq!(
+        source
+            .read_samples(&mut out, std::time::Duration::ZERO)
+            .expect("queued")
+            .sample_count(),
+        65_536
+    );
     assert_eq!(out[0], Complex::new(1.0, 1.0));
     let receiver = source.test_receiver.expect("receiver");
     assert_eq!(receiver.callbacks.len(), 1);
@@ -382,7 +407,7 @@ fn airspy_transfer_failure_survives_a_clean_join_and_restart_gets_a_fresh_report
         device.report.reason = Some(RxStopReason::Transfer(error));
         device.callbacks.clear();
         let err = stream
-            .read_run(&device, &mut [Complex::default()])
+            .read_run(&device, &mut [Complex::default()], Duration::ZERO)
             .expect_err("receive failure");
         assert!(err.to_string().contains(detail));
         assert!(stream.reported);
@@ -394,7 +419,7 @@ fn airspy_transfer_failure_survives_a_clean_join_and_restart_gets_a_fresh_report
         assert!(!fresh.reported);
         assert_eq!(
             fresh
-                .read_run(&device, &mut [Complex::default()])
+                .read_run(&device, &mut [Complex::default()], Duration::ZERO)
                 .expect("read after restart"),
             0
         );

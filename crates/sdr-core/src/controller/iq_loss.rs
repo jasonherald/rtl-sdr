@@ -11,6 +11,7 @@ pub(super) struct Status {
     source_id: SourceSelectionId,
     last: IqLoss,
     updated: Option<Instant>,
+    sampled: Option<Instant>,
     recording: Recording,
 }
 
@@ -18,6 +19,7 @@ impl Status {
     pub fn open(&mut self, source_id: SourceSelectionId, tx: &mpsc::Sender<DspToUi>) {
         *self = Self {
             source_id,
+            sampled: Some(Instant::now()),
             ..Default::default()
         };
         let _ = tx.send(DspToUi::IqLossChanged {
@@ -40,12 +42,19 @@ impl Status {
         }
     }
 
+    /// Even an unchanged snapshot advances the idle sampling deadline.
+    pub fn status_due(&self) -> bool {
+        self.sampled
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+    }
+
     pub fn observe(
         &mut self,
         current: Option<IqLossSnapshot>,
         tx: &mpsc::Sender<DspToUi>,
         final_read: bool,
     ) {
+        self.sampled = Some(Instant::now());
         let Some(snapshot) = current else {
             return;
         };

@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
 use libairspy_rs::device::Device;
-use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, Source};
+use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, ReadOutcome, Source};
 use sdr_types::{Complex, SourceError};
 
 /// Composite linearity-gain step count (`airspy_set_linearity_gain`
@@ -444,14 +444,22 @@ impl Source for AirspySource {
         Some(snapshot)
     }
 
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
         let stream = self.stream.as_mut().ok_or(SourceError::NotRunning)?;
         #[cfg(test)]
         if let Some(receiver) = &self.test_receiver {
-            return stream.read_run(receiver, output);
+            return stream
+                .read_run(receiver, output, max_wait)
+                .map(ReadOutcome::from_count);
         }
         let session = self.device.as_ref().ok_or(SourceError::NotRunning)?;
-        stream.read_run(&session.device, output)
+        stream
+            .read_run(&session.device, output, max_wait)
+            .map(ReadOutcome::from_count)
     }
 
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), SourceError> {

@@ -153,6 +153,7 @@ pub(super) fn rebuild_rtl_tcp_source(
     {
         tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
     }
+    state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
     if let Err(e) = source.start() {
         tracing::warn!(
             error = %e,
@@ -574,6 +575,10 @@ pub(super) fn open_source(
         state.gain.reopen_required = false;
     }
     state.iq_loss.open(state.source_id, dsp_tx);
+    if state.source_type == SourceType::RtlTcp {
+        state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
+        state.rtl_tcp_poll_at = std::time::Instant::now();
+    }
     state.source = Some(source);
     bias::opened(state, dsp_tx);
 

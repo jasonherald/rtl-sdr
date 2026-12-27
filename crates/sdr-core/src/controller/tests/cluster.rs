@@ -96,7 +96,11 @@ impl Source for LocalReceiver {
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
         Some(self.loss)
     }
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, SourceError> {
         let block = &mut output[..READ_LEN];
         match self.input.try_recv().unwrap() {
             Input::Disconnected => return Err(SourceError::NotRunning),
@@ -113,7 +117,7 @@ impl Source for LocalReceiver {
                 for chunk in chunks {
                     chunk.copy_from_slice(&self.signal);
                 }
-                return Ok(written);
+                return Ok(ReadOutcome::from_count(written));
             }
             Input::Lower => {
                 for (dst, src) in block.iter_mut().zip(&self.signal) {
@@ -121,7 +125,7 @@ impl Source for LocalReceiver {
                 }
             }
         }
-        Ok(READ_LEN)
+        Ok(ReadOutcome::from_count(READ_LEN))
     }
 }
 

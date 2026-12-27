@@ -2,6 +2,7 @@ use super::*;
 mod airspy;
 mod airspy_gain;
 mod power;
+mod read_wait;
 mod scanner_offset;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as
@@ -43,8 +44,12 @@ impl Source for FakeGainSource {
     fn set_sample_rate(&mut self, _rate: f64) -> Result<(), sdr_types::SourceError> {
         Ok(())
     }
-    fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
-        Ok(0)
+    fn read_samples(
+        &mut self,
+        _output: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, sdr_types::SourceError> {
+        Ok(ReadOutcome::Idle)
     }
     fn gains(&self) -> &[i32] {
         &self.gains
@@ -232,7 +237,7 @@ struct RecordingSource {
     fail_restore: bool,
     offset_error: Option<&'static str>,
     rate_error: Option<&'static str>,
-    fail_read: bool,
+    next_read: Option<Result<ReadOutcome, sdr_types::SourceError>>,
     rtl_tcp_status: Option<RtlTcpConnectionState>,
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
@@ -302,11 +307,15 @@ impl Source for RecordingSource {
         }
         self.check_restore()
     }
-    fn read_samples(&mut self, _output: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
-        if self.fail_read {
-            return Err(sdr_types::SourceError::NotRunning);
-        }
-        Ok(0)
+    fn read_samples(
+        &mut self,
+        _output: &mut [Complex],
+        max_wait: Duration,
+    ) -> Result<ReadOutcome, sdr_types::SourceError> {
+        self.next_read.take().unwrap_or_else(|| {
+            std::thread::sleep(max_wait);
+            Ok(ReadOutcome::Idle)
+        })
     }
     fn set_gain(&mut self, gain_tenths: i32) -> Result<(), sdr_types::SourceError> {
         self.gains.lock().unwrap().push(gain_tenths);
@@ -464,8 +473,12 @@ impl Source for OffsetRejectingSource {
     fn stop(&mut self) -> Result<(), sdr_types::SourceError> {
         Ok(())
     }
-    fn read_samples(&mut self, _buf: &mut [Complex]) -> Result<usize, sdr_types::SourceError> {
-        Ok(0)
+    fn read_samples(
+        &mut self,
+        _buf: &mut [Complex],
+        _max_wait: std::time::Duration,
+    ) -> Result<ReadOutcome, sdr_types::SourceError> {
+        Ok(ReadOutcome::Idle)
     }
     fn sample_rate(&self) -> f64 {
         0.0
@@ -855,11 +868,17 @@ fn wefax_return_keeps_denied_rtl_tcp_sessions_available_for_retry() {
         state.source_type = SourceType::RtlTcp;
         state.source = Some(Box::new(RecordingSource {
             rtl_tcp_status: Some(denial.clone()),
+            next_read: Some(Err(sdr_types::SourceError::NotRunning)),
             ..Default::default()
         }));
         state.center_freq = 137_900_000.0;
         state.wefax_handoff = Some(WefaxHandoff::Tuned);
         handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
+        // A denial must be delivered even when the 500 ms status poll
+        // is not yet due and the manager has already exited.
+        state.rtl_tcp_poll_at = std::time::Instant::now() + RTL_TCP_STATE_POLL_INTERVAL;
+        let fft = SharedFftBuffer::new(state.frontend.fft_size());
+        process_iq_block(&mut state, &tx, &fft);
         poll_rtl_tcp_connection_state(&mut state, &tx);
         assert!(matches!(drain(&rx).as_slice(),
             [DspToUi::RtlTcpConnectionState(status)] if status == &denial));
@@ -936,7 +955,7 @@ fn wefax_deferred_audio_requires_the_same_live_handoff_at_file_creation() {
         let (tx, rx) = mpsc::channel();
         let mut state = DspState::new(tx.clone()).unwrap();
         state.source = Some(Box::new(RecordingSource {
-            fail_read,
+            next_read: fail_read.then_some(Err(sdr_types::SourceError::NotRunning)),
             ..Default::default()
         }));
         state.running = true;
@@ -974,7 +993,7 @@ fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
         let mut state = DspState::new(tx.clone()).unwrap();
         state.running = true;
         state.source = Some(Box::new(RecordingSource {
-            fail_read: true,
+            next_read: Some(Err(sdr_types::SourceError::NotRunning)),
             ..Default::default()
         }));
         let live = sdr_radio::lrpt_image::LrptImage::new();
@@ -1022,7 +1041,11 @@ fn lrpt_source_loss_preserves_the_last_rows_for_export() {
         state.running = true;
         state.source_type = SourceType::File;
         state.source = Some(Box::new(RecordingSource {
-            fail_read,
+            next_read: Some(if fail_read {
+                Err(sdr_types::SourceError::NotRunning)
+            } else {
+                Ok(ReadOutcome::EndOfStream)
+            }),
             ..Default::default()
         }));
         let live = sdr_radio::lrpt_image::LrptImage::new();

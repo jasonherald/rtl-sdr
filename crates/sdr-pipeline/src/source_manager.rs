@@ -5,6 +5,36 @@
 
 use sdr_types::{Complex, SourceError};
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
+/// The result of one IQ read. A nonempty read never spans a stream
+/// boundary. Keep any future gap metadata alongside the sample count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOutcome {
+    #[non_exhaustive]
+    Samples { count: NonZeroUsize },
+    /// No complete pair arrived within the caller's budget.
+    Idle,
+    /// Natural end of finite input. A failed producer returns an error.
+    EndOfStream,
+}
+
+impl ReadOutcome {
+    /// Classify a live read, where zero means the producer is still active.
+    #[must_use]
+    pub fn from_count(count: usize) -> Self {
+        NonZeroUsize::new(count).map_or(Self::Idle, |count| Self::Samples { count })
+    }
+
+    #[must_use]
+    pub fn sample_count(self) -> usize {
+        match self {
+            Self::Samples { count, .. } => count.get(),
+            Self::Idle | Self::EndOfStream => 0,
+        }
+    }
+}
 
 /// Cumulative lost IQ pairs since the receiver opened.
 /// Driver loss includes overruns reported at shutdown without a following
@@ -100,8 +130,18 @@ pub trait Source: Send {
     /// Set sample rate.
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), SourceError>;
 
-    /// Read IQ samples into the output buffer. Returns number of Complex samples written.
-    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError>;
+    /// Live sources wait at most `max_wait` for the first complete IQ
+    /// pair and return available pairs without waiting to fill `output`.
+    /// Zero requests a nonblocking live read. Reader failure is an error.
+    ///
+    /// Finite playback reads synchronously and reports EOF on a separate
+    /// read. The live wait budget does not bound filesystem I/O. An empty
+    /// output returns `Idle` immediately without consuming samples.
+    fn read_samples(
+        &mut self,
+        output: &mut [Complex],
+        max_wait: Duration,
+    ) -> Result<ReadOutcome, SourceError>;
 
     /// Optional session counters, retained through stop until the next start.
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
@@ -432,6 +472,19 @@ impl Default for SourceManager {
 mod tests {
     use super::*;
 
+    #[test]
+    fn zero_samples_mean_idle_and_only_nonempty_reads_have_a_count() {
+        assert_eq!(ReadOutcome::from_count(0), ReadOutcome::Idle);
+        assert_ne!(ReadOutcome::Idle, ReadOutcome::EndOfStream);
+        assert_eq!(ReadOutcome::Idle.sample_count(), 0);
+        assert_eq!(ReadOutcome::EndOfStream.sample_count(), 0);
+        for n in [1, 16_384, usize::MAX] {
+            let read = ReadOutcome::from_count(n);
+            assert!(matches!(read, ReadOutcome::Samples { count, .. } if count.get() == n));
+            assert_eq!(read.sample_count(), n);
+        }
+    }
+
     struct MockSource {
         name: String,
         started: bool,
@@ -473,11 +526,15 @@ mod tests {
         fn set_sample_rate(&mut self, _rate: f64) -> Result<(), SourceError> {
             Ok(())
         }
-        fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+        fn read_samples(
+            &mut self,
+            output: &mut [Complex],
+            _max_wait: Duration,
+        ) -> Result<ReadOutcome, SourceError> {
             for s in output.iter_mut() {
                 *s = Complex::default();
             }
-            Ok(output.len())
+            Ok(ReadOutcome::from_count(output.len()))
         }
     }
 
@@ -585,11 +642,15 @@ mod tests {
             fn set_sample_rate(&mut self, _: f64) -> Result<(), SourceError> {
                 Ok(())
             }
-            fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+            fn read_samples(
+                &mut self,
+                output: &mut [Complex],
+                _max_wait: Duration,
+            ) -> Result<ReadOutcome, SourceError> {
                 for s in output.iter_mut() {
                     *s = Complex::default();
                 }
-                Ok(output.len())
+                Ok(ReadOutcome::from_count(output.len()))
             }
         }
 
