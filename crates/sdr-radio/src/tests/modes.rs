@@ -192,3 +192,17 @@ fn software_if_agc_is_gated_by_the_demod_config() {
     radio.set_mode(DemodMode::Wfm).unwrap();
     assert!(!radio.if_chain().software_agc_enabled());
 }
+
+#[test]
+fn scanner_mode_setup_failure_preserves_the_live_demodulator() {
+    let mut radio = RadioModule::with_default_rate().unwrap();
+    let if_rate = radio.demod_config().if_sample_rate;
+    radio.set_input_sample_rate(if_rate).unwrap();
+    // Simulate invalid cached detector settings on a mode rebuild.
+    radio.ctcss_threshold = f32::NAN;
+    assert!(radio.prepare_vfo_mode(DemodMode::Nfm).is_err());
+    assert_eq!(radio.current_mode(), DemodMode::Wfm);
+    assert_eq!(radio.demod_config().if_sample_rate, if_rate);
+    assert_eq!(radio.input_sample_rate, if_rate);
+    assert!(radio.input_resampler.is_none());
+}

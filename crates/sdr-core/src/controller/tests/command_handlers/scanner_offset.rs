@@ -129,3 +129,45 @@ fn wefax_reset_depends_on_the_received_frequency() {
         assert_eq!(state.vfo_offset, 0.0);
     }
 }
+
+#[test]
+fn invalid_channel_filter_rejects_the_hop_before_hardware_tuning() {
+    for mode in [DemodMode::Wfm, DemodMode::Nfm] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        let source = RecordingSource::default();
+        let tunes = source.tunes.clone();
+        state.source = Some(Box::new(source));
+        state.running = true;
+        handle_command(&mut state, &tx, UiToDsp::SetDemodMode(mode));
+        handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(20_000.0));
+        let old_bandwidth = state.bandwidth;
+        let old_ratio = state.frontend.decim_ratio();
+        let [_, mut channel] = lrpt_scanner_channels(500);
+        channel.bandwidth = -1.0;
+        handle_command(
+            &mut state,
+            &tx,
+            UiToDsp::UpdateScannerChannels(vec![channel]),
+        );
+        drain(&rx);
+        handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
+        let events = drain(&rx);
+        assert!(tunes.lock().unwrap().is_empty());
+        assert_eq!(state.center_freq, DEFAULT_CENTER_FREQ);
+        assert_eq!(state.vfo_offset, 20_000.0);
+        assert_eq!(state.radio.current_mode(), mode);
+        assert_eq!(state.bandwidth, old_bandwidth);
+        assert_eq!(state.frontend.decim_ratio(), old_ratio);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, DspToUi::ScannerRetuneFailed(_)))
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            DspToUi::VfoOffsetChanged(_)
+                | DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+        )));
+    }
+}
