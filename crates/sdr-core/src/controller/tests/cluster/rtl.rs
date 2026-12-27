@@ -1,0 +1,182 @@
+//! RTL-SDR has no lost-pair counters. Only the read segment is meaningful.
+use super::*;
+
+struct RtlReceiver {
+    inner: LocalReceiver,
+    segment: Option<u64>,
+    stale: bool,
+    handoff_error: Option<SourceError>,
+}
+
+impl Source for RtlReceiver {
+    fn name(&self) -> &'static str {
+        "simulated RTL-SDR"
+    }
+    fn start(&mut self) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn tune(&mut self, _: f64) -> Result<(), SourceError> {
+        unreachable!("an ordinary tune cannot establish an RTL-SDR boundary")
+    }
+    fn tune_fresh(&mut self, hz: f64) -> Result<(), SourceError> {
+        self.inner.tune_now(hz)?;
+        if hz.to_bits() == PASS.to_bits()
+            && let Some(error) = self.handoff_error.take()
+        {
+            self.segment = match error {
+                SourceError::TuneFailed(_) => self.segment.map(|id| id + 1),
+                _ => None,
+            };
+            return Err(error);
+        }
+        if !self.stale {
+            self.inner.input.try_iter().for_each(drop);
+            self.segment = self.segment.map(|id| id + 1);
+        }
+        Ok(())
+    }
+    fn read_segment(&self) -> Option<u64> {
+        self.segment
+    }
+    fn sample_rates(&self) -> &[f64] {
+        self.inner.sample_rates()
+    }
+    fn sample_rate(&self) -> f64 {
+        self.inner.sample_rate()
+    }
+    fn set_sample_rate(&mut self, _: f64) -> Result<(), SourceError> {
+        unreachable!("an in-window scan must preserve the capture rate")
+    }
+    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+        let before = self.inner.loss.read;
+        let n = self.inner.read_samples(output)?;
+        if self.inner.loss.read != before {
+            self.segment = self.segment.map(|id| id + 1);
+        }
+        Ok(n)
+    }
+}
+
+fn rig(failure: Option<SourceError>, stale: bool) -> Rig {
+    with_handoff(failure, stale, None)
+}
+
+const PASS: f64 = 137_900_000.0;
+
+fn with_handoff(
+    failure: Option<SourceError>,
+    stale: bool,
+    handoff_error: Option<SourceError>,
+) -> Rig {
+    let mut rig = Rig::with_receiver(failure, |inner| {
+        Box::new(RtlReceiver {
+            inner,
+            segment: Some(7),
+            stale,
+            handoff_error,
+        })
+    });
+    rig.state.source_type = SourceType::RtlSdr;
+    rig
+}
+
+#[test]
+fn rtl_discards_a_backlog_then_releases_the_owner_before_post_gap_audio() {
+    let mut rig = rig(None, false);
+    for _ in 0..MAX_PROBE_READS {
+        rig.input.send(Input::Upper).unwrap();
+    }
+    let out = rig.start(false);
+    for _ in 0..MAX_PROBE_READS {
+        rig.read(Input::Quiet);
+    }
+    assert!(out.events.try_recv().is_err());
+    assert!(out.speech.try_recv().is_err());
+    rig.acquire(&out, Input::Lower, 0);
+    rig.read(Input::Lower);
+    assert_packet(&rig, &out.speech.try_recv().unwrap(), 0, 1.0);
+    rig.read(Input::Gap);
+    assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Owner(None)));
+    assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
+    assert!(matches!(
+        out.speech.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(rig.state.running && rig.state.cluster.is_none());
+    assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
+    assert!(rig.tunes.try_recv().is_err());
+    let next = rig.start(false);
+    rig.acquire(&next, Input::Upper, 1);
+}
+
+#[test]
+fn rtl_requires_a_new_segment_even_at_the_same_center() {
+    let mut rig = rig(None, true);
+    rig.request(|_| {}).assert_rejected();
+    assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+    assert!(rig.state.cluster.is_none() && rig.state.running);
+}
+
+#[test]
+fn rtl_recovery_preserves_playback_but_failed_reader_restart_stops_it() {
+    for (error, running) in [
+        (SourceError::TuneFailed("restored".into()), true),
+        (
+            SourceError::ReadFailed("endpoint reset failed".into()),
+            false,
+        ),
+    ] {
+        let mut rig = rig(Some(error), false);
+        rig.request(|_| {}).assert_rejected();
+        assert!(rig.state.cluster.is_none());
+        assert_eq!(rig.state.running, running);
+        assert_eq!(rig.state.source.is_some(), running);
+    }
+}
+
+#[test]
+fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
+    for (failure, accepted, running) in [
+        (None, true, true),
+        (
+            Some(SourceError::TuneFailed("restored".into())),
+            false,
+            true,
+        ),
+        (
+            Some(SourceError::ReadFailed("USB reset".into())),
+            false,
+            false,
+        ),
+    ] {
+        let mut rig = with_handoff(None, false, failure);
+        let out = rig.start(false);
+        rig.acquire(&out, Input::Upper, 1);
+        rig.command(UiToDsp::TrySatelliteTune(PASS));
+        assert_eq!(rig.tunes.try_recv(), Ok(PASS));
+        assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Owner(None)));
+        if accepted {
+            assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Stopped));
+        } else {
+            assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
+        }
+        assert!(rig.state.cluster.is_none());
+        assert_eq!(rig.state.running, running);
+        assert_eq!(rig.state.wefax_handoff.is_some(), accepted);
+        let reply = rig
+            .ui
+            .try_iter()
+            .find_map(|event| match event {
+                DspToUi::SatelliteTuneResult(result) => Some(result),
+                _ => None,
+            })
+            .expect("satellite handoff response");
+        assert_eq!(reply.is_ok(), accepted);
+        if let Err(error) = reply {
+            assert_eq!(error.stops_playback(), !running);
+        }
+    }
+}

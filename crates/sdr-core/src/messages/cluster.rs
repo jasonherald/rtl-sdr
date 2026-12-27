@@ -5,8 +5,9 @@ use sdr_scanner::ScannerChannel;
 use sdr_types::Stereo;
 use std::sync::mpsc::{Sender, SyncSender};
 
-/// Airspy only until other sources can establish a post-tune sample
-/// boundary and report read-side gaps. Use sequential scan elsewhere.
+/// Local Airspy or RTL-SDR only. RTL-SDR starts a fresh USB stream and
+/// ends the window if a retry or full reader queue makes IQ continuity
+/// uncertain. Other sources must use sequential scan.
 /// Send one resolved, unlocked snapshot per session. Use fresh reply
 /// channels per request so stale events cannot affect the next session.
 /// Stop via `UiToDsp::SetScannerEnabled(false)`. Changes to the tuning,

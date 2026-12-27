@@ -1,4 +1,4 @@
-//! Controller, frontend, cluster selection and sink on a simulated Airspy.
+//! Controller, frontend, cluster selection and sink on a simulated local receiver.
 use super::*;
 use crate::messages::{ClusterEvent, ClusterSpeech, ClusterWindowRequest, SourceSelectionId};
 use sdr_pipeline::source_manager::IqLossSnapshot;
@@ -7,6 +7,7 @@ use sdr_types::{DemodMode, SourceError};
 use std::f64::consts::TAU;
 
 mod handoffs;
+mod rtl;
 
 const CENTER: u32 = 146_000_000;
 const RATE: u32 = 200_000;
@@ -163,11 +164,18 @@ fn bookmark(offset: i32) -> ScannerChannel {
 
 impl Rig {
     fn new(failure: Option<SourceError>) -> Self {
+        Self::with_receiver(failure, |receiver| Box::new(receiver))
+    }
+
+    fn with_receiver(
+        failure: Option<SourceError>,
+        wrap: impl FnOnce(LocalReceiver) -> Box<dyn Source>,
+    ) -> Self {
         let (tx, ui) = mpsc::channel();
         let (input, rx) = mpsc::channel();
         let (log, tunes) = mpsc::channel();
         let mut state = DspState::new(tx.clone()).unwrap();
-        state.source = Some(Box::new(LocalReceiver {
+        state.source = Some(wrap(LocalReceiver {
             signal: upper_iq(),
             rates: [f64::from(RATE)],
             input: rx,

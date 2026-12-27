@@ -1216,7 +1216,19 @@ fn try_live_tune(
         return Err(SatelliteTuneError::Locked);
     }
     let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
-    source.tune_now(freq)?;
+    if state.cluster.is_some() && state.source_type == SourceType::RtlSdr {
+        // A rejected hardware write may restore the old frequency with a
+        // new stream. A previously confirmed call cannot cross that gap.
+        let before = source.read_segment();
+        if let Err(error) = source.tune_fresh(freq) {
+            if before != source.read_segment() {
+                super::cluster::interrupted(state);
+            }
+            return Err(error.into());
+        }
+    } else {
+        source.tune_now(freq)?;
+    }
     super::cluster::stop(state);
     // Manual WEFAX can coexist with an already active scanner. Stop
     // its dwell timer before another hop can supersede the pass tune.

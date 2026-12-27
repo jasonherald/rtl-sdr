@@ -73,6 +73,24 @@ pub trait Source: Send {
         self.tune(frequency_hz)
     }
 
+    /// Apply a live tune and start a fresh segment, even at the same
+    /// frequency. No queued or in-flight pre-tune samples may be returned.
+    /// The caller still has to allow the radio and DSP filters to settle.
+    /// A source without this guarantee must reject before tuning.
+    fn tune_fresh(&mut self, _frequency_hz: f64) -> Result<(), SourceError> {
+        Err(SourceError::TuneFailed(
+            "Source cannot establish a fresh IQ stream".into(),
+        ))
+    }
+
+    /// Opaque continuity marker for sources that cannot count lost pairs.
+    /// Compare only within one open session. The marker changes after a
+    /// fresh tune and on the first nonempty read after a possible gap.
+    /// A read never straddles a boundary. Empty reads keep the last marker.
+    fn read_segment(&self) -> Option<u64> {
+        None
+    }
+
     /// List of supported sample rates in Hz.
     fn sample_rates(&self) -> &[f64];
 
