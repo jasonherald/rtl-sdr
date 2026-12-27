@@ -2,6 +2,7 @@ use super::*;
 mod airspy;
 mod airspy_gain;
 mod power;
+mod scanner_offset;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as
 // untested: the gain-index bounds fallback (which must not dispatch
@@ -237,6 +238,7 @@ struct RecordingSource {
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     offsets: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
+    tunes: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
 }
 
 impl RecordingSource {
@@ -280,7 +282,8 @@ impl Source for RecordingSource {
         }
         Ok(())
     }
-    fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+    fn tune(&mut self, frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+        self.tunes.lock().unwrap().push(frequency_hz);
         self.check_restore()?;
         if self.reject_tune {
             return Err(sdr_types::SourceError::TuneFailed("rejected".into()));

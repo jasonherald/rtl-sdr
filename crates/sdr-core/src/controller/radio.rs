@@ -186,7 +186,10 @@ pub(super) fn handle_set_bandwidth(
 }
 
 pub(super) fn effective_bandwidth(state: &DspState, requested: f64) -> f64 {
-    let config = state.radio.demod_config();
+    bandwidth_for_mode(state.radio.demod_config(), requested)
+}
+
+pub(super) fn bandwidth_for_mode(config: &sdr_radio::demod::DemodConfig, requested: f64) -> f64 {
     if config.bandwidth_locked {
         config.default_bandwidth
     } else {

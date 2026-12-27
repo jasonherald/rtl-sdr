@@ -68,7 +68,7 @@ fn gtk_satellite_overrides_trigger_and_recompute_use_the_configured_carrier() {
     }));
     let (tx, rx) = mpsc::channel();
     let state = AppState::new_shared(tx, Arc::new(config));
-    let tracker = Rc::new(RefCell::new(DopplerTracker::new(true)));
+    state.doppler_tracker.replace(DopplerTracker::new(true));
     let panel = sidebar::satellites_panel::build_satellites_panel();
     panel.lat_row.set_value(37.77);
     panel.lon_row.set_value(-122.42);
@@ -77,20 +77,73 @@ fn gtk_satellite_overrides_trigger_and_recompute_use_the_configured_carrier() {
     state.is_running.set(true);
     let trigger = |hz| {
         state.center_frequency.set(hz);
-        let _ = doppler_trigger_tick(&panel, &tracker, &cache, &state, &bar, now);
+        let _ = doppler_trigger_tick(&panel, &cache, &state, &bar, now);
     };
     let preset = f64::from(u32::try_from(ISS_SSTV_DOWNLINK_HZ).unwrap());
     trigger(preset);
-    assert!(tracker.borrow().active().is_none());
+    assert!(state.doppler_tracker.borrow().active().is_none());
     trigger(145_800_000.0);
-    assert_eq!(tracker.borrow().active().unwrap().downlink_hz, 145_800_000);
+    assert_eq!(
+        state.doppler_tracker.borrow().active().unwrap().downlink_hz,
+        145_800_000
+    );
 
     let missing = Arc::new(TleCache::with_dir(dir.path().join("empty")));
-    let _ = doppler_recompute_tick(&panel, &tracker, &missing, &state, &bar, now);
+    let _ = doppler_recompute_tick(&panel, &missing, &state, &bar, now);
     assert!(rx.try_recv().is_err());
-    let _ = doppler_recompute_tick(&panel, &tracker, &cache, &state, &bar, now);
+    let _ = doppler_recompute_tick(&panel, &cache, &state, &bar, now);
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(hz)) if (hz - expected).abs() < 1e-6));
     trigger(preset);
-    assert!(tracker.borrow().active().is_none());
+    assert!(state.doppler_tracker.borrow().active().is_none());
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(0.0))));
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn gtk_scanner_pauses_doppler_on_and_off_the_downlink() {
+    libadwaita::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Arc::new(TleCache::with_dir(dir.path().to_owned()));
+    seed_iss(&cache);
+    let (now, _) = rising_iss(&cache);
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let (tx, rx) = mpsc::channel();
+    let state = AppState::new_shared(tx, Arc::new(config));
+    let panels = sidebar::build_panels();
+    let panel = &panels.satellites;
+    panel.lat_row.set_value(37.77);
+    panel.lon_row.set_value(-122.42);
+    panel.alt_row.set_value(10.0);
+    let bar = Rc::new(crate::status_bar::build_status_bar());
+    wire_doppler_master_switch(&panels, &state, &bar);
+    panel.doppler_switch.set_active(true);
+    state.is_running.set(true);
+    let downlink = f64::from(u32::try_from(ISS_SSTV_DOWNLINK_HZ).unwrap());
+    let tick = |hz| {
+        state.center_frequency.set(hz);
+        let _ = doppler_trigger_tick(panel, &cache, &state, &bar, now);
+        let _ = doppler_recompute_tick(panel, &cache, &state, &bar, now);
+    };
+    state.last_dispatched_vfo_offset_hz.set(500.0);
+    tick(downlink);
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(_))));
+    panels.scanner.master_switch.set_active(true);
+    tick(146_520_000.0);
+    assert_eq!(
+        state.doppler_tracker.borrow().user_reference_offset_hz(),
+        500.0
+    );
+    panel.doppler_switch.set_active(false);
+    panel.doppler_switch.set_active(true);
+    state.last_dispatched_vfo_offset_hz.set(0.0);
+    tick(downlink);
+    assert!(state.doppler_tracker.borrow().active().is_none());
+    assert!(rx.try_recv().is_err());
+    panels.scanner.master_switch.set_active(false);
+    tick(downlink);
+    assert_eq!(
+        state.doppler_tracker.borrow().user_reference_offset_hz(),
+        0.0
+    );
+    assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(_))));
 }

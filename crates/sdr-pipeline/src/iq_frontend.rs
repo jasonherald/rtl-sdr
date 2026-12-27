@@ -313,6 +313,17 @@ impl IqFrontend {
     ///
     /// Returns `DspError` if the ratio is invalid.
     pub fn set_decimation(&mut self, ratio: u32) -> Result<(), DspError> {
+        self.prepare_decimation(ratio)?();
+        Ok(())
+    }
+
+    /// Build the new decimation configuration without disturbing live samples.
+    /// Call the returned closure to apply it after a successful tune.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ratio or new DC blocker is invalid.
+    pub fn prepare_decimation(&mut self, ratio: u32) -> Result<impl FnOnce() + '_, DspError> {
         if ratio == 0 {
             return Err(DspError::InvalidParameter(
                 "decimation ratio must be >= 1".to_string(),
@@ -335,21 +346,21 @@ impl IqFrontend {
             None
         };
 
-        // All validated — commit state atomically
-        self.decim_ratio = ratio;
-        self.effective_sample_rate = new_effective_rate;
-        self.decimator = new_decimator;
-        self.dc_blocker = new_dc_blocker;
-        // Discard any partially accumulated FFT data from the old rate
-        self.fft_accum_count = 0;
-        // The FFT accumulator is fed pre-decimation input (see `new`), so
-        // the skip budget stays on the RAW rate — deriving it from the
-        // effective rate ran the FFT `ratio×` too often after the
-        // controller's auto-decimation (#706).
-        self.fft_skip_samples = calc_fft_skip_samples(self.sample_rate, self.fft_rate);
-        self.fft_skip_counter = 0;
-        self.fft_accumulating = true;
-        Ok(())
+        Ok(move || {
+            self.decim_ratio = ratio;
+            self.effective_sample_rate = new_effective_rate;
+            self.decimator = new_decimator;
+            self.dc_blocker = new_dc_blocker;
+            // Discard any partially accumulated FFT data from the old rate
+            self.fft_accum_count = 0;
+            // The FFT accumulator is fed pre-decimation input (see `new`), so
+            // the skip budget stays on the RAW rate — deriving it from the
+            // effective rate ran the FFT `ratio×` too often after the
+            // controller's auto-decimation (#706).
+            self.fft_skip_samples = calc_fft_skip_samples(self.sample_rate, self.fft_rate);
+            self.fft_skip_counter = 0;
+            self.fft_accumulating = true;
+        })
     }
 
     /// Process a block of IQ samples through the frontend.

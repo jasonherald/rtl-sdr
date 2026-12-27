@@ -233,19 +233,55 @@ impl RadioModule {
     ///
     /// Returns `RadioError` if the new demodulator or AF chain cannot be created.
     pub fn set_mode(&mut self, mode: DemodMode) -> Result<(), RadioError> {
+        let (demod, af_chain) = self.build_mode(mode)?;
+        let if_rate = demod.config().if_sample_rate;
+        let resampler = if self.input_sample_rate > 0.0
+            && (self.input_sample_rate - if_rate).abs() >= RATE_TOLERANCE
+        {
+            Some(
+                RationalResampler::new(self.input_sample_rate, if_rate)
+                    .map_err(|e| RadioError::ModeSwitchFailed(format!("input resampler: {e}")))?,
+            )
+        } else {
+            None
+        };
+        self.input_resampler = resampler;
+        self.install_mode(mode, demod, af_chain);
+        Ok(())
+    }
+
+    /// Prepare a mode fed directly by a VFO at the returned IF rate.
+    /// Invoke the closure after the source accepts the tune. Dropping it
+    /// preserves the current demodulator, filters and squelch state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the demodulator or audio chain cannot be built.
+    pub fn prepare_vfo_mode(
+        &mut self,
+        mode: DemodMode,
+    ) -> Result<(DemodConfig, impl FnOnce() + '_), RadioError> {
+        let (demod, af_chain) = self.build_mode(mode)?;
+        let config = demod.config().clone();
+        Ok((config, move || {
+            self.input_sample_rate = demod.config().if_sample_rate;
+            self.input_resampler = None;
+            self.install_mode(mode, demod, af_chain);
+        }))
+    }
+
+    fn build_mode(
+        &self,
+        mode: DemodMode,
+    ) -> Result<(Box<dyn Demodulator + Send>, AfChain), RadioError> {
         let new_demod = create_demodulator(mode).map_err(|e| {
             RadioError::ModeSwitchFailed(format!("failed to create demod for {mode:?}: {e}"))
         })?;
 
         // Extract config values before moving new_demod
         let af_rate = new_demod.config().af_sample_rate;
-        let if_rate = new_demod.config().if_sample_rate;
         let deemp_allowed = new_demod.config().deemp_allowed;
-        let fm_if_nr_allowed = new_demod.config().fm_if_nr_allowed;
-        let nb_allowed = new_demod.config().nb_allowed;
-        let squelch_allowed = new_demod.config().squelch_allowed;
         let high_pass_allowed = new_demod.config().high_pass_allowed;
-        let if_agc_allowed = new_demod.config().if_agc_allowed;
 
         // Reconfigure AF chain for the new AF sample rate
         let new_af_chain = AfChain::new(af_rate, self.audio_sample_rate)
@@ -321,21 +357,31 @@ impl RadioModule {
                 RadioError::ModeSwitchFailed(format!("failed to set voice squelch mode: {e}"))
             })?;
 
+        Ok((new_demod, af_chain))
+    }
+
+    fn install_mode(
+        &mut self,
+        mode: DemodMode,
+        new_demod: Box<dyn Demodulator + Send>,
+        af_chain: AfChain,
+    ) {
+        let cfg = new_demod.config();
         // Update IF chain feature flags based on new mode capabilities
-        if !fm_if_nr_allowed {
+        if !cfg.fm_if_nr_allowed {
             self.if_chain.set_fm_if_nr_enabled(false);
         }
-        if !nb_allowed {
+        if !cfg.nb_allowed {
             self.if_chain.set_nb_enabled(false);
         }
-        if !squelch_allowed {
+        if !cfg.squelch_allowed {
             self.if_chain.set_squelch_enabled(false);
         }
         // The software IF AGC follows the user's preference only in
         // modes that allow it — Raw / LRPT / CW hand the IQ through
         // with its amplitude intact (#738).
         self.if_chain
-            .set_software_agc_enabled(self.software_agc_enabled && if_agc_allowed);
+            .set_software_agc_enabled(self.software_agc_enabled && cfg.if_agc_allowed);
         // Reset the AF squelch envelope so stale gain state from
         // the previous mode's audio pipeline doesn't bleed into
         // the first block on the new mode. Envelope coefficients
@@ -347,21 +393,7 @@ impl RadioModule {
         self.demod = new_demod;
         self.af_chain = af_chain;
 
-        // Rebuild input resampler for the new demod's IF rate
-        if self.input_sample_rate > 0.0 {
-            if (self.input_sample_rate - if_rate).abs() < RATE_TOLERANCE {
-                self.input_resampler = None;
-            } else {
-                self.input_resampler = Some(
-                    RationalResampler::new(self.input_sample_rate, if_rate).map_err(|e| {
-                        RadioError::ModeSwitchFailed(format!("input resampler: {e}"))
-                    })?,
-                );
-            }
-        }
-
         tracing::debug!("switched to mode {:?}", mode);
-        Ok(())
     }
 
     /// Estimate the maximum output sample count for a given input count.

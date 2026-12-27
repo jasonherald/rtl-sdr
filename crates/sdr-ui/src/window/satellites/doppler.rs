@@ -4,7 +4,7 @@
 //! `window/satellites.rs` per the Codacy 500-NLOC file gate on
 //! PR #844.
 
-use super::super::{AppState, Duration, Rc, RefCell, SidebarPanels, StatusBar, glib, sidebar};
+use super::super::{AppState, Duration, Rc, SidebarPanels, StatusBar, glib, sidebar};
 
 /// Doppler-correction tracker wiring (#521). `restore_doppler_switch`
 /// runs ALWAYS — the persisted master-switch value survives a launch
@@ -84,30 +84,12 @@ pub(super) fn restore_doppler_switch(
 /// one widget fire independently, no conflict. Wired only when
 /// the TLE cache is available; without TLEs the trigger
 /// re-evaluate has no candidate to engage.
-#[allow(
-    clippy::too_many_lines,
-    reason = "three chained closures (master-switch handler + two timers) all \
-              live in one function so they share the `tracker` and \
-              `last_dispatched` Rcs by direct clone; splitting would mean \
-              hoisting those onto AppState, which the design spec §4 \
-              already explicitly defers"
-)]
 pub(super) fn connect_doppler_tracker(
     panels: &SidebarPanels,
     state: &Rc<AppState>,
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     status_bar: &Rc<StatusBar>,
 ) {
-    use crate::doppler_tracker::DopplerTracker;
-
-    // Read the widget's current state — it was already restored
-    // (and a persistence handler wired) by `restore_doppler_switch`,
-    // which runs unconditionally before we enter this cache-gated
-    // path. Per CR round 1 on PR #554.
-    let initial = panels.satellites.doppler_switch.is_active();
-
-    let tracker: Rc<RefCell<DopplerTracker>> = Rc::new(RefCell::new(DopplerTracker::new(initial)));
-
     // The dispatch baseline lives on `AppState` as
     // `last_dispatched_vfo_offset_hz` — written by the
     // `connect_vfo_offset_changed` callback, which fires from
@@ -128,7 +110,7 @@ pub(super) fn connect_doppler_tracker(
     // atomically clears `active`, captures and resets
     // `user_reference_offset_hz`, and returns the captured value
     // for us to flush to DSP.
-    wire_doppler_master_switch(panels, &tracker, state, status_bar);
+    wire_doppler_master_switch(panels, state, status_bar);
 
     // 1 Hz trigger re-evaluation tick: rebuild the candidate
     // list from catalog × frequency match × ground station ×
@@ -139,7 +121,6 @@ pub(super) fn connect_doppler_tracker(
     // clear the status bar — same teardown the master-switch
     // handler does for the off-while-active case.
     {
-        let tracker = Rc::clone(&tracker);
         let cache = std::sync::Arc::clone(cache);
         let state = Rc::clone(state);
         let status_bar = Rc::clone(status_bar);
@@ -148,14 +129,7 @@ pub(super) fn connect_doppler_tracker(
             let Some(panel) = panel_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            doppler_trigger_tick(
-                &panel,
-                &tracker,
-                &cache,
-                &state,
-                &status_bar,
-                jiff::Timestamp::now(),
-            )
+            doppler_trigger_tick(&panel, &cache, &state, &status_bar, jiff::Timestamp::now())
         });
     }
 
@@ -166,7 +140,6 @@ pub(super) fn connect_doppler_tracker(
     // every tick — the kHz/0.1 rounded format already hides
     // sub-100-Hz wobble, no further suppression needed.
     {
-        let tracker = Rc::clone(&tracker);
         let cache = std::sync::Arc::clone(cache);
         let state = Rc::clone(state);
         let status_bar = Rc::clone(status_bar);
@@ -175,14 +148,7 @@ pub(super) fn connect_doppler_tracker(
             let Some(panel) = panel_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            doppler_recompute_tick(
-                &panel,
-                &tracker,
-                &cache,
-                &state,
-                &status_bar,
-                jiff::Timestamp::now(),
-            )
+            doppler_recompute_tick(&panel, &cache, &state, &status_bar, jiff::Timestamp::now())
         });
     }
 }
@@ -193,11 +159,34 @@ pub(super) fn connect_doppler_tracker(
 /// out per the 50-NLOC gate (#817).
 fn wire_doppler_master_switch(
     panels: &SidebarPanels,
-    tracker: &Rc<RefCell<crate::doppler_tracker::DopplerTracker>>,
     state: &Rc<AppState>,
     status_bar: &Rc<StatusBar>,
 ) {
-    let tracker = Rc::clone(tracker);
+    let initial = panels.satellites.doppler_switch.is_active();
+    state
+        .doppler_tracker
+        .replace(crate::doppler_tracker::DopplerTracker::new(initial));
+
+    // The switch owns the scan request. Pause synchronously, before
+    // either GTK timer can queue an offset behind SetScannerEnabled.
+    // Keep the pass until a hop succeeds so empty or rejected scans
+    // can resume with the original user reference.
+    state
+        .doppler_paused_for_scanner
+        .set(panels.scanner.master_switch.is_active());
+    {
+        let state = Rc::clone(state);
+        let bar = Rc::clone(status_bar);
+        panels
+            .scanner
+            .master_switch
+            .connect_active_notify(move |sw| {
+                state.doppler_paused_for_scanner.set(sw.is_active());
+                if sw.is_active() {
+                    bar.update_doppler(None);
+                }
+            });
+    }
     let state = Rc::clone(state);
     let status_bar = Rc::clone(status_bar);
     panels
@@ -205,7 +194,7 @@ fn wire_doppler_master_switch(
         .doppler_switch
         .connect_active_notify(move |row| {
             let enabled = row.is_active();
-            let mut t = tracker.borrow_mut();
+            let mut t = state.doppler_tracker.borrow_mut();
             let was_active = t.active().is_some();
             let final_offset = t.set_master_enabled(enabled);
             drop(t);
@@ -216,7 +205,10 @@ fn wire_doppler_master_switch(
             // `SetVfoOffset(0.0)` and clobber any non-zero
             // VFO offset the user had set independently. Per
             // CR round 3 on PR #554.
-            if was_active && let Some(offset) = final_offset {
+            if was_active
+                && !state.doppler_paused_for_scanner.get()
+                && let Some(offset) = final_offset
+            {
                 state.dispatch_vfo_offset(offset);
                 status_bar.update_doppler(None);
             }
@@ -229,7 +221,6 @@ fn wire_doppler_master_switch(
 /// 50-NLOC gate (#817).
 fn doppler_recompute_tick(
     panel: &sidebar::satellites_panel::SatellitesPanel,
-    tracker: &Rc<RefCell<crate::doppler_tracker::DopplerTracker>>,
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     state: &Rc<AppState>,
     status_bar: &Rc<StatusBar>,
@@ -243,11 +234,16 @@ fn doppler_recompute_tick(
     // they press Stop — `update_doppler(None)` is
     // idempotent (set_visible(false) on an already-hidden
     // label is a no-op). Per #567.
-    if !should_tick(tracker.borrow().master_enabled(), state.is_running.get()) {
+    if state.doppler_paused_for_scanner.get()
+        || !should_tick(
+            state.doppler_tracker.borrow().master_enabled(),
+            state.is_running.get(),
+        )
+    {
         status_bar.update_doppler(None);
         return glib::ControlFlow::Continue;
     }
-    let active_sat = tracker.borrow().active();
+    let active_sat = state.doppler_tracker.borrow().active();
     let Some(sat) = active_sat else {
         return glib::ControlFlow::Continue;
     };
@@ -264,13 +260,13 @@ fn doppler_recompute_tick(
     let downlink = sat.downlink_hz as f64;
     let current_freq = state.center_frequency.get();
     if (downlink - current_freq).abs() > FREQ_MATCH_TOLERANCE_HZ {
-        abandon_doppler_tracking(tracker, state, status_bar);
+        abandon_doppler_tracking(state, status_bar);
         return glib::ControlFlow::Continue;
     }
     let Some(doppler) = predicted_doppler_hz(panel, cache, &sat, now) else {
         return glib::ControlFlow::Continue;
     };
-    let live = tracker.borrow().live_offset_hz(doppler);
+    let live = state.doppler_tracker.borrow().live_offset_hz(doppler);
     // Status bar updates every tick — the kHz/0.1
     // format hides sub-100-Hz jitter naturally.
     status_bar.update_doppler(Some(doppler));
@@ -292,12 +288,8 @@ fn doppler_recompute_tick(
 /// Drop the active satellite and restore the user's pre-tracking VFO
 /// offset + a cleared status-bar badge (retune-away and off-while-
 /// active both land here).
-fn abandon_doppler_tracking(
-    tracker: &Rc<RefCell<crate::doppler_tracker::DopplerTracker>>,
-    state: &Rc<AppState>,
-    status_bar: &Rc<StatusBar>,
-) {
-    let mut t = tracker.borrow_mut();
+fn abandon_doppler_tracking(state: &Rc<AppState>, status_bar: &Rc<StatusBar>) {
+    let mut t = state.doppler_tracker.borrow_mut();
     let prior_user_ref = t.user_reference_offset_hz();
     let _ = t.set_active(None);
     drop(t);
@@ -348,7 +340,6 @@ fn predicted_doppler_hz(
 /// the VFO + status bar. Split out per the 50-NLOC gate (#817).
 fn doppler_trigger_tick(
     panel: &sidebar::satellites_panel::SatellitesPanel,
-    tracker: &Rc<RefCell<crate::doppler_tracker::DopplerTracker>>,
     cache: &std::sync::Arc<sdr_sat::TleCache>,
     state: &Rc<AppState>,
     status_bar: &Rc<StatusBar>,
@@ -357,7 +348,7 @@ fn doppler_trigger_tick(
     use crate::doppler_tracker::{pick_active_satellite, should_tick};
     use sdr_sat::GroundStation;
 
-    let mut t = tracker.borrow_mut();
+    let mut t = state.doppler_tracker.borrow_mut();
     // Lifecycle gate: master + running. While stopped,
     // no candidate rebuild + no `set_active` transition,
     // so a satellite setting below the horizon mid-stop
@@ -365,7 +356,9 @@ fn doppler_trigger_tick(
     // stopped DSP. On resume, this tick re-evaluates and
     // engages / disengages naturally against the live
     // geometry. Per #567.
-    if !should_tick(t.master_enabled(), state.is_running.get()) {
+    if state.doppler_paused_for_scanner.get()
+        || !should_tick(t.master_enabled(), state.is_running.get())
+    {
         return glib::ControlFlow::Continue;
     }
     // Build the ground station from the live panel

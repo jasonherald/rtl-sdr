@@ -187,6 +187,17 @@ impl RxVfo {
     ///
     /// Returns `DspError::InvalidParameter` if bandwidth is invalid.
     pub fn set_bandwidth(&mut self, bandwidth: f64) -> Result<(), DspError> {
+        self.prepare_bandwidth(bandwidth)?();
+        Ok(())
+    }
+
+    /// Build the new bandwidth configuration without disturbing live samples.
+    /// Call the returned closure to apply it after a successful tune.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the channel filter cannot be built.
+    pub fn prepare_bandwidth(&mut self, bandwidth: f64) -> Result<impl FnOnce() + '_, DspError> {
         // Build new filter before mutating state (transactional)
         let new_filter = if bandwidth < self.out_sample_rate - BANDWIDTH_BYPASS_TOLERANCE {
             let filter_width = bandwidth / 2.0;
@@ -197,10 +208,10 @@ impl RxVfo {
         } else {
             None
         };
-        // Only update state after successful construction
-        self.bandwidth = bandwidth;
-        self.filter = new_filter;
-        Ok(())
+        Ok(move || {
+            self.bandwidth = bandwidth;
+            self.filter = new_filter;
+        })
     }
 
     /// Reset all internal state.

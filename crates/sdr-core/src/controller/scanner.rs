@@ -2,8 +2,7 @@
 //! DSP state and reports the active channel to the UI.
 
 use super::{
-    DspState, DspToUi, ScannerMutexReason, auto_decimation_ratio, mpsc, on_tune_change,
-    rebuild_vfo_echoing, stop_any_recording,
+    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, mpsc, stop_any_recording,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -84,15 +83,16 @@ fn report_hop(
 }
 
 fn tune_scanner_source(
-    state: &mut DspState,
+    source: Option<&mut (dyn super::Source + 'static)>,
+    live_rtl: bool,
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq_f64: f64,
 ) -> Result<(), HopFailure> {
-    if let Some(source) = state.source.as_mut() {
+    if let Some(source) = source {
         // A failed local RTL-SDR write can invalidate the old tune.
         // Use the same recovery as a live satellite handoff. Preserve
         // deferred and pre-start tuning for the other source paths.
-        let result = if state.running && state.source_type == super::SourceType::RtlSdr {
+        let result = if live_rtl {
             source.tune_now(freq_f64)
         } else {
             source.tune(freq_f64)
@@ -125,80 +125,22 @@ fn handle_scanner_retune(
     ctcss: Option<sdr_radio::af_chain::CtcssMode>,
     voice_squelch: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
 ) -> Result<(), HopFailure> {
-    // Mirror the manual `Tune` / `SetDemodMode` /
-    // `SetBandwidth` handlers so scanner hops end up
-    // with the same persisted state + VFO rebuild
-    // behavior. Omissions would leave `state.center_freq`
-    // / `state.bandwidth` / the RxVfo config stale —
-    // a subsequent `open_source()` restart would tune
-    // back to whatever the user manually picked before
-    // scanner started, and the IF filter width could
-    // stay locked to the previous channel's mode.
-    //
-    // Deliberately NOT emitting the corresponding
-    // `DspToUi::SampleRateChanged` / `DisplayBandwidth`
-    // / `DemodModeChanged` / `BandwidthChanged` events
-    // the manual handlers send — those are UI-sync
-    // signals for user-initiated changes. Scanner
-    // retunes carry their own `ScannerActiveChannelChanged`
-    // payload with freq/mode/bandwidth/name that the
-    // UI handler fans out to the same widgets; emitting
-    // both paths would double-drive the sync.
-
-    // Reset the squelch edge tracker AND re-arm the
-    // auto-squelch noise-floor estimate for the new
-    // channel. See `on_tune_change` for the full
-    // rationale — both are critical: without the
-    // edge reset a fresh `SquelchEdge::Open` would
-    // be suppressed by a trailing-open state from
-    // the previous channel (scanner invariant
-    // `persistent_open_during_settle_goes_directly_to_listening`
-    // relies on this); without the auto-squelch
-    // re-arm the scanner inherits the previous
-    // band's noise floor, which is the same bug
-    // issue #374 describes for manual tunes.
-    on_tune_change(state);
-
-    // 1. Center frequency (mirrors `UiToDsp::Tune`).
+    // The scanner reports the whole channel in one event. Only reset
+    // the old offset and publish the new tune after both DSP setup and
+    // the hardware tune have succeeded (#1018).
     #[allow(clippy::cast_precision_loss)]
-    let freq_f64 = freq_hz as f64;
-    tune_scanner_source(state, dsp_tx, freq_f64)?;
-    // Scanner hops retain the VFO offset.
-    super::wefax::reset_if_retuned(state, state.center_freq, freq_f64);
-    state.center_freq = freq_f64;
+    let freq = freq_hz as f64;
+    tune_scanner_channel(state, dsp_tx, freq, demod_mode, bandwidth)?;
+    super::source::commit_center_tune(state, dsp_tx, freq);
 
-    retune_demod_mode(state, dsp_tx, demod_mode, bandwidth);
-    if state.radio.current_mode() != demod_mode {
-        return Err(HopFailure::Rejected);
-    }
-    let bandwidth = super::radio::effective_bandwidth(state, bandwidth);
-
-    // 3. Bandwidth (mirrors `UiToDsp::SetBandwidth`).
-    // Applied to the VFO channel filter first; only
-    // persist on success. For same-mode retunes the
-    // VFO already exists; for mode-change retunes the
-    // rebuild above already used `state.bandwidth`
-    // so the two paths converge.
-    if let Some(vfo) = &mut state.vfo {
-        match vfo.set_bandwidth(bandwidth) {
-            Ok(()) => state.bandwidth = bandwidth,
-            Err(e) => {
-                tracing::warn!(?e, "scanner retune: VFO bandwidth update failed");
-            }
-        }
-    } else {
-        state.bandwidth = bandwidth;
-    }
-    state.radio.set_bandwidth(bandwidth);
-
-    // 4. CTCSS is per-channel: force-Off when the new
+    // CTCSS is per-channel: force-Off when the new
     // channel doesn't carry a tone, otherwise a stale
     // tone gate would silence the new channel.
     let ctcss_mode = ctcss.unwrap_or(sdr_radio::af_chain::CtcssMode::Off);
     if let Err(e) = state.radio.set_ctcss_mode(ctcss_mode) {
         tracing::warn!(?e, "scanner retune: set_ctcss_mode failed");
     }
-    // 5. Voice squelch is device-level — preserve
+    // Voice squelch is device-level — preserve
     // current setting when the channel doesn't
     // override it.
     if let Some(m) = voice_squelch
@@ -208,61 +150,61 @@ fn handle_scanner_retune(
     }
     Ok(())
 }
-/// Demod-mode half of [`handle_scanner_retune`]: on a mode change,
-/// swap the demodulator, reset the generic audio tap, re-derive
-/// decimation for the new IF rate, and rebuild the VFO. No-op for
-/// same-mode hops. Split out per CR on PR #841.
-fn retune_demod_mode(
+
+fn reject_setup(error: impl std::fmt::Display) -> HopFailure {
+    tracing::warn!(%error, "scanner channel setup failed");
+    HopFailure::Rejected
+}
+
+/// Prepare the filters before touching hardware. A source rejection
+/// drops the prepared changes and leaves the live signal path intact.
+fn tune_scanner_channel(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
-    demod_mode: sdr_types::DemodMode,
-    bandwidth: f64,
-) {
-    // 2. Demod mode + VFO rebuild on change (mirrors
-    // `UiToDsp::SetDemodMode`). The scanner doesn't
-    // emit retune commands redundantly — each Retune
-    // marks a new channel — but the target mode may
-    // equal the current mode (rotation pass on same-
-    // mode channels), so guard to avoid gratuitous
-    // rebuilds.
-    let old_mode = state.radio.current_mode();
-    if old_mode != demod_mode {
-        if let Err(e) = state.radio.set_mode(demod_mode) {
-            tracing::warn!(?e, "scanner retune: set_mode failed");
-        } else {
-            // Generic audio tap: same hard-boundary
-            // treatment the `UiToDsp::SetDemodMode` path
-            // applies. Scanner retunes deliberately
-            // suppress `DemodModeChanged` to the UI
-            // (per-hop chatter would be noise), which
-            // means FFI tap consumers never see the
-            // normal restart signal — so without this
-            // reset, one audio stream would span mixed
-            // demod outputs with stale 3:1 decimation
-            // phase state. Mirrors the treatment at
-            // L652-657 for the user-driven mode switch.
-            state.audio_tap_tx = None;
-            state.audio_tap_phase = 0;
-
-            // Auto-adjust decimation for the new
-            // demod's IF rate.
-            let if_rate = state.radio.demod_config().if_sample_rate;
-            let auto_decim = auto_decimation_ratio(state.sample_rate, if_rate);
-            if auto_decim != state.frontend.decim_ratio()
-                && let Err(e) = state.frontend.set_decimation(auto_decim)
-            {
-                tracing::warn!(?e, "scanner retune: auto-decimation failed");
-            }
-            // Rebuild the VFO for the new demod's IF
-            // rate + bandwidth. Bandwidth is set
-            // below; rebuild picks it up via
-            // `state.bandwidth`.
-            state.bandwidth = super::radio::effective_bandwidth(state, bandwidth);
-            if let Err(e) = rebuild_vfo_echoing(state, dsp_tx) {
-                tracing::warn!(?e, "scanner retune: VFO rebuild failed");
-            }
+    freq: f64,
+    mode: sdr_types::DemodMode,
+    requested: f64,
+) -> Result<(), HopFailure> {
+    let live_rtl = state.running && state.source_type == super::SourceType::RtlSdr;
+    let source = state.source.as_deref_mut();
+    let bandwidth;
+    if state.radio.current_mode() == mode {
+        bandwidth = super::radio::bandwidth_for_mode(state.radio.demod_config(), requested);
+        let filter = state
+            .vfo
+            .as_mut()
+            .map(|vfo| vfo.prepare_bandwidth(bandwidth))
+            .transpose()
+            .map_err(reject_setup)?;
+        tune_scanner_source(source, live_rtl, dsp_tx, freq)?;
+        if let Some(apply) = filter {
+            apply();
         }
+    } else {
+        let (config, apply_mode) = state.radio.prepare_vfo_mode(mode).map_err(reject_setup)?;
+        bandwidth = super::radio::bandwidth_for_mode(&config, requested);
+        let if_rate = config.if_sample_rate;
+        let ratio = auto_decimation_ratio(state.sample_rate, if_rate);
+        let rate = state.frontend.sample_rate() / f64::from(ratio);
+        let vfo = RxVfo::new(rate, if_rate, bandwidth, 0.0).map_err(reject_setup)?;
+        let decimation = (ratio != state.frontend.decim_ratio())
+            .then(|| state.frontend.prepare_decimation(ratio))
+            .transpose()
+            .map_err(reject_setup)?;
+
+        tune_scanner_source(source, live_rtl, dsp_tx, freq)?;
+        if let Some(apply) = decimation {
+            apply();
+        }
+        apply_mode();
+        state.vfo = Some(vfo);
+        // Audio taps cannot span demodulators or reuse the prior phase.
+        state.audio_tap_tx = None;
+        state.audio_tap_phase = 0;
     }
+    state.bandwidth = bandwidth;
+    state.radio.set_bandwidth(bandwidth);
+    Ok(())
 }
 
 /// Build the `ScannerActiveChannelChanged` payload by looking
