@@ -343,6 +343,9 @@ fn wire_gate_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
     let state_ctcss = Rc::clone(state);
     let radio_for_ctcss = panels.radio.clone();
     panels.radio.ctcss_row.connect_selected_notify(move |row| {
+        if state_ctcss.suppress_gate_notify.get() {
+            return;
+        }
         let mode = sidebar::radio_panel::RadioPanel::ctcss_mode_from_index(row.selected());
         state_ctcss.send_dsp(UiToDsp::SetCtcssMode(mode));
         // Push the status row label immediately — the detector
@@ -384,6 +387,9 @@ fn wire_gate_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
         .radio
         .voice_squelch_row
         .connect_selected_notify(move |row| {
+            if state_vs_mode.suppress_gate_notify.get() {
+                return;
+            }
             let idx = row.selected();
             // Use the DEFAULT threshold for the target mode, NOT
             // the current spin-row value. The previous mode's
@@ -410,12 +416,28 @@ fn wire_gate_rows(panels: &SidebarPanels, state: &Rc<AppState>) {
 
     // Voice squelch threshold
     let state_vs_thresh = Rc::clone(state);
+    let voice_selector = panels.radio.voice_squelch_row.clone();
     panels
         .radio
         .voice_squelch_threshold_row
         .connect_value_notify(move |row| {
+            if state_vs_thresh.suppress_gate_notify.get() {
+                return;
+            }
             #[allow(clippy::cast_possible_truncation)]
-            state_vs_thresh.send_dsp(UiToDsp::SetVoiceSquelchThreshold(row.value() as f32));
+            let threshold = row.value() as f32;
+            // A queued hop may have changed detector types. Keep this
+            // edit in the units of the mode the operator actually saw.
+            let cmd = if state_vs_thresh.scanner_handoff.pending() {
+                let mode = sidebar::radio_panel::RadioPanel::voice_squelch_mode_from_index(
+                    voice_selector.selected(),
+                    threshold,
+                );
+                UiToDsp::SetVoiceSquelchMode(mode)
+            } else {
+                UiToDsp::SetVoiceSquelchThreshold(threshold)
+            };
+            state_vs_thresh.send_dsp(cmd);
         });
 }
 

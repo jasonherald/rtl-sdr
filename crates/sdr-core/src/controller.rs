@@ -1419,6 +1419,16 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
         // --- Scanner (#317) ---
         UiToDsp::SetScannerEnabled(enabled) => {
             scanner::handle_set_scanner_enabled(state, dsp_tx, enabled);
+            if !enabled {
+                let _ = dsp_tx.send(DspToUi::ScannerStopped(crate::messages::ScannerTune {
+                    center_hz: state.center_freq,
+                    vfo_hz: state.vfo_offset,
+                    mode: state.radio.current_mode(),
+                    bandwidth: state.bandwidth,
+                    ctcss: state.radio.ctcss_mode(),
+                    voice_squelch: state.radio.voice_squelch_mode(),
+                }));
+            }
         }
         UiToDsp::UpdateScannerChannels(channels) => {
             state.scanner_channels.clone_from(&channels);

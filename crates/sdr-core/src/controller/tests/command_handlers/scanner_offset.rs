@@ -171,3 +171,63 @@ fn invalid_channel_filter_rejects_the_hop_before_hardware_tuning() {
         )));
     }
 }
+
+#[test]
+fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_idle() {
+    use sdr_dsp::voice_squelch::VoiceSquelchMode;
+    use sdr_radio::af_chain::CtcssMode;
+
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source_type = SourceType::Airspy;
+    state.running = true;
+    state.source = Some(Box::new(RecordingSource::default()));
+    let [_, mut channel] = lrpt_scanner_channels(500);
+    channel.bandwidth = 12_500.0;
+    channel.ctcss = Some(CtcssMode::Tone(123.0));
+    channel.voice_squelch = Some(VoiceSquelchMode::Snr { threshold_db: 8.0 });
+    for cmd in [
+        UiToDsp::UpdateScannerChannels(vec![channel]),
+        UiToDsp::SetScannerEnabled(true),
+        UiToDsp::SetScannerEnabled(false),
+        UiToDsp::Tune {
+            id: 42,
+            freq_hz: 162_550_000.0,
+        },
+        UiToDsp::SetScannerEnabled(false),
+    ] {
+        handle_command(&mut state, &tx, cmd);
+    }
+    let events: Vec<_> = drain(&rx)
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                m,
+                DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+                    | DspToUi::ScannerStopped(_)
+                    | DspToUi::AirspyTuneAccepted { .. }
+            )
+        })
+        .collect();
+    let before = crate::messages::ScannerTune {
+        center_hz: 146_520_000.0,
+        mode: DemodMode::Nfm,
+        bandwidth: 12_500.0,
+        vfo_hz: 0.0,
+        ctcss: CtcssMode::Tone(123.0),
+        voice_squelch: VoiceSquelchMode::Snr { threshold_db: 8.0 },
+    };
+    let after = crate::messages::ScannerTune {
+        center_hz: 162_550_000.0,
+        ..before
+    };
+    assert!(
+        matches!(events.as_slice(), [
+            DspToUi::ScannerActiveChannelChanged { .. },
+            DspToUi::ScannerStopped(first),
+            DspToUi::AirspyTuneAccepted { id: 42 },
+            DspToUi::ScannerStopped(second),
+        ] if *first == before && *second == after),
+        "unexpected scanner events {events:?}"
+    );
+}

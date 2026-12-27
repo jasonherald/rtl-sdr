@@ -76,7 +76,6 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
             ctx.status_bar.update_doppler(None);
         }
         state.last_dispatched_vfo_offset_hz.set(0.0);
-        state.demod_mode.set(demod_mode);
         // Push the active-channel context to the
         // scanner-axis lock — drives the highlight
         // band over the channel's bandwidth and the
@@ -86,7 +85,11 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         spectrum_handle.set_scanner_active_channel(freq_f64, bandwidth);
 
         sync_scanner_channel_widgets(ctx, freq_hz, demod_mode, bandwidth, &name);
-        sync_scanner_channel_gates(ctx, ctcss, voice_squelch);
+        sync_scanner_channel_gates(
+            ctx,
+            Some(ctcss.unwrap_or(sdr_radio::af_chain::CtcssMode::Off)),
+            voice_squelch,
+        );
         scanner_panel.lockout_row.set_visible(true);
     } else {
         // Scanner went idle but lock stays engaged
@@ -132,12 +135,9 @@ fn sync_scanner_channel_widgets(
 ) {
     let DspEventCtx {
         spectrum_handle,
-        state,
         status_bar,
-        radio_panel,
         scanner_panel,
         freq_selector,
-        demod_dropdown,
         ..
     } = ctx;
     #[allow(clippy::cast_precision_loss)]
@@ -153,17 +153,30 @@ fn sync_scanner_channel_widgets(
     freq_selector.set_frequency(freq_hz);
     spectrum_handle.set_center_frequency(freq_f64);
     status_bar.update_frequency(freq_f64);
+    sync_scanner_mode(ctx, demod_mode, bandwidth);
+}
+
+fn sync_scanner_mode(ctx: &DspEventCtx, demod_mode: sdr_types::DemodMode, bandwidth: f64) {
+    let DspEventCtx {
+        state,
+        status_bar,
+        demod_dropdown,
+        radio_panel,
+        spectrum_handle,
+        ..
+    } = ctx;
+    state.demod_mode.set(demod_mode);
     let label = header::demod_selector::demod_mode_label(demod_mode);
     status_bar.update_demod(label, bandwidth);
     // Programmatic updates of the demod dropdown +
     // bandwidth row — suppress the notify handlers so
     // the scanner's retune doesn't ricochet back into
     // `SetDemodMode` / `SetBandwidth` commands.
-    state.suppress_demod_notify.set(true);
+    let previous = state.suppress_demod_notify.replace(true);
     if let Some(idx) = header::demod_selector::demod_mode_to_index(demod_mode) {
         demod_dropdown.set_selected(idx);
     }
-    state.suppress_demod_notify.set(false);
+    state.suppress_demod_notify.set(previous);
     // Mode-specific row visibility (WFM stereo,
     // FM-IF-NR, etc.) is normally driven by the
     // dropdown's `connect_selected_notify` handler,
@@ -208,39 +221,58 @@ fn sync_scanner_channel_gates(
     ctcss: Option<sdr_radio::af_chain::CtcssMode>,
     voice_squelch: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
 ) {
-    let DspEventCtx { radio_panel, .. } = ctx;
-    // CTCSS + voice-squelch widget sync — keeps
-    // Add/Save Bookmark honest when the user stashes
-    // a channel the scanner landed on. The set calls
-    // bounce back through the widgets'
-    // connect_selected_notify handlers as redundant
-    // `SetCtcssMode` / `SetVoiceSquelchMode`
-    // dispatches, which are idempotent at the
-    // engine (the scanner retune has already applied
-    // the same values). Same trade-off the master-
-    // switch `connect_active_notify` migration made
-    // in round 1.
-    //
-    // `None` on the channel:
-    // - CTCSS: scanner forces engine to Off, so the
-    //   row tracks that and goes to Off.
-    // - voice-squelch: scanner leaves engine alone,
-    //   so we leave the widget alone too (what's on
-    //   the widget matches what's on the engine).
-    let ctcss_for_widget = ctcss.unwrap_or(sdr_radio::af_chain::CtcssMode::Off);
-    let ctcss_idx = sidebar::radio_panel::RadioPanel::ctcss_index_from_mode(ctcss_for_widget);
-    radio_panel.ctcss_row.set_selected(ctcss_idx);
-    if let Some(vs_mode) = voice_squelch {
-        radio_panel.apply_voice_squelch_mode_ui(vs_mode);
-        // Reset the open/closed badge too — mode
-        // change rebuilds the voice-squelch detector,
-        // so a stale "open" from the previous channel
-        // must not carry over. The next
-        // `VoiceSquelchOpenChanged` edge from DSP
-        // repaints it accurately. Mirrors the manual
-        // selector path at `voice_squelch_row.connect_selected_notify`.
-        radio_panel.set_voice_squelch_open(false);
+    let radio = &ctx.radio_panel;
+    // Gate notifications normally issue DSP commands. A mirror must
+    // never queue those behind a bookmark or a newer scanner hop.
+    let previous = ctx.state.suppress_gate_notify.replace(true);
+    if let Some(mode) = ctcss {
+        let idx = sidebar::radio_panel::RadioPanel::ctcss_index_from_mode(mode);
+        radio.ctcss_row.set_selected(idx);
+        radio.set_ctcss_sustained(false);
     }
+    if let Some(mode) = voice_squelch {
+        let idx = sidebar::radio_panel::RadioPanel::voice_squelch_index_from_mode(mode);
+        radio.voice_squelch_row.set_selected(idx);
+        radio.apply_voice_squelch_mode_ui(mode);
+        radio.set_voice_squelch_open(false);
+    }
+    ctx.state.suppress_gate_notify.set(previous);
+}
+
+/// A late successful hop changed the receiver before the stop. Mirror
+/// only settings inherited by subsequent commands, without reviving its
+/// scanner labels, lockout target, transcript marker or Doppler state.
+pub(super) fn on_scanner_stopped(ctx: &DspEventCtx, tune: crate::messages::ScannerTune) {
+    let state = &ctx.state;
+    let Some(edits) = state.scanner_handoff.finish() else {
+        return;
+    };
+    if !edits.center {
+        state.center_frequency.set(tune.center_hz);
+        ctx.spectrum_handle.set_center_frequency(tune.center_hz);
+        let offset = if edits.offset {
+            state.last_dispatched_vfo_offset_hz.get()
+        } else {
+            state.last_dispatched_vfo_offset_hz.set(tune.vfo_hz);
+            tune.vfo_hz
+        };
+        ctx.radio_panel
+            .update_distance_frequency(tune.center_hz + offset);
+        super::on_vfo_offset_changed(&ctx.tune_ctx, offset);
+    }
+    if !edits.mode {
+        let bandwidth = if edits.bandwidth {
+            ctx.radio_panel.bandwidth_row.value()
+        } else {
+            tune.bandwidth
+        };
+        sync_scanner_mode(ctx, tune.mode, bandwidth);
+    }
+    sync_scanner_channel_gates(
+        ctx,
+        (!edits.ctcss).then_some(tune.ctcss),
+        (!edits.voice).then_some(tune.voice_squelch),
+    );
 }
 
 /// `DspToUi::ScannerStateChanged` arm of [`handle_dsp_message`], split out per
