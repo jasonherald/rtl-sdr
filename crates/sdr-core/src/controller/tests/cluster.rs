@@ -7,6 +7,7 @@ use sdr_types::{DemodMode, SourceError};
 use std::f64::consts::TAU;
 
 mod bookmarks;
+mod comparison;
 use bookmarks::bookmark;
 mod handoffs;
 mod rotation;

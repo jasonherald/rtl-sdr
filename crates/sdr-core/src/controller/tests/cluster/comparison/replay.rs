@@ -1,0 +1,223 @@
+//! A tunable RF source. Every tune selects a different frequency translation
+//! of the same transmissions on one continuous sample clock.
+use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const PERIOD_MS: usize = 20;
+const CENTERS: [i32; 4] = [-STEP, 0, STEP, GAP];
+const TONE: f64 = 100.0;
+const TONE_DEVIATION: f64 = 300.0;
+const NOISE: f32 = 0.002;
+
+pub(super) struct Replay {
+    rate: [f64; 1],
+    translations: [Vec<Complex>; CENTERS.len()],
+    index: usize,
+    interval: std::ops::Range<usize>,
+    cursor: Arc<AtomicUsize>,
+    tunes: mpsc::Sender<f64>,
+    segment: u64,
+    end: usize,
+}
+
+fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
+    let mut seed = 0x452f_3d90_u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [a, b, ..] = seed.to_be_bytes();
+        f32::from(i16::from_be_bytes([a, b])) * (NOISE / 32_768.0)
+    };
+    // Integer cycles of the carrier, voice and sub-tone in one period.
+    // Build outside the timing interval so high rates do not benchmark sin().
+    (0..samples(rate, PERIOD_MS))
+        .map(|index| {
+            let t = TAU * index as f64 / rate;
+            let carrier = |offset: i32| {
+                let phase = f64::from(offset - center) * t
+                    - DEVIATION_HZ / VOICE_HZ * (VOICE_HZ * t).cos()
+                    - TONE_DEVIATION / TONE * (TONE * t).cos();
+                let (q, i) = phase.sin_cos();
+                Complex::new(i as f32, q as f32)
+            };
+            let background = Complex::new(noise(), noise());
+            match scene {
+                Scene::Noise => background,
+                Scene::Overlap => background + carrier(-STEP) * 0.38 + carrier(STEP) * 0.24,
+                Scene::Neighbor => background + carrier(3 * STEP) * 0.8,
+                _ => background + carrier(STEP) * AMPLITUDE,
+            }
+        })
+        .collect()
+}
+
+impl Replay {
+    pub(super) fn new(
+        rate: f64,
+        scene: Scene,
+        cursor: Arc<AtomicUsize>,
+        tunes: mpsc::Sender<f64>,
+    ) -> Self {
+        let start = if scene == Scene::Noise { 0 } else { ONSET_MS };
+        let stop = if scene == Scene::Short {
+            SHORT_END_MS
+        } else {
+            DURATION_MS
+        };
+        Self {
+            rate: [rate],
+            translations: CENTERS.map(|center| waveform(rate, center, scene)),
+            index: if scene == Scene::Third { 3 } else { 1 },
+            cursor,
+            tunes,
+            segment: 1,
+            interval: samples(rate, start)..samples(rate, stop),
+            end: samples(rate, DURATION_MS),
+        }
+    }
+}
+
+impl Source for Replay {
+    fn name(&self) -> &'static str {
+        "NFM replay"
+    }
+    fn start(&mut self) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn sample_rates(&self) -> &[f64] {
+        &self.rate
+    }
+    fn sample_rate(&self) -> f64 {
+        self.rate[0]
+    }
+    fn set_sample_rate(&mut self, _: f64) -> Result<(), SourceError> {
+        unreachable!("a scan must preserve the input rate")
+    }
+    fn tune(&mut self, hz: f64) -> Result<(), SourceError> {
+        let index = CENTERS
+            .iter()
+            .position(|&offset| {
+                f64::from(CENTER.strict_add_signed(offset)).to_bits() == hz.to_bits()
+            })
+            .ok_or_else(|| SourceError::TuneFailed(format!("unmodeled replay center {hz}")))?;
+        self.tunes.send(hz).map_err(|_| SourceError::NotRunning)?;
+        self.index = index;
+        Ok(())
+    }
+    fn tune_fresh(&mut self, hz: f64) -> Result<(), SourceError> {
+        self.tune(hz)?;
+        self.segment += 1;
+        Ok(())
+    }
+    fn read_segment(&self) -> Option<u64> {
+        Some(self.segment)
+    }
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
+        Some(IqLossSnapshot::default())
+    }
+    fn read_samples(&mut self, output: &mut [Complex]) -> Result<usize, SourceError> {
+        let start = self.cursor.load(Ordering::Relaxed);
+        let end = self.end.min(start + output.len());
+        let block = &mut output[..end - start];
+        let wave = &self.translations[self.index];
+        let mut pos = start;
+        while pos < end {
+            let slice = &mut block[pos - start..];
+            if pos < self.interval.start {
+                let skip = slice.len().min(self.interval.start - pos);
+                slice[..skip].fill(Complex::default());
+                pos += skip;
+            } else if pos >= self.interval.end {
+                slice.fill(Complex::default());
+                break;
+            } else {
+                let src = &wave[pos % wave.len()..];
+                let n = src.len().min(slice.len()).min(self.interval.end - pos);
+                slice[..n].copy_from_slice(&src[..n]);
+                pos += n;
+            }
+        }
+        self.cursor.store(end, Ordering::Relaxed);
+        Ok(end - start)
+    }
+}
+
+#[test]
+fn fresh_tunes_switch_translation_without_rewinding_or_advancing_on_error() {
+    let (tx, rx) = mpsc::channel();
+    let clock = Arc::new(AtomicUsize::new(samples(RTL_RATE, ONSET_MS)));
+    let mut source = Replay::new(RTL_RATE, Scene::Call, clock.clone(), tx);
+    let mut block = [Complex::default(); 17];
+    let initial = source.read_segment();
+    for (index, center) in CENTERS.into_iter().enumerate() {
+        let hz = f64::from(CENTER.strict_add_signed(center));
+        source.tune(hz).expect("known center");
+        assert_eq!(source.read_segment(), initial);
+        let pos = clock.load(Ordering::Relaxed) % samples(RTL_RATE, PERIOD_MS);
+        assert_eq!(
+            source.read_samples(&mut block).expect("read after tune"),
+            block.len()
+        );
+        assert_eq!(block, source.translations[index][pos..pos + block.len()]);
+        assert_eq!(
+            rx.try_recv().expect("successful tune").to_bits(),
+            hz.to_bits()
+        );
+    }
+    let old = source.index;
+    let now = clock.load(Ordering::Relaxed);
+    assert!(matches!(
+        source.tune_fresh(1.0),
+        Err(SourceError::TuneFailed(_))
+    ));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(source.index, old);
+    assert_eq!(source.read_segment(), initial);
+    source.tune_fresh(f64::from(CENTER)).expect("fresh center");
+    assert_ne!(source.read_segment(), initial);
+    assert_eq!(clock.load(Ordering::Relaxed), now);
+    drop(rx);
+    assert!(matches!(
+        source.tune_fresh(f64::from(CENTER)),
+        Err(SourceError::NotRunning)
+    ));
+}
+
+#[test]
+fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
+    let (tx, _rx) = mpsc::channel();
+    let rate = 250_000.0;
+    let cursor = Arc::new(AtomicUsize::new(0));
+    let mut source = Replay::new(rate, Scene::Short, cursor.clone(), tx);
+    let sentinel = Complex::new(2.0, 2.0);
+    let mut block = [sentinel; 257];
+    let mut previous = 0;
+    let mut last = 0;
+    loop {
+        let n = source.read_samples(&mut block).expect("short call replay");
+        if n == 0 {
+            break;
+        }
+        for (i, sample) in block[..n].iter().enumerate() {
+            let present =
+                (samples(rate, ONSET_MS)..samples(rate, SHORT_END_MS)).contains(&(previous + i));
+            assert_eq!(
+                *sample != Complex::default(),
+                present,
+                "pair {}",
+                previous + i
+            );
+        }
+        assert!(block[n..].iter().all(|s| *s == sentinel));
+        block.fill(sentinel);
+        previous += n;
+        last = n;
+    }
+    assert!(last > 0 && last < block.len());
+    assert_eq!(previous, samples(rate, DURATION_MS));
+    assert_eq!(cursor.load(Ordering::Relaxed), previous);
+    assert!(block.iter().all(|s| *s == sentinel));
+}
