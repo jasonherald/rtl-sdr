@@ -152,9 +152,12 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
             false,
         ),
     ] {
+        let expected = failure.as_ref().map(ToString::to_string);
         let mut rig = with_handoff(None, false, failure);
         let out = rig.start(false);
         rig.acquire(&out, Input::Upper, 1);
+        rig.read(Input::Upper);
+        assert_packet(&rig, &out.speech.try_recv().unwrap(), 1, 1.0);
         rig.command(UiToDsp::TrySatelliteTune(PASS));
         assert_eq!(rig.tunes.try_recv(), Ok(PASS));
         assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Owner(None)));
@@ -166,6 +169,11 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
         assert!(rig.state.cluster.is_none());
         assert_eq!(rig.state.running, running);
         assert_eq!(rig.state.wefax_handoff.is_some(), accepted);
+        assert!(matches!(
+            out.speech.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
         let reply = rig
             .ui
             .try_iter()
@@ -177,6 +185,52 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
         assert_eq!(reply.is_ok(), accepted);
         if let Err(error) = reply {
             assert_eq!(error.stops_playback(), !running);
+            assert!(
+                matches!(error, crate::messages::SatelliteTuneError::Source(e)
+                if Some(e.to_string()) == expected)
+            );
         }
     }
+}
+
+#[test]
+fn competing_rtl_starts_cannot_replace_or_interrupt_a_confirmed_call() {
+    let mut rig = rig(None, false);
+    let active = rig.start(false);
+    rig.acquire(&active, Input::Upper, 1);
+    rig.read(Input::Upper);
+    let mut end = active.speech.try_recv().unwrap().samples.end;
+    let segment = rig.state.source.as_ref().unwrap().read_segment();
+
+    for disconnected in [false, true] {
+        let other = rig.request(|request| {
+            if disconnected {
+                let (tx, rx) = mpsc::channel();
+                drop(rx);
+                request.events = tx;
+            }
+        });
+        if disconnected {
+            assert!(matches!(
+                other.events.try_recv(),
+                Err(mpsc::TryRecvError::Disconnected)
+            ));
+        } else {
+            other.assert_rejected();
+        }
+        assert!(rig.tunes.try_recv().is_err());
+        assert_eq!(rig.state.source.as_ref().unwrap().read_segment(), segment);
+        rig.read(Input::Upper);
+        let packet = active.speech.try_recv().unwrap();
+        assert_packet(&rig, &packet, 1, 1.0);
+        assert_eq!(packet.samples.start, end);
+        end = packet.samples.end;
+        assert!(matches!(
+            active.events.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    rig.command(UiToDsp::SetScannerEnabled(false));
+    assert_eq!(active.events.try_recv(), Ok(ClusterEvent::Owner(None)));
+    assert_eq!(active.events.try_recv(), Ok(ClusterEvent::Stopped));
 }

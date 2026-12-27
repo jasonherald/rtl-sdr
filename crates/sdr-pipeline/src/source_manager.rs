@@ -482,6 +482,21 @@ mod tests {
     }
 
     #[test]
+    fn default_fresh_tune_rejects_without_touching_a_live_source() {
+        let mut source = MockSource::new("ordinary tuning only");
+        source.start().unwrap();
+        source.tune(100_000_000.0).unwrap();
+        let prior = source.freq;
+        assert!(matches!(
+            source.tune_fresh(137_100_000.0),
+            Err(SourceError::TuneFailed(_))
+        ));
+        assert_eq!(source.freq.to_bits(), prior.to_bits());
+        assert!(source.started);
+        assert_eq!(source.read_segment(), None);
+    }
+
+    #[test]
     fn test_register_and_select() {
         let mut mgr = SourceManager::new();
         mgr.register(Box::new(MockSource::new("Test"))).unwrap();

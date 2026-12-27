@@ -148,6 +148,7 @@ fn restart_joins_inflight_read_and_discards_queued_and_partial_slots() {
                 assert!(s.ring.is_none());
                 Ok(fill_new)
             },
+            RtlSdrSource::start_reader,
         )
         .expect("fresh tune");
     unblock.join().expect("transfer finished");
@@ -165,6 +166,7 @@ fn recovered_tune_rejects_the_request_and_resumes_on_a_fresh_ring() {
     let error = source.restart_for_tune(
         |_| Err(SourceError::TuneFailed("previous center restored".into())),
         |_| Ok(fill_new),
+        RtlSdrSource::start_reader,
     );
     assert!(matches!(error, Err(SourceError::TuneFailed(_))));
     assert_ne!(source.read_segment(), baseline);
@@ -193,17 +195,14 @@ fn failed_restore_or_endpoint_reset_cannot_replay_the_retired_queue() {
                     "USB reset".into(),
                 ))
             },
+            RtlSdrSource::start_reader,
         );
         if failed_restore {
             assert!(matches!(result, Err(SourceError::TuneRestoreFailed { .. })));
         } else {
             assert!(matches!(result, Err(SourceError::ReadFailed(_))));
         }
-        assert!(source.read_segment().is_none());
-        assert!(matches!(
-            source.read_samples(&mut []),
-            Err(SourceError::NotRunning)
-        ));
+        assert_retired(&mut source);
     }
 }
 
@@ -237,10 +236,13 @@ fn fatal_bulk_read_cannot_be_revived_by_a_new_tune() {
             Ok(())
         },
         |_| Ok(fill_new),
+        RtlSdrSource::start_reader,
     );
-    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+    assert!(
+        matches!(result, Err(SourceError::ReadFailed(message)) if message.contains("before tuning"))
+    );
     assert!(!tuned);
-    assert!(source.read_segment().is_none());
+    assert_retired(&mut source);
 }
 
 #[test]
@@ -263,4 +265,73 @@ fn drop_joins_a_reader_waiting_on_a_full_ring() {
         rx.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
     ));
+}
+
+fn assert_retired(source: &mut RtlSdrSource) {
+    assert!(source.reader_thread.is_none());
+    assert!(!source.running.load(Ordering::Acquire));
+    assert!(source.read_segment().is_none());
+    assert!(matches!(
+        source.read_samples(&mut [Complex::default(); 1]),
+        Err(SourceError::NotRunning)
+    ));
+}
+
+#[test]
+#[allow(
+    clippy::panic,
+    reason = "simulate a panicking USB worker to exercise join failure"
+)]
+fn failed_join_retires_unread_samples_before_the_tuner_can_run() {
+    let mut source = RtlSdrSource::new(0);
+    let (tx, rx) = mpsc::channel();
+    let mut queued = false;
+    source
+        .start_reader(move |buf| {
+            if queued {
+                tx.send(()).expect("second transfer");
+                panic!("simulated USB worker panic");
+            }
+            queued = true;
+            fill_new(buf)
+        })
+        .expect("reader");
+    rx.recv_timeout(WAIT_LIMIT).expect("unread first transfer");
+    let mut tuned = false;
+    let result = source.restart_for_tune(
+        |_| {
+            tuned = true;
+            Ok(())
+        },
+        |_| Ok(fill_new),
+        RtlSdrSource::start_reader,
+    );
+    assert!(
+        matches!(result, Err(SourceError::ReadFailed(message)) if message.contains("panicked"))
+    );
+    assert!(!tuned);
+    assert_retired(&mut source);
+}
+
+#[test]
+fn failed_reader_start_after_reset_keeps_the_old_partial_slot_retired() {
+    let mut source = RtlSdrSource::new(0);
+    source.start_reader(fill_new).expect("reader");
+    let until = Instant::now() + WAIT_LIMIT;
+    while read(&mut source, 1) == 0 {
+        assert!(Instant::now() < until);
+        std::thread::yield_now();
+    }
+    let result = source.restart_for_tune(
+        |_| Ok(()),
+        |_| Ok(fill_new),
+        |s, _| {
+            assert_retired(s);
+            Err(SourceError::OpenFailed("reader spawn failed".into()))
+        },
+    );
+    assert!(
+        matches!(result, Err(SourceError::ReadFailed(message)) if message.contains("reader spawn failed"))
+    );
+    assert_retired(&mut source);
 }

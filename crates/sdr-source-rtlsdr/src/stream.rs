@@ -64,6 +64,7 @@ impl RtlSdrSource {
                 let reader = device.reader();
                 Ok(move |buf: &mut [u8]| reader.read_sync(buf))
             },
+            Self::start_reader,
         )
     }
 
@@ -75,10 +76,8 @@ impl RtlSdrSource {
         &mut self,
         tune: impl FnOnce(&mut Self) -> Result<(), SourceError>,
         reset: impl FnOnce(&Self) -> Result<R, SourceError>,
-    ) -> Result<(), SourceError>
-    where
-        R: FnMut(&mut [u8]) -> Result<usize, librtlsdr_rs::RtlSdrError> + Send + 'static,
-    {
+        start: impl FnOnce(&mut Self, R) -> Result<(), SourceError>,
+    ) -> Result<(), SourceError> {
         if self.reader_thread.is_none() {
             return Err(SourceError::NotRunning);
         }
@@ -98,7 +97,7 @@ impl RtlSdrSource {
             return result;
         }
         reset(self)
-            .and_then(|reader| self.start_reader(reader))
+            .and_then(|reader| start(self, reader))
             .map_err(|e| SourceError::ReadFailed(format!("RTL-SDR stream restart failed: {e}")))?;
         result
     }
