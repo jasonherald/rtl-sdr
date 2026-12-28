@@ -219,3 +219,26 @@ fn preview_leaves_recording_and_previous_scanner_mode_intact() {
     assert!(rig.ctx.state.range_search.selection().is_none());
     assert!(rig.rx.try_recv().is_err());
 }
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn inactive_tool_leaves_fft_passive_and_waterfall_click_tuning_enabled() {
+    let rig = Rig::new(&json!({}));
+    capture(&rig, true);
+    let tool = &rig.ctx.spectrum_handle.selection;
+    let fft = tool.pane(0);
+    fft.allocate(800, 240, -1, None);
+    let gesture = controller::<gtk4::GestureDrag>(&fft);
+    gesture.emit_by_name::<()>("drag-begin", &[&400.0, &100.0]);
+    gesture.emit_by_name::<()>("drag-update", &[&200.0, &0.0]);
+    gesture.emit_by_name::<()>("drag-end", &[&200.0, &0.0]);
+    assert!(rig.rx.try_recv().is_err());
+    let waterfall = tool.pane(1);
+    waterfall.allocate(800, 240, -1, None);
+    controller::<gtk4::GestureClick>(&waterfall)
+        .emit_by_name::<()>("pressed", &[&1_i32, &600.0, &100.0]);
+    assert!(matches!(
+        rig.rx.try_recv(),
+        Ok(UiToDsp::SetVfoOffset(62_500.0))
+    ));
+}

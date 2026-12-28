@@ -23,6 +23,7 @@ use crate::spectrum::AVERAGING_ALPHA;
 /// handler to update both the FFT plot and waterfall with real DSP data.
 pub struct SpectrumHandle {
     pub(crate) selection: Rc<super::selection::Tool>,
+    pub(super) converter_offset_hz: Cell<f64>,
     // Fields are `pub(super)` (not private) because
     // `build::build_spectrum_view` constructs this struct with a
     // literal from its sibling module post-#819-split; nothing
@@ -148,6 +149,8 @@ impl SpectrumHandle {
                 .and_then(|lock| lock.cluster_center_hz);
             let center = cluster.map_or(self.center_freq.get(), |hz| hz as f64);
             if geometry.source_id == source
+                && geometry.converter_offset_hz.to_bits()
+                    == self.converter_offset_hz.get().to_bits()
                 && geometry.cluster_center_hz == cluster
                 && geometry.center_hz.to_bits() == center.to_bits()
                 && geometry.span_hz.to_bits() == self.full_bandwidth.get().to_bits()
@@ -156,6 +159,15 @@ impl SpectrumHandle {
                 self.selection.capture(geometry);
             }
         });
+    }
+
+    /// Use the acknowledged mapping, never an optimistic edit. The DSP
+    /// can reject a converter change without changing the current stream.
+    pub(crate) fn set_converter_offset(&self, active_hz: f64) {
+        if self.converter_offset_hz.replace(active_hz).to_bits() != active_hz.to_bits() {
+            self.reset_trace();
+            self.update_waterfall_axis(true);
+        }
     }
 
     fn reset_trace(&self) {

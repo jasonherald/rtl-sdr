@@ -114,8 +114,8 @@ pub fn build_spectrum_view(
 
     // Both panes support selecting. Tuning and filter edits remain waterfall-only.
     attach_click_gesture(&waterfall_area, &shared, dsp_tx.clone());
-    attach_drag_gesture(&waterfall_area, &shared, Some(dsp_tx));
-    attach_drag_gesture(&fft_area, &shared, None);
+    attach_drag_gesture(&waterfall_area, &shared, dsp_tx);
+    fft_area.add_controller(shared.selection.drag_gesture());
     // Scroll-to-zoom on both spectrum panes. They share `vfo_state`, so each
     // zoom redraws both panes to keep them in sync. Per #657.
     attach_scroll_gesture(&fft_area, &waterfall_area, &shared);
@@ -153,6 +153,7 @@ fn spectrum_handle_from(
 ) -> SpectrumHandle {
     SpectrumHandle {
         selection: Rc::clone(&shared.selection),
+        converter_offset_hz: Cell::new(0.0),
         fft_state: Rc::clone(&shared.fft_state),
         waterfall_state: Rc::clone(&shared.waterfall_state),
         signal_history_state: Rc::clone(&shared.signal_history_state),

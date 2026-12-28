@@ -341,6 +341,7 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
             requested_hz,
             active_hz,
         } => {
+            ctx.spectrum_handle.set_converter_offset(active_hz);
             apply_converter_offset(
                 &ctx.state,
                 &ctx.converter_offset_row,

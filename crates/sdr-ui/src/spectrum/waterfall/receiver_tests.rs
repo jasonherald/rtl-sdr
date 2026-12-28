@@ -206,3 +206,33 @@ fn sequential_hops_keep_locked_rows_but_reset_hold_and_ignore_late_frames() {
     view.enter_scanner_mode(140_000_000.0, 150_000_000.0);
     assert_eq!(top(&view), 0);
 }
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn converter_change_discards_old_rows_and_rejects_queued_frames() {
+    let view = display();
+    poll(&view, None, -20.0);
+    let before = top(&view);
+    assert_ne!(before, 0);
+    // A refused edit echoes the unchanged mapping.
+    view.set_converter_offset(0.0);
+    assert_eq!(top(&view), before);
+    assert_trace(&view, &[-20.0; BINS]);
+    view.set_converter_offset(120_000_000.0);
+    poll(&view, None, -10.0);
+    assert_eq!(top(&view), 0);
+    assert_trace(&view, &[]);
+    let converted = SharedFftBuffer::test_frame(
+        &[-55.0; BINS],
+        FftGeometry {
+            source_id: SOURCE,
+            center_hz: 146_500_000.0,
+            span_hz: 200_000.0,
+            converter_offset_hz: 120_000_000.0,
+            ..FftGeometry::default()
+        },
+    );
+    view.poll_receiver_frame(&converted, SOURCE);
+    assert_ne!(top(&view), 0);
+    assert_trace(&view, &[-55.0; BINS]);
+}

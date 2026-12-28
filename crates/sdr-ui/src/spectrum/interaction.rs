@@ -153,10 +153,11 @@ fn locked_click_to_tune(
 pub(super) fn attach_drag_gesture(
     area: &gtk4::DrawingArea,
     shared: &Rc<SpectrumShared>,
-    dsp_tx: Option<std::sync::mpsc::Sender<UiToDsp>>,
+    dsp_tx: std::sync::mpsc::Sender<UiToDsp>,
 ) {
-    let drag = gtk4::GestureDrag::new();
-    let tuning = dsp_tx.is_some();
+    // Share the gesture sequence so the selection and tuning controllers
+    // cannot compete for a press. FFT only installs the selection handlers.
+    let drag = shared.selection.drag_gesture();
 
     // Snapshot of VFO state at drag start, for computing deltas.
     let drag_start_offset_hz: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
@@ -171,11 +172,7 @@ pub(super) fn attach_drag_gesture(
         let Some(area) = area_weak_begin.upgrade() else {
             return;
         };
-        if shared_begin.selection.select.is_active() {
-            shared_begin.selection.begin(x, area.width());
-            return;
-        }
-        if tuning {
+        if !shared_begin.selection.select.is_active() {
             on_drag_begin(&area, &shared_begin, &start_offset, &start_bw, x);
         }
     });
@@ -190,14 +187,12 @@ pub(super) fn attach_drag_gesture(
             return;
         };
         if shared_update.selection.select.is_active() {
-            shared_update.selection.drag(offset_x, area.width(), false);
             return;
         }
-        let Some(tx) = dsp_tx.as_ref() else { return };
         on_drag_update(
             &area,
             &shared_update,
-            tx,
+            &dsp_tx,
             &start_offset_update,
             &start_bw_update,
             offset_x,
@@ -206,11 +201,7 @@ pub(super) fn attach_drag_gesture(
 
     // On drag end: clear drag state.
     let shared_end = Rc::clone(shared);
-    let area_end = area.downgrade();
-    drag.connect_drag_end(move |_gesture, dx, _| {
-        if let Some(area) = area_end.upgrade() {
-            shared_end.selection.drag(dx, area.width(), true);
-        }
+    drag.connect_drag_end(move |_, _, _| {
         let mut vfo = shared_end.vfo_state.borrow_mut();
         vfo.dragging = false;
         vfo.bw_dragging = None;

@@ -257,7 +257,32 @@ impl Tool {
         true
     }
 
-    pub(super) fn begin(&self, x: f64, width: i32) {
+    /// The same selection controller works on both panes. It never receives a
+    /// DSP sender and cannot move the VFO or change a filter.
+    pub(super) fn drag_gesture(self: &Rc<Self>) -> gtk4::GestureDrag {
+        let gesture = gtk4::GestureDrag::new();
+        let tool = Rc::clone(self);
+        gesture.connect_drag_begin(move |drag, x, _| {
+            if let Some(area) = drag.widget() {
+                tool.begin(x, area.width());
+            }
+        });
+        let tool = Rc::clone(self);
+        gesture.connect_drag_update(move |drag, dx, _| {
+            if let Some(area) = drag.widget() {
+                tool.drag(dx, area.width(), false);
+            }
+        });
+        let tool = Rc::clone(self);
+        gesture.connect_drag_end(move |drag, dx, _| {
+            if let Some(area) = drag.widget() {
+                tool.drag(dx, area.width(), true);
+            }
+        });
+        gesture
+    }
+
+    fn begin(&self, x: f64, width: i32) {
         if let Some(mut mark) = self.mark.get()
             && width > 0
             && x.is_finite()
@@ -268,7 +293,7 @@ impl Tool {
         }
     }
 
-    pub(super) fn drag(&self, dx: f64, width: i32, finished: bool) {
+    fn drag(&self, dx: f64, width: i32, finished: bool) {
         let Some(mut mark) = self.mark.get() else {
             return;
         };
