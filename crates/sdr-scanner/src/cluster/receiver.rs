@@ -198,6 +198,69 @@ impl ClusterReceiver {
         self.clock.phase = 0.0;
     }
 
+    /// Bind a fresh local-index detector snapshot to the directed visit.
+    /// An unrelated bookmark must never supply priority, gates or timing.
+    pub(crate) fn start_sweep(
+        &mut self,
+        settings: crate::range::RangeSettings,
+        frequencies: &[u64],
+        first: usize,
+        skipped: &std::collections::BTreeSet<u64>,
+    ) -> bool {
+        if self.config.squelch == ClusterSquelch::Disabled
+            || self.config.priority_interruption
+            || self.detector.activity.len() != frequencies.len()
+            || self.channels.len() != frequencies.len()
+            || self.channels.iter().enumerate().any(|(i, ch)| {
+                self.detector.activity[i].channel_index != i
+                    || ch.frequency_hz() != frequencies[i]
+                    || ch.bandwidth.to_bits() != f64::from(settings.bandwidth_hz).to_bits()
+                    || ch.dwell_ms != settings.dwell_ms
+                    || ch.hang_ms != settings.hang_ms
+                    || ch.ctcss.is_some()
+                    || ch.voice_squelch.is_some()
+                    || ch.priority != 0
+            })
+        {
+            return false;
+        }
+        self.reset();
+        self.selector
+            .start_sweep(first, |slot| skipped.contains(&frequencies[slot]));
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_frame<const N: usize>(
+        &mut self,
+        end: u64,
+        candidates: [bool; N],
+        open: Option<bool>,
+    ) -> Selection {
+        let activity: [_; N] = std::array::from_fn(|channel_index| super::ChannelActivity {
+            channel_index,
+            candidate: candidates[channel_index],
+        });
+        let gate =
+            open.map(|on| GateReport::test_nfm(self.current.selected.expect("selected path"), on));
+        self.current = self
+            .selector
+            .update(end, &activity, gate)
+            .expect("fresh detector frame");
+        self.current
+    }
+
+    pub(crate) fn set_pin(&mut self, pin: bool) {
+        self.selector.set_pin(pin);
+    }
+
+    pub(crate) fn skip(&mut self) {
+        self.selector.skip();
+        self.onset.reset();
+        self.current = Selection::default();
+        self.path = None;
+    }
+
     /// Process any number of intervals from a contiguous, settled stream.
     /// During a fresh manual-squelch probe up to three intervals can
     /// be deferred. They are released together on confirmation, or as
@@ -218,7 +281,7 @@ impl ClusterReceiver {
 
     // End a visit at the exact detector interval boundary. The remainder
     // of this read came from the old center and cannot start the next one.
-    pub(super) fn push_until(
+    pub(crate) fn push_until(
         &mut self,
         mut iq: &[Complex],
         mut emit: impl FnMut(ClusterBlock<'_>) -> bool,
