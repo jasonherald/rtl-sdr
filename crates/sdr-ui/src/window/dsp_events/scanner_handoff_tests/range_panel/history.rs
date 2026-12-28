@@ -5,7 +5,6 @@ use sdr_transcription::TranscriptChannel;
 use std::{sync::Arc, time::SystemTime};
 
 const HIGH: u64 = LOW + 12_500;
-const BANDWIDTH_HZ: u32 = 12_500;
 const FIRST_BLOCK_SAMPLES: u64 = 100;
 const ACTIVE_SAMPLES: u64 = 31_250;
 const LAST_OPEN_OFFSET: u64 = 50_000;
@@ -20,7 +19,7 @@ fn search() -> (Rig, Box<RangeRequest>) {
     (rig, req)
 }
 
-fn begin(req: &RangeRequest, hz: u64, n: u64) -> Target {
+pub(super) fn begin(req: &RangeRequest, hz: u64, n: u64) -> Target {
     let start_sample = n * u64::from(SAMPLE_RATE_HZ);
     let target = Target {
         frequency_hz: hz,
@@ -30,7 +29,7 @@ fn begin(req: &RangeRequest, hz: u64, n: u64) -> Target {
     let hit = RangeHit {
         target,
         mode: DemodMode::Nfm,
-        bandwidth_hz: BANDWIDTH_HZ,
+        bandwidth_hz: req.grid.settings().bandwidth_hz,
         start_sample,
         transcript: Arc::new(TranscriptChannel {
             name: "Range".into(),
@@ -43,7 +42,7 @@ fn begin(req: &RangeRequest, hz: u64, n: u64) -> Target {
     target
 }
 
-fn end(req: &RangeRequest, t: Target) {
+pub(super) fn end(req: &RangeRequest, t: Target) {
     let start_sample = t.first_end_sample - FIRST_BLOCK_SAMPLES;
     req.emit_for_test(
         t.visit,

@@ -17,6 +17,16 @@ pub(crate) struct Station {
     pub bandwidth_hz: u32,
 }
 
+impl From<&RangeHit> for Station {
+    fn from(hit: &RangeHit) -> Self {
+        Self {
+            frequency_hz: hit.target.frequency_hz,
+            mode: hit.mode,
+            bandwidth_hz: hit.bandwidth_hz,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Summary {
     pub station: Station,
@@ -181,11 +191,7 @@ impl History {
         }
         self.retire(false);
         self.latest_start = Some(target.first_end_sample);
-        let station = Station {
-            frequency_hz: target.frequency_hz,
-            mode: hit.mode,
-            bandwidth_hz: hit.bandwidth_hz,
-        };
+        let station = Station::from(hit);
         // This timestamp is recorded by the receiver even with no ASR worker.
         let heard = hit.transcript.switched_at;
         self.make_room(station.frequency_hz);

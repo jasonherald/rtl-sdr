@@ -105,6 +105,8 @@ Press `F8` to start. The manual dial stays parked. **Receiver window** shows the
 
 Results survive Stop, a refused start and automatic resumption after a satellite pass. **Clear history** leaves the live call, lockouts and bookmarks alone. A new search replaces the list when its first receiver window is confirmed. Closing the app discards the history.
 
+Choose **Bookmark** during a confirmed call or use the bookmark icon on a discovery, even after Stop. Check the name and choose **Save**. The dialog keeps the original frequency and NFM filter width while the search moves on. If the frequency is already bookmarked, give the new profile a different name and choose **Save separately**. Saving leaves reception and lockouts alone. To include the new station in bookmark scanning, enable **Include in scanner** in Bookmarks.
+
 **Scanning and transcription can run together.** Channel markers identify the source of each conversation in the transcript. Manual tuning, recalling a bookmark or changing modes stops the scanner.
 
 To import frequencies from [RadioReference](https://www.radioreference.com), sign in with a premium account under **Preferences → Accounts** and choose **Test & Save**. Open the frequency browser in the header, search by US ZIP code and select channels to import. The desktop keyring stores your credentials.

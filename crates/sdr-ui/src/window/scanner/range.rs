@@ -3,9 +3,10 @@
 use super::{AppState, Rc, adw, glib, spectrum};
 use crate::sidebar::scanner_panel::{MODE_RANGE, RangeRows, ScannerPanel};
 use adw::prelude::*;
-use sdr_scanner::range::{Direction, FrequencyGrid, sweep::Target};
+use sdr_scanner::range::{Direction, FrequencyGrid};
 use std::cell::{Cell, RefCell};
 
+mod bookmark;
 mod form;
 mod history;
 mod live;
@@ -28,17 +29,19 @@ struct Ui {
     spectrum: Rc<spectrum::SpectrumHandle>,
     preview: RefCell<Preview>,
     history: history::View,
+    bookmarks: bookmark::Destination,
     updating: Cell<bool>,
     axis_session: Cell<Option<u64>>,
-    actions_for: Cell<Option<(Target, bool)>>,
+    actions_for: Cell<Option<live::Actions>>,
 }
 
 pub(super) fn connect(
-    panel: &ScannerPanel,
+    panels: &super::SidebarPanels,
     state: &Rc<AppState>,
     spectrum: &Rc<spectrum::SpectrumHandle>,
-    axis: &adw::ActionRow,
+    overlay: &adw::ToastOverlay,
 ) {
+    let panel = &panels.scanner;
     let range = &state.range_search;
     let generation = range.generation.get().wrapping_add(1);
     range.generation.set(generation);
@@ -54,10 +57,11 @@ pub(super) fn connect(
         channel: panel.active_channel_row.clone(),
         status: panel.state_row.clone(),
         window: panel.window_row.clone(),
-        axis: axis.clone(),
+        axis: panels.display.scanner_axis_row.clone(),
         spectrum: Rc::clone(spectrum),
         preview: RefCell::default(),
         history: history::View::new(panel.history.clone()),
+        bookmarks: bookmark::Destination::new(panels, overlay),
         updating: Cell::default(),
         axis_session: Cell::default(),
         actions_for: Cell::default(),

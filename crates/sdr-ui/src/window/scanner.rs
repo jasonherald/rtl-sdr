@@ -242,12 +242,7 @@ pub(super) fn connect_scanner_panel(
 
     wire_modes(scanner, config);
     state.range_search.attach(toast_overlay);
-    range::connect(
-        scanner,
-        state,
-        spectrum_handle,
-        &panels.display.scanner_axis_row,
-    );
+    range::connect(panels, state, spectrum_handle, toast_overlay);
     wire_scanner_master_switch(
         panels,
         state,

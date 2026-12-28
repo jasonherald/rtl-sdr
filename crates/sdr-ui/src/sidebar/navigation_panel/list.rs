@@ -301,6 +301,7 @@ fn build_bookmark_row(
     let row = adw::ActionRow::builder()
         .title(&bm.name)
         .subtitle(bm.settings_subtitle())
+        .use_markup(false)
         .activatable(true)
         .build();
 
