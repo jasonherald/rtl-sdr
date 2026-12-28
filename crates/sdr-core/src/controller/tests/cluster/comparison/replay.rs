@@ -55,6 +55,7 @@ impl Modulation {
 
 struct Sweep {
     center: f64,
+    failures: mpsc::Receiver<SourceError>,
     bursts: mpsc::Receiver<Burst>,
     current: Option<Burst>,
 }
@@ -124,7 +125,7 @@ impl Replay {
     pub(super) fn sweeping(
         rate: f64,
         cursor: Arc<AtomicUsize>,
-        tunes: mpsc::Sender<f64>,
+        source: LocalReceiver,
         bursts: mpsc::Receiver<Burst>,
     ) -> Self {
         Self {
@@ -132,12 +133,13 @@ impl Replay {
             translations: std::array::from_fn(|_| Vec::new()),
             index: 0,
             cursor,
-            tunes,
+            tunes: source.tunes,
             segment: 1,
             interval: 0..0,
             end: usize::MAX,
             sweep: Some(Sweep {
                 center: f64::from(CENTER),
+                failures: source.failures,
                 bursts,
                 current: None,
             }),
@@ -204,6 +206,9 @@ impl Source for Replay {
     }
     fn tune(&mut self, hz: f64) -> Result<(), SourceError> {
         if let Some(sweep) = &mut self.sweep {
+            if let Ok(error) = sweep.failures.try_recv() {
+                return Err(error);
+            }
             self.tunes.send(hz).map_err(|_| SourceError::NotRunning)?;
             sweep.center = hz;
             return Ok(());

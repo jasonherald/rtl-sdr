@@ -87,16 +87,7 @@ struct Search {
 
 impl Search {
     fn new(device: SourceType, rate: f64, grid: Grid, direction: Direction) -> Self {
-        let clock = Arc::new(AtomicUsize::new(0));
-        let (signal, rx) = mpsc::channel();
-        let mut rig = Rig::live(|source| {
-            Box::new(replay::Replay::sweeping(
-                rate,
-                clock.clone(),
-                source.tunes,
-                rx,
-            ))
-        });
+        let (mut rig, clock, signal) = receiver_at(rate);
         configure(&mut rig, rate, device);
         let converted = matches!(grid, Grid::Converted);
         rig.state.converter_offset_hz = if converted { CONVERTER as f64 } else { 0.0 };

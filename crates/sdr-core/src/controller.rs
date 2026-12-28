@@ -997,6 +997,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::Tune { id, freq_hz } => {
             source::handle_tune(state, dsp_tx, id, freq_hz);
+            radio::publish_squelch_status(state, dsp_tx);
             let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
         }
 
@@ -1107,6 +1108,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::SetVfoOffset(offset) => {
             source::handle_set_vfo_offset(state, dsp_tx, offset);
+            radio::publish_squelch_status(state, dsp_tx);
             let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
         }
 
@@ -1246,6 +1248,7 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
 
         UiToDsp::SetConverterOffset(offset_hz) => {
             source::handle_set_converter_offset(state, dsp_tx, offset_hz);
+            radio::publish_squelch_status(state, dsp_tx);
         }
         UiToDsp::SetAirspyUnit(unit) => {
             state.airspy_unit = unit;
@@ -2150,27 +2153,7 @@ fn process_iq_block(
                         );
                         scanner::deliver_carrier(state, dsp_tx, scanner_open);
 
-                        // Emit CTCSS sustained-gate edges for the UI
-                        // status indicator. Edge-triggered (not per
-                        // block) so the channel isn't flooded at
-                        // detector-window rate.
-                        let now_ctcss = state.radio.ctcss_sustained();
-                        if now_ctcss != state.ctcss_was_sustained {
-                            let _ = dsp_tx.send(DspToUi::CtcssSustainedChanged(now_ctcss));
-                            state.ctcss_was_sustained = now_ctcss;
-                        }
-
-                        // Voice squelch edges — same pattern, different
-                        // source. Gate state comes from the AF-chain
-                        // voice squelch which uses a rolling RMS
-                        // window, so edges happen on timescales of
-                        // ~100 ms (the RMS integration length) rather
-                        // than CTCSS's 400 ms windows.
-                        let now_voice = state.radio.voice_squelch_open();
-                        if now_voice != state.voice_squelch_was_open {
-                            let _ = dsp_tx.send(DspToUi::VoiceSquelchOpenChanged(now_voice));
-                            state.voice_squelch_was_open = now_voice;
-                        }
+                        radio::publish_squelch_status(state, dsp_tx);
 
                         // Keep ownership, squelch edges and pre-volume PCM ordered.
                         transcription::send_block(state, now_open, audio_count);

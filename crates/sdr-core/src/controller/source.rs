@@ -652,7 +652,7 @@ pub(super) fn rebuild_vfo(state: &mut DspState) -> Result<bool, String> {
             reachable_hz = reachable,
             "VFO offset outside the new ±effective/2 span; clamped"
         );
-        super::wefax::reset_if_retuned(state, state.vfo_offset, applied_offset);
+        reset_if_retuned(state, state.vfo_offset, applied_offset);
     }
     state.vfo_offset = applied_offset;
     state.vfo = Some(vfo);
@@ -675,6 +675,7 @@ pub(super) fn rebuild_vfo_echoing(
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> Result<(), String> {
     if rebuild_vfo(state)? {
+        super::radio::publish_squelch_status(state, dsp_tx);
         let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(state.vfo_offset));
     }
     Ok(())
@@ -1090,13 +1091,12 @@ pub(super) fn handle_tune(
     if let Some(source) = &mut state.source
         && let Err(e) = source.tune(freq)
     {
+        // Keep the last accepted center and VFO for every source. Recording
+        // the rejected frequency would make a retry look like a no-op and
+        // carry the old station's tone into the new one.
         if state.source_type == SourceType::Airspy {
-            // The adapter rolls back on failure. Do not relabel subsequent
-            // samples with the rejected frequency or reset the previous VFO.
             reject_airspy_tune(state, dsp_tx, id, freq);
             stop_if_airspy_lost(state, dsp_tx, &e);
-        } else if state.wefax_decoder.is_none() {
-            commit_tune(state, freq);
         }
         tracing::warn!("tune failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
@@ -1258,23 +1258,30 @@ fn try_live_tune(
     if state.scanner.is_enabled() {
         super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
     }
-    if commit_tune(state, freq) {
+    // A handoff starts a new chart even if the station did not change.
+    super::reset_wefax_decoder(state);
+    if commit_center_tune(state, freq) {
         let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(0.0));
     }
-    super::reset_wefax_decoder(state);
     Ok(())
 }
 
-/// Manual tunes and sequential scanner hops select the carrier at center.
-/// Compare the actual received frequencies before clearing the old offset.
-pub(super) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
-    super::wefax::reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
-    commit_tune(state, freq)
+/// Tone windows, voice holds and fax phasing belong to the received
+/// station. Compare applied values so repeated commands, clamped offsets
+/// and recentering on the same carrier preserve that history.
+fn reset_if_retuned(state: &mut DspState, previous_hz: f64, applied_hz: f64) {
+    if (applied_hz - previous_hz).abs() > f64::EPSILON {
+        state.radio.af_chain_mut().reset_squelch_history();
+        if state.wefax_decoder.is_some() {
+            super::reset_wefax_decoder(state);
+        }
+    }
 }
 
-/// Return whether this retune cleared a nonzero VFO. Automatic callers
-/// report that transition separately from ordered UI command replies.
-fn commit_tune(state: &mut DspState, freq: f64) -> bool {
+/// A center tune clears the old VFO. Return whether a nonzero offset
+/// changed so automatic callers can report it separately from UI replies.
+pub(super) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
+    reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
     on_tune_change(state);
     if state.center_freq.to_bits() != freq.to_bits() {
         if state.scanner.is_enabled() {
@@ -1552,7 +1559,7 @@ pub(super) fn handle_set_vfo_offset(
         vfo_exists,
         "set VFO offset"
     );
-    super::wefax::reset_if_retuned(state, state.vfo_offset, offset);
+    reset_if_retuned(state, state.vfo_offset, offset);
     state.vfo_offset = offset;
     if let Some(vfo) = &mut state.vfo {
         vfo.set_offset(offset);
@@ -1801,7 +1808,7 @@ pub(super) fn handle_set_converter_offset(
         tracing::warn!("set converter offset failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
     } else {
-        super::wefax::reset_if_retuned(state, previous_offset_hz, offset_hz);
+        reset_if_retuned(state, previous_offset_hz, offset_hz);
         if previous_offset_hz.to_bits() != offset_hz.to_bits() {
             state.frontend.reset_fft_accumulation();
         }

@@ -18,6 +18,7 @@ mod ctcss;
 mod grid;
 #[cfg(target_os = "linux")]
 mod live;
+mod manual;
 mod range;
 mod replay;
 mod voice;
@@ -95,14 +96,8 @@ fn configure(rig: &mut Rig, rate: f64, device: SourceType) {
 fn receiver_at(rate: f64) -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
     let cursor = Arc::new(AtomicUsize::new(0));
     let (signal, rx) = mpsc::channel();
-    let rig = Rig::live(|source| {
-        Box::new(replay::Replay::sweeping(
-            rate,
-            cursor.clone(),
-            source.tunes,
-            rx,
-        ))
-    });
+    let rig =
+        Rig::live(|source| Box::new(replay::Replay::sweeping(rate, cursor.clone(), source, rx)));
     (rig, cursor, signal)
 }
 
