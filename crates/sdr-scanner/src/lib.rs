@@ -10,6 +10,7 @@ pub mod channel;
 pub mod cluster;
 pub mod commands;
 pub mod events;
+pub mod range;
 pub mod scanner;
 pub mod state;
 
@@ -24,6 +25,15 @@ pub const DEFAULT_DWELL_MS: u32 = 100;
 
 /// Default hang time in ms when a channel doesn't override it.
 pub const DEFAULT_HANG_MS: u32 = 2000;
+
+/// Minimum dwell in the scanner settings.
+pub const DWELL_MIN_MS: u32 = 50;
+/// Maximum dwell in the scanner settings.
+pub const DWELL_MAX_MS: u32 = 500;
+/// Minimum reply delay in the scanner settings.
+pub const HANG_MIN_MS: u32 = 500;
+/// Maximum reply delay in the scanner settings.
+pub const HANG_MAX_MS: u32 = 5_000;
 
 /// Settle window in ms after a retune before the scanner honors
 /// squelch edges on the new channel. Covers PLL lock + filter
