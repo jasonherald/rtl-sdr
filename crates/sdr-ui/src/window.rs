@@ -1422,6 +1422,11 @@ pub fn build_window(
                 }
             }
         }
+        // Apply the latest range visit before matching its FFT tag. This
+        // stays live when the waterfall is disabled or the tray is hidden.
+        if let Some(tick) = dsp_event_ctx.scanner_panel.range_tick.get() {
+            tick();
+        }
         // Apply queued window changes before evaluating the latest FFT tag.
         spectrum_handle.poll_receiver_frame(&fft_shared);
         glib::ControlFlow::Continue
@@ -1541,7 +1546,8 @@ fn wire_bookmark_mutation_refresh(
         // switch off-and-on. No-op when the scanner isn't on
         // — the lock is already disengaged. Per issue #516
         // smoke feedback.
-        if scanner_switch_for_mutated.is_active() {
+        if scanner_switch_for_mutated.is_active() && !state_for_mutated.range_search.selected.get()
+        {
             let target = state_for_mutated.scanner_target.borrow().clone();
             let outcome = refresh_scanner_axis_lock(
                 &bookmarks.bookmarks.borrow(),

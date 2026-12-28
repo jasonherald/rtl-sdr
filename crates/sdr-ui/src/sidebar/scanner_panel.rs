@@ -1,16 +1,18 @@
 //! Scanner control panel — master switch, live state readout,
 //! default dwell/hang timing, and session lockout button.
 //!
-//! Lays out as an `AdwPreferencesPage` with three titled sections
-//! (Scanner / Active / Timing) matching the activity-bar redesign's
-//! Apple-style rhythm. UI wiring of user actions →
-//! `UiToDsp::*` commands lives in `window.rs::connect_scanner_panel`.
+//! Bookmark and range modes share the same master switch and live readout.
+//! See `window/scanner.rs` for receiver ownership and mode changes.
 
 use std::sync::Arc;
 
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use sdr_config::ConfigManager;
+
+mod range;
+pub(crate) use range::RangeRows;
+pub(crate) const MODE_RANGE: u32 = 2;
 
 /// Widgets for the scanner sidebar panel. The controller layer
 /// in `window.rs` connects signal handlers that dispatch
@@ -30,6 +32,11 @@ pub struct ScannerPanel {
     /// `window.rs` + `shortcuts.rs` keep using the same
     /// `set_state` / `set_active` / `connect_active_notify` API.
     pub master_switch: gtk4::Switch,
+    pub(crate) master_row: adw::ActionRow,
+    pub(crate) active_group: adw::PreferencesGroup,
+    pub(crate) bookmark_timing: adw::PreferencesGroup,
+    pub(crate) range: RangeRows,
+    pub(crate) range_tick: std::rc::Rc<std::cell::OnceCell<Box<dyn Fn()>>>,
     pub mode_row: adw::ComboRow,
     pub priority_row: adw::SwitchRow,
     pub window_row: adw::ActionRow,
@@ -176,6 +183,7 @@ pub fn save_default_hang_ms(config: &Arc<ConfigManager>, ms: u32) {
 fn mode_controls() -> (
     adw::PreferencesGroup,
     gtk4::Switch,
+    adw::ActionRow,
     adw::ComboRow,
     adw::SwitchRow,
 ) {
@@ -188,6 +196,7 @@ fn mode_controls() -> (
     let master_switch = gtk4::Switch::builder().valign(gtk4::Align::Center).build();
     let master_switch_row = adw::ActionRow::builder()
         .title("Scanner")
+        .use_markup(false)
         .subtitle("Enable rotation through active channels")
         .build();
     master_switch_row.add_suffix(&master_switch);
@@ -195,11 +204,16 @@ fn mode_controls() -> (
 
     let scanner_group = adw::PreferencesGroup::builder()
         .title("Scanner")
-        .description("Cluster monitors nearby NFM channels together on a live Airspy or RTL-SDR.")
+        .description("Scan bookmarks or search a frequency range for NFM calls.")
         .build();
     let mode_row = adw::ComboRow::builder()
         .title("Scan mode")
-        .model(&gtk4::StringList::new(&["Sequential", "Cluster"]))
+        .use_subtitle(true)
+        .model(&gtk4::StringList::new(&[
+            "Sequential",
+            "Cluster",
+            "Range Search",
+        ]))
         .selected(0)
         .build();
     let priority_row = adw::SwitchRow::builder()
@@ -213,7 +227,13 @@ fn mode_controls() -> (
     scanner_group.add(&priority_row);
     scanner_group.add(&master_switch_row);
 
-    (scanner_group, master_switch, mode_row, priority_row)
+    (
+        scanner_group,
+        master_switch,
+        master_switch_row,
+        mode_row,
+        priority_row,
+    )
 }
 
 struct ActiveRows {
@@ -242,6 +262,7 @@ fn active_rows() -> ActiveRows {
         .build();
     let state_row = adw::ActionRow::builder()
         .title("State")
+        .use_markup(false)
         .subtitle(STATE_PLACEHOLDER)
         .subtitle_lines(SUBTITLE_UNLIMITED_LINES)
         .build();
@@ -334,16 +355,26 @@ fn timing_rows() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
 /// Build the Scanner, Active and Timing sections of the sidebar.
 #[must_use]
 pub fn build_scanner_panel() -> ScannerPanel {
-    let (scanner_group, master_switch, mode_row, priority_row) = mode_controls();
+    let (scanner_group, master_switch, master_row, mode_row, priority_row) = mode_controls();
     let active = active_rows();
     let (timing_group, default_dwell_row, default_hang_row) = timing_rows();
+    let range = RangeRows::new();
+    active.group.add(&range.actions);
     let widget = adw::PreferencesPage::new();
     widget.add(&scanner_group);
     widget.add(&active.group);
     widget.add(&timing_group);
+    widget.add(&range.grid);
+    widget.add(&range.timing);
+    widget.add(&range.exclusions);
 
     ScannerPanel {
         widget,
+        master_row,
+        active_group: active.group,
+        bookmark_timing: timing_group,
+        range,
+        range_tick: std::rc::Rc::default(),
         master_switch,
         mode_row,
         priority_row,

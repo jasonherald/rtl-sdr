@@ -320,3 +320,55 @@ fn physical_limits_and_a_gap_in_a_later_window_reject_before_first_tune() {
         assert!(rig.tunes.try_recv().is_err());
     }
 }
+
+fn preview(rig: &mut Rig) -> crate::messages::RangeReceiver {
+    let (tx, rx) = mpsc::sync_channel(1);
+    rig.command(UiToDsp::InspectRange(tx));
+    rx.try_recv().unwrap().unwrap()
+}
+
+#[test]
+fn preview_reports_squelch_and_ownership_without_stealing_or_retuning() {
+    for mut rig in receivers() {
+        rig.state.radio.set_squelch_enabled(false);
+        assert!(preview(&mut rig).unavailable.unwrap().contains("squelch"));
+        rig.state.radio.set_squelch_enabled(true);
+        let snapshot = preview(&mut rig);
+        assert!(snapshot.unavailable.is_none());
+        assert!(rig.tunes.try_recv().is_err());
+        let (req, events) = request(1, pair());
+        let plan = snapshot.plan(req.grid, &req.locked).unwrap();
+        rig.command(UiToDsp::StartRangeSearch(Box::new(
+            req.with_preview(snapshot),
+        )));
+        assert!(
+            matches!(events.try_recv().unwrap().kind, Event::Window {total, ..} if total == plan.windows().len())
+        );
+        assert!(preview(&mut rig).unavailable.is_some());
+        rig.command(UiToDsp::SetFftEnabled(false));
+        assert_eq!(
+            acquire(&mut rig, &events, Input::Lower).target.frequency_hz,
+            LOWER
+        );
+        stop(&mut rig, 1);
+        assert_eq!(
+            rig.tunes.try_iter().collect::<Vec<_>>(),
+            [f64::from(CENTER)]
+        );
+        assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+    }
+}
+
+#[test]
+fn changed_converter_refuses_an_otherwise_valid_preview_before_taking_over() {
+    let mut rig = Rig::new(None);
+    let snapshot = preview(&mut rig);
+    let (req, events) = request(1, pair());
+    rig.state.converter_offset_hz = 1_000_000.0;
+    rig.command(UiToDsp::StartRangeSearch(Box::new(
+        req.with_preview(snapshot),
+    )));
+    rejected(&events);
+    assert!(rig.tunes.try_recv().is_err());
+    assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+}

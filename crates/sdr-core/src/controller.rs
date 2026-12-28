@@ -957,6 +957,9 @@ impl DspState {
 fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     let restart = cluster::before_command(state, dsp_tx, &cmd);
     match cmd {
+        UiToDsp::InspectRange(reply) => {
+            let _ = reply.try_send(cluster::inspect_range(state));
+        }
         UiToDsp::StartRangeSearch(request) => cluster::start_range(state, dsp_tx, *request),
         UiToDsp::RangeSearch(command) => cluster::range_command(state, dsp_tx, command),
         UiToDsp::StartBookmarkCluster {

@@ -4,9 +4,9 @@ use super::super::transcription;
 use super::{
     ClusterEvent, Continuity, DspState, DspToUi, Scan, Session, SourceType, audio, mpsc, plan,
 };
-use crate::messages::{RangeEventKind as Event, RangeRequest};
+use crate::messages::{RangeEventKind as Event, RangeReceiver, RangeRequest};
 use sdr_scanner::{
-    cluster::{ClusterConfig, ClusterReceiver, ClusterSquelch},
+    cluster::{ClusterConfig, ClusterReceiver},
     range::{
         FrequencyGrid,
         sweep::{Command, Phase, RangeSweep, Visit},
@@ -63,25 +63,37 @@ fn geometry(state: &DspState) -> Result<ReceiverGeometry, String> {
     })
 }
 
-// The planner applies the exterior bounds and the panel guard. A
-// multi-band tuner also needs the holes checked before the first tune.
-fn validate_bands(state: &DspState, plan: &RangePlan) -> Result<(), String> {
+/// Cheap enough to obtain while streaming. Constructing the full preview
+/// plan and its FFT belongs on a worker, never on the receiver or GTK thread.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeReceiver, String> {
+    let geometry = geometry(state)?;
+    let center_hz = state.center_freq as u64;
+    let unavailable = match plan::check_source(state, state.source_id, center_hz) {
+        Err(plan::StartError::NoiseReduction) => {
+            Some("Turn off FM IF noise reduction to search".into())
+        }
+        Err(plan::StartError::Busy) => {
+            Some("Stop the active scanner, decoder or satellite capture first".into())
+        }
+        Err(error) => Some(error.to_string()),
+        Ok(()) if !state.radio.if_chain().squelch_active() => {
+            Some("Enable manual or automatic squelch before starting Range Search".into())
+        }
+        Ok(()) => None,
+    };
     let bands = state
         .source
         .as_ref()
         .ok_or("Receiver unavailable")?
-        .tuner_bands();
-    if let Some(window) = plan
-        .windows()
-        .iter()
-        .find(|w| !bands.iter().any(|band| band.contains(&w.tuner_hz)))
-    {
-        return Err(format!(
-            "{} Hz requires a tune inside a gap in this receiver's coverage",
-            window.center_hz
-        ));
-    }
-    Ok(())
+        .tuner_bands()
+        .to_vec();
+    Ok(RangeReceiver {
+        geometry,
+        center_hz,
+        bands,
+        unavailable,
+    })
 }
 
 fn prepare(
@@ -95,16 +107,18 @@ fn prepare(
         return Err("Range Search request expired. Start a new session".into());
     }
     state.last_range_session = Some(request.session);
-    let geometry = geometry(state)?;
-    plan::check_source(state, request.source_id, request.center_hz).map_err(|e| e.to_string())?;
-    let config = plan::profile(state, false);
-    if config.squelch == ClusterSquelch::Disabled {
-        return Err("Enable manual or automatic squelch before starting Range Search".into());
+    let receiver = inspect_range(state)?;
+    if let Some(reason) = receiver.unavailable {
+        return Err(reason);
     }
-    let plan = RangePlan::new(request.grid, geometry, &request.locked, request.center_hz)
-        .map_err(|e| e.to_string())?;
-    validate_bands(state, &plan)?;
-    Ok((geometry, config, plan))
+    if receiver.geometry.source_id != request.source_id.0
+        || receiver.center_hz != request.center_hz
+        || request.preview.as_ref().is_some_and(|old| *old != receiver)
+    {
+        return Err("Receiver changed. Check the updated preview and start again".into());
+    }
+    let plan = receiver.plan(request.grid, &request.locked)?;
+    Ok((receiver.geometry, plan::profile(state, false), plan))
 }
 
 pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, request: RangeRequest) {
@@ -289,7 +303,12 @@ impl Search {
                 let lockouts = self.sweep.lockouts().clone();
                 self.plan = RangePlan::new(self.grid, self.geometry, &lockouts, self.center())
                     .map_err(|e| e.to_string())?;
-                validate_bands(state, &self.plan)?;
+                let bands = state
+                    .source
+                    .as_ref()
+                    .ok_or("Receiver unavailable")?
+                    .tuner_bands();
+                crate::messages::validate_bands(bands, &self.plan)?;
                 self.sweep
                     .replan(
                         status.visit,

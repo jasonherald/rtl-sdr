@@ -28,7 +28,31 @@ pub enum Edit {
     Clear(FrequencyGrid),
 }
 
+/// Receiver ownership and display state outlive individual sidebar widgets.
+pub(crate) struct Live {
+    pub id: u64,
+    pub source: crate::messages::SourceSelectionId,
+    pub grid: FrequencyGrid,
+    pub events: crate::messages::RangeEvents,
+    pub window: Option<Window>,
+    pub status: Option<sdr_scanner::range::sweep::Status>,
+    pub stopping: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Window {
+    pub visit: sdr_scanner::range::sweep::Visit,
+    pub total: usize,
+    pub center_hz: u64,
+    pub first_hz: u64,
+    pub last_hz: u64,
+}
+
 pub struct RangeSearch {
+    pub(crate) live: RefCell<Option<Live>>,
+    pub(crate) selected: Cell<bool>,
+    pub(crate) generation: Cell<u64>,
+    pub(crate) last_session: Cell<u64>,
     config: Arc<ConfigManager>,
     prefs: RefCell<Result<RangePreferences, PreferencesError>>,
     overlay: glib::WeakRef<adw::ToastOverlay>,
@@ -39,6 +63,10 @@ pub struct RangeSearch {
 impl RangeSearch {
     pub(super) fn load(config: Arc<ConfigManager>) -> Rc<Self> {
         Rc::new(Self {
+            live: RefCell::default(),
+            selected: Cell::default(),
+            generation: Cell::default(),
+            last_session: Cell::default(),
             prefs: RefCell::new(config.range_search()),
             config,
             overlay: glib::WeakRef::new(),

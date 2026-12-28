@@ -5,6 +5,8 @@ use libadwaita::prelude::*;
 
 use super::{AppState, Rc, SidebarPanels, UiToDsp, adw, glib, sidebar, spectrum};
 
+mod range;
+
 /// Toast display time (seconds) for scanner "force-disable" notices.
 pub(super) const SCANNER_TOAST_TIMEOUT_SECS: u32 = 3;
 
@@ -240,6 +242,12 @@ pub(super) fn connect_scanner_panel(
 
     wire_modes(scanner, config);
     state.range_search.attach(toast_overlay);
+    range::connect(
+        scanner,
+        state,
+        spectrum_handle,
+        &panels.display.scanner_axis_row,
+    );
     wire_scanner_master_switch(
         panels,
         state,
@@ -313,7 +321,9 @@ fn wire_modes(
     panel.mode_row.connect_selected_notify(move |row| {
         let cluster = row.selected() == MODE_CLUSTER;
         priority.set_visible(cluster);
-        cfg.write(|v| v[MODE_KEY] = cluster.into());
+        if row.selected() != sidebar::scanner_panel::MODE_RANGE {
+            cfg.write(|v| v[MODE_KEY] = cluster.into());
+        }
     });
     let cfg = std::sync::Arc::clone(config);
     panel.priority_row.connect_active_notify(move |row| {
@@ -383,7 +393,9 @@ fn wire_scanner_master_switch(
 
     let suppress_wefax_conflict = Rc::new(std::cell::Cell::new(false));
     scanner.master_switch.connect_active_notify(move |sw| {
-        if suppress_wefax_conflict.get() {
+        if suppress_wefax_conflict.get()
+            || controls.mode.selected() == sidebar::scanner_panel::MODE_RANGE
+        {
             return;
         }
         let enabled = sw.is_active();

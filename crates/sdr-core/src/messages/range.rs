@@ -15,6 +15,44 @@ use std::{
     },
 };
 
+use sdr_scanner::range::windows::{RangePlan, ReceiverGeometry};
+
+/// Verified receiver snapshot for a UI preview. The controller repeats
+/// preflight against live state on Start, even for an unchanged grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangeReceiver {
+    pub geometry: ReceiverGeometry,
+    pub center_hz: u64,
+    pub bands: Vec<std::ops::RangeInclusive<u32>>,
+    pub unavailable: Option<String>,
+}
+
+impl RangeReceiver {
+    pub fn plan(&self, grid: FrequencyGrid, locked: &BTreeSet<u64>) -> Result<RangePlan, String> {
+        let plan = RangePlan::new(grid, self.geometry, locked, self.center_hz)
+            .map_err(|e| e.to_string())?;
+        validate_bands(&self.bands, &plan)?;
+        Ok(plan)
+    }
+}
+
+pub(crate) fn validate_bands(
+    bands: &[std::ops::RangeInclusive<u32>],
+    plan: &RangePlan,
+) -> Result<(), String> {
+    if let Some(window) = plan
+        .windows()
+        .iter()
+        .find(|w| !bands.iter().any(|b| b.contains(&w.tuner_hz)))
+    {
+        return Err(format!(
+            "{} Hz requires a tune inside a gap in this receiver's coverage",
+            window.center_hz
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct RangeRequest {
     pub source_id: SourceSelectionId,
@@ -25,6 +63,7 @@ pub struct RangeRequest {
     pub grid: FrequencyGrid,
     pub locked: BTreeSet<u64>,
     pub(crate) events: RangeOutput,
+    pub(crate) preview: Option<RangeReceiver>,
 }
 
 #[derive(Debug)]
@@ -86,6 +125,9 @@ pub struct RangeEvents {
 }
 
 impl RangeEvents {
+    /// One queue's worth of events, including the two reserved terminal slots.
+    pub const MAX_BATCH: usize = CAPACITY + 2;
+
     pub fn try_recv(&self) -> Result<RangeEvent, mpsc::TryRecvError> {
         let event = self.rx.try_recv()?;
         self.pending.fetch_sub(1, Ordering::Relaxed);
@@ -104,6 +146,23 @@ pub(crate) struct RangeOutput {
 }
 
 impl RangeRequest {
+    /// Drive the actual session queue from an isolated UI test.
+    #[cfg(feature = "test-support")]
+    pub fn emit_for_test(&self, visit: Visit, kind: RangeEventKind) -> Result<(), &'static str> {
+        self.events.send(RangeEvent {
+            source_id: self.source_id,
+            visit,
+            kind,
+        })
+    }
+
+    /// Require that the preview still describes this receiver on takeover.
+    #[must_use]
+    pub fn with_preview(mut self, preview: RangeReceiver) -> Self {
+        self.preview = Some(preview);
+        self
+    }
+
     pub fn new(
         source_id: SourceSelectionId,
         session: u64,
@@ -112,7 +171,7 @@ impl RangeRequest {
         locked: BTreeSet<u64>,
     ) -> (Self, RangeEvents) {
         // Reserve space for the last hit end and the terminal failure.
-        let (tx, rx) = mpsc::sync_channel(CAPACITY + 2);
+        let (tx, rx) = mpsc::sync_channel(RangeEvents::MAX_BATCH);
         let pending = Arc::new(AtomicUsize::new(0));
         let events = RangeOutput {
             tx,
@@ -126,6 +185,7 @@ impl RangeRequest {
                 grid,
                 locked,
                 events,
+                preview: None,
             },
             RangeEvents { rx, pending },
         )

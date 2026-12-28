@@ -100,10 +100,26 @@ pub(super) struct DspEventCtx {
     pub(super) model_row: adw::ComboRow,
 }
 
+fn stale_event(ctx: &DspEventCtx, msg: &DspToUi) -> bool {
+    // Account for missed hops before ignoring queued bookmark events.
+    // Range Search has a separate, session-tagged subscription.
+    super::wefax::stale_update(&ctx.state, msg)
+        || ctx.state.scanner_handoff.stale(msg)
+        || (ctx.state.range_search.selected.get()
+            && matches!(
+                msg,
+                DspToUi::ClusterScanner(_)
+                    | DspToUi::ScannerActiveChannelChanged { .. }
+                    | DspToUi::ScannerEmptyRotation
+                    | DspToUi::ScannerRetuneFailed(_)
+                    | DspToUi::ScannerStateChanged(_)
+            ))
+}
+
 /// Handle a single message from the DSP thread — a one-line-arm
 /// dispatch into the `on_*` handlers below.
 pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
-    if super::wefax::stale_update(&ctx.state, &msg) || ctx.state.scanner_handoff.stale(&msg) {
+    if stale_event(ctx, &msg) {
         return;
     }
     match msg {
