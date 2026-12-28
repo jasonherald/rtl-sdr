@@ -193,6 +193,8 @@ pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
     // Keep the real post-close tail for Auto Break on the same channel.
     // Never feed settle transients, idle dwell or a rejected tune to ASR.
     if state.scanner_retune_failed
+        || (state.scanner.is_enabled()
+            && state.scanner_squelch == sdr_scanner::SquelchState::PendingTone)
         || (state.scanner_muted && state.scanner.state() != sdr_scanner::ScannerState::Hanging)
     {
         return;

@@ -153,8 +153,8 @@ pub struct Scanner {
     /// this at settle expiry to decide Dwelling vs direct
     /// Listening. Reset to Closed on every retune entry.
     squelch: SquelchState,
-    /// Cumulative time left to confirm a tone on this visit. Carrier
-    /// flicker cannot renew the budget or postpone rotation indefinitely.
+    /// Time left to confirm a tone on the initial visit or a reply.
+    /// Only a retune or a confirmed call can replenish this budget.
     tone_probe_us: u64,
     /// Sub-microsecond remainder of the last `SampleTick` conversion,
     /// in sample·µs units (`< tick_carry_rate`), carried into the next
@@ -553,6 +553,9 @@ impl Scanner {
                 ScannerCommand::StateChanged(ScannerState::Dwelling),
             ]
         } else {
+            // A reply starting just before hang expiry still needs three
+            // full tone windows. Grant one fresh budget per confirmed call.
+            self.tone_probe_us = ms_to_us(CTCSS_PROBE_MS);
             self.phase = Phase::Hanging {
                 idx,
                 us_until_timeout: None, // seed on first tick
@@ -578,8 +581,8 @@ impl Scanner {
         // sample-rate change neither drains a dwell in a few ms nor
         // stretches a hang to tens of seconds (#759).
         let elapsed_us = self.tick_elapsed_us(samples_consumed, sample_rate_hz);
-        // The idle dwell keeps counting underneath a muted tone check.
-        // If the carrier drops, resume rotation as soon as dwell expires.
+        // Dwell and hang keep counting underneath a muted tone check.
+        // A carrier drop immediately releases an expired timer.
         let checking_tone = self.squelch == SquelchState::PendingTone;
         if checking_tone {
             self.tone_probe_us = self.tone_probe_us.saturating_sub(elapsed_us);
@@ -661,7 +664,7 @@ impl Scanner {
                     us_until_timeout.unwrap_or_else(|| ms_to_us(self.channels[*idx].hang_ms));
                 let remaining = before.saturating_sub(elapsed_us);
                 *us_until_timeout = Some(remaining);
-                if remaining == 0 {
+                if remaining == 0 && (!probing || self.channels[*idx].hang_ms == 0) {
                     Some(Phase::AdvanceFromHang)
                 } else {
                     None

@@ -41,6 +41,11 @@ fn start_call(
             end: 220 * READ_LEN,
         })
         .expect("connected replay");
+    start_windows(rig, mode, channel);
+    hz
+}
+
+fn start_windows(rig: &mut Rig, mode: Mode, channel: ScannerChannel) {
     start_scan(
         rig,
         mode,
@@ -51,7 +56,6 @@ fn start_call(
             bookmark(AWAY + OFFSET),
         ],
     );
-    hz
 }
 
 fn check_transcript(rx: &mpsc::Receiver<TranscriptionInput>, muted: bool, read: usize) -> bool {
@@ -78,8 +82,7 @@ fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: 
     let mut advanced = false;
     let mut opened = false;
     for read in 1..=200 {
-        rig.state.audio_frames_written = 0;
-        process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
+        read_block(&mut rig);
         assert_eq!(cursor.load(Ordering::Relaxed), read * READ_LEN);
         assert!(rig.state.scanner_active());
         let muted = !expect_audio || (gate != CtcssMode::Off && read < CALL_START + 120);
@@ -135,43 +138,115 @@ fn both_modes_pass_a_matching_call_and_do_not_delay_ungated_audio() {
     }
 }
 
-#[test]
-fn a_wrong_reply_cannot_inherit_the_previous_call_during_sequential_hang() {
+fn confirmed_call(mode: Mode) -> (Rig, mpsc::Sender<replay::Burst>) {
     let (mut rig, _, signal) = receiver();
     let mut channel = bookmark(OFFSET);
     channel.ctcss = Some(CtcssMode::Tone(TARGET));
-    channel.hang_ms = 2_000;
+    channel.hang_ms = 300;
     let hz = channel.key.frequency_hz;
-    start_scan(&mut rig, Mode::Sequential, vec![channel, bookmark(-OFFSET)]);
-    let send = |tone_hz, start, end| {
-        signal
-            .send(replay::Burst {
-                hz,
-                tone_hz: Some(tone_hz),
-                start: start * READ_LEN,
-                end: end * READ_LEN,
-            })
-            .expect("connected replay");
-    };
-    send(118.8, CALL_START, 170);
+    start_windows(&mut rig, mode, channel);
+    signal
+        .send(replay::Burst {
+            hz,
+            tone_hz: Some(118.8),
+            start: CALL_START * READ_LEN,
+            end: 170 * READ_LEN,
+        })
+        .expect("connected replay");
     for _ in 0..170 {
-        process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
+        read_block(&mut rig);
     }
-    assert_eq!(rig.state.scanner.state(), ScannerState::Listening);
-    assert!(rig.state.radio.ctcss_sustained());
-    // Allow 200 ms for the IF to close, well below the tone release time.
-    for _ in 0..20 {
-        process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
+    assert_eq!(audible_owner(&rig.state), Some(hz));
+    (rig, signal)
+}
+
+fn read_block(rig: &mut Rig) {
+    rig.state.audio_frames_written = 0;
+    process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
+}
+
+fn late_reply(mode: Mode, tone_hz: f64) -> (Rig, mpsc::Receiver<TranscriptionInput>) {
+    let (mut rig, signal) = confirmed_call(mode);
+    // Wait 250 ms into a 300 ms hang. The previous tone must be gone,
+    // and the next one cannot finish confirming before the hang expires.
+    for _ in 0..25 {
+        read_block(&mut rig);
     }
-    assert_eq!(rig.state.scanner.state(), ScannerState::Hanging);
-    assert!(!rig.state.radio.ctcss_sustained());
-    assert!(!rig.state.ctcss_was_sustained);
-    send(123.0, 190, 240);
-    for _ in 0..50 {
-        rig.state.audio_frames_written = 0;
-        process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
+    if mode == Mode::Sequential {
         assert_eq!(rig.state.scanner.state(), ScannerState::Hanging);
-        assert_silence(&rig.state);
+        assert!(!rig.state.radio.ctcss_sustained());
+        assert!(!rig.state.ctcss_was_sustained);
     }
-    assert!(rig.state.radio.if_chain().squelch_open());
+    signal
+        .send(replay::Burst {
+            hz: bookmark(OFFSET).key.frequency_hz,
+            tone_hz: Some(tone_hz),
+            start: 195 * READ_LEN,
+            end: 420 * READ_LEN,
+        })
+        .expect("connected replay");
+    let (tx, transcript) = mpsc::sync_channel(512);
+    rig.command(UiToDsp::EnableTranscription(tx));
+    (rig, transcript)
+}
+
+#[test]
+fn a_matching_reply_can_finish_confirming_after_the_hang_deadline() {
+    for mode in [Mode::Sequential, Mode::Cluster] {
+        let (mut rig, transcript) = late_reply(mode, 118.8);
+        let center = rig.state.center_freq.to_bits();
+        let mut opened = false;
+        for read in 1..=170 {
+            read_block(&mut rig);
+            opened |= check_transcript(&transcript, read < 120, read);
+            assert_eq!(
+                rig.state.center_freq.to_bits(),
+                center,
+                "{mode:?} left during the reply at {} ms",
+                read * 10
+            );
+            if read < 120 {
+                assert_silence(&rig.state);
+            }
+        }
+        assert!(opened);
+        assert_eq!(
+            audible_owner(&rig.state),
+            Some(bookmark(OFFSET).key.frequency_hz)
+        );
+    }
+}
+
+#[test]
+fn a_wrong_reply_cannot_inherit_the_previous_call_or_extend_hang_forever() {
+    for mode in [Mode::Sequential, Mode::Cluster] {
+        let (mut rig, transcript) = late_reply(mode, 123.0);
+        let center = rig.state.center_freq.to_bits();
+        let departure = (1..=180).find(|&read| {
+            read_block(&mut rig);
+            assert_silence(&rig.state);
+            assert!(!check_transcript(&transcript, true, read));
+            rig.state.center_freq.to_bits() != center
+        });
+        assert!(
+            matches!(departure, Some(120..=180)),
+            "{mode:?} {departure:?}"
+        );
+    }
+}
+
+#[test]
+fn skipping_a_confirmed_tone_drops_its_dc_and_gate_history_on_the_quiet_neighbor() {
+    let (mut rig, _) = confirmed_call(Mode::Sequential);
+    assert!(rig.state.radio.ctcss_sustained());
+    rig.command(UiToDsp::LockoutScannerChannel(bookmark(OFFSET).key));
+    assert_eq!(rig.state.radio.ctcss_mode(), CtcssMode::Off);
+    assert!(!rig.state.radio.ctcss_sustained());
+    for _ in 0..10 {
+        read_block(&mut rig);
+        assert_silence(&rig.state);
+        assert!(rig.state.scanner_muted);
+    }
+    assert_eq!(rig.state.scanner.state(), ScannerState::Dwelling);
+    assert!(!rig.state.radio.if_chain().squelch_open());
 }
