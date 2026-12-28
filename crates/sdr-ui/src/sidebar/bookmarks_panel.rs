@@ -31,8 +31,8 @@ use libadwaita::prelude::*;
 const SEARCH_LIST_GAP_PX: i32 = 12;
 
 use super::navigation_panel::{
-    ActiveBookmark, Bookmark, BookmarkListCtx, BookmarkStore, BookmarksMutatedCallback,
-    NavigationCallback, SaveCallback, rebuild_bookmark_list,
+    ActiveBookmark, Bookmark, BookmarkChange, BookmarkListCtx, BookmarkStore,
+    BookmarksMutatedCallback, NavigationCallback, SaveCallback, rebuild_bookmark_list,
 };
 
 /// Widget handles + shared state exposed from the bookmarks flyout.
@@ -91,13 +91,7 @@ pub struct BookmarksPanel {
     /// active (see `expanded-notify` handler in
     /// `rebuild_bookmark_list`).
     pub manual_expanded: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
-    /// Fires whenever a per-bookmark scanner-relevant toggle
-    /// mutates the list (scan checkbox, priority star, delete).
-    /// Window-level wiring installs a closure that re-projects
-    /// the bookmark list into scanner channels and dispatches
-    /// `UiToDsp::UpdateScannerChannels`. Stays `None` in tests
-    /// and during the construction window before
-    /// `connect_mutated` is called.
+    /// Shared mutation notification for panel and individual row actions.
     pub on_mutated: BookmarksMutatedCallback,
 }
 
@@ -112,11 +106,8 @@ impl BookmarksPanel {
         *self.on_save.borrow_mut() = Some(Box::new(f));
     }
 
-    /// Register a callback invoked whenever a scanner-relevant
-    /// bookmark toggle mutates the list. Window-level wiring
-    /// installs a closure that re-projects the bookmark list and
-    /// dispatches `UiToDsp::UpdateScannerChannels`.
-    pub fn connect_mutated<F: Fn() + 'static>(&self, f: F) {
+    /// Report each mutation, including additions outside the scanner rotation.
+    pub fn connect_mutated<F: Fn(BookmarkChange) + 'static>(&self, f: F) {
         *self.on_mutated.borrow_mut() = Some(Box::new(f));
     }
 
@@ -126,7 +117,11 @@ impl BookmarksPanel {
     /// displayed without changing the backing store's content
     /// (e.g. highlight-active refresh after a recall click).
     pub fn rebuild(&self, name_entry: &adw::EntryRow) {
-        self.rebuild_inner(name_entry, false);
+        rebuild_bookmark_list(
+            &self.bookmark_list,
+            &self.bookmark_scroll,
+            &self.list_ctx(name_entry),
+        );
     }
 
     /// Rebuild the flyout list AND fire the mutation callback.
@@ -138,7 +133,7 @@ impl BookmarksPanel {
     /// direct [`rebuild_bookmark_list`](super::navigation_panel::rebuild_bookmark_list)
     /// calls, so they don't go through this method.
     pub fn rebuild_after_mutation(&self, name_entry: &adw::EntryRow) {
-        self.rebuild_inner(name_entry, true);
+        self.changed(name_entry, BookmarkChange::ReprojectScanner);
     }
 
     /// Assemble the shared [`BookmarkListCtx`] handle bundle from
@@ -151,14 +146,26 @@ impl BookmarksPanel {
         BookmarkListCtx::from_panel(self, name_entry)
     }
 
-    fn rebuild_inner(&self, name_entry: &adw::EntryRow, notify_mutated: bool) {
-        super::navigation_panel::rebuild_bookmark_list(
-            &self.bookmark_list,
-            &self.bookmark_scroll,
-            &self.list_ctx(name_entry),
-        );
-        if notify_mutated && let Some(cb) = self.on_mutated.borrow().as_ref() {
-            cb();
+    /// Append a new station and notify observers only after storage succeeds.
+    pub(crate) fn append_saved(
+        &self,
+        name_entry: &adw::EntryRow,
+        bookmark: Bookmark,
+    ) -> std::io::Result<()> {
+        let change = if bookmark.scan_enabled {
+            BookmarkChange::ReprojectScanner
+        } else {
+            BookmarkChange::ListOnly
+        };
+        self.bookmarks.append_saved(vec![bookmark])?;
+        self.changed(name_entry, change);
+        Ok(())
+    }
+
+    fn changed(&self, name_entry: &adw::EntryRow, change: BookmarkChange) {
+        self.rebuild(name_entry);
+        if let Some(cb) = self.on_mutated.borrow().as_ref() {
+            cb(change);
         }
     }
 }

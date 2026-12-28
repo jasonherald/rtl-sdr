@@ -238,7 +238,21 @@ impl Bookmark {
 
     /// Build a compact subtitle: "NFM 495.300 MHz"
     pub fn settings_subtitle(&self) -> String {
-        format!("{} {}", self.demod_mode, format_frequency(self.frequency))
+        // Keep fine grid centers exact even after the operator names a station.
+        let hz = self.frequency;
+        let frequency = match hz {
+            1_000_000..
+                if !hz.is_multiple_of(1_000)
+                    || (hz >= 1_000_000_000 && !hz.is_multiple_of(1_000_000)) =>
+            {
+                format!("{}.{:06} MHz", hz / 1_000_000, hz % 1_000_000)
+            }
+            1_000..1_000_000 if !hz.is_multiple_of(100) => {
+                format!("{}.{:03} kHz", hz / 1_000, hz % 1_000)
+            }
+            _ => format_frequency(hz),
+        };
+        format!("{} {frequency}", self.demod_mode)
     }
 }
 

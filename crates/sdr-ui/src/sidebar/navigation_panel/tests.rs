@@ -175,6 +175,18 @@ fn bookmark_settings_subtitle_basic() {
 }
 
 #[test]
+fn bookmark_subtitle_preserves_fine_channel_centers() {
+    for (hz, expected) in [
+        (150_012_500, "NFM 150.012500 MHz"),
+        (1_090_001_000, "NFM 1090.001000 MHz"),
+        (987_654, "NFM 987.654 kHz"),
+    ] {
+        let bm = Bookmark::new("Station", hz, DemodMode::Nfm, 12_500.0);
+        assert_eq!(bm.settings_subtitle(), expected);
+    }
+}
+
+#[test]
 fn bookmark_settings_subtitle_with_squelch() {
     let mut bm = Bookmark::new("Test", 162_550_000, DemodMode::Nfm, 12_500.0);
     bm.squelch_enabled = Some(true);

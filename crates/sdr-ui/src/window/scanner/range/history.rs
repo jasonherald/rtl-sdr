@@ -41,7 +41,7 @@ impl View {
         }
     }
 
-    fn sync_list(&self, summaries: &[Summary], selected: Option<Station>) {
+    fn sync_list(&self, ui: &Rc<Ui>, summaries: &[Summary], selected: Option<Station>) {
         let list = &self.rows.list;
         let mut old = self.items.take();
         let mut next = BTreeMap::new();
@@ -57,7 +57,7 @@ impl View {
                 item
             } else {
                 Item {
-                    widget: make_row(summary),
+                    widget: make_row(ui, summary),
                     summary,
                 }
             };
@@ -89,7 +89,7 @@ impl View {
         self.items.replace(next);
     }
 
-    fn render(&self, history: &History, selected: bool, live: bool, force: bool) {
+    fn render(&self, ui: &Rc<Ui>, history: &History, live: bool, force: bool) {
         let now = Instant::now();
         // A confirmed new search must retire the old selectable rows immediately.
         let same_session = self.session.replace(history.session()) == history.session();
@@ -108,7 +108,7 @@ impl View {
         let rows = history.rows();
         self.rows
             .group
-            .set_visible(selected && (!rows.is_empty() || history.incomplete));
+            .set_visible(ui.selected() && (!rows.is_empty() || history.incomplete));
         self.rows
             .group
             .set_description(Some(&description(history, rows.len())));
@@ -117,7 +117,7 @@ impl View {
             Sort::Frequency => 1,
             Sort::Calls => 2,
         });
-        self.sync_list(&rows, history.selected);
+        self.sync_list(ui, &rows, history.selected);
         self.details(history.selected_row());
         self.updating.set(false);
     }
@@ -185,15 +185,36 @@ fn subtitle(hit: Summary) -> String {
     )
 }
 
-fn make_row(summary: Summary) -> adw::ActionRow {
-    adw::ActionRow::builder()
+fn make_row(ui: &Rc<Ui>, summary: Summary) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
         .title(format!("{} MHz", mhz(summary.station.frequency_hz)))
         .subtitle(subtitle(summary))
         .subtitle_lines(0)
         .use_markup(false)
         .selectable(true)
         .activatable(true)
-        .build()
+        .build();
+    let label = format!("Bookmark {} MHz", mhz(summary.station.frequency_hz));
+    let button = gtk4::Button::builder()
+        .icon_name("bookmark-new-symbolic")
+        .tooltip_text(&label)
+        .valign(gtk4::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    button.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    let weak = Rc::downgrade(ui);
+    let key = row.upcast_ref::<gtk4::ListBoxRow>().downgrade();
+    button.connect_clicked(move |_| {
+        if let (Some(ui), Some(key)) = (weak.upgrade(), key.upgrade()) {
+            // A row can move while selected. Read its current binding once.
+            let station = ui.history.ranks.borrow().get(&key).map(|(_, s)| *s);
+            if let Some(station) = station {
+                ui.bookmark(station);
+            }
+        }
+    });
+    row.add_suffix(&button);
+    row
 }
 
 impl Ui {
@@ -246,11 +267,11 @@ impl Ui {
         });
     }
 
-    pub(super) fn render_history(&self, force: bool) {
+    pub(super) fn render_history(self: &Rc<Self>, force: bool) {
         let range = &self.state.range_search;
         self.history.render(
+            self,
             &range.history.borrow(),
-            self.selected(),
             range.live.borrow().is_some(),
             force,
         );

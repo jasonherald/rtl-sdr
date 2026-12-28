@@ -1,4 +1,5 @@
 use super::*;
+use crate::sidebar::navigation_panel::BookmarkChange;
 use crate::sidebar::{bookmarks_panel::build_with_store, navigation_panel::BookmarkStore};
 use std::{cell::Cell, fs, sync::mpsc};
 
@@ -23,9 +24,9 @@ fn bookmark_add_and_save_keep_the_live_station_until_storage_recovers() {
     wire_save_bookmark_button(&panels, &state);
     let changes = Rc::new(Cell::new(0));
     let count = Rc::clone(&changes);
-    panels
-        .bookmarks
-        .connect_mutated(move || count.set(count.get() + 1));
+    panels.bookmarks.connect_mutated(move |change| {
+        count.set(count.get() + usize::from(change == BookmarkChange::ReprojectScanner));
+    });
 
     state.center_frequency.set(150_000_000.0);
     name.set_text("Dispatch");

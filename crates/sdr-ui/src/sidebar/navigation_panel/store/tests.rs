@@ -1,5 +1,6 @@
 use super::*;
 use crate::sidebar::bookmarks_panel::build_with_store;
+use crate::sidebar::navigation_panel::BookmarkChange;
 use gtk4::prelude::*;
 use sdr_types::DemodMode;
 use std::cell::Cell;
@@ -85,18 +86,16 @@ fn failed_bookmark_toggles_stay_live_and_retry_saves_the_latest_list() {
     let panel = build_with_store(&adw::EntryRow::new(), Rc::clone(&store));
     let changes = Rc::new(Cell::new(0));
     let count = Rc::clone(&changes);
-    panel.connect_mutated(move || count.set(count.get() + 1));
+    panel.connect_mutated(move |change| {
+        count.set(count.get() + usize::from(change == BookmarkChange::ReprojectScanner));
+    });
     let list = panel.bookmark_list.upcast_ref();
     button::<gtk4::CheckButton>(list, "Include in scanner")
         .expect("Include in scanner")
         .set_active(true);
     let warning = store.notice.upgrade().expect("unsaved changes");
-    assert!(
-        warning
-            .title()
-            .expect("message")
-            .contains("Unsaved bookmark")
-    );
+    let message = warning.title().expect("message");
+    assert!(message.contains("Unsaved bookmark"));
     assert_eq!(warning.button_label().as_deref(), Some("Retry save"));
     assert_eq!(warning.timeout(), 0);
     button::<gtk4::ToggleButton>(list, "Scanner priority channel")
@@ -156,4 +155,36 @@ fn unreadable_bookmark_file_is_never_overwritten() {
         assert_eq!(fs::read(&path).expect("repaired file"), b"[]");
         assert!(BookmarkStore::open(path.clone()).save_edits());
     }
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn saved_bookmark_notifies_once_with_the_effect_on_scanner_channels() {
+    adw::init().expect("GTK display");
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("bookmarks.json");
+    let store = BookmarkStore::open(path.clone());
+    let entry = adw::EntryRow::new();
+    let panel = build_with_store(&entry, store);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&events);
+    panel.connect_mutated(move |change| {
+        let persisted = load_bookmarks_at(&path).map(|items| items.len()).ok();
+        observed.borrow_mut().push((change, persisted));
+    });
+    panel
+        .append_saved(&entry, station())
+        .expect("save discovery");
+    let mut channel = station();
+    channel.name = "Priority dispatch".into();
+    channel.scan_enabled = true;
+    panel.append_saved(&entry, channel).expect("save channel");
+    panel.rebuild(&entry);
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[
+            (BookmarkChange::ListOnly, Some(1)),
+            (BookmarkChange::ReprojectScanner, Some(2))
+        ]
+    );
 }

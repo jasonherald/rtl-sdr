@@ -5,10 +5,32 @@ use super::{Ui, direction, mhz, preview::Preview};
 use crate::messages::RangeEvent;
 use crate::messages::{RangeEventKind as Event, RangeRequest, UiToDsp};
 use crate::sidebar::scanner_panel::ACTIVE_CHANNEL_PLACEHOLDER;
-use crate::state::range_search::{Edit, Live, Window};
+use crate::state::range_search::{Edit, Live, Window, history::Station};
 use libadwaita::prelude::*;
 use sdr_scanner::range::sweep::{Command, Phase, Status, Target};
 use std::{rc::Rc, sync::mpsc};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Actions {
+    target: Target,
+    held: bool,
+    station: Option<Station>,
+}
+
+impl Actions {
+    fn for_live(live: &Live) -> Option<Self> {
+        let status = live.status.filter(|_| !live.stopping)?;
+        let target = status.target?;
+        let station = live
+            .confirmed
+            .and_then(|(id, station)| (status.owner() == Some(id)).then_some(station));
+        Some(Self {
+            target,
+            held: status.held,
+            station,
+        })
+    }
+}
 
 impl Ui {
     pub(super) fn start(self: &Rc<Self>) {
@@ -50,6 +72,7 @@ impl Ui {
             events,
             window: None,
             status: None,
+            confirmed: None,
             stopping: false,
         };
         self.preview.replace(Preview::default());
@@ -138,19 +161,16 @@ impl Ui {
                 last_hz,
                 ..
             } => {
-                if live.window.is_none_or(|w| w.total != total)
-                    && let Some(selection) = self.state.range_search.selection()
-                {
-                    self.show_grid(&selection, Some(total));
-                }
-                live.window = Some(Window {
-                    visit,
-                    total,
-                    center_hz,
-                    first_hz,
-                    last_hz,
-                });
-                live.status = None;
+                self.set_window(
+                    live,
+                    Window {
+                        visit,
+                        total,
+                        center_hz,
+                        first_hz,
+                        last_hz,
+                    },
+                );
             }
             Event::Status(status) => {
                 if live.window.is_some_and(|w| w.visit == visit)
@@ -166,9 +186,30 @@ impl Ui {
             Event::Failed(reason) | Event::Rejected(reason) => {
                 return Some(format!("Search failed · {reason}"));
             }
-            Event::HitStarted(_) | Event::HitEnded { .. } => {}
+            Event::HitStarted(hit)
+                if live.window.is_some_and(|w| w.visit == visit) && hit.target.visit == visit =>
+            {
+                live.confirmed = Some((hit.target, Station::from(&hit)));
+            }
+            Event::HitStarted(_) => {}
+            Event::HitEnded { target, .. } => {
+                if live.confirmed.is_some_and(|(id, _)| id == target) {
+                    live.confirmed = None;
+                }
+            }
         }
         None
+    }
+
+    fn set_window(&self, live: &mut Live, window: Window) {
+        if live.window.is_none_or(|w| w.total != window.total)
+            && let Some(selection) = self.state.range_search.selection()
+        {
+            self.show_grid(&selection, Some(window.total));
+        }
+        live.window = Some(window);
+        live.status = None;
+        live.confirmed = None;
     }
 
     fn lockout(&self, live: &Live, hz: u64) -> Option<String> {
@@ -233,7 +274,7 @@ impl Ui {
             |(t, _)| format!("{} MHz", mhz(t.frequency_hz)),
         ));
         self.show_axis(live);
-        self.actions(target.filter(|_| !live.stopping));
+        self.actions(Actions::for_live(live));
     }
 
     #[allow(
@@ -261,7 +302,7 @@ impl Ui {
         }
     }
 
-    fn actions(self: &Rc<Self>, for_call: Option<(Target, bool)>) {
+    fn actions(self: &Rc<Self>, for_call: Option<Actions>) {
         if self.actions_for.replace(for_call) == for_call {
             return;
         }
@@ -270,10 +311,11 @@ impl Ui {
             row.remove(&child);
         }
         row.set_visible(for_call.is_some());
-        let Some((target, held)) = for_call else {
+        let Some(action) = for_call else {
             return;
         };
-        let toggle = if held {
+        let target = action.target;
+        let toggle = if action.held {
             ("Resume", Command::Resume(target))
         } else {
             ("Hold", Command::Hold(target))
@@ -292,6 +334,16 @@ impl Ui {
                     .filter(|u| u.selected() && u.actions_for.get() == for_call)
                 {
                     ui.state.send_dsp(UiToDsp::RangeSearch(command));
+                }
+            });
+            row.append(&button);
+        }
+        if let Some(station) = action.station {
+            let button = gtk4::Button::with_label("Bookmark");
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade().filter(|u| u.actions_for.get() == for_call) {
+                    ui.bookmark(station);
                 }
             });
             row.append(&button);

@@ -9,6 +9,7 @@ use sdr_scanner::range::{
 use serde_json::json;
 use std::time::{Duration, Instant};
 
+mod bookmarks;
 mod calls;
 mod controls;
 mod handoff;

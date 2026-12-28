@@ -10,8 +10,8 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use super::{
-    ActiveBookmark, Bookmark, BookmarkStore, BookmarksMutatedCallback, NavigationCallback,
-    SaveCallback,
+    ActiveBookmark, Bookmark, BookmarkChange, BookmarkStore, BookmarksMutatedCallback,
+    NavigationCallback, SaveCallback,
 };
 
 /// Approximate height of one `AdwActionRow` with subtitle in pixels.
@@ -52,7 +52,7 @@ pub struct BookmarkListCtx {
     /// Categories the user manually expanded (see the rebuild's
     /// expansion-state commentary).
     pub manual_expanded: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
-    /// Scanner re-projection callback fired on list mutations.
+    /// Notify observers after changing the list.
     pub on_mutated: BookmarksMutatedCallback,
 }
 
@@ -301,6 +301,7 @@ fn build_bookmark_row(
     let row = adw::ActionRow::builder()
         .title(&bm.name)
         .subtitle(bm.settings_subtitle())
+        .use_markup(false)
         .activatable(true)
         .build();
 
@@ -394,7 +395,7 @@ fn wire_delete_button(
         // tick the UI re-renders — no transient "channel still
         // present" window.
         if let Some(cb) = ctx_del.on_mutated.borrow().as_ref() {
-            cb();
+            cb(BookmarkChange::ReprojectScanner);
         }
         if let Some(lb) = list_ref.upgrade()
             && let Some(sc) = scroll_ref.upgrade()
@@ -433,7 +434,7 @@ fn wire_scan_check(row: &adw::ActionRow, bm: &Bookmark, ctx: &BookmarkListCtx) {
         }
         ctx_scan.bookmarks.save_edits();
         if let Some(cb) = ctx_scan.on_mutated.borrow().as_ref() {
-            cb();
+            cb(BookmarkChange::ReprojectScanner);
         }
     });
     row.add_suffix(&scan_check);
@@ -480,7 +481,7 @@ fn wire_priority_toggle(row: &adw::ActionRow, bm: &Bookmark, ctx: &BookmarkListC
         }
         ctx_pri.bookmarks.save_edits();
         if let Some(cb) = ctx_pri.on_mutated.borrow().as_ref() {
-            cb();
+            cb(BookmarkChange::ReprojectScanner);
         }
     });
     row.add_suffix(&pri_btn);

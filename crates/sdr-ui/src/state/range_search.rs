@@ -40,6 +40,8 @@ pub(crate) struct Live {
     pub events: crate::messages::RangeEvents,
     pub window: Option<Window>,
     pub status: Option<sdr_scanner::range::sweep::Status>,
+    /// Keep the confirmed call independent of Clear history.
+    pub confirmed: Option<(sdr_scanner::range::sweep::Target, history::Station)>,
     pub stopping: bool,
 }
 
