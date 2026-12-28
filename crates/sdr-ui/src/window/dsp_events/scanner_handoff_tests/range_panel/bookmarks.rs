@@ -209,7 +209,8 @@ fn live_bookmark_survives_clear_and_a_hop_without_touching_reception() {
     let loaded = BookmarkStore::open(app.path());
     let entries = loaded.borrow();
     assert_eq!(entries.len(), 1);
-    let expected = Bookmark::new("150.012500 MHz", HIGH, DemodMode::Nfm, 12_500.0);
+    let mut expected = Bookmark::new("150.012500 MHz", HIGH, DemodMode::Nfm, 12_500.0);
+    expected.ctcss_mode = Some(sdr_radio::af_chain::CtcssMode::Off);
     assert_eq!(
         serde_json::to_value(&entries[0]).unwrap(),
         serde_json::to_value(expected).unwrap()

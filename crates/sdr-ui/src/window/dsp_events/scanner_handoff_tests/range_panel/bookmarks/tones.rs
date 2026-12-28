@@ -43,7 +43,7 @@ fn choice(app: &Browser) -> Option<adw::SwitchRow> {
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn live_ctcss_is_optional_and_never_filters_the_search() {
-    let app = Browser::new(None);
+    let mut app = Browser::new(None);
     let req = app.start();
     let panel = app.rig.panel();
     let id = history::begin(&req, HIGH, 1);
@@ -63,9 +63,62 @@ fn live_ctcss_is_optional_and_never_filters_the_search() {
     assert!(switch.title().contains("100.0 Hz"));
     assert!(!switch.is_active());
     app.save("Save").emit_clicked();
-    assert_eq!(BookmarkStore::open(app.path()).borrow()[0].ctcss_mode, None);
+    assert_eq!(
+        BookmarkStore::open(app.path()).borrow()[0].ctcss_mode,
+        Some(CtcssMode::Off)
+    );
     assert!(app.rig.rx.try_recv().is_err());
     assert!(panel.master_switch.is_active());
+    app.stopped(&req, visit(&req));
+    app.reload_first().emit_by_name::<()>("activated", &[]);
+    assert!(
+        app.rig
+            .rx
+            .try_iter()
+            .any(|cmd| matches!(cmd, UiToDsp::SetCtcssMode(CtcssMode::Off)))
+    );
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn bookmark_checks_for_conflicting_tones_before_the_next_paint() {
+    let app = Browser::new(None);
+    let req = app.start();
+    let first = history::begin(&req, HIGH, 1);
+    end(&req, measurement(first, 100.0));
+    tick(app.rig.panel());
+    let button = app.station(0);
+    let next = history::begin(&req, HIGH, 5);
+    end(&req, measurement(next, 123.0));
+    button.emit_clicked();
+    assert!(choice(&app).is_none());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn clear_removes_live_tone_without_losing_the_channel() {
+    let app = Browser::new(None);
+    let req = app.start();
+    let panel = app.rig.panel();
+    let id = history::begin(&req, HIGH, 1);
+    call(&req, id, Phase::Listening, false);
+    tick(panel);
+    req.progress_for_test(measurement(id, 100.0));
+    tick(panel);
+    assert!(
+        panel
+            .active_channel_row
+            .subtitle()
+            .unwrap()
+            .contains("CTCSS")
+    );
+    panel.history.clear.emit_clicked();
+    assert_eq!(
+        panel.active_channel_row.subtitle().as_deref(),
+        Some("150.012500 MHz")
+    );
+    action(panel, "Bookmark").emit_clicked();
+    assert!(choice(&app).is_none());
 }
 
 #[gtk4::test]

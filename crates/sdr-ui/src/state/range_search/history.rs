@@ -102,7 +102,10 @@ impl History {
     }
 
     pub fn selected_row(&self) -> Option<Summary> {
-        let station = self.selected?;
+        self.summary(self.selected?)
+    }
+
+    pub fn summary(&self, station: Station) -> Option<Summary> {
         self.rows
             .get(&station.frequency_hz)
             .copied()

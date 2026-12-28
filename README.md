@@ -116,7 +116,7 @@ Use **Range Search** to discover NFM traffic without creating bookmarks. One tun
 
 **CTCSS tones** appear on the active channel and in Discoveries after at least 1.2 seconds of consistent tone evidence. Listening and transcription start as soon as the receiver confirms a call. Short calls, competing tones and weak evidence can leave the tone unknown. If a frequency carries different confirmed tones, the row shows **Multiple CTCSS tones**.
 
-To filter a bookmark by a measured tone, turn on **Require … Hz CTCSS** in its Save dialog. The switch starts off and appears only for an unambiguous result. It affects later recalls of that bookmark. The current search keeps listening for all users of the channel.
+To filter a bookmark by a measured tone, turn on **Require … Hz CTCSS** in its Save dialog. The switch starts off and appears only for an unambiguous result. Leaving it off clears any previous CTCSS requirement when you recall this NFM bookmark. The current search keeps listening for all users of the channel.
 
 For frequent revisits, start narrow. Expanding the example to 160.000 MHz gives 801 centers. In the [Linux receiver tests](docs/research/range-search-acceptance.md), the RTL-SDR needed 58 windows at 250 kS/s and four at 3.2 MS/s with 1× decimation. Increasing decimation reduces usable span. Even inside a window, very short calls can end during confirmation.
 

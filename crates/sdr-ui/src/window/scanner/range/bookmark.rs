@@ -148,10 +148,13 @@ impl Form {
             station.mode,
             f64::from(station.bandwidth_hz),
         );
-        if let Some((switch, tone)) = &self.tone
-            && switch.is_active()
-        {
-            candidate.ctcss_mode = Some(CtcssMode::Tone(tone.hz()));
+        // Direct recall intentionally inherits absent legacy preferences.
+        // A new NFM discovery should never inherit a previous tone gate.
+        if station.mode == sdr_types::DemodMode::Nfm {
+            candidate.ctcss_mode = Some(match &self.tone {
+                Some((switch, tone)) if switch.is_active() => CtcssMode::Tone(tone.hz()),
+                _ => CtcssMode::Off,
+            });
         }
         Some(candidate)
     }

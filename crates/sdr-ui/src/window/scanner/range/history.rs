@@ -216,16 +216,18 @@ fn make_row(ui: &Rc<Ui>, summary: Summary) -> adw::ActionRow {
     let key = row.upcast_ref::<gtk4::ListBoxRow>().downgrade();
     button.connect_clicked(move |_| {
         if let (Some(ui), Some(key)) = (weak.upgrade(), key.upgrade()) {
-            // A row can move while selected. Read its current binding once.
+            // Paint is throttled. Drain updates and read the current result,
+            // including conflicting tones learned since the last repaint.
+            ui.receive();
             let station = ui.history.ranks.borrow().get(&key).map(|(_, s)| *s);
             if let Some(station) = station {
                 let reading = ui
+                    .state
+                    .range_search
                     .history
-                    .items
                     .borrow()
-                    .get(&station.frequency_hz)
-                    .filter(|item| item.summary.station == station)
-                    .map(|item| item.summary.tone());
+                    .summary(station)
+                    .map(Summary::tone);
                 if let Some(reading) = reading {
                     ui.bookmark(station, reading);
                 }
@@ -282,6 +284,9 @@ impl Ui {
                 ui.receive();
                 ui.state.range_search.history.borrow_mut().clear();
                 ui.render_history(true);
+                if let Some(live) = ui.state.range_search.live.borrow().as_ref() {
+                    ui.show_live(live);
+                }
             }
         });
     }
