@@ -425,9 +425,11 @@ impl Source for AirspySource {
     }
 
     fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
-        // R2/Mini documented range. An open session is required for Search.
-        const BAND: std::ops::RangeInclusive<u32> = 24_000_000..=1_750_000_000;
-        if self.device.is_some() { &[BAND] } else { &[] }
+        if self.device.is_some() {
+            &[libairspy_rs::device::DOCUMENTED_FREQ_RANGE_HZ]
+        } else {
+            &[]
+        }
     }
 
     fn sample_rates(&self) -> &[f64] {
