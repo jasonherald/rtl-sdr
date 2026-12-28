@@ -63,6 +63,7 @@ mod bookmarks;
 mod list;
 mod panel;
 mod scan_projection;
+mod store;
 
 pub use bookmarks::{
     Bookmark, TuningProfile, demod_mode_to_string, format_frequency, load_bookmarks,
@@ -73,6 +74,7 @@ pub use panel::{build_navigation_panel, connect_preset_to_bookmarks};
 pub use scan_projection::{
     project_and_push_scanner_channels, project_scanner_channels, scanner_channel_envelope,
 };
+pub use store::BookmarkStore;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

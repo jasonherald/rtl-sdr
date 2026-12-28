@@ -9,8 +9,10 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use super::bookmarks::save_bookmarks;
-use super::{ActiveBookmark, Bookmark, BookmarksMutatedCallback, NavigationCallback, SaveCallback};
+use super::{
+    ActiveBookmark, Bookmark, BookmarkStore, BookmarksMutatedCallback, NavigationCallback,
+    SaveCallback,
+};
 
 /// Approximate height of one `AdwActionRow` with subtitle in pixels.
 const BOOKMARK_ROW_HEIGHT: i32 = 56;
@@ -35,7 +37,7 @@ const UNCATEGORIZED_LABEL: &str = "Uncategorized";
 
 pub struct BookmarkListCtx {
     /// The backing bookmark store.
-    pub bookmarks: std::rc::Rc<std::cell::RefCell<Vec<Bookmark>>>,
+    pub bookmarks: std::rc::Rc<BookmarkStore>,
     /// Navigate callback fired on recall / preset selection.
     pub on_navigate: std::rc::Rc<std::cell::RefCell<Option<NavigationCallback>>>,
     /// Identity of the currently active bookmark.
@@ -386,7 +388,7 @@ fn wire_delete_button(
         if let Some(idx) = remove_idx {
             ctx_del.bookmarks.borrow_mut().remove(idx);
         }
-        save_bookmarks(&ctx_del.bookmarks.borrow());
+        ctx_del.bookmarks.save_edits();
         // Fire the mutation callback *before* the rebuild so the
         // scanner sees the post-delete channel list in the same
         // tick the UI re-renders — no transient "channel still
@@ -428,8 +430,8 @@ fn wire_scan_check(row: &adw::ActionRow, bm: &Bookmark, ctx: &BookmarkListCtx) {
             {
                 b.scan_enabled = active;
             }
-            save_bookmarks(&bms);
         }
+        ctx_scan.bookmarks.save_edits();
         if let Some(cb) = ctx_scan.on_mutated.borrow().as_ref() {
             cb();
         }
@@ -475,8 +477,8 @@ fn wire_priority_toggle(row: &adw::ActionRow, bm: &Bookmark, ctx: &BookmarkListC
             {
                 b.priority = u8::from(active);
             }
-            save_bookmarks(&bms);
         }
+        ctx_pri.bookmarks.save_edits();
         if let Some(cb) = ctx_pri.on_mutated.borrow().as_ref() {
             cb();
         }

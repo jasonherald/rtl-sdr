@@ -1,20 +1,21 @@
 //! `RadioReference` browse dialog — zip code search, frequency list, and import.
 
 mod frequency_list;
+mod import;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::preferences::accounts_page::load_rr_credentials;
-use crate::sidebar::navigation_panel::{
-    Bookmark, format_frequency, load_bookmarks, parse_demod_mode, save_bookmarks,
-};
+use crate::sidebar::navigation_panel::BookmarkStore;
+use crate::ui_helpers::show_status;
 use frequency_list::FrequencyRow;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use sdr_radioreference::{RrFrequency, SoapError};
 
 /// Dialog content width in pixels.
 const DIALOG_WIDTH: i32 = 700;
@@ -25,13 +26,29 @@ const DIALOG_HEIGHT: i32 = 600;
 ///
 /// `on_import` is called (on the GTK main thread) after bookmarks are saved,
 /// so the caller can rebuild the bookmark list in the sidebar.
-#[allow(clippy::too_many_lines)]
-pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on_import: F) {
-    let on_import = Rc::new(on_import);
+pub fn show_browse_dialog<F: Fn() + 'static>(
+    parent: &impl IsA<gtk4::Widget>,
+    bookmarks: Rc<BookmarkStore>,
+    on_import: F,
+) {
+    let (dialog, _) = build_dialog(bookmarks, on_import);
+    dialog.present(Some(parent));
+}
 
-    // -----------------------------------------------------------------------
-    // Top-level dialog shell
-    // -----------------------------------------------------------------------
+fn build_dialog(
+    bookmarks: Rc<BookmarkStore>,
+    on_import: impl Fn() + 'static,
+) -> (adw::Dialog, Rc<Browser>) {
+    let (dialog, content) = dialog_shell();
+    let (zip, search) = add_search(&content);
+    let browser = Browser::new(&content, bookmarks);
+    browser.connect_filters();
+    browser.connect_import(&dialog, on_import);
+    Rc::clone(&browser).connect_search(&zip, &search);
+    (dialog, browser)
+}
+
+fn dialog_shell() -> (adw::Dialog, gtk4::Box) {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(12)
@@ -52,9 +69,10 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
         .build();
     dialog.set_child(Some(&toolbar));
 
-    // -----------------------------------------------------------------------
-    // Search section
-    // -----------------------------------------------------------------------
+    (dialog, content)
+}
+
+fn add_search(content: &gtk4::Box) -> (adw::EntryRow, gtk4::Button) {
     let search_group = adw::PreferencesGroup::builder()
         .title("Search")
         .description("Enter a US ZIP code to find local frequencies (US only)")
@@ -72,7 +90,10 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
     search_group.add(&zip_entry);
     content.append(&search_group);
 
-    // Spinner + status row — outside the preferences group for better alignment
+    (zip_entry, search_button)
+}
+
+fn add_status(content: &gtk4::Box) -> (gtk4::Spinner, gtk4::Label) {
     let status_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(8)
@@ -93,301 +114,225 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
     status_box.append(&status_label);
     content.append(&status_box);
 
-    // -----------------------------------------------------------------------
-    // Results section (hidden until search succeeds)
-    // -----------------------------------------------------------------------
-    let results_box = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(8)
-        .visible(false)
-        .vexpand(true)
-        .build();
+    (spinner, status_label)
+}
 
-    // Category filter
-    let category_model = gtk4::StringList::new(&["All"]);
-    let category_dropdown = gtk4::DropDown::builder()
-        .model(&category_model)
-        .valign(gtk4::Align::Center)
-        .build();
-    let category_row = adw::ActionRow::builder()
-        .title("Category")
-        .activatable(false)
-        .build();
-    category_row.add_suffix(&category_dropdown);
+struct Filter {
+    model: gtk4::StringList,
+    dropdown: gtk4::DropDown,
+}
 
-    // Agency filter
-    let agency_model = gtk4::StringList::new(&["All"]);
-    let agency_dropdown = gtk4::DropDown::builder()
-        .model(&agency_model)
-        .valign(gtk4::Align::Center)
-        .build();
-    let agency_row = adw::ActionRow::builder()
-        .title("Agency")
-        .activatable(false)
-        .build();
-    agency_row.add_suffix(&agency_dropdown);
+impl Filter {
+    fn new(list: &gtk4::ListBox, title: &str) -> Self {
+        let model = gtk4::StringList::new(&["All"]);
+        let dropdown = gtk4::DropDown::builder()
+            .model(&model)
+            .valign(gtk4::Align::Center)
+            .build();
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .activatable(false)
+            .build();
+        row.add_suffix(&dropdown);
+        list.append(&row);
+        Self { model, dropdown }
+    }
 
-    let filter_list = gtk4::ListBox::builder()
-        .selection_mode(gtk4::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    filter_list.append(&category_row);
-    filter_list.append(&agency_row);
-    results_box.append(&filter_list);
+    fn selected(&self) -> String {
+        self.model
+            .string(self.dropdown.selected())
+            .map_or_else(|| "All".to_string(), |s| s.to_string())
+    }
+}
 
-    // Scrollable frequency list
-    let freq_list = gtk4::ListBox::builder()
-        .selection_mode(gtk4::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
+struct Browser {
+    bookmarks: Rc<BookmarkStore>,
+    spinner: gtk4::Spinner,
+    status: gtk4::Label,
+    results_box: gtk4::Box,
+    category: Filter,
+    agency: Filter,
+    freq_list: gtk4::ListBox,
+    import_button: gtk4::Button,
+    rows: RefCell<Vec<Rc<RefCell<FrequencyRow>>>>,
+}
 
-    let freq_scroll = gtk4::ScrolledWindow::builder()
-        .child(&freq_list)
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .vscrollbar_policy(gtk4::PolicyType::Automatic)
-        .vexpand(true)
-        .build();
-    results_box.append(&freq_scroll);
+impl Browser {
+    fn new(content: &gtk4::Box, bookmarks: Rc<BookmarkStore>) -> Rc<Self> {
+        let (spinner, status) = add_status(content);
+        let results_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .visible(false)
+            .vexpand(true)
+            .build();
 
-    // Import button
-    let import_button = gtk4::Button::builder()
-        .label("Import Selected")
-        .css_classes(["suggested-action"])
-        .sensitive(false)
-        .build();
-    results_box.append(&import_button);
+        let filter_list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let category = Filter::new(&filter_list, "Category");
+        let agency = Filter::new(&filter_list, "Agency");
+        results_box.append(&filter_list);
 
-    content.append(&results_box);
+        // Scrollable frequency list
+        let freq_list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
 
-    // -----------------------------------------------------------------------
-    // Shared mutable state for closures
-    // -----------------------------------------------------------------------
-    let rows: Rc<RefCell<Vec<Rc<RefCell<FrequencyRow>>>>> = Rc::new(RefCell::new(Vec::new()));
+        let freq_scroll = gtk4::ScrolledWindow::builder()
+            .child(&freq_list)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .vexpand(true)
+            .build();
+        results_box.append(&freq_scroll);
 
-    // -----------------------------------------------------------------------
-    // Search handler
-    // -----------------------------------------------------------------------
-    {
-        let zip_entry = zip_entry.clone();
-        let spinner = spinner.clone();
-        let status_label = status_label.clone();
-        let results_box = results_box.clone();
-        let freq_list = freq_list.clone();
-        let import_button = import_button.clone();
-        let category_model = category_model.clone();
-        let agency_model = agency_model.clone();
-        let rows = Rc::clone(&rows);
-        let search_button_ref = search_button.clone();
+        // Import button
+        let import_button = gtk4::Button::builder()
+            .label("Import Selected")
+            .css_classes(["suggested-action"])
+            .sensitive(false)
+            .build();
+        results_box.append(&import_button);
 
-        search_button.connect_clicked(move |_| {
-            let zip = zip_entry.text().trim().to_string();
+        content.append(&results_box);
 
-            // Validate 5-digit US zip code.
-            if zip.len() != 5 || !zip.chars().all(|c| c.is_ascii_digit()) {
-                show_status(&status_label, "Please enter a valid 5-digit ZIP code", false);
-                return;
+        Rc::new(Self {
+            bookmarks,
+            spinner,
+            status,
+            results_box,
+            category,
+            agency,
+            freq_list,
+            import_button,
+            rows: RefCell::default(),
+        })
+    }
+
+    // The search button owns the browser. The ZIP entry contains that
+    // button, so keep only a weak reference to the entry in the handler.
+    fn connect_search(self: Rc<Self>, zip: &adw::EntryRow, search: &gtk4::Button) {
+        let entry = zip.downgrade();
+        search.connect_clicked(move |button| {
+            if let Some(zip) = entry.upgrade() {
+                self.search(button, zip.text().trim().to_owned());
             }
+        });
+    }
 
-            // Load credentials.
-            let Some((username, password)) = load_rr_credentials() else {
-                show_status(
-                    &status_label,
-                    "No RadioReference credentials — configure them in Preferences \u{2192} Accounts",
-                    false,
-                );
-                return;
-            };
+    fn search(self: &Rc<Self>, button: &gtk4::Button, zip: String) {
+        if zip.len() != 5 || !zip.chars().all(|c| c.is_ascii_digit()) {
+            show_status(&self.status, "Please enter a valid 5-digit ZIP code", false);
+            return;
+        }
+        let Some((username, password)) = load_rr_credentials() else {
+            show_status(
+                &self.status,
+                "No RadioReference credentials — configure them in Preferences → Accounts",
+                false,
+            );
+            return;
+        };
+        self.spinner.set_visible(true);
+        self.spinner.start();
+        self.status.set_visible(false);
+        button.set_sensitive(false);
+        self.results_box.set_visible(false);
 
-            // Show spinner, disable button.
-            spinner.set_visible(true);
-            spinner.start();
-            status_label.set_visible(false);
-            search_button_ref.set_sensitive(false);
-            results_box.set_visible(false);
-
-            let status_label = status_label.clone();
-            let spinner = spinner.clone();
-            let results_box = results_box.clone();
-            let freq_list = freq_list.clone();
-            let import_button = import_button.clone();
-            let category_model = category_model.clone();
-            let agency_model = agency_model.clone();
-            let rows = Rc::clone(&rows);
-            let search_button_ref = search_button_ref.clone();
-
-            glib::spawn_future_local(async move {
-                let result = gio::spawn_blocking(move || {
-                    let client = sdr_radioreference::RrClient::new(&username, &password)?;
-                    let zip_info = client.get_zip_info(&zip)?;
-                    let (county_name, freqs) =
-                        client.get_county_frequencies(zip_info.county_id)?;
-                    Ok::<_, sdr_radioreference::SoapError>((zip_info, county_name, freqs))
-                })
+        let button = button.downgrade();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || lookup(&username, &password, &zip))
                 .await
-                .unwrap_or_else(|_| Err(sdr_radioreference::SoapError::Fault(
-                    "background task panicked".to_string(),
-                )));
+                .unwrap_or_else(|_| Err(SoapError::Fault("background task panicked".into())));
+            if let (Some(browser), Some(button)) = (weak.upgrade(), button.upgrade()) {
+                browser.spinner.stop();
+                browser.spinner.set_visible(false);
+                button.set_sensitive(true);
+                browser.show_results(result);
+            }
+        });
+    }
 
-                // Back on the main thread.
-                spinner.stop();
-                spinner.set_visible(false);
-                search_button_ref.set_sensitive(true);
+    fn show_results(&self, result: Result<(String, Vec<RrFrequency>), SoapError>) {
+        match result {
+            Ok((location, frequencies)) => {
+                let msg = format!("{location} — {} frequencies", frequencies.len());
+                show_status(&self.status, &msg, true);
+                let rows = frequency_list::populate_frequencies(
+                    &self.freq_list,
+                    &frequencies,
+                    &self.bookmarks.borrow(),
+                    &self.import_button,
+                    &self.category.model,
+                    &self.agency.model,
+                );
+                self.rows.replace(rows);
+                self.apply_filters();
+                self.results_box.set_visible(true);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "RadioReference search failed");
+                show_status(&self.status, &error.to_string(), false);
+            }
+        }
+    }
 
-                match result {
-                    Ok((zip_info, county_name, freqs)) => {
-                        let location = if county_name.is_empty() {
-                            zip_info.city.clone()
-                        } else {
-                            format!("{}, {}", zip_info.city, county_name)
-                        };
-                        let msg = format!(
-                            "{location} \u{2014} {} frequencies",
-                            freqs.len()
-                        );
-                        show_status(&status_label, &msg, true);
+    fn apply_filters(&self) {
+        frequency_list::apply_filters(
+            &self.freq_list,
+            &self.rows.borrow(),
+            &self.category.selected(),
+            &self.agency.selected(),
+        );
+    }
 
-                        let new_rows = frequency_list::populate_frequencies(
-                            &freq_list,
-                            &freqs,
-                            &import_button,
-                            &category_model,
-                            &agency_model,
-                        );
-                        *rows.borrow_mut() = new_rows;
-                        results_box.set_visible(true);
-                    }
-                    Err(e) => {
-                        tracing::warn!("RadioReference search failed: {e}");
-                        show_status(&status_label, &e.to_string(), false);
-                    }
+    fn connect_filters(self: &Rc<Self>) {
+        for filter in [&self.category, &self.agency] {
+            let weak = Rc::downgrade(self);
+            filter.dropdown.connect_selected_notify(move |_| {
+                if let Some(browser) = weak.upgrade() {
+                    browser.apply_filters();
                 }
             });
-        });
+        }
     }
 
-    // -----------------------------------------------------------------------
-    // Category filter handler
-    // -----------------------------------------------------------------------
-    {
-        let freq_list = freq_list.clone();
-        let rows = Rc::clone(&rows);
-        let agency_model = agency_model.clone();
-        let agency_dropdown = agency_dropdown.clone();
-
-        category_dropdown.connect_selected_notify(move |dd| {
-            let cat = selected_string(&category_model, dd.selected());
-            let agency = selected_string(&agency_model, agency_dropdown.selected());
-            frequency_list::apply_filters(&freq_list, &rows.borrow(), &cat, &agency);
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // Agency filter handler
-    // -----------------------------------------------------------------------
-    {
-        let freq_list = freq_list.clone();
-        let rows = Rc::clone(&rows);
-        let category_dropdown_ref = category_dropdown.clone();
-
-        agency_dropdown.connect_selected_notify(move |dd| {
-            let cat = category_dropdown_ref.model().map_or_else(
-                || "All".to_string(),
-                |m| string_at(&m, category_dropdown_ref.selected()),
-            );
-            let agency_val = dd
-                .model()
-                .map_or_else(|| "All".to_string(), |m| string_at(&m, dd.selected()));
-
-            frequency_list::apply_filters(&freq_list, &rows.borrow(), &cat, &agency_val);
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // Import handler
-    // -----------------------------------------------------------------------
-    {
-        let rows = Rc::clone(&rows);
-        let dialog_weak = dialog.downgrade();
-        let on_import = Rc::clone(&on_import);
-
-        import_button.connect_clicked(move |_| {
-            let rows = rows.borrow();
-            let selected: Vec<_> = rows
-                .iter()
-                .filter(|r| {
-                    let r = r.borrow();
-                    r.selected && !r.already_bookmarked
-                })
-                .collect();
-
-            if selected.is_empty() {
+    fn connect_import(self: &Rc<Self>, dialog: &adw::Dialog, on_import: impl Fn() + 'static) {
+        let weak = Rc::downgrade(self);
+        let dialog = dialog.downgrade();
+        self.import_button.connect_clicked(move |_| {
+            let Some(browser) = weak.upgrade() else {
                 return;
-            }
-
-            let mut bookmarks = load_bookmarks();
-
-            for row_rc in &selected {
-                let row = row_rc.borrow();
-                let freq = &row.freq;
-                let mapped = sdr_radioreference::mode_map::map_rr_mode(&freq.mode);
-                let demod = parse_demod_mode(mapped.demod_mode);
-
-                let name = if freq.alpha_tag.is_empty() {
-                    freq.description.clone()
-                } else {
-                    format!("{} - {}", freq.alpha_tag, freq.description)
-                };
-                // Use formatted frequency as fallback name if both are empty.
-                let name = if name.trim().is_empty() {
-                    format_frequency(freq.freq_hz)
-                } else {
-                    name
-                };
-
-                let mut bookmark = Bookmark::new(&name, freq.freq_hz, demod, mapped.bandwidth);
-                bookmark.rr_category = if row.category.is_empty() {
-                    None
-                } else {
-                    Some(row.category.clone())
-                };
-                bookmark.rr_import_id = Some(freq.id.clone());
-
-                bookmarks.push(bookmark);
-            }
-
-            save_bookmarks(&bookmarks);
-
-            let count = selected.len();
-            tracing::info!(count, "imported RadioReference frequencies as bookmarks");
-
-            on_import();
-
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
+            };
+            if import::save_selection(&browser.rows.borrow(), &browser.bookmarks, &browser.status) {
+                on_import();
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
             }
         });
     }
-
-    dialog.present(Some(parent));
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-use crate::ui_helpers::show_status;
-
-/// Read the string at the given index from a `DropDown`'s `StringList` model.
-fn selected_string(model: &gtk4::StringList, index: u32) -> String {
-    model
-        .string(index)
-        .map_or_else(|| "All".to_string(), |s| s.to_string())
+fn lookup(
+    username: &str,
+    password: &str,
+    zip: &str,
+) -> Result<(String, Vec<RrFrequency>), SoapError> {
+    let client = sdr_radioreference::RrClient::new(username, password)?;
+    let info = client.get_zip_info(zip)?;
+    let (county, frequencies) = client.get_county_frequencies(info.county_id)?;
+    let location = if county.is_empty() {
+        info.city
+    } else {
+        format!("{}, {county}", info.city)
+    };
+    Ok((location, frequencies))
 }
 
-/// Read the string at the given index from a generic `ListModel`.
-fn string_at(model: &gio::ListModel, index: u32) -> String {
-    model
-        .item(index)
-        .and_then(|obj| obj.downcast::<gtk4::StringObject>().ok())
-        .map_or_else(|| "All".to_string(), |s| s.string().to_string())
-}
+#[cfg(test)]
+mod tests;

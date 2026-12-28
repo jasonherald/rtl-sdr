@@ -14,7 +14,7 @@
 //! is no separate revealer or slide animation; the activity-bar
 //! wiring owns open/close/switch semantics.
 //!
-//! Owns the bookmark list state: the `Rc<RefCell<Vec<Bookmark>>>`
+//! Owns the bookmark list state: the shared [`BookmarkStore`]
 //! backing store, active-bookmark highlight, navigate / save
 //! callbacks. `NavigationPanel`'s Add button wires into this state
 //! via shared `Rc` clones — both panels render views of the same
@@ -31,8 +31,8 @@ use libadwaita::prelude::*;
 const SEARCH_LIST_GAP_PX: i32 = 12;
 
 use super::navigation_panel::{
-    ActiveBookmark, Bookmark, BookmarkListCtx, BookmarksMutatedCallback, NavigationCallback,
-    SaveCallback, load_bookmarks, rebuild_bookmark_list,
+    ActiveBookmark, Bookmark, BookmarkListCtx, BookmarkStore, BookmarksMutatedCallback,
+    NavigationCallback, SaveCallback, rebuild_bookmark_list,
 };
 
 /// Widget handles + shared state exposed from the bookmarks flyout.
@@ -60,11 +60,8 @@ pub struct BookmarksPanel {
     /// helper uses it to enforce a max visible height so the
     /// panel grows only up to a cap before scrolling kicks in.
     pub bookmark_scroll: gtk4::ScrolledWindow,
-    /// Shared bookmark backing store. Loaded once on startup via
-    /// [`load_bookmarks`]; every mutation is followed by a
-    /// [`save_bookmarks`](super::navigation_panel::save_bookmarks)
-    /// persist.
-    pub bookmarks: std::rc::Rc<std::cell::RefCell<Vec<Bookmark>>>,
+    /// The live list, shared with scanner controls and the import dialog.
+    pub bookmarks: std::rc::Rc<BookmarkStore>,
     /// Identity of the bookmark currently loaded into the tuning
     /// state, used for the in-list "active" highlight + save
     /// button. Cleared by band-preset selection.
@@ -249,9 +246,15 @@ fn wire_search_and_seed(
 }
 
 pub fn build_bookmarks_panel(name_entry: &adw::EntryRow) -> BookmarksPanel {
+    build_with_store(name_entry, BookmarkStore::open_default())
+}
+
+pub(crate) fn build_with_store(
+    name_entry: &adw::EntryRow,
+    bookmarks: std::rc::Rc<BookmarkStore>,
+) -> BookmarksPanel {
     let (widget, search_entry, bookmark_list, bookmark_scroll) = build_list_scaffolding();
 
-    let bookmarks = std::rc::Rc::new(std::cell::RefCell::new(load_bookmarks()));
     let on_navigate: std::rc::Rc<std::cell::RefCell<Option<NavigationCallback>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
     let active_bookmark = std::rc::Rc::new(std::cell::RefCell::new(ActiveBookmark::default()));

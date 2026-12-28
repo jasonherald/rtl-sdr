@@ -6,6 +6,7 @@
 
 use gtk4::glib;
 use sdr_types::DemodMode;
+use std::{io, path::Path};
 
 // ---------------------------------------------------------------------------
 // Bookmarks — user-saved frequencies with JSON persistence
@@ -289,40 +290,47 @@ pub(super) fn string_to_demod_mode(s: &str) -> DemodMode {
 }
 
 /// Default bookmark file location.
-fn bookmarks_path() -> std::path::PathBuf {
+pub(super) fn bookmarks_path() -> std::path::PathBuf {
     let mut path = glib::user_config_dir();
     path.push("sdr-rs");
     path.push("bookmarks.json");
     path
 }
 
-pub fn load_bookmarks() -> Vec<Bookmark> {
-    let path = bookmarks_path();
-    let Ok(data) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    match serde_json::from_str(&data) {
-        Ok(bookmarks) => bookmarks,
-        Err(e) => {
-            tracing::warn!(?path, "failed to parse bookmarks, starting fresh: {e}");
-            Vec::new()
-        }
+/// A missing file starts a new list.
+///
+/// # Errors
+/// Returns any other read error or invalid bookmark data.
+pub fn load_bookmarks() -> io::Result<Vec<Bookmark>> {
+    load_bookmarks_at(&bookmarks_path())
+}
+
+pub(super) fn load_bookmarks_at(path: &Path) -> io::Result<Vec<Bookmark>> {
+    match std::fs::read_to_string(path) {
+        Ok(data) => serde_json::from_str(&data)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
-pub fn save_bookmarks(bookmarks: &[Bookmark]) {
+/// Replace the saved list only after the new JSON is safely written.
+///
+/// # Errors
+/// Returns read, serialization, directory creation and file write errors.
+pub fn save_bookmarks(bookmarks: &[Bookmark]) -> io::Result<()> {
     let path = bookmarks_path();
+    // Standalone callers have no session store to remember a failed load.
+    load_bookmarks_at(&path)?;
+    save_bookmarks_at(&path, bookmarks)
+}
+
+pub(super) fn save_bookmarks_at(path: &Path, bookmarks: &[Bookmark]) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(bookmarks).map_err(io::Error::other)?;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
-    match serde_json::to_string_pretty(bookmarks) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(path, json) {
-                tracing::warn!("failed to save bookmarks: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("failed to serialize bookmarks: {e}"),
-    }
+    sdr_config::write_atomic(path, &json)
 }
 
 /// Format a frequency as a human-readable string (e.g., "98.100 MHz").

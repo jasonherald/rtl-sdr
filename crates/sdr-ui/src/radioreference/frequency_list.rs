@@ -12,7 +12,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use sdr_radioreference::RrFrequency;
 
-use crate::sidebar::navigation_panel::{Bookmark, format_frequency, load_bookmarks};
+use crate::sidebar::navigation_panel::{Bookmark, format_frequency};
 
 // ---------------------------------------------------------------------------
 // Row model
@@ -43,6 +43,7 @@ pub struct FrequencyRow {
 pub fn populate_frequencies(
     list_box: &gtk4::ListBox,
     frequencies: &[RrFrequency],
+    existing: &[Bookmark],
     import_button: &gtk4::Button,
     category_model: &gtk4::StringList,
     agency_model: &gtk4::StringList,
@@ -52,16 +53,13 @@ pub fn populate_frequencies(
         list_box.remove(&child);
     }
 
-    // Load existing bookmarks for duplicate detection.
-    let existing = load_bookmarks();
-
     // Build row models.
     let mut rows: Vec<Rc<RefCell<FrequencyRow>>> = Vec::with_capacity(frequencies.len());
     let mut categories = std::collections::BTreeSet::new();
     let mut agencies = std::collections::BTreeSet::new();
 
     for freq in frequencies {
-        let already = is_already_bookmarked(freq, &existing);
+        let already = is_already_bookmarked(freq, existing);
         let category = freq
             .tags
             .first()
@@ -212,7 +210,7 @@ pub fn apply_filters(
 /// Check whether an `RrFrequency` already exists as a bookmark.
 ///
 /// Matches on `rr_import_id` first (exact), then falls back to `freq_hz`.
-fn is_already_bookmarked(freq: &RrFrequency, bookmarks: &[Bookmark]) -> bool {
+pub(super) fn is_already_bookmarked(freq: &RrFrequency, bookmarks: &[Bookmark]) -> bool {
     bookmarks.iter().any(|bm| {
         // Exact match on RadioReference frequency ID.
         if let Some(ref import_id) = bm.rr_import_id
