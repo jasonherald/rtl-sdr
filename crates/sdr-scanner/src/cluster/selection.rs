@@ -41,6 +41,9 @@ pub struct Selection {
     /// Only this confirmed channel can supply audio and transcript samples.
     /// A receiver can release its verified onset after confirmation.
     pub audible: Option<usize>,
+    /// A measured closure started the reply delay. Muted output alone
+    /// is not a closure, e.g. when a fresh gate report was unavailable.
+    pub hanging: bool,
     /// One idle dwell completed. Rotate if another window exists. With
     /// a single window keep feeding the same stream without retuning.
     pub advance: bool,
@@ -86,6 +89,17 @@ impl GateReport {
             audio_open: radio.current_mode() == DemodMode::Nfm
                 && (ctcss == CtcssMode::Off || af.ctcss_sustained())
                 && af.voice_squelch_open(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_nfm(index: usize, open: bool) -> Self {
+        Self {
+            index,
+            carrier: if open { Carrier::Open } else { Carrier::Closed },
+            ctcss: CtcssMode::Off,
+            voice: VoiceSquelchMode::Off,
+            audio_open: true,
         }
     }
 
@@ -202,6 +216,8 @@ enum Phase {
     Idle,
     Probe(Probe),
     Listening(usize),
+    // Held Range Search VFO after the call and reply delay have ended.
+    Pinned(usize),
     Hanging { slot: usize, since: u64 },
 }
 
@@ -211,6 +227,7 @@ impl Phase {
             Self::Idle => None,
             Self::Probe(Probe { slot, .. })
             | Self::Listening(slot)
+            | Self::Pinned(slot)
             | Self::Hanging { slot, .. } => Some(slot),
         }
     }
@@ -235,6 +252,10 @@ pub struct ClusterSelector {
     interrupt: bool,
     enabled: bool,
     displaced: Option<Held>,
+    // Only Range Search walks a directed list. Bookmark scans keep their
+    // own priority and retry rules without a cursor.
+    sweep_from: Option<usize>,
+    pinned: bool,
 }
 
 impl ClusterSelector {
@@ -280,6 +301,8 @@ impl ClusterSelector {
             interrupt: false,
             enabled: true,
             displaced: None,
+            sweep_from: None,
+            pinned: false,
         })
     }
 
@@ -300,6 +323,24 @@ impl ClusterSelector {
         for member in &mut self.members {
             member.attempted = false;
             member.rejected = false;
+        }
+    }
+
+    pub(crate) fn start_sweep(&mut self, first: usize) {
+        self.sweep_from = Some(first);
+        self.pinned = false;
+    }
+
+    pub(crate) fn set_pin(&mut self, pin: bool) {
+        self.pinned = pin;
+    }
+
+    pub(crate) fn skip(&mut self) {
+        if let Some(slot) = self.phase.selected() {
+            self.start_sweep(slot + 1);
+            self.phase = Phase::Idle;
+            // Even a singleton has to sit out a complete new dwell.
+            self.begin_dwell();
         }
     }
 
@@ -356,6 +397,9 @@ impl ClusterSelector {
         }
         if matches!(self.phase, Phase::Idle) && self.clock >= self.dwell_until {
             result.advance = true;
+            if let Some(first) = &mut self.sweep_from {
+                *first = 0;
+            }
             self.begin_dwell();
         }
         Ok(result)
@@ -392,6 +436,7 @@ impl ClusterSelector {
         let selected = self.phase.selected().map(index);
         let owner = match self.phase {
             Phase::Probe(probe) => probe.held.map(|old| index(old.slot)),
+            Phase::Pinned(_) => None,
             _ => selected,
         };
         Selection {
@@ -402,6 +447,7 @@ impl ClusterSelector {
             } else {
                 None
             },
+            hanging: matches!(self.phase, Phase::Hanging { .. }),
             advance: false,
         }
     }
@@ -418,6 +464,9 @@ impl ClusterSelector {
             let member = &self.members[slot];
             activity[slot].candidate && !member.rejected && !member.attempted
         };
+        if let Some(first) = self.sweep_from {
+            return (first..self.members.len()).find(|&slot| eligible(slot));
+        }
         let priority = self
             .members
             .iter()
@@ -449,6 +498,15 @@ impl ClusterSelector {
         match self.phase {
             Phase::Idle => {}
             Phase::Probe(probe) => self.verify(activity, gates, probe),
+            Phase::Pinned(slot) => {
+                // The VFO stayed tuned and settled through silence. A fresh
+                // call still needs both RF and verified squelch.
+                if activity[slot].candidate
+                    && gates.is_some_and(|g| g.confirms(&self.members[slot]))
+                {
+                    self.phase = Phase::Listening(slot);
+                }
+            }
             Phase::Listening(slot) | Phase::Hanging { slot, .. } => {
                 self.follow(slot, activity, gates);
             }
@@ -526,6 +584,13 @@ impl ClusterSelector {
         if let Some(since) = hanging_since
             && self.clock - since >= self.members[slot].hang
         {
+            if self.pinned {
+                self.phase = Phase::Pinned(slot);
+                return;
+            }
+            if let Some(first) = &mut self.sweep_from {
+                *first = slot + 1;
+            }
             // A late reopening is a new call. Force a path boundary
             // even if this is the only active bookmark in the window.
             self.members[slot].attempted = true;

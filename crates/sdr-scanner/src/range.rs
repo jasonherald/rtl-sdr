@@ -136,6 +136,8 @@ impl FrequencyGrid {
     }
 }
 
+pub mod sweep;
+
 /// Convert decimal MHz to whole displayed Hz without floating-point rounding.
 pub fn parse_mhz(input: &str) -> Result<u64, RangeError> {
     decimal_hz(input, 6).ok_or(RangeError::InvalidMhz)
