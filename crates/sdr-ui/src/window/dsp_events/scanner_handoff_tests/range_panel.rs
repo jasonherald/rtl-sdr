@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 mod calls;
 mod controls;
 mod handoff;
+mod history;
 
 fn toggle_scanner(switch: &gtk4::Switch) {
     let f8 = crate::shortcuts::scanner_action(switch);
@@ -19,6 +20,7 @@ fn toggle_scanner(switch: &gtk4::Switch) {
 }
 
 const LOW: u64 = 150_000_000;
+const SAMPLE_RATE_HZ: u32 = 250_000;
 
 struct Rig {
     ctx: DspEventCtx,
@@ -66,7 +68,7 @@ impl Rig {
         RangeReceiver {
             geometry: ReceiverGeometry {
                 source_id: self.ctx.state.source_id.get().0,
-                capture_rate_hz: 250_000,
+                capture_rate_hz: SAMPLE_RATE_HZ,
                 converter_offset_hz: 0.0,
                 min_tuner_hz: 24_000_000,
                 max_tuner_hz: 1_700_000_000,
@@ -140,7 +142,7 @@ fn window(req: &RangeRequest, v: Visit) {
             total: windows.len(),
             first_hz: w.channels_hz()[0],
             last_hz: *w.channels_hz().last().unwrap(),
-            effective_rate_hz: 250_000.0,
+            effective_rate_hz: f64::from(SAMPLE_RATE_HZ),
         },
     )
     .unwrap();

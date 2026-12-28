@@ -5,6 +5,9 @@ use crate::state::SatelliteHandoff;
 fn interrupt(rig: &Rig) -> u64 {
     rig.ready("150.05");
     let req = rig.start();
+    window(&req, visit(&req));
+    history::burst(&req, LOW, 1);
+    tick(rig.panel());
     let state = &rig.ctx.state;
     let saved = state.range_search.interrupted().unwrap();
     state.satellite_handoff.replace(SatelliteHandoff::Active);
@@ -45,7 +48,12 @@ fn pass_release_restarts_once_with_a_new_receiver_preview() {
     };
     assert!(checked && req.session > previous);
     assert!(req.prepared_windows_for_test().is_some());
+    window(&req, visit(&req));
+    history::burst(&req, LOW, 1);
     tick(rig.panel());
+    let rows = rig.ctx.state.range_search.history.borrow().rows();
+    assert_eq!(rows[0].calls, 2);
+    assert_eq!(rows[0].active, Duration::from_millis(250));
     assert!(rig.panel().master_switch.is_active());
     assert!(rig.rx.try_recv().is_err());
 }

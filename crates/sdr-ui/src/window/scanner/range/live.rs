@@ -42,6 +42,7 @@ impl Ui {
             return;
         }
         let live = Live {
+            resumed_from: None,
             parked_hz,
             id,
             source,
@@ -80,6 +81,7 @@ impl Ui {
                 Ok(event) => event,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.measurements(&live, Some(true));
                     self.finish("Range Search disconnected");
                     return;
                 }
@@ -92,12 +94,19 @@ impl Ui {
             {
                 continue;
             }
+            range
+                .history
+                .borrow_mut()
+                .observe(event.visit, &event.kind, live.resumed_from);
+            let lost = matches!(&event.kind, Event::Failed(_));
             if let Some(reason) = self.apply_event(&mut live, event) {
+                self.measurements(&live, Some(lost));
                 self.finish(&reason);
                 return;
             }
             changed = true;
         }
+        self.measurements(&live, None);
         if live.source != self.state.source_id.get() && !live.stopping {
             range.live.replace(Some(live));
             self.stop();
@@ -107,6 +116,16 @@ impl Ui {
             self.show_live(&live);
         }
         range.live.replace(Some(live));
+    }
+
+    fn measurements(&self, live: &Live, terminal: Option<bool>) {
+        let mut history = self.state.range_search.history.borrow_mut();
+        if let Some(progress) = live.events.take_progress() {
+            history.progress(progress);
+        }
+        if let Some(lost) = terminal {
+            history.finish(live.id, lost);
+        }
     }
 
     fn apply_event(&self, live: &mut Live, event: RangeEvent) -> Option<String> {

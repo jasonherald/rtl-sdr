@@ -9,7 +9,7 @@ use sdr_types::DemodMode;
 use std::{
     collections::BTreeSet,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -130,6 +130,10 @@ pub enum RangeEventKind {
     HitEnded {
         target: Target,
         end_sample: u64,
+        /// Exclusive end of the last open interval, before any silent hang.
+        last_open_sample: u64,
+        /// Operator or receiver ended the observation before normal release.
+        interrupted: bool,
         /// Settled IQ pairs with audible audio, excluding hang and quiet Hold.
         active_samples: u64,
         /// Peak interval mean-square VFO output, in dB relative to unit
@@ -155,10 +159,23 @@ pub struct RangeHit {
     pub transcript: Arc<TranscriptChannel>,
 }
 
+/// Cumulative measurements for a confirmed call. This is a replaceable
+/// preview only. `HitEnded` carries the authoritative final totals.
+#[derive(Debug, Clone, Copy)]
+pub struct RangeProgress {
+    pub target: Target,
+    pub active_samples: u64,
+    pub last_open_sample: u64,
+    pub peak_if_dbfs: Option<f32>,
+}
+
+type Latest = Arc<Mutex<Option<RangeProgress>>>;
+
 const CAPACITY: usize = 64;
 
 #[derive(Debug)]
 pub struct RangeEvents {
+    latest: Latest,
     rx: mpsc::Receiver<RangeEvent>,
     pending: Arc<AtomicUsize>,
 }
@@ -167,6 +184,11 @@ impl RangeEvents {
     /// One queue's worth of events, including the reserved slots for a final
     /// hit end, an accepted lockout and the terminal report.
     pub const MAX_BATCH: usize = CAPACITY + 3;
+
+    /// A slow display never queues a backlog of intermediate measurements.
+    pub fn take_progress(&self) -> Option<RangeProgress> {
+        self.latest.try_lock().ok()?.take()
+    }
 
     pub fn try_recv(&self) -> Result<RangeEvent, mpsc::TryRecvError> {
         let event = self.rx.try_recv()?;
@@ -181,6 +203,7 @@ impl RangeEvents {
 
 #[derive(Debug)]
 pub(crate) struct RangeOutput {
+    latest: Latest,
     tx: mpsc::SyncSender<RangeEvent>,
     pending: Weak<AtomicUsize>,
 }
@@ -222,7 +245,9 @@ impl RangeRequest {
         // when a call ends and the following window fails to start.
         let (tx, rx) = mpsc::sync_channel(RangeEvents::MAX_BATCH);
         let pending = Arc::new(AtomicUsize::new(0));
+        let latest = Arc::default();
         let events = RangeOutput {
+            latest: Arc::clone(&latest),
             tx,
             pending: Arc::downgrade(&pending),
         };
@@ -236,7 +261,11 @@ impl RangeRequest {
                 events,
                 preview: None,
             },
-            RangeEvents { rx, pending },
+            RangeEvents {
+                latest,
+                rx,
+                pending,
+            },
         )
     }
 }
@@ -244,6 +273,13 @@ impl RangeRequest {
 const DISCONNECTED: &str = "Range Search subscriber disconnected";
 
 impl RangeOutput {
+    /// Never wait for GTK or consume a slot reserved for a lifecycle event.
+    pub(crate) fn progress(&self, update: RangeProgress) {
+        if let Ok(mut latest) = self.latest.try_lock() {
+            *latest = Some(update);
+        }
+    }
+
     pub(crate) fn connected(&self) -> bool {
         self.pending.strong_count() != 0
     }

@@ -40,7 +40,7 @@ use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
 mod range;
 pub use range::{
     RangeEvent, RangeEventKind, RangeEvents, RangeHit, RangePreflightError, RangePreview,
-    RangeReceiver, RangeRequest,
+    RangeProgress, RangeReceiver, RangeRequest,
 };
 pub(crate) use range::{RangeOutput, validate_bands};
 mod cluster;

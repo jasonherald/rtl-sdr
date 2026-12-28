@@ -192,12 +192,22 @@ fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
             end_sample,
             active_samples,
             peak_if_dbfs,
-        } => Some((target, end_sample, active_samples, peak_if_dbfs)),
+            last_open_sample,
+            interrupted,
+        } => Some((
+            target,
+            end_sample,
+            active_samples,
+            peak_if_dbfs,
+            last_open_sample,
+            interrupted,
+        )),
         _ => None,
     });
-    let (id, end, active, peak) = ends.next().unwrap();
+    let (id, end, active, peak, last_open, interrupted) = ends.next().unwrap();
     assert!(ends.next().is_none());
     assert_eq!(*id, hit.target);
+    assert!(!interrupted && last_open < end);
     assert!(*active > 30 * READ_LEN as u64 && *active < *end - hit.start_sample);
     assert!(peak.is_some_and(|p| p.is_finite() && p < 0.0));
     assert!(rig.state.transcript_owner.is_none());

@@ -289,7 +289,7 @@ impl Search {
 
     pub(super) fn finish(mut self, state: &mut DspState, event: ClusterEvent) {
         let status = self.sweep.status();
-        let _ = self.output.end(state);
+        let _ = self.output.end(state, true);
         let terminal = match event {
             ClusterEvent::Failed(reason) => Event::Failed(reason),
             _ if status.phase == Phase::Empty => Event::Empty,
@@ -312,7 +312,7 @@ impl Search {
             return Ok(());
         };
         if update.retired.is_some() {
-            self.output.end(state)?;
+            self.output.end(state, true)?;
             state.audio_buf.clear();
         }
         let status = update.status;

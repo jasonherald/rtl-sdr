@@ -7,6 +7,7 @@ use sdr_scanner::range::{Direction, FrequencyGrid, sweep::Target};
 use std::cell::{Cell, RefCell};
 
 mod form;
+mod history;
 mod live;
 mod preview;
 use preview::Preview;
@@ -26,6 +27,7 @@ struct Ui {
     axis: adw::ActionRow,
     spectrum: Rc<spectrum::SpectrumHandle>,
     preview: RefCell<Preview>,
+    history: history::View,
     updating: Cell<bool>,
     axis_session: Cell<Option<u64>>,
     actions_for: Cell<Option<(Target, bool)>>,
@@ -55,6 +57,7 @@ pub(super) fn connect(
         axis: axis.clone(),
         spectrum: Rc::clone(spectrum),
         preview: RefCell::default(),
+        history: history::View::new(panel.history.clone()),
         updating: Cell::default(),
         axis_session: Cell::default(),
         actions_for: Cell::default(),
@@ -63,6 +66,7 @@ pub(super) fn connect(
         ui.mode.set_selected(MODE_RANGE);
     }
     ui.setup_form();
+    ui.bind_history();
     ui.show_mode();
     bind_switches(panel, &ui);
     let _ = panel.range_tick.set(Box::new(move || ui.tick()));
@@ -117,6 +121,7 @@ impl Ui {
         }
         let selected = self.selected();
         range.selected.set(selected);
+        self.render_history(true);
         let title = if selected { "Range Search" } else { "Scanner" };
         if let Some(row) = self.master_row.upgrade() {
             row.set_title(title);
@@ -164,6 +169,7 @@ impl Ui {
             self.resume_after_pass();
             self.preview_tick();
         }
+        self.render_history(false);
     }
 
     fn controls(&self, editable: bool) {
