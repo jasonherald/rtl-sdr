@@ -171,6 +171,9 @@ fn handle_scanner_retune(
     {
         tracing::warn!(?e, "scanner retune: set_voice_squelch_mode failed");
     }
+    // An inherited voice setting keeps its mode and threshold, but the
+    // new bookmark must not inherit the old detector's 500 ms hold.
+    state.radio.af_chain_mut().reset_squelch_history();
     Ok(())
 }
 
@@ -314,14 +317,18 @@ pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
         // without a tone. Wait for a measured threshold decision.
         SquelchState::Calibrating
     } else if !open {
-        // As in Cluster, a new carrier must prove its own tone even if
-        // the previous one ended less than three windows ago.
-        if gated && state.radio.if_chain().squelch_ready() {
+        // As in Cluster, a new carrier must prove its own tone and
+        // voice. Closed IF blocks still feed the AF detectors.
+        if (gated || state.radio.voice_squelch_mode().is_active())
+            && state.radio.if_chain().squelch_ready()
+        {
             state.radio.af_chain_mut().reset_squelch_history();
         }
         SquelchState::Closed
     } else if gated && !state.radio.ctcss_sustained() {
         SquelchState::PendingTone
+    } else if !state.radio.voice_squelch_open() {
+        SquelchState::PendingVoice
     } else {
         SquelchState::Open
     };

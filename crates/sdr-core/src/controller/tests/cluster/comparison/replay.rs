@@ -29,9 +29,28 @@ pub(super) struct Replay {
 #[derive(Clone, Copy)]
 pub(super) struct Burst {
     pub hz: u64,
+    pub modulation: Modulation,
     pub tone_hz: Option<f64>,
     pub start: usize,
     pub end: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Modulation {
+    Steady(f64),
+    Syllables,
+}
+
+impl Modulation {
+    fn phase(self, t: f64) -> f64 {
+        match self {
+            Self::Steady(hz) => DEVIATION_HZ / hz * (hz * t).cos(),
+            Self::Syllables => {
+                let envelope = 0.6 + 0.4 * (4.0 * t).cos();
+                envelope * DEVIATION_HZ / VOICE_HZ * (VOICE_HZ * t).cos()
+            }
+        }
+    }
 }
 
 struct Sweep {
@@ -55,7 +74,7 @@ impl Sweep {
         let to = (start + block.len()).min(call.end);
         for n in from..to {
             let t = TAU * n as f64 / rate;
-            let mut phase = offset * t - DEVIATION_HZ / VOICE_HZ * (VOICE_HZ * t).cos();
+            let mut phase = offset * t - call.modulation.phase(t);
             if let Some(hz) = call.tone_hz {
                 // Strong enough that even the 120 Hz leak into the 118.8 Hz
                 // bin clears the magnitude floor alongside the voice.

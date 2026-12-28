@@ -32,6 +32,7 @@ fn visit(rate: f64, read_len: usize, onset: Option<usize>) -> Visit {
     if let Some(start) = onset {
         signal
             .send(replay::Burst {
+                modulation: replay::Modulation::Steady(VOICE_HZ),
                 hz: channel.key.frequency_hz,
                 tone_hz: None,
                 start,

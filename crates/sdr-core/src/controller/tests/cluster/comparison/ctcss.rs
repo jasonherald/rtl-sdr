@@ -4,7 +4,6 @@ use sdr_radio::af_chain::CtcssMode;
 use sdr_scanner::ScannerState;
 use sdr_transcription::TranscriptionInput;
 
-const AWAY: i32 = 1_000_000;
 const TARGET: f32 = 118.8;
 const CALL_START: usize = 8; // 80 ms into the visit, inside default dwell
 const SLOW_RTL_RATE: f64 = 250_000.0;
@@ -27,6 +26,7 @@ fn start_call(
     let hz = channel.key.frequency_hz;
     signal
         .send(replay::Burst {
+            modulation: replay::Modulation::Steady(VOICE_HZ),
             hz,
             tone_hz,
             start: CALL_START * READ_LEN,
@@ -35,19 +35,6 @@ fn start_call(
         .expect("connected replay");
     start_windows(rig, mode, channel);
     hz
-}
-
-fn start_windows(rig: &mut Rig, mode: Mode, channel: ScannerChannel) {
-    start_scan(
-        rig,
-        mode,
-        vec![
-            channel,
-            bookmark(-OFFSET),
-            bookmark(AWAY - OFFSET),
-            bookmark(AWAY + OFFSET),
-        ],
-    );
 }
 
 fn check_transcript(rx: &mpsc::Receiver<TranscriptionInput>, muted: bool, read: usize) -> bool {
@@ -143,6 +130,7 @@ fn slow_rtl_visit(auto: bool, tone_hz: f64) -> (bool, usize) {
     let hz = channel.key.frequency_hz;
     signal
         .send(replay::Burst {
+            modulation: replay::Modulation::Steady(VOICE_HZ),
             hz,
             tone_hz: Some(tone_hz),
             start: 0,
@@ -198,6 +186,7 @@ fn confirmed_call(mode: Mode) -> (Rig, mpsc::Sender<replay::Burst>) {
     start_windows(&mut rig, mode, channel);
     signal
         .send(replay::Burst {
+            modulation: replay::Modulation::Steady(VOICE_HZ),
             hz,
             tone_hz: Some(118.8),
             start: CALL_START * READ_LEN,
@@ -225,6 +214,7 @@ fn late_reply(mode: Mode, tone_hz: f64) -> (Rig, mpsc::Receiver<TranscriptionInp
     }
     signal
         .send(replay::Burst {
+            modulation: replay::Modulation::Steady(VOICE_HZ),
             hz: bookmark(OFFSET).key.frequency_hz,
             tone_hz: Some(tone_hz),
             start: 195 * READ_LEN,

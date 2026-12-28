@@ -13,7 +13,19 @@ pub enum SquelchState {
     Calibrating,
     /// IF squelch is open, but the requested CTCSS tone is unconfirmed.
     PendingTone,
+    /// The carrier and any required tone passed, but voice squelch is closed.
+    PendingVoice,
     Closed,
+}
+
+impl SquelchState {
+    /// Startup passthrough and unverified audio never belong in a transcript.
+    pub fn is_pending(self) -> bool {
+        matches!(
+            self,
+            Self::Calibrating | Self::PendingTone | Self::PendingVoice
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

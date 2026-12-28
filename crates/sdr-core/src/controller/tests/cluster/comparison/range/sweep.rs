@@ -207,6 +207,7 @@ impl Search {
             }
             self.signal
                 .send(replay::Burst {
+                    modulation: replay::Modulation::Steady(VOICE_HZ),
                     hz: first_hz,
                     tone_hz: None,
                     start,
@@ -229,6 +230,7 @@ impl Search {
             assert!(away.abs_diff(center_hz) as f64 >= 0.5 * rate);
             self.signal
                 .send(replay::Burst {
+                    modulation: replay::Modulation::Steady(VOICE_HZ),
                     hz: *away,
                     tone_hz: None,
                     start: 0,
