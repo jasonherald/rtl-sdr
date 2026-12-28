@@ -107,7 +107,7 @@ pub(super) fn decode(section: &Value) -> Result<RangePreferences, PreferencesErr
         grid: Some(grid),
         exclusions,
         original: Some(section.clone()),
-        unsaved: false,
+        unsaved: std::sync::Arc::default(),
     })
 }
 

@@ -70,15 +70,6 @@ fn grid_identity_ignores_receiver_direction_timing_and_filter() -> TestResult {
     assert!(!prefs.lock_out(LOW)?);
     assert!(prefs.lock_out(HIGH)?);
     prefs.save(&config)?;
-    let other = RangeSettings {
-        spacing_hz: 6250,
-        bandwidth_hz: 5000,
-        ..grid().settings()
-    }
-    .grid()?;
-    prefs.select(other);
-    assert!(prefs.lockouts().is_empty());
-    prefs.lock_out(LOW + 6250)?;
     for changed in [
         RangeSettings::new(LOW, HIGH + 1),
         RangeSettings::new(LOW - 12_500, HIGH),
@@ -102,9 +93,34 @@ fn grid_identity_ignores_receiver_direction_timing_and_filter() -> TestResult {
     config.write(|v| v["receiver"] = json!({"source":"airspy", "converter_hz": 120_000_000}));
     prefs.save(&config)?;
     let config = ConfigManager::load(&path, &json!({}))?;
-    let mut prefs = config.range_search()?;
+    let prefs = config.range_search()?;
     assert_eq!(prefs.grid(), Some(down));
     assert_eq!(*prefs.lockouts(), BTreeSet::from([LOW, HIGH]));
+    config.read(|root| assert_eq!(root["receiver"]["converter_hz"], 120_000_000));
+    Ok(())
+}
+
+#[test]
+fn unlock_and_clear_only_change_the_selected_grid_after_restart() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.json");
+    let config = ConfigManager::load(&path, &json!({}))?;
+    let mut prefs = config.range_search()?;
+    let other = RangeSettings {
+        spacing_hz: 6250,
+        bandwidth_hz: 5000,
+        ..grid().settings()
+    }
+    .grid()?;
+    prefs.select(other);
+    prefs.lock_out(LOW + 6250)?;
+    prefs.select(grid());
+    assert!(prefs.lockouts().is_empty());
+    prefs.lock_out(LOW)?;
+    prefs.lock_out(HIGH)?;
+    prefs.save(&config)?;
+    let config = ConfigManager::load(&path, &json!({}))?;
+    let mut prefs = config.range_search()?;
     assert!(!prefs.unlock(LOW + 12_500)?);
     assert!(prefs.unlock(LOW)?);
     assert_eq!(*prefs.lockouts(), BTreeSet::from([HIGH]));
@@ -234,7 +250,6 @@ fn failed_atomic_save_keeps_the_lockout_active_and_retryable() -> TestResult {
     prefs.lock_out(HIGH)?;
     let failure = prefs.save(&config).expect_err("parent unavailable");
     assert!(matches!(failure, PreferencesError::Save(_)));
-    assert!(failure.to_string().contains("unsaved"));
     assert!(prefs.unsaved());
     assert_eq!(*prefs.lockouts(), BTreeSet::from([LOW, HIGH]));
     fs::rename(&moved, &folder)?;
@@ -331,5 +346,33 @@ fn clearing_a_range_frees_a_grid_slot() -> TestResult {
     assert!(restored.lockouts().is_empty());
     restored.select(grid());
     assert!(restored.lockouts().contains(&LOW));
+    Ok(())
+}
+
+#[test]
+fn background_flush_cannot_acknowledge_a_later_exclusion() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.json");
+    let config = Arc::new(ConfigManager::load(&path, &json!({}))?);
+    let mut prefs = config.range_search()?;
+    prefs.select(grid());
+    let first = prefs.prepare_save(Arc::clone(&config))?;
+    prefs.lock_out(LOW)?;
+    first()?;
+    assert!(prefs.unsaved());
+    assert!(
+        ConfigManager::load(&path, &json!({}))?
+            .range_search()?
+            .lockouts()
+            .is_empty()
+    );
+    prefs.prepare_save(Arc::clone(&config))?()?;
+    assert!(!prefs.unsaved());
+    assert!(
+        ConfigManager::load(&path, &json!({}))?
+            .range_search()?
+            .lockouts()
+            .contains(&LOW)
+    );
     Ok(())
 }

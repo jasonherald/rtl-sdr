@@ -8,6 +8,8 @@ use sdr_types::ConfigError;
 use sdr_types::range::{FrequencyGrid, RangeError};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod storage;
 use storage::GridKey;
@@ -38,9 +40,9 @@ pub enum PreferencesError {
     Limit,
     #[error("Range Search preferences changed elsewhere. Reload before saving")]
     Conflict,
-    #[error("Range Search changes are unsaved. Settings are in memory only")]
+    #[error("Settings are in memory only")]
     InMemory,
-    #[error("Range Search changes are unsaved. Retry saving: {0}")]
+    #[error(transparent)]
     Save(#[from] ConfigError),
 }
 
@@ -51,7 +53,7 @@ pub struct RangePreferences {
     grid: Option<FrequencyGrid>,
     exclusions: BTreeMap<GridKey, BTreeSet<u64>>,
     original: Option<Value>,
-    unsaved: bool,
+    unsaved: Arc<AtomicBool>,
 }
 
 impl ConfigManager {
@@ -64,7 +66,7 @@ impl ConfigManager {
                 grid: None,
                 exclusions: BTreeMap::new(),
                 original: None,
-                unsaved: false,
+                unsaved: Arc::default(),
             }),
         })
     }
@@ -76,7 +78,7 @@ impl RangePreferences {
     }
 
     pub fn select(&mut self, grid: FrequencyGrid) {
-        self.unsaved |= self.grid != Some(grid);
+        self.mark_changed(self.grid != Some(grid));
         self.grid = Some(grid);
     }
 
@@ -101,7 +103,7 @@ impl RangePreferences {
     pub fn lock_out(&mut self, hz: u64) -> Result<bool, PreferencesError> {
         let key = self.key_for(hz)?;
         let changed = self.exclusions.entry(key).or_default().insert(hz);
-        self.unsaved |= changed;
+        self.mark_changed(changed);
         Ok(changed)
     }
 
@@ -114,7 +116,7 @@ impl RangePreferences {
         if group.is_empty() {
             self.exclusions.remove(&key);
         }
-        self.unsaved |= changed;
+        self.mark_changed(changed);
         Ok(changed)
     }
 
@@ -123,20 +125,56 @@ impl RangePreferences {
         let changed = self
             .grid
             .is_some_and(|grid| self.exclusions.remove(&GridKey::from(grid)).is_some());
-        self.unsaved |= changed;
+        self.mark_changed(changed);
         changed
+    }
+
+    fn mark_changed(&mut self, changed: bool) {
+        if changed {
+            // A flush already in flight can only clear its own revision.
+            self.unsaved = Arc::new(AtomicBool::new(true));
+        }
     }
 
     /// Keep the unsaved indicator visible until a save succeeds.
     pub fn unsaved(&self) -> bool {
-        self.unsaved
+        self.unsaved.load(Ordering::Acquire)
     }
 
     /// Call from the configuration owner, outside the DSP thread. A failed
     /// flush leaves the normal auto-save retry in place. The editor retains
     /// its pending changes for an explicit retry as well.
     pub fn save(&mut self, config: &ConfigManager) -> Result<(), PreferencesError> {
-        if !self.unsaved {
+        if !self.unsaved() {
+            return Ok(());
+        }
+        self.stage(config)?;
+        config.flush()?;
+        self.unsaved.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Update the shared in-memory settings immediately, then run the returned
+    /// flush on a worker. Even if the panel closes, the normal quit flush
+    /// sees every edit and an older completion cannot clear a newer edit.
+    pub fn prepare_save(
+        &mut self,
+        config: Arc<ConfigManager>,
+    ) -> Result<
+        impl FnOnce() -> Result<(), PreferencesError> + Send + 'static + use<>,
+        PreferencesError,
+    > {
+        self.stage(&config)?;
+        let pending = Arc::clone(&self.unsaved);
+        Ok(move || {
+            config.flush()?;
+            pending.store(false, Ordering::Release);
+            Ok(())
+        })
+    }
+
+    fn stage(&mut self, config: &ConfigManager) -> Result<(), PreferencesError> {
+        if !self.unsaved() {
             return Ok(());
         }
         if config.is_in_memory() {
@@ -151,8 +189,6 @@ impl RangePreferences {
             Ok(())
         })?;
         self.original = Some(next);
-        config.flush()?;
-        self.unsaved = false;
         Ok(())
     }
 }

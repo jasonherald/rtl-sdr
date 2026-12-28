@@ -12,6 +12,7 @@ use sdr_types::DemodMode;
 
 use crate::messages::UiToDsp;
 
+pub mod range_search;
 mod scanner;
 pub(crate) use scanner::{ScannerHandoff, ScannerStop};
 
@@ -198,6 +199,7 @@ pub struct AppState {
     /// The scanner target for lockout and spectrum refresh, if any.
     pub(crate) scanner_target: RefCell<Option<ScannerTarget>>,
     pub(crate) scanner_handoff: ScannerHandoff,
+    pub range_search: Rc<range_search::RangeSearch>,
     /// Gate widgets mirrored from DSP state must never send a new command.
     pub(crate) suppress_gate_notify: Cell<bool>,
     /// Last converter row value, including any edit awaiting DSP acceptance.
@@ -703,6 +705,7 @@ impl AppState {
             suppress_demod_notify: Cell::new(false),
             scanner_target: RefCell::new(None),
             scanner_handoff: ScannerHandoff::default(),
+            range_search: range_search::RangeSearch::load(std::sync::Arc::clone(&config)),
             suppress_gate_notify: Cell::new(false),
             // Initialize to `RTL_TCP_STATE_DISC_DISCONNECTED` — same
             // as the connection manager's initial state so the first
