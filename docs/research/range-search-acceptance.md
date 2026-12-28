@@ -4,27 +4,30 @@
 
 **The choice of range and sample rate matters.** With 801 channels, the same RTL-SDR took about 63 seconds to revisit a channel at 250 kS/s and about one second at 3.2 MS/s in these runs. A smaller range can fit in a single receiver window and avoid the gap altogether. A busy channel, a failed probe, Hold or the reply delay can lengthen a sweep.
 
-The controlled replay found **460 of 460** calls at the specified 80 ms onset across window edges and **450 of 460** at an earlier onset. All 460 short negative controls stayed silent. The [early-arrival limitation](https://github.com/jasonherald/rtl-sdr/issues/1159) is reproducible without a radio.
+The controlled replay caught **460 of 460 calls at each onset**, 65 ms and 80 ms after tuning. All 460 matching 30 ms bursts stayed silent. The [early-call fix](https://github.com/jasonherald/rtl-sdr/issues/1159) recovered ten calls at 3.2 MS/s.
 
 ## What ran
 
-2026-12-28, Linux x86-64, AMD Ryzen 9 PRO 8945HS, Rust 1.101.0, release builds. Receiver code at [3e6ea2df](https://github.com/jasonherald/rtl-sdr/commit/3e6ea2dff7b7af2f7b56ef6435b9d34c54a04505), test harness at [f7d4d115](https://github.com/jasonherald/rtl-sdr/commit/f7d4d1150283bfdcd12f6af9c0bcfd9600ee0feb). The live checks ran during harness development on that same receiver code. The drivers were `libairspy-rs` 0.4.7 and `librtlsdr-rs` 0.3.0.
+2026-12-28, Linux x86-64, AMD Ryzen 9 PRO 8945HS, Rust 1.101.0, release builds. The replay compares [bcee628a](https://github.com/jasonherald/rtl-sdr/commit/bcee628ac4aea998cbbc058094963fe77039dc78) with [d5b24773](https://github.com/jasonherald/rtl-sdr/commit/d5b24773cdeea066e2f7cee607d68adb5741f714). The live results below are from the earlier verification of [3e6ea2df](https://github.com/jasonherald/rtl-sdr/commit/3e6ea2dff7b7af2f7b56ef6435b9d34c54a04505) with the [original harness](https://github.com/jasonherald/rtl-sdr/commit/f7d4d1150283bfdcd12f6af9c0bcfd9600ee0feb). The drivers were `libairspy-rs` 0.4.7 and `librtlsdr-rs` 0.3.0.
 
 The [controller comparison](../../crates/sdr-core/src/controller/tests/cluster/comparison.rs) feeds IQ through tuning, filtering, detection, receiver gates, demodulation and final speaker mute. The sink stays offline. Synthetic sources have no USB delay or loss. Only the synthetic tests know which signals arrived and when. Timing stops when the block is ready for the audio sink. It excludes device playback latency and speech recognition.
 
 ### Repeat without USB
 
-Run from the repository root. The first command includes the older Cluster comparisons, the Range Search timing and sweep matrices, and the long search test. The second runs the regular suite with the Linux widget tests on a virtual display.
+Run from the repository root. The first command includes the older Cluster comparisons, the Range Search timing and sweep matrices, and the long search test. The second checks the three arrival phases around the partial FFT. The third runs the regular suite with the Linux widget tests on a virtual display.
 
 ```sh
 cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
   controller::tests::cluster:: -- --ignored --skip ::live:: --nocapture --test-threads=1
 
+cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
+  early_calls_reach -- --nocapture --test-threads=1
+
 GTK_A11Y=none dbus-run-session -- xvfb-run -a cargo test --workspace --locked \
   --features sdr-ui/gtk-tests --no-fail-fast
 ```
 
-For the first command, use the records beginning at `timing,` and `walk,` in the combined stdout and stderr. The Rust test runner can put a test name before the first record. All medians use the middle value or the average of the two central values. P95 uses the nearest rank.
+The first two commands report measurements in the combined stdout and stderr. Look for `timing,`, `walk,` and `arrival,` records. The Rust test runner can put a test name before the first record. All medians use the middle value or the average of the two central values. P95 uses the nearest rank.
 
 ## Same signals on three scanner modes
 
@@ -47,22 +50,35 @@ The 767 `timing` records give profile, rate in Hz, mode, scene, onset in ms, FFT
 
 | Profile | Median CPU | P95 CPU | Slowest real-time multiple |
 | --- | ---: | ---: | ---: |
-| Range Search, FFT off | 2.49% | 5.17% | 14.34× |
-| Range Search, FFT on | 2.49% | 4.60% | 14.17× |
-| Cluster, FFT off | 1.92% | 4.60% | 14.27× |
-| Sequential, FFT off | 4.03% | 7.41% | 12.96× |
+| Range Search, FFT off | 2.30% | 4.41% | 16.46× |
+| Range Search, FFT on | 2.30% | 4.41% | 16.14× |
+| Cluster, FFT off | 1.92% | 4.21% | 16.91× |
+| Sequential, FFT off | 4.00% | 6.70% | 13.46× |
 
 ## Window boundaries, misses and controls
 
 The [sweep test](../../crates/sdr-core/src/controller/tests/cluster/comparison/range/sweep.rs) runs 520 combinations of source rate, grid, direction and signal schedule. It checks the planned list against the eligible grid in order, then matches actual tune requests, window serials, centers and both endpoints through wrap and return to 146 MHz. A single window stays on the same tune for at least 520 ms. No extra in-window retunes occurred.
 
 - Grids start at 150 MHz. They cover a singleton, 64 channels spaced 12.5 or 25 kHz apart, a converted 64-channel grid and all 801 centers through 160 MHz. The converted fixture adds 120 MHz at the tuner, uses 2× decimation and an 8 kHz filter, and locks out both endpoints and two interior channels. Other fixtures use 1× and 12.5 kHz filters.
-- Transmit on the first eligible center in each visit, then Skip after the first audible block. Reversing direction exercises the opposite side of every seam. At 80 ms, all 460 window probes produced the correct discovery and audio owner. A 30 ms burst starting at 65 ms produced zero hits in 460 attempts.
-- **In-window misses** occurred only at 3.2 MS/s with the 70 ms call starting at 65 ms. The dense 64-channel grid missed one visit per direction and the 801-center grid missed four per direction. A partial FFT at the leading edge could not localize the signal and cleared the prior quiet evidence. Normal verification outlasted the burst. [#1159](https://github.com/jasonherald/rtl-sdr/issues/1159) tracks these ten cases. The test permits at most one miss on the dense grid and four on the full grid per direction, only at that rate, onset and window count. Changing the plan requires fresh evidence.
+- Transmit on the first eligible center in each visit, then Skip after the first audible block. Reversing direction exercises the opposite side of every seam. Both the 65 ms and 80 ms onsets produced the correct discovery and audio owner in every visit. A 30 ms burst starting at 65 ms produced zero hits in 460 attempts.
 - **Away from the signal**, the 801-center control schedules one 70 ms burst at the far endpoint as the first window starts. All 26 bursts ended before the receiver arrived. They are excluded from the in-window counts. Other quiet runs contain no transmission. Neither group produced a hit.
 
-The `walk` fields are profile, rate in Hz, grid, direction, probe, windows, elapsed IQ milliseconds, CPU percent, real-time multiple and audible visits. The 801-center quiet upward replay took 825.754 ms and 275.251 ms at the two Airspy rates and 11,403.264 ms and 552.960 ms at the lowest and highest RTL rates. Retunes consume no simulated samples. The slowest sweep replay ran at 3.61× real time including IQ generation. These numbers measure processing capacity. Actual revisit times follow below.
+The `walk` fields are profile, rate in Hz, grid, direction, probe, windows, elapsed IQ milliseconds, CPU percent, real-time multiple and audible visits. The 801-center quiet upward replay took 825.754 ms and 275.251 ms at the two Airspy rates and 11,403.264 ms and 552.960 ms at the lowest and highest RTL rates. Retunes consume no simulated samples. The slowest sweep replay ran at 3.47× real time including IQ generation. These numbers measure processing capacity. Actual revisit times follow below.
 
+### Short calls near an FFT boundary
+
+At 3.2 MS/s the 65 ms onset landed in the tapered tail of an FFT. The weak partial spectrum failed the check that distinguishes neighboring channels. The detector discarded the preceding quiet history, and normal verification outlasted the 70 ms transmission. This cost one call per direction on the 64-channel dense grid and four per direction on the 801-channel grid.
+
+The [detector](../../crates/sdr-scanner/src/cluster/detector/band.rs) now allows one such frame after three quiet observations. Both of the next two observations must locate the signal in the channel, meet the opening threshold and exceed the partial frame’s in-band power by more than 40 dB. Repeated ambiguous power, an interrupted attack or a stream reset invalidates the evidence. Squelch and sustained RF checks still apply. The replay requires every scheduled in-window call to pass.
+
+| Onset after tune | Before | After | First audio min / median / P95 / max (ms) |
+| --- | ---: | ---: | ---: |
+| 65 ms | 450/460 | 460/460 | 52.33 / 63.00 / 66.07 / 66.07 |
+| 80 ms | 460/460 | 460/460 | 56.00 / 64.00 / 116.61 / 116.61 |
+
+Each `arrival` record gives the receiver, rate, grid, direction, onset in ms, zero-based visit and time from onset to the first audible read in ms. The focused 3.2 MS/s replay caught all ten calls at each of 64, 65 and 66 ms, with first audio after 53.76, 63.00 and 62.00 ms respectively. A separate [receiver test](../../crates/sdr-scanner/tests/cluster_receiver/onset.rs) changes the modulation mid-call to check playback order.
+
+All 767 three-mode timing records retained the same tune counts, owners, first-audio positions and short-call frame counts. Across the 520 sweep cases, median DSP CPU was 2.09% of one core in both isolated runs. P95 went from 8.13% to 8.08%. These percentages include synthetic IQ generation and vary with host load.
 
 ## Live hardware
 
