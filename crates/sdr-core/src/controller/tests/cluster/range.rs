@@ -216,3 +216,62 @@ fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
     assert!(!std::sync::Arc::ptr_eq(&new.transcript, &hit.transcript));
     assert_eq!(rig.tunes.try_iter().count(), 1);
 }
+
+#[test]
+#[ignore = "release-mode long search and rapid restart stress on both source paths"]
+fn range_search_wraps_and_stops_without_retaining_audio_or_old_visits() {
+    const READ_LIMIT: usize = 20_000;
+    const VISITS: u64 = 1024;
+    for mut rig in receivers() {
+        rig.command(UiToDsp::SetFftEnabled(false));
+        let events = start(&mut rig, wide());
+        let capacity = rig.state.audio_buf.capacity();
+        let mut visits = 1;
+        for _ in 0..READ_LIMIT {
+            rig.read(Input::Quiet);
+            rig.ui.try_iter().for_each(drop);
+            rig.tunes.try_iter().for_each(drop);
+            assert!(rig.state.scanner_active());
+            assert_eq!(rig.state.audio_buf.capacity(), capacity);
+            assert!(rig.state.transcript_owner.is_none());
+            assert!(events.take_progress().is_none());
+            for event in events.try_iter() {
+                match event.kind {
+                    Event::Window { total: 2, .. } => {
+                        assert_eq!(event.visit.serial, visits);
+                        assert_eq!(event.visit.window, (visits % 2) as usize);
+                        visits += 1;
+                    }
+                    Event::Status(_) => (),
+                    other => unreachable!("unexpected event {other:?}"),
+                }
+            }
+            if visits == VISITS {
+                break;
+            }
+        }
+        assert_eq!(visits, VISITS);
+        stop(&mut rig, 1);
+        assert!(matches!(events.try_recv().unwrap().kind, Event::Stopped));
+        stress_restarts(&mut rig);
+    }
+}
+
+fn stress_restarts(rig: &mut Rig) {
+    const RESTARTS: u64 = 32;
+    for session in 2..=RESTARTS + 1 {
+        let next = begin(rig, session, wide());
+        let first = next.try_recv().unwrap();
+        assert_eq!(first.visit.session, session);
+        assert!(matches!(first.kind, Event::Window { .. }));
+        stop(rig, session - 1);
+        assert!(rig.state.scanner_active());
+        stop(rig, session);
+        assert!(!rig.state.scanner_active());
+        assert!(matches!(next.try_recv().unwrap().kind, Event::Stopped));
+        assert!(matches!(
+            next.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+}

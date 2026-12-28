@@ -1,4 +1,4 @@
-//! Compare the actual bookmark controller paths, including frontend,
+//! Compare the actual scanner controller paths, including frontend,
 //! squelch and the final speaker mute. Only the separate live check opens USB.
 #![allow(
     clippy::cast_possible_truncation,
@@ -25,7 +25,9 @@ const STEP: i32 = 12_500;
 const GAP: i32 = -STEP / 2;
 const DENSE_BW: f64 = 12_000.0;
 const ONSET_MS: usize = 80;
-const SHORT_END_MS: usize = 150;
+const SHORT_MS: usize = 70;
+const BLIP_MS: usize = 30;
+const MIN_SHORT_FRAMES: usize = 4 * AUDIO_READ_FRAMES; // 40 ms at 48 kHz
 const DURATION_MS: usize = 520;
 const AIRSPY_RATE: f64 = 2_500_000.0;
 const RTL_RATE: f64 = 2_400_000.0;
@@ -41,12 +43,32 @@ enum Scene {
     Noise,
     WrongTone,
     Neighbor,
+    Dc,
+    Between,
+    Weak,
     Overlap,
 }
+impl Scene {
+    fn expects_silence(self) -> bool {
+        match self {
+            Self::Call | Self::Third | Self::Wide(_) | Self::Short | Self::Overlap => false,
+            Self::Grid(signal) => signal.expected().is_none(),
+            Self::Blip
+            | Self::Noise
+            | Self::WrongTone
+            | Self::Neighbor
+            | Self::Weak
+            | Self::Dc
+            | Self::Between => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Sequential,
     Cluster,
+    Range,
 }
 
 fn samples(rate: f64, ms: usize) -> usize {
@@ -91,6 +113,7 @@ fn channels_for(scene: Scene) -> Vec<ScannerChannel> {
 fn start_scan(rig: &mut Rig, mode: Mode, channels: Vec<ScannerChannel>) {
     rig.command(UiToDsp::UpdateScannerChannels(channels));
     rig.command(match mode {
+        Mode::Range => unreachable!("Range Search uses a grid"),
         Mode::Sequential => UiToDsp::SetScannerEnabled(true),
         Mode::Cluster => UiToDsp::StartBookmarkCluster {
             source_id: rig.state.source_id,
@@ -110,7 +133,7 @@ fn cpu_time() -> Option<Duration> {
     ))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Measurement {
     cpu: Option<Duration>,
     wall: Duration,
@@ -118,6 +141,16 @@ struct Measurement {
     tunes: usize,
     first: Option<(usize, u64)>,
     active_frames: usize,
+}
+
+// Check the final PCM directly, including sub-threshold samples and both
+// channels. A missing discovery or transcript owner cannot prove silence.
+fn assert_silence(state: &DspState) {
+    let written = &state.audio_buf[..state.audio_frames_written as usize];
+    assert!(
+        written.iter().all(|s| *s == sdr_types::Stereo::default()),
+        "unexpected nonzero PCM in a negative control"
+    );
 }
 
 // Capture the first audible block, not an RF nomination or a successful tune.
@@ -139,10 +172,22 @@ fn audible_owner(state: &DspState) -> Option<u64> {
     )
 }
 
-fn prepare_replay(rate: f64, device: SourceType, scene: Scene) -> (Rig, Arc<AtomicUsize>) {
+fn prepare_at(
+    rate: f64,
+    device: SourceType,
+    scene: Scene,
+    onset: usize,
+) -> (Rig, Arc<AtomicUsize>) {
     let cursor = Arc::new(AtomicUsize::new(0));
-    let mut rig =
-        Rig::live(|rx| Box::new(replay::Replay::new(rate, scene, cursor.clone(), rx.tunes)));
+    let mut rig = Rig::live(|rx| {
+        Box::new(replay::Replay::at(
+            rate,
+            scene,
+            cursor.clone(),
+            rx.tunes,
+            onset,
+        ))
+    });
     configure(&mut rig, rate, device);
     if scene == Scene::Third {
         rig.state.center_freq = f64::from(CENTER.strict_add_signed(GAP));
@@ -155,54 +200,89 @@ fn prepare_replay(rate: f64, device: SourceType, scene: Scene) -> (Rig, Arc<Atom
 }
 
 fn run(rate: f64, device: SourceType, mode: Mode, scene: Scene) -> Measurement {
-    let (mut rig, cursor) = prepare_replay(rate, device, scene);
-    let mut first = None;
-    let mut active_frames = 0;
-    let mut pairs = 0;
+    trial(rate, device, mode, scene, ONSET_MS, false)
+}
+
+fn trial(
+    rate: f64,
+    device: SourceType,
+    mode: Mode,
+    scene: Scene,
+    onset: usize,
+    visible: bool,
+) -> Measurement {
+    let (mut rig, cursor) = prepare_at(rate, device, scene, onset);
+    rig.command(UiToDsp::SetFftEnabled(visible));
     let cpu_start = cpu_time();
     let started = Instant::now();
-    start_scan(&mut rig, mode, channels_for(scene));
-    while pairs < samples(rate, DURATION_MS) {
-        // Counters normally reset on a diagnostic timer. Use only the
-        // number of frames written by this read, even on slow CI hosts.
+    let events = if mode == Mode::Range {
+        Some(range::start_pair(&mut rig))
+    } else {
+        start_scan(&mut rig, mode, channels_for(scene));
+        None
+    };
+    let mut result = capture(&mut rig, &cursor, rate, scene, mode);
+    result.wall = started.elapsed();
+    result.cpu = cpu_time()
+        .zip(cpu_start)
+        .and_then(|(end, start)| end.checked_sub(start));
+    result.tunes = rig.tunes.try_iter().count();
+    assert_eq!(rig.fft.take_if_ready(|_| {}), visible);
+    if let Some(events) = events {
+        range::finish_pair(&mut rig, &events, result.first.map(|(_, hz)| hz));
+    } else {
+        rig.command(UiToDsp::SetScannerEnabled(false));
+    }
+    result
+}
+
+fn capture(
+    rig: &mut Rig,
+    cursor: &AtomicUsize,
+    rate: f64,
+    scene: Scene,
+    mode: Mode,
+) -> Measurement {
+    let mut result = Measurement::default();
+    while result.pairs < samples(rate, DURATION_MS) {
+        // Counters normally reset on a diagnostic timer. Use only frames
+        // written by this read, even on slow CI hosts.
         rig.state.audio_frames_written = 0;
         process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
         let next = cursor.load(Ordering::Relaxed);
         assert!(
-            next > pairs && rig.state.scanner_active(),
-            "stalled {device:?} {rate} {mode:?}"
+            next > result.pairs && rig.state.scanner_active(),
+            "stalled {rate} {mode:?} {scene:?}"
         );
-        pairs = next;
+        result.pairs = next;
         if let Scene::Grid(signal) = scene {
             signal.check_owner(&rig.state);
         }
-        if scene == Scene::Short {
+        if scene.expects_silence() {
+            assert_silence(&rig.state);
+        } else if scene == Scene::Short {
             let n = rig.state.audio_frames_written as usize;
-            active_frames += rig.state.audio_buf[..n]
+            result.active_frames += rig.state.audio_buf[..n]
                 .iter()
                 .filter(|s| s.l.abs().max(s.r.abs()) > PCM_FLOOR)
                 .count();
         }
-        if first.is_none() {
-            first = audible_owner(&rig.state).map(|hz| (pairs, hz));
+        if (result.first.is_none() || mode == Mode::Range)
+            && let Some(hz) = audible_owner(&rig.state)
+        {
+            let first = result.first.get_or_insert((next, hz));
+            assert_eq!(first.1, hz, "owner changed while playing {scene:?}");
         }
     }
-    let wall = started.elapsed();
-    let cpu = cpu_time()
-        .zip(cpu_start)
-        .and_then(|(end, start)| end.checked_sub(start));
-    let tunes = rig.tunes.try_iter().count();
-    assert_eq!(pairs, samples(rate, DURATION_MS));
-    assert!(!rig.fft.take_if_ready(|_| {}));
-    rig.command(UiToDsp::SetScannerEnabled(false));
-    Measurement {
-        cpu,
-        wall,
-        pairs,
-        tunes,
-        first,
-        active_frames,
-    }
+    assert_eq!(result.pairs, samples(rate, DURATION_MS));
+    result
+}
+
+fn cpu_percent(cpu: Option<Duration>, ms: f64) -> String {
+    cpu.map_or_else(
+        || "n/a".into(),
+        |d| format!("{:.2}", d.as_secs_f64() * 100_000.0 / ms),
+    )
 }
 
 fn measurement_row(
@@ -213,10 +293,7 @@ fn measurement_row(
     scene: Scene,
 ) -> String {
     let ms = m.pairs as f64 * 1000.0 / rate;
-    let cpu = m.cpu.map_or_else(
-        || "n/a".into(),
-        |d| format!("{:.2}", d.as_secs_f64() * 100_000.0 / ms),
-    );
+    let cpu = cpu_percent(m.cpu, ms);
     let latency = m.first.map_or_else(
         || "none,".into(),
         |(at, owner)| format!("{:.2},{owner}", at as f64 * 1000.0 / rate - ONSET_MS as f64),
@@ -244,7 +321,13 @@ fn check(m: &Measurement, rate: f64, mode: Mode, scene: Scene) {
         Scene::Overlap => Some(-STEP),
         Scene::Short if mode == Mode::Cluster => Some(STEP),
         Scene::Short => m.first.map(|_| STEP),
-        Scene::Blip | Scene::WrongTone | Scene::Noise | Scene::Neighbor => None,
+        Scene::Blip
+        | Scene::WrongTone
+        | Scene::Noise
+        | Scene::Neighbor
+        | Scene::Weak
+        | Scene::Dc
+        | Scene::Between => None,
     };
     assert_eq!(
         m.first.map(|(_, owner)| owner),
@@ -265,7 +348,7 @@ fn compare(device: SourceType, rate: f64, scene: Scene) {
             eprintln!("short,{device:?},{rate},{}", m.active_frames);
             // A short tail alone is insufficient. Require at least 40 ms
             // of above-floor stereo output at 48 kHz.
-            assert!(m.active_frames >= 40 * 48, "{rate} {m:?}");
+            assert!(m.active_frames >= MIN_SHORT_FRAMES, "{rate} {m:?}");
         }
     }
 }

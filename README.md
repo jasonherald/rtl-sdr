@@ -97,19 +97,24 @@ For short calls, use manual squelch. When a new NFM signal starts after a quiet 
 
 Starting a scan ends a manual audio or IQ recording. Editing the list or skipping a channel rebuilds the windows. Stopping Cluster restores the manual tune. If the list includes another mode or cannot fit the supported windows, the panel explains why the whole list is running in Sequential. A failed tune or interrupted stream stops Cluster. File and network sources require Sequential. See the [scanner comparison](docs/research/cluster-scan-comparison.md) for timing, CPU use and the effect of retuning.
 
-**Range Search** on Linux works without bookmarks. Start a local Airspy or RTL-SDR, enable manual or automatic squelch and turn off FM IF noise reduction. Choose **Scanner → Scan mode → Range Search**. Enter both limits in MHz, then check the spacing and NFM filter width in kHz. For example, 150.000 through 150.050 MHz at 12.5 kHz spacing gives five centers. The preview shows the last reachable step if the upper limit falls between channels.
-
-Press `F8` to start. The manual dial stays parked. **Receiver window** shows the part of the range being searched now. Calls outside that window can be missed. **Channel** shows the confirmed frequency. **Hold** keeps it through silence, **Resume** returns to automatic search and **Skip** moves on temporarily. **Lock out** remembers an exclusion for these limits and spacing. Stop with `F8` to change the range or unlock frequencies.
-
-**Discoveries** keeps the 256 most recently heard frequencies in memory. Sort by last heard, frequency or call count. Select a result to see its first and last local timestamps, mode and filter width without retuning. Peak IF is measured in dBFS before the volume control. Replies within the delay count as one call. Active time excludes silence and time spent on other windows.
-
-Results survive Stop, a refused start and automatic resumption after a satellite pass. **Clear history** leaves the live call, lockouts and bookmarks alone. A new search replaces the list when its first receiver window is confirmed. Closing the app discards the history.
-
-Choose **Bookmark** during a confirmed call or use the bookmark icon on a discovery, even after Stop. Check the name and choose **Save**. The dialog keeps the original frequency and NFM filter width while the search moves on. If the frequency is already bookmarked, give the new profile a different name and choose **Save separately**. Saving leaves reception and lockouts alone. To include the new station in bookmark scanning, enable **Include in scanner** in Bookmarks.
-
 **Scanning and transcription can run together.** Channel markers identify the source of each conversation in the transcript. Manual tuning, recalling a bookmark or changing modes stops the scanner.
 
 To import frequencies from [RadioReference](https://www.radioreference.com), sign in with a premium account under **Preferences → Accounts** and choose **Test & Save**. Open the frequency browser in the header, search by US ZIP code and select channels to import. The desktop keyring stores your credentials.
+
+### Range Search on Linux
+
+Use **Range Search** to discover NFM traffic without creating bookmarks. One tuner checks a group of channels together, then moves to the next receiver window. The speaker and transcript follow one confirmed call at a time. A signal outside the current window can come and go unheard.
+
+1. Start a local Airspy or RTL-SDR with **Play**. Use tuner mode on RTL-SDR. Enable manual or automatic squelch and turn off FM IF noise reduction. For short calls, try manual squelch just above the noise. Stop any competing decoder or scheduled capture first. A successful start ends a manual audio or IQ recording.
+2. Choose **Scanner → Scan mode → Range Search**. Try **150.000** to **150.050** MHz, **12.5** kHz spacing and a **12.5** kHz filter. The five centers are 150.000000, 150.012500, 150.025000, 150.037500 and 150.050000 MHz. **Down** reverses the same steps. If the upper limit falls between steps, **Preview** shows the last reachable center. Keep the filter no wider than the spacing.
+3. Check the window count and press `F8`. The manual dial stays parked. **Receiver window** shows current coverage and **Channel** shows the station you hear. Search wraps automatically and works with the waterfall hidden. **Window dwell** sets idle listening time and **Reply delay** keeps the channel open for a response.
+4. Choose **Hold** to stay through silence, **Resume** to continue automatically or **Skip** to move on temporarily. **Lock out** excludes the frequency across restarts for these limits and spacing. Stop with `F8` to edit the range. Under **Locked frequencies**, select **Unlock** for one frequency or **Clear all…** for the grid.
+5. Choose **Bookmark** on a confirmed call or the bookmark icon in **Discoveries**, even after stopping. The dialog keeps the selected RF center and NFM filter as the receiver moves. Check the name and choose **Save**. For an existing frequency, enter a different name and choose **Save separately**. Saving leaves reception and exclusions alone. Enable **Include in scanner** in Bookmarks to add the station to a bookmark scan.
+6. Press `F8` during search to return to the parked tune and settings. Tuning manually or recalling a bookmark ends the search and uses the new selection. Check the status if the receiver disconnects or cannot restore the tune.
+
+**Discoveries** keeps the 256 most recently heard frequencies in memory. Sort by last heard, frequency or call count. Select a row to see local timestamps, mode and filter width without retuning. Peak IF is in dBFS before volume adjustment. Replies within the delay count as one call. Active time excludes silence and time on other windows. Results survive Stop, a refused start and automatic resumption after a satellite pass. A newly confirmed search, **Clear history** or closing the app clears the list. Clearing history leaves the live call, lockouts and bookmarks alone.
+
+For frequent revisits, start narrow. Expanding the example to 160.000 MHz gives 801 centers. In the [Linux receiver tests](docs/research/range-search-acceptance.md), the RTL-SDR needed 58 windows at 250 kS/s and four at 3.2 MS/s with 1× decimation. Increasing decimation reduces usable span. Even inside a window, very short calls can end during confirmation.
 
 ### Recording and audio output
 

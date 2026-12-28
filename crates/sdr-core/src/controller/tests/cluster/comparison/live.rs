@@ -3,13 +3,15 @@ use super::*;
 use crate::messages::ClusterStatus;
 use std::process::Command;
 
+mod search;
+
 const OBSERVE: Duration = Duration::from_millis(2500);
 const WARMUP_MS: usize = 300;
 const WARMUP_LIMIT: Duration = Duration::from_secs(5);
 const DISTANT_HZ: i32 = 4_000_000;
 const USB_ID: &str = "1d50:60a1";
 
-fn usb_node(list: &str) -> Option<String> {
+fn usb_node(list: &str, id: &str) -> Option<String> {
     let mut lines = list.lines();
     let mut row = lines.next()?.split_whitespace();
     if lines.next().is_some() || row.next()? != "Bus" {
@@ -24,7 +26,7 @@ fn usb_node(list: &str) -> Option<String> {
         .iter()
         .all(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
         || row.next()? != "ID"
-        || row.next()? != USB_ID
+        || row.next()? != id
     {
         return None;
     }
@@ -40,11 +42,11 @@ fn no_users(command: &str, args: &[&str]) -> bool {
         })
 }
 
-fn idle_airspy() -> bool {
-    let Ok(devices) = Command::new("lsusb").args(["-d", USB_ID]).output() else {
+fn idle_receiver(id: &str) -> bool {
+    let Ok(devices) = Command::new("lsusb").args(["-d", id]).output() else {
         return false;
     };
-    let Some(node) = usb_node(&String::from_utf8_lossy(&devices.stdout)) else {
+    let Some(node) = usb_node(&String::from_utf8_lossy(&devices.stdout), id) else {
         return false;
     };
     devices.status.success()
@@ -56,11 +58,14 @@ fn idle_airspy() -> bool {
 #[test]
 fn requires_one_unambiguous_airspy_usb_node() {
     let one = "Bus 001 Device 008: ID 1d50:60a1 Airspy\n";
-    assert_eq!(usb_node(one).as_deref(), Some("/dev/bus/usb/001/008"));
-    assert!(usb_node("").is_none());
-    assert!(usb_node(&one.repeat(2)).is_none());
-    assert!(usb_node(&one.replace("008", "../")).is_none());
-    assert!(usb_node(&one.replace(USB_ID, "0000:0000")).is_none());
+    assert_eq!(
+        usb_node(one, USB_ID).as_deref(),
+        Some("/dev/bus/usb/001/008")
+    );
+    assert!(usb_node("", USB_ID).is_none());
+    assert!(usb_node(&one.repeat(2), USB_ID).is_none());
+    assert!(usb_node(&one.replace("008", "../"), USB_ID).is_none());
+    assert!(usb_node(one, "0bda:2838").is_none());
 }
 
 // Explicitly release even on an assertion failure. The regular exit also
@@ -77,9 +82,11 @@ impl Drop for Receiver {
 }
 
 fn read(rig: &mut Rig) -> u64 {
+    // Keep the periodic diagnostics from clearing this individual read.
+    rig.state.diag_log_at = Instant::now();
     rig.state.iq_samples_read = 0;
     process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
-    assert!(rig.state.running, "Airspy stream stopped");
+    assert!(rig.state.running, "receiver stream stopped");
     rig.state.iq_samples_read
 }
 
@@ -92,7 +99,7 @@ fn warm_up(rig: &mut Rig) -> Result<(), SourceError> {
     let mut warm = 0;
     let start = Instant::now();
     while warm < samples(rig.state.sample_rate, WARMUP_MS) as u64 {
-        assert!(start.elapsed() < WARMUP_LIMIT, "Airspy warm-up timed out");
+        assert!(start.elapsed() < WARMUP_LIMIT, "receiver warm-up timed out");
         warm += read(rig);
     }
     rig.ui.try_iter().for_each(drop);
@@ -175,7 +182,7 @@ fn airspy_dwell() -> Result<(), SourceError> {
         return Ok(());
     }
     assert!(
-        idle_airspy(),
+        idle_receiver(USB_ID),
         "No verified idle Airspy. Skipping device access."
     );
     let mut receiver = Receiver(Rig::new(None));

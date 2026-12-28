@@ -2,13 +2,17 @@
 
 In the [#888](https://github.com/jasonherald/rtl-sdr/issues/888) replay, Cluster reached sustained calls on the **second and third bookmarks** sooner than Sequential at all 13 input rates. Cluster also caught the **70 ms transmission** at every rate. Both modes stayed silent for the 30 ms burst. A call starting 80 ms into a scan favors some positions in the rotation. Changing the onset, dwell or number of windows can change the result.
 
+## Range Search on the same signals
+
+The [Range Search acceptance report](range-search-acceptance.md) extends this comparison to the third mode, varying the onset, waterfall FFT and channel grid. It separates misses inside a receiver window from time spent elsewhere. The live measurements include 801-center sweeps and return to the manual tune on both local receivers.
+
 ## Reproduce the comparison
 
-Run the synthetic benchmarks from the workspace root. They keep the speaker offline and the display FFT off, and use no speech recognition worker, USB receiver or saved configuration. The command explicitly skips the separate hardware check.
+Run the synthetic benchmarks from the workspace root. They keep the speaker offline and the display FFT off, and use no speech recognition worker, USB receiver or saved configuration. The command skips both live checks and the separate Range Search matrices.
 
 ```sh
 cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
-  controller::tests::cluster::comparison:: -- --ignored --skip airspy_dwell --nocapture --test-threads=1
+  controller::tests::cluster::comparison:: -- --ignored --skip ::live:: --skip ::comparison::range:: --nocapture --test-threads=1
 ```
 
 The `scan,` rows give the receiver profile, input rate in Hz, mode, scenario, tune count, CPU percent, real-time multiple, time to first audible block in ms and owner frequency in Hz. A missing hit prints `none` with an empty owner. The `short,` rows give the profile, rate and number of Cluster stereo frames above the audio threshold for the 70 ms case. The regular suite exercises the source, error paths, measurement output and representative scans. Timing is reported without a machine-specific pass threshold.
