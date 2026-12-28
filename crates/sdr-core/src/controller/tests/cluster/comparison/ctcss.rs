@@ -15,20 +15,6 @@ fn receiver() -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
     (rig, cursor, signal)
 }
 
-fn receiver_at(rate: f64) -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
-    let cursor = Arc::new(AtomicUsize::new(0));
-    let (signal, rx) = mpsc::channel();
-    let rig = Rig::live(|source| {
-        Box::new(replay::Replay::sweeping(
-            rate,
-            cursor.clone(),
-            source.tunes,
-            rx,
-        ))
-    });
-    (rig, cursor, signal)
-}
-
 fn start_call(
     rig: &mut Rig,
     signal: &mpsc::Sender<replay::Burst>,
@@ -223,11 +209,6 @@ fn confirmed_call(mode: Mode) -> (Rig, mpsc::Sender<replay::Burst>) {
     }
     assert_eq!(audible_owner(&rig.state), Some(hz));
     (rig, signal)
-}
-
-fn read_block(rig: &mut Rig) {
-    rig.state.audio_frames_written = 0;
-    process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
 }
 
 fn late_reply(mode: Mode, tone_hz: f64) -> (Rig, mpsc::Receiver<TranscriptionInput>) {

@@ -13,17 +13,18 @@ enum HopFailure {
     LostTune,
 }
 
+fn calibrating(state: &DspState) -> bool {
+    let gate = state.radio.if_chain();
+    gate.auto_squelch_enabled() && !gate.squelch_ready()
+}
+
 /// Auto-squelch passes all 50 calibration blocks, even silence. At
 /// 250 kS/s a full 16,384-pair read lasts 65.5 ms, so the first real
-/// carrier decision would come well after a 1,730 ms CTCSS probe.
+/// carrier decision would take over three seconds on every visit.
 /// Fit calibration into one second of IQ, then resume full reads.
 pub(super) fn iq_read_len(state: &DspState) -> usize {
     let full = state.iq_buf.len();
-    if state.scanner.is_enabled()
-        && state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off
-        && state.radio.if_chain().auto_squelch_enabled()
-        && !state.radio.if_chain().squelch_ready()
-    {
+    if state.scanner.is_enabled() && !state.scanner_retune_failed && calibrating(state) {
         let blocks = f64::from(sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let limit = (state.sample_rate / blocks) as usize;
@@ -308,14 +309,18 @@ pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
         return;
     }
     let gated = state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off;
-    let edge = if !open {
+    let edge = if calibrating(state) {
+        // Startup passthrough is not a carrier, even on a bookmark
+        // without a tone. Wait for a measured threshold decision.
+        SquelchState::Calibrating
+    } else if !open {
         // As in Cluster, a new carrier must prove its own tone even if
         // the previous one ended less than three windows ago.
         if gated && state.radio.if_chain().squelch_ready() {
             state.radio.af_chain_mut().reset_squelch_history();
         }
         SquelchState::Closed
-    } else if gated && (!state.radio.ctcss_sustained() || !state.radio.if_chain().squelch_ready()) {
+    } else if gated && !state.radio.ctcss_sustained() {
         SquelchState::PendingTone
     } else {
         SquelchState::Open

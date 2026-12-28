@@ -13,6 +13,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod auto_squelch;
 mod ctcss;
 mod grid;
 #[cfg(target_os = "linux")]
@@ -86,6 +87,25 @@ fn configure(rig: &mut Rig, rate: f64, device: SourceType) {
         .expect("valid comparison frontend geometry");
     rebuild_vfo(state).expect("configure NFM at the requested input rate");
     rig.command(UiToDsp::SetFftEnabled(false));
+}
+
+fn receiver_at(rate: f64) -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
+    let cursor = Arc::new(AtomicUsize::new(0));
+    let (signal, rx) = mpsc::channel();
+    let rig = Rig::live(|source| {
+        Box::new(replay::Replay::sweeping(
+            rate,
+            cursor.clone(),
+            source.tunes,
+            rx,
+        ))
+    });
+    (rig, cursor, signal)
+}
+
+fn read_block(rig: &mut Rig) {
+    rig.state.audio_frames_written = 0;
+    process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
 }
 
 fn channels_for(scene: Scene) -> Vec<ScannerChannel> {

@@ -91,7 +91,9 @@ Save a tuning profile with each bookmark, including mode, bandwidth and squelch 
 
 **Sequential** is the default. To try **Cluster** on Linux, start a local Airspy or RTL-SDR with **Play**, enable manual or automatic squelch, then choose **Scanner → Scan mode → Cluster** before pressing `F8`. Leave FM IF noise reduction off. With squelch disabled the receiver cycles through windows silently.
 
-On a bookmark with **CTCSS** enabled, both modes wait for three matching 400 ms windows before opening audio and transcription. With manual squelch, Sequential keeps the usual dwell on quiet channels. Automatic squelch can take about a second to calibrate. On a busy channel, Sequential allows up to 1.73 seconds for tone verification, including calibration. If a reply starts during the hang time, both modes let the tone check finish. Short calls can end before confirmation.
+With **automatic squelch**, Sequential measures the noise floor after each retune. Audio and transcription stay muted during calibration, which can take about a second. The configured dwell starts once the receiver has settled and the squelch can detect calls. You can skip or stop at any time.
+
+On a bookmark with **CTCSS** enabled, both modes wait for three matching 400 ms windows before opening audio and transcription. On a busy channel, Sequential allows up to 1.73 seconds for tone verification, including calibration. If a reply starts during the hang time, both modes let the tone check finish. Short calls can end before confirmation.
 
 Cluster groups nearby NFM bookmarks into receiver windows. The panel shows the tuned window and highlights the confirmed channel. The speaker and transcript follow one call at a time. **Priority interruption** is off by default. Turn it on to let a confirmed higher-priority channel in the same window interrupt a call. Calls in other windows can be missed.
 

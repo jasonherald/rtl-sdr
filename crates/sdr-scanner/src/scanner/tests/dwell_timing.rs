@@ -13,6 +13,58 @@ fn tone_scan() -> Scanner {
 }
 
 #[test]
+fn calibration_overlaps_settle_and_preserves_dwell_after_readiness() {
+    let mut s = tone_scan();
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Calibrating));
+    s.handle_event(tick(RATE / 2));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Closed));
+    let dwell = DEFAULT_DWELL_MS * RATE / 1000;
+    s.handle_event(tick(dwell - 1));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    assert!(has_retune(&s.handle_event(tick(1))));
+}
+
+#[test]
+fn a_stalled_calibration_cannot_freeze_the_rotation() {
+    let mut s = tone_scan();
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Calibrating));
+    let limit = (CTCSS_PROBE_MS + DEFAULT_DWELL_MS) * RATE / 1000;
+    s.handle_event(tick(limit - 1));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    assert!(has_retune(&s.handle_event(tick(1))));
+}
+
+#[test]
+fn calibration_does_not_add_a_second_timeout_to_tone_verification() {
+    let mut s = tone_scan();
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Calibrating));
+    s.handle_event(tick(RATE));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingTone));
+    s.handle_event(tick(CTCSS_PROBE_MS * RATE / 1000 - RATE - 1));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    assert!(has_retune(&s.handle_event(tick(1))));
+}
+
+#[test]
+fn enabling_auto_squelch_during_a_call_mutes_without_an_artificial_hang() {
+    let mut s = tone_scan();
+    s.handle_event(tick(TICK_PAST_SETTLE));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Open));
+    assert_eq!(s.state(), ScannerState::Listening);
+    let commands = s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Calibrating));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, ScannerCommand::MuteAudio(true)))
+    );
+    s.handle_event(tick(RATE / 2));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Open));
+    assert_eq!(s.state(), ScannerState::Listening);
+}
+
+#[test]
 fn pending_tone_has_one_bounded_check_even_through_carrier_flicker() {
     let mut s = tone_scan();
     let pending = ScannerEvent::SquelchEdge(SquelchState::PendingTone);
