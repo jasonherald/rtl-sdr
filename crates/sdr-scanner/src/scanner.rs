@@ -29,7 +29,8 @@ const MIN_PRIORITY_TIER: u8 = 1;
 pub(crate) const PROVISIONAL_CONFIRM_MS: u32 = 100;
 
 /// Both bookmark scanners allow for a partial first window, three full
-/// windows and receiver warm-up. Idle channels only use the normal dwell.
+/// windows and receiver warm-up. Sequential also uses this limit to
+/// bound a stalled IF calibration, even when CTCSS is off.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -153,9 +154,9 @@ pub struct Scanner {
     /// this at settle expiry to decide Dwelling vs direct
     /// Listening. Reset to Closed on every retune entry.
     squelch: SquelchState,
-    /// Time left to confirm a tone on the initial visit or a reply.
+    /// Time left for IF calibration and tone confirmation on a visit or reply.
     /// Only a retune or a confirmed call can replenish this budget.
-    tone_probe_us: u64,
+    probe_us: u64,
     /// Sub-microsecond remainder of the last `SampleTick` conversion,
     /// in sample·µs units (`< tick_carry_rate`), carried into the next
     /// tick so many tiny ticks measure the same duration as one large
@@ -177,7 +178,7 @@ impl Default for Scanner {
             hops_since_priority_sweep: 0,
             priority_sweep_visited: None,
             squelch: SquelchState::Closed,
-            tone_probe_us: 0,
+            probe_us: 0,
             tick_carry: 0,
             tick_carry_rate: 0,
         }
@@ -371,7 +372,7 @@ impl Scanner {
         // update the latch so the settle-expiry decision has the
         // right information.
         self.squelch = SquelchState::Closed;
-        self.tone_probe_us = ms_to_us(CTCSS_PROBE_MS);
+        self.probe_us = ms_to_us(CTCSS_PROBE_MS);
         self.phase = Phase::Retuning {
             target_idx: idx,
             us_until_settled: None, // seeded on first SampleTick
@@ -528,22 +529,27 @@ impl Scanner {
                     idx,
                     provisional_us,
                 },
-                SquelchState::Closed | SquelchState::PendingTone,
+                SquelchState::Closed | SquelchState::PendingTone | SquelchState::Calibrating,
             ) => {
-                let (idx, provisional) = (*idx, provisional_us.is_some());
-                self.close_from_listening(idx, provisional)
+                // A confirmed call earns one fresh check for either a
+                // recalibration or a reply. A provisional opening cannot
+                // renew the budget on a flickering carrier.
+                if provisional_us.is_none() {
+                    self.probe_us = ms_to_us(CTCSS_PROBE_MS);
+                }
+                // Enabling automatic squelch mid-call invalidates the old
+                // measurement. Recheck the channel without starting a hang.
+                let resume_dwell = provisional_us.is_some() || state == SquelchState::Calibrating;
+                self.close_from_listening(*idx, resume_dwell)
             }
             _ => Vec::new(),
         }
     }
 
-    /// Squelch closed while Listening: hang, unless the Listening
-    /// was provisional — entered from the settle-window latch — in
-    /// which case the "carrier" was the previous channel's IQ still
-    /// draining from the ring and a full dwell resumes instead of
-    /// `hang_ms` of dead air (#759).
-    fn close_from_listening(&mut self, idx: usize, provisional: bool) -> Vec<ScannerCommand> {
-        if provisional {
+    /// Hang after a confirmed call. A provisional opening from old IQ
+    /// (#759) or a change to automatic squelch resumes a muted dwell.
+    fn close_from_listening(&mut self, idx: usize, resume_dwell: bool) -> Vec<ScannerCommand> {
+        if resume_dwell {
             self.phase = Phase::Dwelling {
                 idx,
                 us_until_timeout: ms_to_us(self.channels[idx].dwell_ms),
@@ -553,9 +559,6 @@ impl Scanner {
                 ScannerCommand::StateChanged(ScannerState::Dwelling),
             ]
         } else {
-            // A reply starting just before hang expiry still needs three
-            // full tone windows. Grant one fresh budget per confirmed call.
-            self.tone_probe_us = ms_to_us(CTCSS_PROBE_MS);
             self.phase = Phase::Hanging {
                 idx,
                 us_until_timeout: None, // seed on first tick
@@ -581,13 +584,21 @@ impl Scanner {
         // sample-rate change neither drains a dwell in a few ms nor
         // stretches a hang to tens of seconds (#759).
         let elapsed_us = self.tick_elapsed_us(samples_consumed, sample_rate_hz);
-        // Dwell and hang keep counting underneath a muted tone check.
-        // A carrier drop immediately releases an expired timer.
+        // Settle and calibration overlap. Reserve the configured dwell for
+        // actual carrier decisions, but charge calibration to the same
+        // finite budget as CTCSS so invalid samples cannot stall a scan.
+        let calibrating = self.squelch == SquelchState::Calibrating;
+        let dwell_elapsed_us = if calibrating {
+            elapsed_us.saturating_sub(self.probe_us)
+        } else {
+            elapsed_us
+        };
         let checking_tone = self.squelch == SquelchState::PendingTone;
-        if checking_tone {
-            self.tone_probe_us = self.tone_probe_us.saturating_sub(elapsed_us);
+        if calibrating || checking_tone {
+            self.probe_us = self.probe_us.saturating_sub(elapsed_us);
         }
-        let probing = checking_tone && self.tone_probe_us > 0;
+        // Only a pending tone may hold an expired dwell or reply timer.
+        let probing = checking_tone && self.probe_us > 0;
         let next_phase: Option<Phase> = match &mut self.phase {
             Phase::Idle
             | Phase::Listening {
@@ -639,7 +650,8 @@ impl Scanner {
                         let dwell_us = ms_to_us(self.channels[idx].dwell_ms);
                         Some(Phase::Dwelling {
                             idx,
-                            us_until_timeout: dwell_us.saturating_sub(overshoot_us),
+                            us_until_timeout: dwell_us
+                                .saturating_sub(overshoot_us.min(dwell_elapsed_us)),
                         })
                     }
                 } else {
@@ -649,7 +661,7 @@ impl Scanner {
             Phase::Dwelling {
                 us_until_timeout, ..
             } => {
-                *us_until_timeout = us_until_timeout.saturating_sub(elapsed_us);
+                *us_until_timeout = us_until_timeout.saturating_sub(dwell_elapsed_us);
                 if *us_until_timeout == 0 && !probing {
                     Some(Phase::AdvanceFromDwell)
                 } else {

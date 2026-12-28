@@ -9,6 +9,8 @@ use crate::channel::{ChannelKey, ScannerChannel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SquelchState {
     Open,
+    /// Automatic IF squelch is still measuring the noise floor.
+    Calibrating,
     /// IF squelch is open, but the requested CTCSS tone is unconfirmed.
     PendingTone,
     Closed,
