@@ -137,8 +137,10 @@ struct PendingBlock {
 /// Airspy IQ source for the pipeline.
 pub struct AirspySource {
     device: Option<Session<Device>>,
-    // The driver's USB mock is private. Inject its callback and control
-    // interface here for adapter tests without opening a real receiver.
+    // Inject the driver peer at discovery, or use a lower-level callback
+    // double for precise stream and control timing tests.
+    #[cfg(test)]
+    simulated: Option<libairspy_rs::test_util::SimulatedRadio>,
     #[cfg(test)]
     test_receiver: Option<rx::tests::Mock>,
     sample_rate: f64,
@@ -180,6 +182,8 @@ impl AirspySource {
             device: None,
             #[cfg(test)]
             test_receiver: None,
+            #[cfg(test)]
+            simulated: None,
             device_serial: None,
             sample_rate: DEFAULT_SAMPLE_RATES[0],
             frequency: 100_000_000.0,
@@ -224,6 +228,10 @@ impl AirspySource {
     }
 
     fn open_selected(&self) -> Result<Session<Device>, SourceError> {
+        #[cfg(test)]
+        if let Some(radio) = &self.simulated {
+            return Ok(Session::new(radio.open(), None));
+        }
         Session::open(
             self.device_serial,
             || Device::open().map_err(|e| SourceError::OpenFailed(e.to_string())),
@@ -238,21 +246,6 @@ impl AirspySource {
                     })
             },
         )
-    }
-
-    fn start_opened(&mut self, session: Session<Device>) -> Result<(), SourceError> {
-        let (session, stream) = self.gain.preference.start_session(
-            session,
-            self.bias_tee,
-            |device| self.configure(device),
-            Stream::start,
-        )?;
-        stream.resume(self.bias_tee);
-        self.losses = Arc::clone(&stream.losses);
-        self.stream = Some(stream);
-        self.gain.confirmed = Some(self.gain.preference);
-        self.device = Some(session);
-        Ok(())
     }
 
     fn configure(&mut self, device: &mut Device) -> Result<u32, SourceError> {
@@ -394,7 +387,19 @@ impl Source for AirspySource {
             return Err(SourceError::AlreadyRunning);
         }
         let session = self.open_selected()?;
-        self.start_opened(session)
+
+        let (session, stream) = self.gain.preference.start_session(
+            session,
+            self.bias_tee,
+            |device| self.configure(device),
+            Stream::start,
+        )?;
+        stream.resume(self.bias_tee);
+        self.losses = Arc::clone(&stream.losses);
+        self.stream = Some(stream);
+        self.gain.confirmed = Some(self.gain.preference);
+        self.device = Some(session);
+        Ok(())
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {

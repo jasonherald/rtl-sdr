@@ -30,11 +30,16 @@ fn receive(radio: &SimulatedRadio, source: &mut AirspySource) -> Result<(), Sour
 #[test]
 fn simulated_r2_retunes_once_per_change_and_restarts_after_rejection() -> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();
-    let mut source = AirspySource::new();
+    let mut source = AirspySource {
+        simulated: Some(radio.clone()),
+        ..AirspySource::new()
+    };
     source.set_converter_offset(120_000_000.0)?;
     source.tune(10_000_000.0)?;
-    source.start_opened(Session::new(radio.open(), None))?;
+    source.start()?;
     assert_eq!(source.sample_rate(), 2_500_000.0);
+    assert!(matches!(source.start(), Err(SourceError::AlreadyRunning)));
+    assert_eq!(tunes(&radio), [130_000_000]);
     receive(&radio, &mut source)?;
     source.tune_now(10_012_500.0)?;
     source.tune_now(10_012_500.0)?;
@@ -58,15 +63,15 @@ fn simulated_r2_retunes_once_per_change_and_restarts_after_rejection() -> Result
 #[test]
 fn simulated_failed_initial_tune_leaves_no_session_and_allows_retry() -> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();
-    let mut source = AirspySource::new();
+    let mut source = AirspySource {
+        simulated: Some(radio.clone()),
+        ..AirspySource::new()
+    };
     radio.fail_next(Command::SetFreq, TransferError::Stall);
-    assert!(matches!(
-        source.start_opened(Session::new(radio.open(), None)),
-        Err(SourceError::TuneFailed(_))
-    ));
+    assert!(matches!(source.start(), Err(SourceError::TuneFailed(_))));
     assert!(source.device.is_none() && source.stream.is_none());
     assert!(source.gain.confirmed.is_none());
-    source.start_opened(Session::new(radio.open(), None))?;
+    source.start()?;
     receive(&radio, &mut source)?;
     source.stop()
 }
