@@ -443,3 +443,21 @@ fn bookmark_rechecks_the_store_before_committing_a_pending_name() {
     assert_eq!(store.borrow().len(), 1);
     assert_eq!(BookmarkStore::open(app.path()).borrow().len(), 1);
 }
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn bookmark_row_displays_name_and_subtitle_as_literal_text() {
+    let mut station = Bookmark::new("Fire & <b>EMS</b>", HIGH, DemodMode::Nfm, 10_000.0);
+    // Mode text also comes from the bookmark file and appears in the subtitle.
+    station.demod_mode = "<i>NFM</i>".into();
+    let original = serde_json::to_vec(&[station]).unwrap();
+    let app = Browser::new(Some(&original));
+    let row = app.panels.bookmarks.bookmark_list.row_at_index(0).unwrap();
+    for expected in ["Fire & <b>EMS</b>", "<i>NFM</i> 150.012500 MHz"] {
+        let label = find(&row, &|l: &gtk4::Label| l.text() == expected);
+        assert!(
+            label.is_some_and(|l| !l.uses_markup()),
+            "missing literal bookmark label {expected}"
+        );
+    }
+}
