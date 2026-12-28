@@ -19,6 +19,44 @@ pub(super) struct Replay {
     tunes: mpsc::Sender<f64>,
     segment: u64,
     end: usize,
+    sweep: Option<Sweep>,
+}
+
+// The sweep fixture transmits one scheduled NFM call at an absolute RF
+// frequency. Translate it against the actual tune, never the expected grid.
+#[derive(Clone, Copy)]
+pub(super) struct Burst {
+    pub hz: u64,
+    pub start: usize,
+    pub end: usize,
+}
+
+struct Sweep {
+    center: f64,
+    bursts: mpsc::Receiver<Burst>,
+    current: Option<Burst>,
+}
+
+impl Sweep {
+    fn read(&mut self, block: &mut [Complex], start: usize, rate: f64) {
+        if let Ok(burst) = self.bursts.try_recv() {
+            self.current = Some(burst);
+        }
+        block.fill(Complex::default());
+        let Some(call) = self.current else { return };
+        let offset = call.hz as f64 - self.center;
+        if offset.abs() >= rate * 0.5 {
+            return; // Ideal front-end rejection outside the sampled window.
+        }
+        let from = start.max(call.start);
+        let to = (start + block.len()).min(call.end);
+        for n in from..to {
+            let t = TAU * n as f64 / rate;
+            let phase = offset * t - DEVIATION_HZ / VOICE_HZ * (VOICE_HZ * t).cos();
+            let (q, i) = phase.sin_cos();
+            block[n - start] = Complex::new(i as f32, q as f32) * AMPLITUDE;
+        }
+    }
 }
 
 fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
@@ -43,6 +81,9 @@ fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
             let background = Complex::new(noise(), noise());
             match scene {
                 Scene::Noise => background,
+                Scene::Dc => background + Complex::new(0.25, 0.0),
+                Scene::Between => background + carrier(0) * AMPLITUDE,
+                Scene::Weak => background + carrier(STEP) * 0.001,
                 Scene::Grid(signal) => background + carrier(signal.hz) * AMPLITUDE,
                 Scene::Overlap => background + carrier(-STEP) * 0.38 + carrier(STEP) * 0.24,
                 Scene::Neighbor => background + carrier(3 * STEP) * 0.8,
@@ -53,16 +94,49 @@ fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
 }
 
 impl Replay {
+    pub(super) fn sweeping(
+        rate: f64,
+        cursor: Arc<AtomicUsize>,
+        tunes: mpsc::Sender<f64>,
+        bursts: mpsc::Receiver<Burst>,
+    ) -> Self {
+        Self {
+            rate: [rate],
+            translations: std::array::from_fn(|_| Vec::new()),
+            index: 0,
+            cursor,
+            tunes,
+            segment: 1,
+            interval: 0..0,
+            end: usize::MAX,
+            sweep: Some(Sweep {
+                center: f64::from(CENTER),
+                bursts,
+                current: None,
+            }),
+        }
+    }
+
     pub(super) fn new(
         rate: f64,
         scene: Scene,
         cursor: Arc<AtomicUsize>,
         tunes: mpsc::Sender<f64>,
     ) -> Self {
-        let start = if scene == Scene::Noise { 0 } else { ONSET_MS };
+        Self::at(rate, scene, cursor, tunes, ONSET_MS)
+    }
+
+    pub(super) fn at(
+        rate: f64,
+        scene: Scene,
+        cursor: Arc<AtomicUsize>,
+        tunes: mpsc::Sender<f64>,
+        onset: usize,
+    ) -> Self {
+        let start = if scene == Scene::Noise { 0 } else { onset };
         let stop = match scene {
-            Scene::Short => SHORT_END_MS,
-            Scene::Blip => ONSET_MS + 30,
+            Scene::Short => onset + (SHORT_END_MS - ONSET_MS),
+            Scene::Blip => onset + 30,
             _ => DURATION_MS,
         };
         Self {
@@ -74,6 +148,7 @@ impl Replay {
             segment: 1,
             interval: samples(rate, start)..samples(rate, stop),
             end: samples(rate, DURATION_MS),
+            sweep: None,
         }
     }
 }
@@ -101,6 +176,11 @@ impl Source for Replay {
         unreachable!("a scan must preserve the input rate")
     }
     fn tune(&mut self, hz: f64) -> Result<(), SourceError> {
+        if let Some(sweep) = &mut self.sweep {
+            self.tunes.send(hz).map_err(|_| SourceError::NotRunning)?;
+            sweep.center = hz;
+            return Ok(());
+        }
         let index = CENTERS
             .iter()
             .position(|&offset| {
@@ -136,6 +216,11 @@ impl Source for Replay {
         }
         let end = self.end.min(start + output.len());
         let block = &mut output[..end - start];
+        if let Some(sweep) = &mut self.sweep {
+            sweep.read(block, start, self.rate[0]);
+            self.cursor.store(end, Ordering::Relaxed);
+            return Ok(ReadOutcome::from_count(end - start));
+        }
         let wave = &self.translations[self.index];
         let mut pos = start;
         while pos < end {

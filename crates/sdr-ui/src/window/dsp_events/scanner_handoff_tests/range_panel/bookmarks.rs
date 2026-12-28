@@ -120,12 +120,12 @@ impl Browser {
         .is_some()
     }
 
-    fn stopped(&self, req: &RangeRequest) {
+    fn stopped(&self, req: &RangeRequest, latest: Visit) {
         toggle_scanner(&self.rig.panel().master_switch);
         self.rig.command(Command::Stop {
             session: req.session,
         });
-        req.emit_for_test(visit(req), Event::Stopped).unwrap();
+        req.emit_for_test(latest, Event::Stopped).unwrap();
         tick(self.rig.panel());
         self.rig
             .until(|| self.rig.panel().master_switch.is_sensitive());
@@ -211,7 +211,7 @@ fn bookmark_after_stop_reloads_and_recalls_the_selected_discovery() {
     history::burst(&req, HIGH, 1);
     history::burst(&req, LOW, 2);
     tick(app.rig.panel());
-    app.stopped(&req);
+    app.stopped(&req, visit(&req));
     let high = app.station(1);
     high.emit_clicked();
     app.save("Save").emit_clicked();
@@ -460,4 +460,55 @@ fn bookmark_row_displays_name_and_subtitle_as_literal_text() {
             "missing literal bookmark label {expected}"
         );
     }
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn empty_bookmark_search_can_hold_skip_lock_save_and_restart() {
+    let app = Browser::new(None);
+    let rig = &app.rig;
+    let panel = rig.panel();
+    assert!(app.panels.bookmarks.bookmarks.borrow().is_empty());
+    rig.ready("150.1875");
+    let req = rig.start();
+    assert_eq!(req.prepared_windows_for_test().unwrap().len(), 2);
+    window(&req, visit(&req));
+    let station = history::begin(&req, HIGH, 1);
+    call(&req, station, Phase::Listening, false);
+    tick(panel);
+    action(panel, "Hold").emit_clicked();
+    rig.command(Command::Hold(station));
+    call(&req, station, Phase::HeldQuiet, true);
+    call(&req, station, Phase::Listening, true);
+    tick(panel);
+    action(panel, "Skip").emit_clicked();
+    rig.command(Command::Skip(station));
+    history::end(&req, station);
+    let nuisance = history::begin(&req, HIGH + 12_500, 2);
+    call(&req, nuisance, Phase::Listening, false);
+    tick(panel);
+    action(panel, "Lock out").emit_clicked();
+    rig.command(Command::Lockout(nuisance));
+    history::end(&req, nuisance);
+    req.emit_for_test(visit(&req), Event::LockedOut(nuisance.frequency_hz))
+        .unwrap();
+    let latest = Visit {
+        window: 1,
+        serial: 1,
+        ..visit(&req)
+    };
+    window(&req, latest);
+    tick(panel);
+    app.stopped(&req, latest);
+    app.station(1).emit_clicked();
+    assert_eq!(app.name().text(), "150.012500 MHz");
+    app.save("Save").emit_clicked();
+    let next = rig.start();
+    assert!(next.session > req.session);
+    assert!(next.locked.iter().copied().eq([nuisance.frequency_hz]));
+    let saved = BookmarkStore::open(app.path());
+    let list = saved.borrow();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].frequency, HIGH);
+    assert!(!list[0].scan_enabled);
 }
