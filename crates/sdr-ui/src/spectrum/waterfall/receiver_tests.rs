@@ -32,6 +32,23 @@ fn display() -> SpectrumHandle {
     view
 }
 
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn first_row_uses_the_initial_display_axis_without_a_tune_notification() {
+    let (_, view) = build_spectrum_view(std::sync::mpsc::channel().0);
+    view.push_fft_data(&[-30.0; BINS]);
+    let state = view.waterfall_state.borrow();
+    let waterfall = &state.as_ref().expect("waterfall initialized").renderer;
+    assert_eq!(
+        waterfall.row_centers[waterfall.top_row].to_bits(),
+        view.center_frequency().to_bits()
+    );
+    assert_eq!(
+        waterfall.span_hz.to_bits(),
+        view.full_bandwidth.get().to_bits()
+    );
+}
+
 fn top(view: &SpectrumHandle) -> usize {
     view.waterfall_state
         .borrow()
