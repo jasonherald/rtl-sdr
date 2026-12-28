@@ -35,7 +35,7 @@ fn visit(rate: f64, read_len: usize, onset: Option<usize>) -> Visit {
                 hz: channel.key.frequency_hz,
                 tone_hz: None,
                 start,
-                end: samples(rate, 2000),
+                end: samples(rate, 3000),
             })
             .expect("connected replay");
     }
@@ -149,6 +149,46 @@ fn a_call_during_or_just_after_calibration_can_own_audio_and_transcription() {
             assert_eq!(audible_owner(&scan.rig.state), Some(hz));
         }
     }
+}
+
+#[test]
+fn restarting_auto_squelch_during_a_confirmed_call_keeps_the_channel() {
+    // A full second of calibration on each pass, longer together than
+    // one 1.73 s probe. The first confirmed call must renew the budget.
+    let mut scan = visit(250_000.0, 16_384, Some(0));
+    let center = scan.rig.state.center_freq.to_bits();
+    let hz = bookmark(OFFSET).key.frequency_hz;
+    let warmup = sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
+    for _ in 0..=warmup {
+        read_block(&mut scan.rig);
+    }
+    assert_eq!(audible_owner(&scan.rig.state), Some(hz));
+    scan.transcript.try_iter().for_each(drop);
+
+    scan.rig.command(UiToDsp::SetAutoSquelch(true));
+    for block in 1..=warmup {
+        read_block(&mut scan.rig);
+        let state = &scan.rig.state;
+        assert_eq!(state.center_freq.to_bits(), center, "left on block {block}");
+        assert_eq!(state.scanner.state(), ScannerState::Dwelling);
+        assert!(state.scanner_muted && !state.radio.if_chain().squelch_ready());
+        assert_silence(state);
+    }
+    assert!(matches!(
+        scan.transcript.try_iter().collect::<Vec<_>>().as_slice(),
+        [TranscriptionInput::SquelchClosed]
+    ));
+    read_block(&mut scan.rig);
+    assert!(scan.rig.state.radio.if_chain().squelch_ready());
+    assert_eq!(scan.rig.state.scanner.state(), ScannerState::Listening);
+    assert_eq!(audible_owner(&scan.rig.state), Some(hz));
+    assert!(matches!(
+        scan.transcript.try_iter().collect::<Vec<_>>().as_slice(),
+        [
+            TranscriptionInput::SquelchOpened,
+            TranscriptionInput::Samples(_)
+        ]
+    ));
 }
 
 #[test]

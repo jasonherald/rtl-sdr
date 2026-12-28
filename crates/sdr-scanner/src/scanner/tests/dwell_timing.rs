@@ -65,6 +65,26 @@ fn enabling_auto_squelch_during_a_call_mutes_without_an_artificial_hang() {
 }
 
 #[test]
+fn recalibration_after_a_confirmed_call_gets_only_one_fresh_budget() {
+    let mut s = tone_scan();
+    let calibrating = ScannerEvent::SquelchEdge(SquelchState::Calibrating);
+    s.handle_event(calibrating.clone());
+    s.handle_event(tick(RATE));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Open));
+    assert_eq!(s.state(), ScannerState::Listening);
+
+    s.handle_event(calibrating.clone());
+    s.handle_event(tick(RATE));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    // Another restart before confirmation must not extend the deadline.
+    s.handle_event(calibrating);
+    let limit = (CTCSS_PROBE_MS + DEFAULT_DWELL_MS) * RATE / 1000;
+    s.handle_event(tick(limit - RATE - 1));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    assert!(has_retune(&s.handle_event(tick(1))));
+}
+
+#[test]
 fn pending_tone_has_one_bounded_check_even_through_carrier_flicker() {
     let mut s = tone_scan();
     let pending = ScannerEvent::SquelchEdge(SquelchState::PendingTone);

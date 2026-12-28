@@ -531,6 +531,12 @@ impl Scanner {
                 },
                 SquelchState::Closed | SquelchState::PendingTone | SquelchState::Calibrating,
             ) => {
+                // A confirmed call earns one fresh check for either a
+                // recalibration or a reply. A provisional opening cannot
+                // renew the budget on a flickering carrier.
+                if provisional_us.is_none() {
+                    self.probe_us = ms_to_us(CTCSS_PROBE_MS);
+                }
                 // Enabling automatic squelch mid-call invalidates the old
                 // measurement. Recheck the channel without starting a hang.
                 let resume_dwell = provisional_us.is_some() || state == SquelchState::Calibrating;
@@ -553,9 +559,6 @@ impl Scanner {
                 ScannerCommand::StateChanged(ScannerState::Dwelling),
             ]
         } else {
-            // A reply starting just before hang expiry still needs three
-            // full tone windows. Grant one fresh budget per confirmed call.
-            self.probe_us = ms_to_us(CTCSS_PROBE_MS);
             self.phase = Phase::Hanging {
                 idx,
                 us_until_timeout: None, // seed on first tick
