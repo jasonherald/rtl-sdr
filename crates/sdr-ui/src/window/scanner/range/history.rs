@@ -4,6 +4,7 @@ use super::{Ui, mhz};
 use crate::sidebar::{navigation_panel::demod_mode_to_string, scanner_panel::history::HistoryRows};
 use crate::state::range_search::history::{History, LIMIT, Sort, Station, Summary};
 use libadwaita::{self as adw, prelude::*};
+use sdr_dsp::tone_detect::CtcssReading;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
@@ -166,6 +167,14 @@ fn local(time: SystemTime, format: &str) -> String {
     )
 }
 
+pub(super) fn tone_label(reading: CtcssReading) -> String {
+    match reading {
+        CtcssReading::Unknown => "CTCSS unknown".into(),
+        CtcssReading::Tone(tone) => format!("CTCSS {:.1} Hz", tone.hz()),
+        CtcssReading::Mixed => "Multiple CTCSS tones".into(),
+    }
+}
+
 fn subtitle(hit: Summary) -> String {
     let calls = if hit.calls == 1 { "call" } else { "calls" };
     let peak = hit.peak_if_dbfs.map_or_else(
@@ -178,9 +187,10 @@ fn subtitle(hit: Summary) -> String {
         ""
     };
     format!(
-        "{} {calls} · {:.3} s active{interrupted}\n{peak}\nLast heard {}",
+        "{} {calls} · {:.3} s active{interrupted}\n{peak} · {}\nLast heard {}",
         hit.calls,
         hit.active.as_secs_f64(),
+        tone_label(hit.tone()),
         local(hit.last, "%H:%M:%S")
     )
 }
@@ -206,10 +216,21 @@ fn make_row(ui: &Rc<Ui>, summary: Summary) -> adw::ActionRow {
     let key = row.upcast_ref::<gtk4::ListBoxRow>().downgrade();
     button.connect_clicked(move |_| {
         if let (Some(ui), Some(key)) = (weak.upgrade(), key.upgrade()) {
-            // A row can move while selected. Read its current binding once.
+            // Paint is throttled. Drain updates and read the current result,
+            // including conflicting tones learned since the last repaint.
+            ui.receive();
             let station = ui.history.ranks.borrow().get(&key).map(|(_, s)| *s);
             if let Some(station) = station {
-                ui.bookmark(station);
+                let reading = ui
+                    .state
+                    .range_search
+                    .history
+                    .borrow()
+                    .summary(station)
+                    .map(Summary::tone);
+                if let Some(reading) = reading {
+                    ui.bookmark(station, reading);
+                }
             }
         }
     });
@@ -263,6 +284,9 @@ impl Ui {
                 ui.receive();
                 ui.state.range_search.history.borrow_mut().clear();
                 ui.render_history(true);
+                if let Some(live) = ui.state.range_search.live.borrow().as_ref() {
+                    ui.show_live(live);
+                }
             }
         });
     }

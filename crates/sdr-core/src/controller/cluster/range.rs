@@ -23,6 +23,7 @@ pub(super) struct Search {
     grid: FrequencyGrid,
     geometry: ReceiverGeometry,
     config: ClusterConfig,
+    identify_ctcss: bool,
     plan: RangePlan,
     sweep: RangeSweep,
     settling: Option<ClusterReceiver>,
@@ -178,6 +179,7 @@ pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, mut requ
         grid: request.grid,
         geometry,
         config,
+        identify_ctcss: request.identify_ctcss,
         plan,
         sweep,
         settling: None,
@@ -227,10 +229,13 @@ impl Search {
             )
             .map_err(|e| e.to_string())?;
         let window = &self.plan.windows()[visit.window];
-        let receiver = self
+        let mut receiver = self
             .plan
             .receiver(visit.window, self.config)
             .map_err(|e| e.to_string())?;
+        if self.identify_ctcss {
+            receiver.enable_ctcss_tap();
+        }
         state.audio_buf.clear();
         state
             .audio_buf

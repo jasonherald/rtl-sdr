@@ -614,3 +614,24 @@ fn test_voice_squelch_threshold_update_validates() {
     assert!(chain.set_voice_squelch_threshold(0.0).is_err());
     assert!(chain.set_voice_squelch_threshold(-0.1).is_err());
 }
+
+#[test]
+fn passive_ctcss_tap_is_current_pre_filter_mono_and_never_enables_a_gate() {
+    let mut chain = AfChain::new(48_000.0, 48_000.0).unwrap();
+    let input = vec![Stereo::new(0.5, 0.25); 480];
+    let mut output = vec![Stereo::default(); input.len()];
+    chain.process(&input, &mut output).unwrap();
+    assert_eq!(chain.ctcss_tap(), &[0.0_f32; 0]);
+    chain.enable_ctcss_tap();
+    assert_eq!(chain.ctcss_mode(), CtcssMode::Off);
+    assert!(!chain.effective_high_pass_enabled());
+    chain.set_high_pass_enabled(true);
+    chain.process(&input, &mut output).unwrap();
+    assert_eq!(chain.ctcss_tap(), &[0.375; 480]);
+    assert_ne!(output, input);
+    chain.process(&[], &mut output).unwrap();
+    assert_eq!(chain.ctcss_tap(), &[0.0_f32; 0]);
+    chain.process(&input, &mut output).unwrap();
+    chain.clear_ungated_output();
+    assert_eq!(chain.ctcss_tap(), &[0.0_f32; 0]);
+}

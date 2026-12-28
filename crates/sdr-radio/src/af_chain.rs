@@ -132,6 +132,7 @@ pub struct AfChain {
     /// Mono downmix scratch buffer fed to the detector. Reused
     /// across calls to avoid per-block allocation on the hot path.
     ctcss_mono_buf: Vec<f32>,
+    ctcss_tap_enabled: bool,
     /// Copy of the last processed block taken *before* the CTCSS /
     /// voice-squelch zeroing, for consumers that must see the audio
     /// regardless of the speaker gates (APT / SSTV decoders, #734).
@@ -208,6 +209,7 @@ impl AfChain {
             ctcss_threshold: CTCSS_DEFAULT_THRESHOLD,
             ctcss_detector: None,
             ctcss_mono_buf: Vec::new(),
+            ctcss_tap_enabled: false,
             ungated_buf: Vec::new(),
             voice_squelch,
             deemp_buf_l: Vec::new(),
@@ -501,6 +503,38 @@ impl AfChain {
         self.af_sample_rate
     }
 
+    /// Retain the mono tap for passive tone identification. This does not
+    /// change the listening gate or enable the speaker high-pass filter.
+    pub fn enable_ctcss_tap(&mut self) {
+        self.ctcss_mono_buf.clear();
+        self.ctcss_tap_enabled = true;
+    }
+
+    /// Most recent post-deemphasis, pre-high-pass block at the audio rate.
+    pub fn ctcss_tap(&self) -> &[f32] {
+        if self.ctcss_tap_enabled {
+            &self.ctcss_mono_buf
+        } else {
+            &[]
+        }
+    }
+
+    fn observe_mono(&mut self, audio: &[Stereo]) {
+        let voice = self.voice_squelch.mode().is_active();
+        if !self.ctcss_tap_enabled && self.ctcss_detector.is_none() && !voice {
+            return;
+        }
+        // All three consumers share the same post-deemphasis mono buffer.
+        self.ctcss_mono_buf
+            .extend(audio.iter().map(|s| f32::midpoint(s.l, s.r)));
+        if let Some(detector) = self.ctcss_detector.as_mut() {
+            let _ = detector.accept_samples(&self.ctcss_mono_buf);
+        }
+        if voice {
+            self.voice_squelch.accept_samples(&self.ctcss_mono_buf);
+        }
+    }
+
     /// Process stereo audio through the AF chain.
     ///
     /// Returns the number of output samples written. This may differ from
@@ -515,6 +549,7 @@ impl AfChain {
         clippy::too_many_lines
     )]
     pub fn process(&mut self, input: &[Stereo], output: &mut [Stereo]) -> Result<usize, DspError> {
+        self.ctcss_mono_buf.clear();
         if input.is_empty() {
             // Keep the `ungated_output` length contract: nothing was
             // produced, so nothing may be read back as "current".
@@ -595,36 +630,8 @@ impl AfChain {
             }
         }
 
-        // Stage 3a: mono downmix tap for CTCSS and voice squelch.
-        // Both detectors consume the same post-deemph mono signal
-        // so we build the downmix once and feed both. Reuses a
-        // single scratch buffer (`ctcss_mono_buf`) to avoid per-
-        // block allocation on the hot path — the original name
-        // is kept for minimal churn, even though it now backs
-        // both detectors.
-        //
-        // Runs BEFORE the high-pass filter so CTCSS sees the
-        // full-bandwidth AF including the sub-audible tone
-        // (67–254 Hz); the voice squelch also gets the wideband
-        // signal, which is fine because its BPFs are narrow.
-        let needs_mono_tap = self.ctcss_detector.is_some() || self.voice_squelch.mode().is_active();
-        if needs_mono_tap {
-            self.ctcss_mono_buf.clear();
-            self.ctcss_mono_buf.reserve(resamp_count);
-            for s in &output[..resamp_count] {
-                // (L + R) / 2 downmix — for NFM (the dominant
-                // CTCSS / voice-squelch use case) L and R are
-                // identical, but averaging is cheap and safe for
-                // any stereo content.
-                self.ctcss_mono_buf.push(f32::midpoint(s.l, s.r));
-            }
-            if let Some(detector) = self.ctcss_detector.as_mut() {
-                let _ = detector.accept_samples(&self.ctcss_mono_buf);
-            }
-            if self.voice_squelch.mode().is_active() {
-                self.voice_squelch.accept_samples(&self.ctcss_mono_buf);
-            }
-        }
+        // Stage 3a observes full-bandwidth AF before the speaker filter.
+        self.observe_mono(&output[..resamp_count]);
 
         // Stage 3b: High-pass filter at audio output rate.
         // Removes low-frequency hum and rumble (cutoff ~300 Hz).
@@ -721,6 +728,7 @@ impl AfChain {
     /// circuit before calling [`Self::process`], so the length contract
     /// of [`Self::ungated_output`] still holds).
     pub fn clear_ungated_output(&mut self) {
+        self.ctcss_mono_buf.clear();
         self.ungated_buf.clear();
     }
 }

@@ -47,6 +47,7 @@ fn end(h: &mut History, t: Target, samples: u64, last_open: u64, peak: f32) {
             last_open_sample: last_open,
             end_sample: last_open + 500,
             peak_if_dbfs: Some(peak),
+            tones: crate::messages::RangeTones::default(),
             interrupted: false,
         },
         None,
@@ -69,6 +70,7 @@ fn replies_in_hang_credit_only_open_samples_and_identify_the_last_signal() {
         active_samples: 200,
         last_open_sample: 300,
         peak_if_dbfs: Some(-54.0),
+        tones: crate::messages::RangeTones::default(),
     };
     h.progress(progress);
     h.progress(progress);
@@ -165,6 +167,7 @@ fn interrupted_or_missing_visit_keeps_only_confirmed_partial_time() {
         active_samples: 150,
         last_open_sample: 250,
         peak_if_dbfs: Some(-56.0),
+        tones: crate::messages::RangeTones::default(),
     });
     let next = Visit {
         serial: 2,
@@ -313,6 +316,7 @@ fn regressing_cumulative_totals_cannot_overwrite_confirmed_measurements() {
         active_samples: 125,
         last_open_sample: 200,
         peak_if_dbfs: Some(-40.0),
+        tones: crate::messages::RangeTones::default(),
     };
     h.progress(progress);
     let prior = h.rows[&LOW];
@@ -363,6 +367,7 @@ fn an_operator_stop_marks_the_interrupted_observation_and_keeps_its_totals() {
             last_open_sample: 475,
             end_sample: 500,
             peak_if_dbfs: Some(-38.0),
+            tones: crate::messages::RangeTones::default(),
             interrupted: true,
         },
         None,
@@ -373,4 +378,45 @@ fn an_operator_stop_marks_the_interrupted_observation_and_keeps_its_totals() {
     assert_eq!(row.last, time(1) + Duration::from_millis(475));
     assert_eq!(row.peak_if_dbfs, Some(-38.0));
     assert!(row.interrupted && !h.incomplete);
+}
+
+#[test]
+fn tone_is_bound_to_the_latest_target_and_conflicts_survive_coalescing() {
+    let mut h = open();
+    let first = target(LOW, 10);
+    let other = target(HIGH, 2010);
+    let next = target(LOW, 4010);
+    let measured = |t: Target, hz| {
+        let value =
+            CtcssReading::Tone(sdr_dsp::tone_detect::CtcssTone::from_hz(hz).expect("valid tone"));
+        RangeProgress {
+            target: t,
+            active_samples: 1500,
+            last_open_sample: t.first_end_sample + 1500,
+            peak_if_dbfs: None,
+            tones: RangeTones {
+                latest: value,
+                observed: value,
+            },
+        }
+    };
+    begin(&mut h, first, 1);
+    let a = measured(first, 100.0);
+    h.progress(a);
+    assert_eq!(h.tone_for(first), a.tones.latest);
+    h.end(a, 1600, false);
+    begin(&mut h, other, 3);
+    h.progress(a);
+    assert_eq!(h.tone_for(other), CtcssReading::Unknown);
+    let b = measured(other, 123.0);
+    h.end(b, 3600, false);
+    assert_eq!(h.rows[&HIGH].tone(), b.tones.latest);
+    begin(&mut h, next, 5);
+    h.progress(a);
+    assert_eq!(h.tone_for(next), CtcssReading::Unknown);
+    h.end(measured(next, 123.0), 5600, false);
+    assert_eq!(h.rows[&LOW].tone(), CtcssReading::Mixed);
+    h.clear();
+    h.progress(b);
+    assert!(h.rows.is_empty());
 }
