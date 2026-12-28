@@ -10,7 +10,7 @@ use std::ops::RangeInclusive;
 
 pub(super) struct Planner {
     limits: ClusterLimits,
-    span: u32,
+    pub(super) span: u32,
     geometry: ReceiverGeometry,
     settings: RangeSettings,
     current: u64,
@@ -131,6 +131,7 @@ impl Planner {
                 indices,
                 center_hz,
                 self.geometry.effective_rate(),
+                self.span,
             ) {
                 Ok(()) => return Ok(Some(center_hz)),
                 Err(DetectorError::InsufficientReference { .. }) => (),

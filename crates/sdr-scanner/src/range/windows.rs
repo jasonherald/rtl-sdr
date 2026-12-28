@@ -12,6 +12,9 @@ use std::collections::BTreeSet;
 
 mod fit;
 
+#[cfg(test)]
+mod tests;
+
 /// Use the verified source generation, physical tuning limits (inclusive),
 /// confirmed complex sample rate and current frontend decimation. A change
 /// to any of these invalidates the plan, even with an unchanged VFO span.
@@ -30,10 +33,22 @@ impl ReceiverGeometry {
         f64::from(self.capture_rate_hz) / f64::from(self.decimation)
     }
 
-    fn limits(self) -> Result<ClusterLimits, WindowError> {
+    // In every PowerDecimator cascade, the first 1 dB drop occurs
+    // beyond 90% of output Nyquist (see the FIR response sweep in tests).
+    // Keep whole filters and reference strips inside that common width.
+    // Divide last to preserve fractional rates until rounding down in Hz.
+    fn vfo_span(self) -> Result<u32, WindowError> {
         if !self.decimation.is_power_of_two() || self.decimation > sdr_dsp::decim_taps::MAX_RATIO {
             return Err(WindowError::InvalidGeometry);
         }
+        if self.decimation == 1 {
+            return Ok(self.capture_rate_hz);
+        }
+        let width = u64::from(self.capture_rate_hz) * 9 / (10 * u64::from(self.decimation));
+        u32::try_from(width).map_err(|_| WindowError::InvalidGeometry)
+    }
+
+    fn limits(self) -> Result<ClusterLimits, WindowError> {
         let (centers, edge_guard_hz) = panel_geometry(
             self.converter_offset_hz,
             f64::from(self.capture_rate_hz),
@@ -43,7 +58,7 @@ impl ReceiverGeometry {
         Ok(ClusterLimits {
             capture_rate_hz: self.capture_rate_hz,
             edge_guard_hz,
-            vfo_span_hz: self.capture_rate_hz / self.decimation,
+            vfo_span_hz: self.vfo_span()?,
             min_center_hz: *centers.start(),
             max_center_hz: *centers.end(),
         })
@@ -94,6 +109,7 @@ pub struct RangePlan {
     geometry: ReceiverGeometry,
     locked: BTreeSet<u64>,
     windows: Vec<SearchWindow>,
+    usable_span_hz: u32,
 }
 
 impl RangePlan {
@@ -116,6 +132,7 @@ impl RangePlan {
             geometry,
             locked: locked.clone(),
             windows,
+            usable_span_hz: planner.span,
         };
         // Every visit passed the real detector band planner. All use the
         // same FFT size, IF filter and resampling ratio. Exercise that shared
@@ -166,12 +183,13 @@ impl RangePlan {
             center_range_hz: center_hz..=center_hz,
             channel_indices: (0..channels.len()).collect(),
         };
-        ClusterReceiver::new(
-            &channels,
+        ClusterReceiver::with_reference_span(
+            channels.into(),
             &cluster,
             center_hz,
             self.geometry.effective_rate(),
             config,
+            Some(self.usable_span_hz),
         )
         .map_err(|source| WindowError::Receiver {
             hz: visit.channels_hz[0],

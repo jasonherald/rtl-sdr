@@ -21,6 +21,7 @@ pub fn panel_geometry(
     let low = (f64::from(PANEL_MIN_HZ.max(*tuner_hz.start())) - offset).max(0.0);
     let high = f64::from(PANEL_MAX_HZ.min(*tuner_hz.end())) - offset;
     if !offset.is_finite()
+        || offset.abs() > f64::from(u32::MAX)
         || offset.fract() != 0.0
         || high < low
         || high > f64::from(u32::MAX)

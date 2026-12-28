@@ -52,7 +52,9 @@ fn assert_coverage(
         for &hz in window.channels_hz() {
             let occupied = 2 * hz.abs_diff(window.center_hz) + u64::from(settings.bandwidth_hz);
             assert!(occupied <= u64::from(guarded));
-            assert!(occupied * u64::from(geometry.decimation) <= u64::from(rate));
+            if geometry.decimation > 1 {
+                assert!(occupied * 10 * u64::from(geometry.decimation) <= 9 * u64::from(rate));
+            }
             seen.push(hz);
         }
         plan.receiver(index, manual_config())
@@ -175,13 +177,13 @@ fn every_subset_matches_small_exhaustive_tuner_oracle() {
 
 #[test]
 fn exact_fit_and_one_hz_too_wide_at_guard_and_fractional_vfo_limits() {
-    // Effective sample rate is 40,000 + 31/64 Hz.
+    // Effective rate is 40,000 + 31/64 Hz, usable width 36,000 Hz.
     let fractional = ReceiverGeometry {
         capture_rate_hz: 2_560_031,
         decimation: 64,
         ..BASE
     };
-    for (geometry, exact) in [(BASE, 187_500), (fractional, 27_500)] {
+    for (geometry, exact) in [(BASE, 187_500), (fractional, 23_500)] {
         for spacing_hz in [exact, exact + 1] {
             let settings = RangeSettings {
                 spacing_hz,
@@ -196,10 +198,10 @@ fn exact_fit_and_one_hz_too_wide_at_guard_and_fractional_vfo_limits() {
 
 #[test]
 fn a_singleton_can_need_an_interior_tune_to_expose_a_complete_noise_strip() {
-    // At 18,190 Hz effective rate, the preferred tune, midpoint and
+    // At 22,230 Hz effective rate, the preferred tune, midpoint and
     // endpoints are all short a reference. Only five centers work.
     let geometry = ReceiverGeometry {
-        capture_rate_hz: 291_040,
+        capture_rate_hz: 355_680,
         decimation: 16,
         min_tuner_hz: 149_999_800,
         max_tuner_hz: 150_000_200,
@@ -207,7 +209,7 @@ fn a_singleton_can_need_an_interior_tune_to_expose_a_complete_noise_strip() {
     };
     let settings = RangeSettings::new(CENTER, CENTER);
     let p = plan(settings, geometry).expect("interior tuner interval");
-    assert!((CENTER + 69..=CENTER + 73).contains(&p.windows()[0].center_hz));
+    assert!((CENTER + 85..=CENTER + 89).contains(&p.windows()[0].center_hz));
     assert_coverage(&p, settings, geometry, &BTreeSet::new());
 }
 
@@ -304,19 +306,22 @@ fn malformed_geometry_fails_before_any_visit() {
             max_tuner_hz: 59_999_999,
             ..BASE
         },
-        ReceiverGeometry {
-            converter_offset_hz: f64::NAN,
-            ..BASE
-        },
-        ReceiverGeometry {
-            converter_offset_hz: 0.25,
-            ..BASE
-        },
-        ReceiverGeometry {
-            converter_offset_hz: -4_000_000_000.0,
-            ..BASE
-        },
     ] {
+        assert!(matches!(
+            plan(settings, geometry),
+            Err(WindowError::InvalidGeometry)
+        ));
+    }
+}
+
+#[test]
+fn invalid_converter_offsets_are_rejected_before_casting() {
+    let settings = RangeSettings::new(CENTER, CENTER);
+    for converter_offset_hz in [f64::MAX, f64::MIN, f64::NAN, 0.25, -4_000_000_000.0] {
+        let geometry = ReceiverGeometry {
+            converter_offset_hz,
+            ..BASE
+        };
         assert!(matches!(
             plan(settings, geometry),
             Err(WindowError::InvalidGeometry)
@@ -463,4 +468,23 @@ fn narrow_channels_with_an_isolated_interior_call_keep_exact_coverage() {
     let grid = settings.grid().expect("grid");
     let p = RangePlan::new(grid, geometry, &locked, CENTER).expect("plan");
     assert_coverage(&p, settings, geometry, &locked);
+}
+
+#[test]
+fn unsupported_detector_rate_reports_the_first_eligible_frequency() {
+    let geometry = ReceiverGeometry {
+        capture_rate_hz: 40_000_000,
+        ..BASE
+    };
+    let grid = RangeSettings::new(CENTER, CENTER + 50_000)
+        .grid()
+        .expect("valid");
+    let locked = BTreeSet::from([CENTER]);
+    // The bands fit geometrically, but the FFT size exceeds its budget.
+    // Shrinking the window cannot fix this error.
+    let result = RangePlan::new(grid, geometry, &locked, CENTER);
+    assert!(matches!(result,
+        Err(WindowError::Detector {hz, source: DetectorError::UnsupportedRate})
+        if hz == CENTER + 12_500
+    ));
 }
