@@ -97,6 +97,10 @@ For short calls, use manual squelch. When a new NFM signal starts after a quiet 
 
 Starting a scan ends a manual audio or IQ recording. Editing the list or skipping a channel rebuilds the windows. Stopping Cluster restores the manual tune. If the list includes another mode or cannot fit the supported windows, the panel explains why the whole list is running in Sequential. A failed tune or interrupted stream stops Cluster. File and network sources require Sequential. See the [scanner comparison](docs/research/cluster-scan-comparison.md) for timing, CPU use and the effect of retuning.
 
+**Range Search** on Linux works without bookmarks. Start a local Airspy or RTL-SDR, enable manual or automatic squelch and turn off FM IF noise reduction. Choose **Scanner → Scan mode → Range Search**. Enter both limits in MHz, then check the spacing and NFM filter width in kHz. For example, 150.000 through 150.050 MHz at 12.5 kHz spacing gives five centers. The preview shows the last reachable step if the upper limit falls between channels.
+
+Press `F8` to start. The manual dial stays parked. **Receiver window** shows the part of the range being searched now. Calls outside that window can be missed. **Channel** shows the confirmed frequency. **Hold** keeps it through silence, **Resume** returns to automatic search and **Skip** moves on temporarily. **Lock out** remembers an exclusion for these limits and spacing. Stop with `F8` to change the range or unlock frequencies.
+
 **Scanning and transcription can run together.** Channel markers identify the source of each conversation in the transcript. Manual tuning, recalling a bookmark or changing modes stops the scanner.
 
 To import frequencies from [RadioReference](https://www.radioreference.com), sign in with a premium account under **Preferences → Accounts** and choose **Test & Save**. Open the frequency browser in the header, search by US ZIP code and select channels to import. The desktop keyring stores your credentials.

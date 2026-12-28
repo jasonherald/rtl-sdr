@@ -461,3 +461,4 @@ fn late_scanner_hop_passes_only_the_inherited_voice_gate_to_a_replacement() {
 mod transcript;
 
 mod cluster;
+mod range_panel;

@@ -78,6 +78,7 @@ fn snapshot_saved_tune(deps: &TickDeps) -> sidebar::satellites_recorder::SavedTu
         bandwidth_hz: bandwidth_hz_u32,
         was_running: deps.state.is_running.get(),
         scanner_running: deps.scanner_switch.is_active(),
+        range_search: deps.state.range_search.interrupted(),
         squelch_enabled: deps.squelch_enabled_row.is_active(),
         auto_squelch_enabled: deps.auto_squelch_row.is_active(),
         squelch_db: squelch_db_f32,

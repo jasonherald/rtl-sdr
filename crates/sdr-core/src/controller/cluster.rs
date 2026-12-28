@@ -13,7 +13,7 @@ mod range;
 use bookmarks::Subscriber;
 pub(super) use bookmarks::start_bookmarks;
 use plan::{check_source, prepare};
-pub(super) use range::{range_command, range_lost, ready_to_read, start_range};
+pub(super) use range::{inspect_range, range_command, range_lost, ready_to_read, start_range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Continuity {
@@ -412,6 +412,7 @@ fn preserves_scan(cmd: &UiToDsp) -> bool {
         | UiToDsp::SetAudioSinkType(_)
         | UiToDsp::SetNetworkSinkConfig { .. }
         | UiToDsp::RefreshAirspyDevices
+        | UiToDsp::InspectRange(_)
         | UiToDsp::StartRangeSearch(_)
         | UiToDsp::RangeSearch(_)
         | UiToDsp::StartBookmarkCluster { .. }

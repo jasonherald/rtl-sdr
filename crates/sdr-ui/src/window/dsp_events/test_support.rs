@@ -5,8 +5,12 @@ use crate::window::{ScannerForceDisable, TuneCtx};
 use std::sync::{Arc, mpsc};
 
 pub(super) fn receiver() -> (TuneCtx, mpsc::Receiver<UiToDsp>) {
+    receiver_with_config(&serde_json::json!({}))
+}
+
+pub(super) fn receiver_with_config(root: &serde_json::Value) -> (TuneCtx, mpsc::Receiver<UiToDsp>) {
     let (tx, rx) = mpsc::channel();
-    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let config = sdr_config::ConfigManager::in_memory(root);
     let state = AppState::new_shared(tx, Arc::new(config));
     let panels = sidebar::build_panels();
     let (_, spectrum) = spectrum::build_spectrum_view(state.ui_tx.clone());

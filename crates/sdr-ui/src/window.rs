@@ -1422,12 +1422,20 @@ pub fn build_window(
                 }
             }
         }
-        // Apply queued window changes before evaluating the latest FFT tag.
-        spectrum_handle.poll_receiver_frame(&fft_shared);
+        poll_receiver_display(&dsp_event_ctx, &fft_shared);
         glib::ControlFlow::Continue
     });
 
     Some(state)
+}
+
+/// Drain receiver visits before matching the newest FFT tag. Range events
+/// must still reach the panel when minimized or the waterfall is disabled.
+fn poll_receiver_display(ctx: &DspEventCtx, fft: &sdr_core::SharedFftBuffer) {
+    if let Some(tick) = ctx.scanner_panel.range_tick.get() {
+        tick();
+    }
+    ctx.spectrum_handle.poll_receiver_frame(fft);
 }
 
 // "Tune to satellite" closure used by the Satellites panel's
@@ -1541,7 +1549,8 @@ fn wire_bookmark_mutation_refresh(
         // switch off-and-on. No-op when the scanner isn't on
         // — the lock is already disengaged. Per issue #516
         // smoke feedback.
-        if scanner_switch_for_mutated.is_active() {
+        if scanner_switch_for_mutated.is_active() && !state_for_mutated.range_search.selected.get()
+        {
             let target = state_for_mutated.scanner_target.borrow().clone();
             let outcome = refresh_scanner_axis_lock(
                 &bookmarks.bookmarks.borrow(),

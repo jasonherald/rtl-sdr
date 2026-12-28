@@ -105,21 +105,13 @@ pub fn setup_shortcuts(
     // F8: Toggle scanner master switch. The master switch is
     // wired via `connect_active_notify` in `connect_scanner_panel`
     // — `set_active` changes the active property and fires that
-    // notify, which dispatches `SetScannerEnabled` to the engine.
+    // notify, which dispatches the selected scanner mode to the engine.
     // (Earlier iterations of this code claimed `set_active`
     // triggers `state-set` on programmatic changes; that's
     // binding-version-dependent, so we sidestep the ambiguity by
     // listening to notify::active instead.)
-    let scanner_switch_weak = scanner_switch.downgrade();
-    let trigger_f8 = gtk4::ShortcutTrigger::parse_string("F8");
-    if let Some(trigger) = trigger_f8 {
-        let action = gtk4::CallbackAction::new(move |_widget, _args| {
-            if let Some(sw) = scanner_switch_weak.upgrade() {
-                sw.set_active(!sw.is_active());
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
+    if let Some(trigger) = gtk4::ShortcutTrigger::parse_string("F8") {
+        let action = scanner_action(scanner_switch);
         let shortcut = gtk4::Shortcut::new(Some(trigger), Some(action));
         controller.add_shortcut(shortcut);
     }
@@ -174,6 +166,20 @@ fn register_activity_shortcuts(
         });
         controller.add_shortcut(gtk4::Shortcut::new(Some(trigger), Some(action)));
     }
+}
+
+/// The shared F8 action respects the same preflight and stop gates as the mouse.
+pub(crate) fn scanner_action(scanner_switch: &gtk4::Switch) -> gtk4::CallbackAction {
+    let weak = scanner_switch.downgrade();
+    gtk4::CallbackAction::new(move |_, _| {
+        let Some(sw) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        if sw.is_sensitive() {
+            sw.set_active(!sw.is_active());
+        }
+        glib::Propagation::Stop
+    })
 }
 
 /// Playback shortcuts — stable, no activity-bar dependency.
