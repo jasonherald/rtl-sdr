@@ -277,6 +277,8 @@ pub struct CtcssDetector {
     /// Unit phasors for one sample and half a window at the target.
     target_step: Complex,
     half_window_step: Complex,
+    /// Tangent of the permitted half-window phase error.
+    phase_limit: f32,
     /// Goertzel coefficient for the CTCSS entry just below the
     /// target, or `None` if the target is the first entry in the
     /// table.
@@ -464,10 +466,16 @@ impl CtcssDetector {
             reason = "9,600 samples fit exactly in f32"
         )]
         let half_samples = (CTCSS_WINDOW_SAMPLES / 2) as f32;
+        // Preserve the 45° allowance (0.625 Hz) at low tones. At high
+        // tones allow 0.35% so 0.3% drift leaves measurement margin.
+        // The neighbor-dominance check still applies independently.
+        let error_hz = 0.625_f32.max(canonical_target * 0.0035);
+        let phase_limit = (core::f32::consts::TAU * error_hz * half_samples / sample_rate_hz).tan();
         Ok(Self {
             target_hz: canonical_target,
             target_step: phasor(omega),
             half_window_step: phasor(omega * half_samples),
+            phase_limit,
             below_coeff,
             above_coeff,
             threshold: CTCSS_DEFAULT_THRESHOLD,
@@ -635,9 +643,9 @@ impl CtcssDetector {
         let first = project(early) * self.half_window_step;
         let second = project(late);
         let relative = second * first.conj();
-        // Within 45 degrees over 200 ms permits about ±0.625 Hz of drift.
-        // 120 Hz vs 118.8 Hz accumulates 86.4 degrees. A zero half fails.
-        let coherent = relative.re > relative.im.abs();
+        // At 118.8 Hz, 120 Hz hum accumulates 86.4° in 200 ms, well
+        // outside the 45° limit. The strict comparison rejects a zero half.
+        let coherent = relative.re * self.phase_limit > relative.im.abs();
         ((first + second).amplitude(), coherent)
     }
 

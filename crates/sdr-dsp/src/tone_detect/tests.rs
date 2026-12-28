@@ -90,6 +90,23 @@ fn every_target_tolerates_modest_drift_but_rejects_its_neighbors() {
 }
 
 #[test]
+fn high_tones_accept_relative_error_while_hum_still_fails_at_118_8_hz() {
+    let len = window_samples() * CTCSS_MIN_HITS;
+    for hz in [218.1, 250.3, 254.1] {
+        for factor in [0.997, 1.003] {
+            let mut gate = CtcssDetector::new(hz, CTCSS_SAMPLE_RATE_HZ).expect("high tone");
+            gate.accept_samples(&tone(hz * factor, len, 0.1));
+            assert!(gate.is_sustained(), "{hz} Hz at {factor}x");
+        }
+    }
+    for hz in [119.8, 120.0, 120.2] {
+        let mut gate = CtcssDetector::new(118.8, CTCSS_SAMPLE_RATE_HZ).expect("supported tone");
+        gate.accept_samples(&tone(hz, len, 0.1));
+        assert!(!gate.is_sustained(), "admitted {hz} Hz");
+    }
+}
+
+#[test]
 fn drift_under_voice_survives_but_retuning_discards_partial_evidence() {
     let len = window_samples() * CTCSS_MIN_HITS;
     for hz in [118.3, 119.3] {
