@@ -246,6 +246,9 @@ impl UsbRingBuffer {
 /// pairs to f32 Complex samples via `read_samples`.
 pub struct RtlSdrSource {
     device: Option<RtlSdrDevice>,
+    // Supply just the probed identity in tests. No USB discovery or control.
+    #[cfg(test)]
+    simulated_tuner: Option<(TunerType, bool)>,
     device_index: u32,
     sample_rate: f64,
     frequency: f64,
@@ -399,6 +402,8 @@ impl RtlSdrSource {
     pub fn new(device_index: u32) -> Self {
         Self {
             device: None,
+            #[cfg(test)]
+            simulated_tuner: None,
             device_index,
             sample_rate: SAMPLE_RATES[7], // 2.4 MHz default
             frequency: 100_000_000.0,     // 100 MHz default
@@ -720,13 +725,19 @@ impl Source for RtlSdrSource {
     }
 
     fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
-        let Some(device) = self.device.as_ref() else {
-            return &[];
-        };
         if self.direct_sampling_mode != DIRECT_SAMPLING_OFF {
             return &[];
         }
-        bands::for_tuner(device.tuner_type(), device.is_blog_v4())
+        let tuner = self
+            .device
+            .as_ref()
+            .map(|d| (d.tuner_type(), d.is_blog_v4()));
+        #[cfg(test)]
+        let tuner = tuner.or(self.simulated_tuner);
+        match tuner {
+            Some((model, blog_v4)) => bands::for_tuner(model, blog_v4),
+            None => &[],
+        }
     }
 
     fn sample_rates(&self) -> &[f64] {

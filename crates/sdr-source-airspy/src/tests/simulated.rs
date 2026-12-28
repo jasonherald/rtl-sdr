@@ -84,6 +84,11 @@ fn same_frequency_search_restarts_public_stream_and_flushes_old_iq() -> Result<(
         ..AirspySource::new()
     };
     assert_eq!(source.tuner_bands(), []);
+    assert!(matches!(
+        source.tune_fresh(147_000_000.0),
+        Err(SourceError::NotRunning)
+    ));
+    assert_eq!(tunes(&radio), []);
     source.tune(146_000_000.0)?;
     source.start()?;
     assert!(
@@ -96,12 +101,24 @@ fn same_frequency_search_restarts_public_stream_and_flushes_old_iq() -> Result<(
     source.tune_fresh(146_000_000.0)?;
     assert_eq!(tunes(&radio), [146_000_000, 146_000_000]);
     receive(&radio, &mut source)?;
+    source.tune_fresh(146_500_000.0)?;
+    receive(&radio, &mut source)?;
     radio.fail_next(Command::SetFreq, TransferError::Stall);
     assert!(matches!(
         source.tune_fresh(147_000_000.0),
         Err(SourceError::TuneFailed(_))
     ));
-    assert_eq!(source.frequency, 146_000_000.0);
+    assert_eq!(source.frequency, 146_500_000.0);
+    assert_eq!(
+        tunes(&radio),
+        [
+            146_000_000,
+            146_000_000,
+            146_500_000,
+            147_000_000,
+            146_500_000
+        ]
+    );
     receive(&radio, &mut source)?;
     source.stop()?;
     assert_eq!(source.tuner_bands(), []);

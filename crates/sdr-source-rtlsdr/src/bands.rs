@@ -24,15 +24,48 @@ pub(super) fn for_tuner(tuner: TunerType, blog_v4: bool) -> &'static [RangeInclu
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{
+        DIRECT_SAMPLING_I, DIRECT_SAMPLING_OFF, DIRECT_SAMPLING_Q, RtlSdrSource, Source,
+        SourceError, TunerType,
+    };
+
+    #[test]
+    fn only_the_open_tuner_path_reports_physical_bands() -> Result<(), SourceError> {
+        let mut source = RtlSdrSource::new(0);
+        assert_eq!(source.tuner_bands(), []);
+        source.simulated_tuner = Some((TunerType::R820T, false));
+        for mode in [DIRECT_SAMPLING_I, DIRECT_SAMPLING_Q] {
+            source.set_direct_sampling(mode)?;
+            assert_eq!(source.tuner_bands(), []);
+            source.set_direct_sampling(DIRECT_SAMPLING_OFF)?;
+            assert!(
+                source
+                    .tuner_bands()
+                    .iter()
+                    .any(|b| b.contains(&146_000_000))
+            );
+        }
+        source.simulated_tuner = None;
+        assert_eq!(source.tuner_bands(), []);
+        Ok(())
+    }
 
     #[test]
     fn gaps_and_model_specific_limits_are_not_a_continuous_panel_range() {
-        let covers = |model, v4, hz| for_tuner(model, v4).iter().any(|b| b.contains(&hz));
+        let mut source = RtlSdrSource::new(0);
+        let mut covers = |model, v4, hz| {
+            source.simulated_tuner = Some((model, v4));
+            source.tuner_bands().iter().any(|b| b.contains(&hz))
+        };
         assert!(covers(TunerType::Fc0012, false, 948_600_000));
         assert!(!covers(TunerType::Fc0012, false, 948_600_001));
         assert!(covers(TunerType::Fc0013, false, 1_000_000_000));
+        assert!(!covers(TunerType::Fc0013, false, 1_100_000_001));
+        assert!(covers(TunerType::Fc2580, false, 308_000_000));
         assert!(!covers(TunerType::Fc2580, false, 400_000_000));
+        assert!(covers(TunerType::Fc2580, false, 438_000_000));
+        assert!(covers(TunerType::E4000, false, 1_099_999_999));
+        assert!(covers(TunerType::E4000, false, 1_250_000_001));
         assert!(!covers(TunerType::E4000, false, 1_200_000_000));
         assert!(covers(TunerType::R828D, true, 1_200_000_000));
         assert!(!covers(TunerType::R828D, false, 1_200_000_000));
