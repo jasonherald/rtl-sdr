@@ -19,6 +19,10 @@ const RELEASE: u8 = 3;
 // A nomination already present at the start of a window has no known
 // leading edge. Require consecutive quiet looks before the attack.
 const QUIET_LOOKS: u8 = 3;
+// A call starting in the tapered tail of a window can leave a weak,
+// unlocalized spectrum. Both localized attack frames must exceed that
+// one look by 40 dB in power before we trust the preceding quiet.
+const PARTIAL_RISE: f64 = 10_000.0;
 // Ratios of mean channel power to nearby spectral density, not IF squelch dB.
 const OPEN_RATIO: f64 = 8.0;
 const HOLD_RATIO: f64 = 4.0;
@@ -55,11 +59,34 @@ struct Gate {
     candidate: bool,
     streak: u8,
     quiet: u8,
+    partial_power: Option<f64>,
     onset: bool,
 }
 
 impl Gate {
-    fn update(&mut self, signal: f64, reference: f64) -> bool {
+    fn track_leading_edge(&mut self, signal: f64, localized: bool, attacking: bool) {
+        if attacking {
+            self.partial_power = self
+                .partial_power
+                .filter(|power| signal > power * PARTIAL_RISE);
+            return;
+        }
+        let raised = signal > self.noise * HOLD_RATIO;
+        // Only an isolated rejection directly between established quiet
+        // and an uninterrupted attack qualifies. It never counts as quiet.
+        self.partial_power =
+            (!localized && raised && self.streak == 0 && self.quiet >= QUIET_LOOKS)
+                .then_some(signal);
+        self.quiet = if raised {
+            0
+        } else if self.streak == 0 {
+            self.quiet.saturating_add(1)
+        } else {
+            1 // First quiet look after an interrupted attack.
+        };
+    }
+
+    fn update(&mut self, signal: f64, reference: f64, localized: bool) -> bool {
         // Follow broadband rises immediately, but smooth variance on the
         // way down. A momentary quiet reference must not open the gate.
         self.noise = reference.max(0.75 * self.noise + 0.25 * reference);
@@ -69,22 +96,19 @@ impl Gate {
             (OPEN_RATIO, ATTACK)
         };
         self.onset = false;
-        if (signal > self.noise * ratio) == self.candidate {
-            if !self.candidate {
-                self.quiet = if signal > self.noise * HOLD_RATIO {
-                    0
-                } else if self.streak == 0 {
-                    self.quiet.saturating_add(1)
-                } else {
-                    1 // First quiet look after an interrupted attack.
-                };
-            }
+        let above = localized && signal > self.noise * ratio;
+        if !self.candidate {
+            self.track_leading_edge(signal, localized, above);
+        }
+        if above == self.candidate {
             self.streak = 0;
         } else {
             self.streak += 1;
             if self.streak == frames {
                 self.candidate = !self.candidate;
-                self.onset = self.candidate && self.quiet >= QUIET_LOOKS;
+                self.onset =
+                    self.candidate && (self.quiet >= QUIET_LOOKS || self.partial_power.is_some());
+                self.partial_power = None;
                 self.quiet = 0;
                 self.streak = 0;
             }
@@ -311,15 +335,7 @@ impl Band {
         let floor = (prefix[right] - prefix[left]) * MIN_REFERENCE_FRACTION
             + prefix[prefix.len() - 2] * 1e-13;
         let reference = (median / STRIP_BINS as f64).max(floor);
-        // Rejected edge energy is not evidence of a quiet interval for
-        // short-call verification, even while it stays below nomination.
-        let candidate = self
-            .gate
-            .update(if localized { signal } else { 0.0 }, reference);
-        if !localized && signal > self.gate.noise * HOLD_RATIO {
-            self.gate.quiet = 0;
-        }
-        candidate
+        self.gate.update(signal, reference, localized)
     }
 }
 
@@ -386,6 +402,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_single_weak_transition_after_quiet_can_precede_fast_confirmation() {
+        let edge = (10.0, false);
+        let quiet = (0.0, true);
+        let threshold = edge.0 * PARTIAL_RISE;
+        let strong = threshold * 2.0;
+        let attack = (strong, true);
+        for (prior, first, second, expected) in [
+            (&[quiet, quiet, quiet, edge][..], strong, strong, true),
+            (&[quiet, quiet, edge], strong, strong, false),
+            (&[quiet, quiet, quiet, edge], threshold, strong, false),
+            (&[quiet, quiet, quiet, edge], strong, threshold, false),
+            (&[quiet, quiet, quiet, edge, edge], strong, strong, false),
+            (&[quiet, quiet, quiet, edge, quiet], strong, strong, false),
+            (&[quiet, quiet, quiet, attack, edge], strong, strong, false),
+        ] {
+            let mut gate = Gate::default();
+            for &(signal, localized) in prior {
+                assert!(!gate.update(signal, 1.0, localized));
+            }
+            assert!(!gate.update(first, 1.0, true));
+            assert!(gate.update(second, 1.0, true));
+            assert_eq!(gate.onset, expected, "{prior:?} then {first}, {second}");
+            assert!(gate.update(strong, 1.0, true));
+            assert!(!gate.onset);
+        }
+    }
+
+    #[test]
     fn onset_needs_uninterrupted_quiet_before_the_attack() {
         for (prior, expected) in [
             (&[][..], false),
@@ -396,12 +440,12 @@ mod tests {
         ] {
             let mut gate = Gate::default();
             for &power in prior {
-                assert!(!gate.update(power, 1.0));
+                assert!(!gate.update(power, 1.0, true));
             }
-            assert!(!gate.update(9.0, 1.0));
-            assert!(gate.update(9.0, 1.0));
+            assert!(!gate.update(9.0, 1.0, true));
+            assert!(gate.update(9.0, 1.0, true));
             assert_eq!(gate.onset, expected);
-            assert!(gate.update(9.0, 1.0));
+            assert!(gate.update(9.0, 1.0, true));
             assert!(!gate.onset, "only the rising edge qualifies");
         }
     }
@@ -409,14 +453,14 @@ mod tests {
     #[test]
     fn changing_background_and_hysteresis_require_consecutive_frames() {
         let mut gate = Gate::default();
-        assert!(!gate.update(6.0, 1.0));
-        assert!(!gate.update(9.0, 1.0));
-        assert!(gate.update(9.0, 1.0));
-        assert!(gate.update(6.0, 1.0));
-        assert!(gate.update(0.0, 1.0));
-        assert!(gate.update(6.0, 1.0));
-        assert!(gate.update(20.0, 20.0));
-        assert!(gate.update(20.0, 20.0));
-        assert!(!gate.update(20.0, 20.0));
+        assert!(!gate.update(6.0, 1.0, true));
+        assert!(!gate.update(9.0, 1.0, true));
+        assert!(gate.update(9.0, 1.0, true));
+        assert!(gate.update(6.0, 1.0, true));
+        assert!(gate.update(0.0, 1.0, true));
+        assert!(gate.update(6.0, 1.0, true));
+        assert!(gate.update(20.0, 20.0, true));
+        assert!(gate.update(20.0, 20.0, true));
+        assert!(!gate.update(20.0, 20.0, true));
     }
 }

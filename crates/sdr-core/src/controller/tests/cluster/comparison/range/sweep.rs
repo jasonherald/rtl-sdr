@@ -50,32 +50,26 @@ impl Grid {
 enum Probe {
     Quiet,
     Blip,
-    Edge,
-    // Arrival phase can leave a partial FFT without enough evidence
-    // for short-call verification. Count misses without relaxing a gate.
-    Early,
+    Call(usize),
 }
 
-// #1159 observed these limits separately in Up and Down at the earlier
-// onset. A change in window count or another source needs fresh evidence.
-fn allowed_misses(
-    device: SourceType,
-    rate: f64,
-    grid: Grid,
-    probe: Probe,
-    windows: usize,
-) -> usize {
-    if device == SourceType::RtlSdr
-        && rate.to_bits() == PARTIAL_FFT_RATE.to_bits()
-        && probe == Probe::Early
-    {
-        return match (grid, windows) {
-            (Grid::Dense, 1) => 1,
-            (Grid::Full, 4) => 4,
-            _ => 0,
-        };
+impl Probe {
+    fn onset(self) -> Option<usize> {
+        match self {
+            Self::Quiet => None,
+            Self::Blip => Some(EARLY_MS),
+            Self::Call(ms) => Some(ms),
+        }
     }
-    0
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Quiet => "Quiet",
+            Self::Blip => "Blip",
+            Self::Call(ONSET_MS) => "Edge",
+            Self::Call(_) => "Early",
+        }
+    }
 }
 
 struct Search {
@@ -86,7 +80,8 @@ struct Search {
     events: RangeEvents,
     visited: usize,
     last_hit: Option<usize>,
-    heard: usize,
+    scheduled: Option<usize>,
+    latencies: Vec<usize>,
     pending: Option<sdr_scanner::range::sweep::Target>,
 }
 
@@ -132,7 +127,8 @@ impl Search {
             events,
             visited: 0,
             last_hit: None,
-            heard: 0,
+            scheduled: None,
+            latencies: Vec::new(),
             pending: None,
         }
     }
@@ -192,20 +188,23 @@ impl Search {
         self.schedule(probe, first_hz, center_hz);
     }
 
-    fn schedule(&self, probe: Probe, first_hz: u64, center_hz: u64) {
+    fn schedule(&mut self, probe: Probe, first_hz: u64, center_hz: u64) {
         let rate = self.rig.state.sample_rate;
-        if probe != Probe::Quiet && self.visited <= self.plan.windows().len() {
-            let onset = if probe == Probe::Edge {
-                ONSET_MS
-            } else {
-                EARLY_MS
-            };
+        if let Some(onset) = probe.onset()
+            && self.visited <= self.plan.windows().len()
+        {
             let length = if probe == Probe::Blip {
                 BLIP_MS
             } else {
                 SHORT_MS
             };
             let start = self.now() + samples(rate, onset);
+            if matches!(probe, Probe::Call(_)) {
+                assert!(
+                    self.scheduled.replace(start).is_none(),
+                    "missed previous call"
+                );
+            }
             self.signal
                 .send(replay::Burst {
                     hz: first_hz,
@@ -247,9 +246,11 @@ impl Search {
             match event.kind {
                 Event::Window { .. } => self.enter(&event, probe),
                 Event::HitStarted(hit) => {
-                    assert!(matches!(probe, Probe::Edge | Probe::Early));
+                    assert!(matches!(probe, Probe::Call(_)));
                     assert_eq!(hit.target.frequency_hz, self.window().channels_hz()[0]);
                     assert_eq!(hit.target.visit, event.visit);
+                    assert_eq!(hit.transcript.frequency_hz, hit.target.frequency_hz);
+                    assert!(hit.start_sample < hit.target.first_end_sample);
                     assert_ne!(self.last_hit.replace(self.visited), Some(self.visited));
                     assert!(self.pending.replace(hit.target).is_none());
                 }
@@ -269,7 +270,9 @@ impl Search {
             assert_eq!(self.last_hit, Some(self.visited));
             assert_eq!(owner, self.window().channels_hz()[0]);
             let target = self.pending.take().expect("audible once before Skip");
-            self.heard += 1;
+            let onset = self.scheduled.take().expect("scheduled call");
+            self.latencies
+                .push(self.now().checked_sub(onset).expect("audio preceded onset"));
             self.rig
                 .command(UiToDsp::RangeSearch(Command::Skip(target)));
         }
@@ -279,6 +282,7 @@ impl Search {
 fn walk(device: SourceType, rate: f64, grid: Grid, direction: Direction, probe: Probe) {
     let mut search = Search::new(device, rate, grid, direction);
     let n = search.plan.windows().len();
+    search.latencies.reserve(n);
     let first = search.events.try_recv().unwrap();
     search.enter(&first, probe);
     let limit = samples(rate, DURATION_MS);
@@ -299,23 +303,31 @@ fn walk(device: SourceType, rate: f64, grid: Grid, direction: Direction, probe: 
         .and_then(|(end, start)| end.checked_sub(start));
     let cpu = cpu_percent(cpu, ms);
     assert!(search.pending.is_none());
-    let expected = if matches!(probe, Probe::Edge | Probe::Early) {
+    let expected = if matches!(probe, Probe::Call(_)) {
         n
     } else {
         0
     };
-    let limit = allowed_misses(device, rate, grid, probe, n);
-    assert!(
-        (expected - limit..=expected).contains(&search.heard),
-        "{device:?} {rate} {grid:?} {direction:?} {probe:?}: {} of {expected}, allowed misses {limit}",
-        search.heard
+    assert_eq!(
+        search.latencies.len(),
+        expected,
+        "{device:?} {rate} {grid:?} {direction:?} {probe:?}"
     );
     search.check_restore();
     let speed = ms / (1000.0 * wall);
     eprintln!(
-        "walk,{device:?},{rate},{grid:?},{direction:?},{probe:?},{n},{ms:.3},{cpu},{speed:.2},{}",
-        search.heard
+        "walk,{device:?},{rate},{grid:?},{direction:?},{},{n},{ms:.3},{cpu},{speed:.2},{}",
+        probe.label(),
+        search.latencies.len()
     );
+    if let Probe::Call(onset) = probe {
+        for (visit, pairs) in search.latencies.iter().enumerate() {
+            let latency = *pairs as f64 * 1000.0 / rate;
+            eprintln!(
+                "arrival,{device:?},{rate},{grid:?},{direction:?},{onset},{visit},{latency:.3}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -326,7 +338,7 @@ fn locked_and_converted_grid_reaches_both_sides_of_each_seam() {
             250_000.0,
             Grid::Converted,
             direction,
-            Probe::Edge,
+            Probe::Call(ONSET_MS),
         );
     }
 }
@@ -343,7 +355,12 @@ fn range_sweep_matrix() {
             Grid::Full,
         ] {
             for direction in [Direction::Up, Direction::Down] {
-                for probe in [Probe::Quiet, Probe::Edge, Probe::Early, Probe::Blip] {
+                for probe in [
+                    Probe::Quiet,
+                    Probe::Call(ONSET_MS),
+                    Probe::Call(EARLY_MS),
+                    Probe::Blip,
+                ] {
                     walk(device, rate, grid, direction, probe);
                 }
             }
@@ -352,18 +369,17 @@ fn range_sweep_matrix() {
 }
 
 #[test]
-fn early_miss_allowance_does_not_expand_with_the_plan() {
-    let rtl = SourceType::RtlSdr;
-    let rate = PARTIAL_FFT_RATE;
-    let early = Probe::Early;
-    assert_eq!(allowed_misses(rtl, rate, Grid::Dense, early, 1), 1);
-    assert_eq!(allowed_misses(rtl, rate, Grid::Full, early, 4), 4);
-    assert_eq!(allowed_misses(rtl, rate, Grid::Dense, early, 2), 0);
-    assert_eq!(allowed_misses(rtl, rate, Grid::Full, early, 5), 0);
-    assert_eq!(allowed_misses(rtl, rate, Grid::Full, Probe::Edge, 4), 0);
-    assert_eq!(allowed_misses(rtl, RTL_RATE, Grid::Full, early, 4), 0);
-    assert_eq!(
-        allowed_misses(SourceType::Airspy, rate, Grid::Full, early, 4),
-        0
-    );
+fn early_calls_reach_both_edges_of_packed_windows_but_blips_stay_silent() {
+    for direction in [Direction::Up, Direction::Down] {
+        for grid in [Grid::Dense, Grid::Full] {
+            for probe in [
+                Probe::Call(EARLY_MS - 1),
+                Probe::Call(EARLY_MS),
+                Probe::Call(EARLY_MS + 1),
+                Probe::Blip,
+            ] {
+                walk(SourceType::RtlSdr, PARTIAL_FFT_RATE, grid, direction, probe);
+            }
+        }
+    }
 }
