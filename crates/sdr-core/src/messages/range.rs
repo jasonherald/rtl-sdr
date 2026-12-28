@@ -1,5 +1,6 @@
 //! A fresh, bounded subscription for each Range Search request.
 use super::SourceSelectionId;
+use sdr_dsp::tone_detect::CtcssReading;
 use sdr_scanner::range::{
     FrequencyGrid,
     sweep::{Status, Target, Visit},
@@ -101,6 +102,8 @@ pub struct RangeRequest {
     pub center_hz: u64,
     pub grid: FrequencyGrid,
     pub locked: BTreeSet<u64>,
+    /// Passive identification never gates or delays the call.
+    pub identify_ctcss: bool,
     pub(crate) events: RangeOutput,
     pub(crate) preview: Option<RangePreview>,
 }
@@ -139,6 +142,7 @@ pub enum RangeEventKind {
         /// Peak interval mean-square VFO output, in dB relative to unit
         /// complex amplitude, before demodulation, audio gain or mute.
         peak_if_dbfs: Option<f32>,
+        tones: RangeTones,
     },
     Rejected(String),
     Failed(String),
@@ -167,6 +171,15 @@ pub struct RangeProgress {
     pub active_samples: u64,
     pub last_open_sample: u64,
     pub peak_if_dbfs: Option<f32>,
+    pub tones: RangeTones,
+}
+
+/// A reply can reuse a Target after a quiet interval. Keep its evidence
+/// separate while preserving conflicts even when GTK skips preview updates.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RangeTones {
+    pub latest: CtcssReading,
+    pub observed: CtcssReading,
 }
 
 type Latest = Arc<Mutex<Option<RangeProgress>>>;
@@ -227,6 +240,12 @@ impl RangeRequest {
         })
     }
 
+    /// Exercise the coalesced measurements independently of call edges.
+    #[cfg(feature = "test-support")]
+    pub fn progress_for_test(&self, progress: RangeProgress) {
+        self.events.progress(progress);
+    }
+
     /// Require that the preview still describes this receiver on takeover.
     #[must_use]
     pub fn with_preview(mut self, preview: RangePreview) -> Self {
@@ -258,6 +277,7 @@ impl RangeRequest {
                 center_hz,
                 grid,
                 locked,
+                identify_ctcss: true,
                 events,
                 preview: None,
             },

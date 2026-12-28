@@ -1,7 +1,10 @@
 //! Emit one ordered call lifetime. Silence in hang retains ownership but
 //! contributes neither active time nor power to the final hit.
 use super::{DspState, Event, SearchWindow, Visit, transcription};
-use crate::messages::{RangeEvent, RangeHit, RangeOutput, RangeProgress, SourceSelectionId};
+use crate::messages::{
+    RangeEvent, RangeHit, RangeOutput, RangeProgress, RangeTones, SourceSelectionId,
+};
+use sdr_dsp::tone_detect::{CtcssIdentifier, CtcssReading};
 use sdr_scanner::{
     ChannelKey,
     cluster::ClusterBlock,
@@ -17,9 +20,22 @@ struct Call {
     peak_power: f32,
     last_open: u64,
     next_update: u64,
+    tones: RangeTones,
 }
 
 impl Call {
+    fn observe_tones(&mut self, detector: &mut CtcssIdentifier, start: u64, audio: &[f32]) -> bool {
+        let before = self.tones;
+        // A reply within the hang shares the target, never the tone run.
+        if self.last_open != start {
+            self.tones.latest = CtcssReading::Unknown;
+        }
+        let reading = detector.observe(audio);
+        self.tones.latest = self.tones.latest.combine(reading);
+        self.tones.observed = self.tones.observed.combine(reading);
+        self.tones != before
+    }
+
     fn peak(&self) -> Option<f32> {
         (self.peak_power > 0.0).then(|| 10.0 * self.peak_power.log10())
     }
@@ -30,6 +46,7 @@ impl Call {
             active_samples: self.active,
             last_open_sample: self.last_open,
             peak_if_dbfs: self.peak(),
+            tones: self.tones,
         }
     }
 }
@@ -42,6 +59,7 @@ pub(super) struct Output {
     call: Option<Call>,
     end_sample: u64,
     update_interval: u64,
+    identifier: CtcssIdentifier,
 }
 
 impl Output {
@@ -54,6 +72,7 @@ impl Output {
             call: None,
             end_sample: 0,
             update_interval: 0,
+            identifier: CtcssIdentifier::default(),
         }
     }
 
@@ -135,6 +154,7 @@ impl Output {
             peak_power: 0.0,
             last_open: self.end_sample,
             next_update: 0,
+            tones: RangeTones::default(),
         });
         Ok(())
     }
@@ -146,6 +166,7 @@ impl Output {
     ) -> Result<(), &'static str> {
         transcription::set_owner(state, None);
         if let Some(call) = self.call.take() {
+            self.identifier.reset();
             self.send(
                 call.target.visit,
                 Event::HitEnded {
@@ -153,6 +174,7 @@ impl Output {
                     end_sample: self.end_sample,
                     active_samples: call.active,
                     peak_if_dbfs: call.peak(),
+                    tones: call.tones,
                     last_open_sample: call.last_open,
                     interrupted,
                 },
@@ -177,10 +199,12 @@ impl Output {
         let audible = block.audible.is_some() && block.audible == block.selection.owner;
         if audible {
             let call = self.call.as_mut().ok_or("Unowned Range Search audio")?;
+            let changed =
+                call.observe_tones(&mut self.identifier, self.end_sample, block.tone_audio);
             call.active += block.end_sample - self.end_sample;
             call.peak_power = call.peak_power.max(block.if_power.unwrap_or_default());
             call.last_open = block.end_sample;
-            if block.end_sample >= call.next_update {
+            if changed || block.end_sample >= call.next_update {
                 self.events.progress(call.totals());
                 call.next_update = block.end_sample.saturating_add(self.update_interval);
             }
@@ -188,6 +212,7 @@ impl Output {
             && call.last_open == self.end_sample
             && call.active > 0
         {
+            self.identifier.reset();
             // Flush a short burst when entering hang. Silence adds nothing.
             self.events.progress(call.totals());
         }

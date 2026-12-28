@@ -9,6 +9,7 @@ use sdr_transcription::TranscriptionInput::{ChannelChanged, Samples, SquelchOpen
 
 mod audio;
 mod lifecycle;
+mod tones;
 
 const HOME: u64 = CENTER as u64;
 const LOWER: u64 = HOME - 25_000;
@@ -194,6 +195,7 @@ fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
             peak_if_dbfs,
             last_open_sample,
             interrupted,
+            ..
         } => Some((
             target,
             end_sample,

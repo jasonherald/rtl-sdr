@@ -50,6 +50,7 @@ pub(super) fn end(req: &RangeRequest, t: Target) {
             target: t,
             active_samples: ACTIVE_SAMPLES,
             peak_if_dbfs: Some(PEAK_IF_DBFS),
+            tones: crate::messages::RangeTones::default(),
             end_sample: start_sample + END_OFFSET,
             last_open_sample: start_sample + LAST_OPEN_OFFSET,
             interrupted: false,

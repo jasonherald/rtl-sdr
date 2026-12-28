@@ -1,6 +1,7 @@
 //! Session-local observations. Only confirmed call edges create results.
 //! Cumulative progress can be overwritten or arrive after the final totals.
-use crate::messages::{RangeEventKind as Event, RangeHit, RangeProgress};
+use crate::messages::{RangeEventKind as Event, RangeHit, RangeProgress, RangeTones};
+use sdr_dsp::tone_detect::CtcssReading;
 use sdr_scanner::range::sweep::{Target, Visit};
 use sdr_types::DemodMode;
 use std::collections::BTreeMap;
@@ -36,8 +37,20 @@ pub(crate) struct Summary {
     pub active: Duration,
     pub peak_if_dbfs: Option<f32>,
     pub interrupted: bool,
+    tones: RangeTones,
     // Receiver ordering remains stable across wall-clock adjustments.
     recent: (u64, u64, u64),
+}
+
+impl Summary {
+    /// Do not suggest the previous transmission's tone on a fresh call.
+    pub fn tone(self) -> CtcssReading {
+        if self.tones.observed == CtcssReading::Mixed {
+            CtcssReading::Mixed
+        } else {
+            self.tones.latest
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +109,14 @@ impl History {
             .filter(|r| r.station == station)
     }
 
+    pub fn tone_for(&self, target: Target) -> CtcssReading {
+        self.open
+            .as_ref()
+            .filter(|call| call.target == target)
+            .and_then(|_| self.rows.get(&target.frequency_hz))
+            .map_or(CtcssReading::Unknown, |row| row.tone())
+    }
+
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -121,6 +142,7 @@ impl History {
                 active_samples,
                 last_open_sample,
                 peak_if_dbfs,
+                tones,
                 interrupted,
                 end_sample,
             } if target.visit == visit => {
@@ -129,6 +151,7 @@ impl History {
                     active_samples: *active_samples,
                     last_open_sample: *last_open_sample,
                     peak_if_dbfs: *peak_if_dbfs,
+                    tones: *tones,
                 };
                 self.end(totals, *end_sample, *interrupted);
             }
@@ -202,9 +225,11 @@ impl History {
             calls: 0,
             active: Duration::ZERO,
             peak_if_dbfs: None,
+            tones: RangeTones::default(),
             interrupted: false,
             recent: (0, 0, 0),
         });
+        row.tones.latest = CtcssReading::Unknown;
         row.calls = row.calls.saturating_add(1);
         row.last = heard;
         row.recent = (
@@ -250,6 +275,8 @@ impl History {
         row.active = row
             .active
             .saturating_add(active.saturating_sub(call.credited));
+        row.tones.latest = totals.tones.latest;
+        row.tones.observed = row.tones.observed.combine(totals.tones.observed);
         row.last = last;
         call.credited = active;
         call.last_sample = totals.last_open_sample;

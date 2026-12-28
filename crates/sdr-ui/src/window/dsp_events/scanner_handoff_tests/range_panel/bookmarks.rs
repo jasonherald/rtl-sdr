@@ -1,5 +1,7 @@
 //! Exercise real Range Search actions against a temporary bookmark file.
 use super::*;
+
+mod tones;
 use crate::sidebar::{
     bookmarks_panel::build_with_store,
     navigation_panel::{Bookmark, BookmarkStore},
@@ -63,6 +65,21 @@ impl Browser {
             host,
             dir,
         }
+    }
+
+    fn reload_first(&mut self) -> gtk4::ListBoxRow {
+        let ctx = &self.rig.ctx;
+        let panels = &mut self.panels;
+        panels.bookmarks = Rc::new(build_with_store(
+            &panels.navigation.name_entry,
+            BookmarkStore::open(self.dir.path().join("config/bookmarks.json")),
+        ));
+        crate::window::navigation::connect_navigation_panel(
+            panels,
+            &ctx.tune_ctx,
+            &ctx.volume_button,
+        );
+        panels.bookmarks.bookmark_list.row_at_index(0).unwrap()
     }
 
     fn path(&self) -> PathBuf {
@@ -218,14 +235,8 @@ fn bookmark_after_stop_reloads_and_recalls_the_selected_discovery() {
     app.save("Save").emit_clicked();
     assert!(app.rig.rx.try_recv().is_err());
 
+    let row = app.reload_first();
     let ctx = &app.rig.ctx;
-    let panels = &mut app.panels;
-    panels.bookmarks = Rc::new(build_with_store(
-        &panels.navigation.name_entry,
-        BookmarkStore::open(app.dir.path().join("config/bookmarks.json")),
-    ));
-    crate::window::navigation::connect_navigation_panel(panels, &ctx.tune_ctx, &ctx.volume_button);
-    let row = panels.bookmarks.bookmark_list.row_at_index(0).unwrap();
     let displayed = row.downcast_ref::<adw::ActionRow>().unwrap().subtitle();
     assert_eq!(displayed.as_deref(), Some("NFM 150.012500 MHz"));
     row.emit_by_name::<()>("activated", &[]);

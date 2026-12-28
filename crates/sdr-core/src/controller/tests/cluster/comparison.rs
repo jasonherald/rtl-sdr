@@ -126,7 +126,7 @@ fn start_scan(rig: &mut Rig, mode: Mode, channels: Vec<ScannerChannel>) {
 
 // Linux scheduler time charged to this DSP test thread, excluding sleeps.
 // Missing counters on another platform must not be reported as zero CPU.
-fn cpu_time() -> Option<Duration> {
+pub(super) fn cpu_time() -> Option<Duration> {
     let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
     Some(Duration::from_nanos(
         stat.split_whitespace().next()?.parse().ok()?,
@@ -278,7 +278,7 @@ fn capture(
     result
 }
 
-fn cpu_percent(cpu: Option<Duration>, ms: f64) -> String {
+pub(super) fn cpu_percent(cpu: Option<Duration>, ms: f64) -> String {
     cpu.map_or_else(
         || "n/a".into(),
         |d| format!("{:.2}", d.as_secs_f64() * 100_000.0 / ms),

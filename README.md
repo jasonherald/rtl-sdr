@@ -114,6 +114,10 @@ Use **Range Search** to discover NFM traffic without creating bookmarks. One tun
 
 **Discoveries** keeps the 256 most recently heard frequencies in memory. Sort by last heard, frequency or call count. Select a row to see local timestamps, mode and filter width without retuning. Peak IF is in dBFS before volume adjustment. Replies within the delay count as one call. Active time excludes silence and time on other windows. Results survive Stop, a refused start and automatic resumption after a satellite pass. A newly confirmed search, **Clear history** or closing the app clears the list. Clearing history leaves the live call, lockouts and bookmarks alone.
 
+**CTCSS tones** appear on the active channel and in Discoveries after at least 1.2 seconds of consistent tone evidence. Listening and transcription start as soon as the receiver confirms a call. Short calls, competing tones and weak evidence can leave the tone unknown. If a frequency carries different confirmed tones, the row shows **Multiple CTCSS tones**.
+
+To filter a bookmark by a measured tone, turn on **Require … Hz CTCSS** in its Save dialog. The switch starts off and appears only for an unambiguous result. It affects later recalls of that bookmark. The current search keeps listening for all users of the channel.
+
 For frequent revisits, start narrow. Expanding the example to 160.000 MHz gives 801 centers. In the [Linux receiver tests](docs/research/range-search-acceptance.md), the RTL-SDR needed 58 windows at 250 kS/s and four at 3.2 MS/s with 1× decimation. Increasing decimation reduces usable span. Even inside a window, very short calls can end during confirmation.
 
 ### Recording and audio output

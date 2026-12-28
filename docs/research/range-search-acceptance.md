@@ -80,6 +80,25 @@ Each `arrival` record gives the receiver, rate, grid, direction, onset in ms, ze
 
 All 767 three-mode timing records retained the same tune counts, owners, first-audio positions and short-call frame counts. Across the 520 sweep cases, median DSP CPU was 2.09% of one core in both isolated runs. P95 went from 8.13% to 8.08%. These percentages include synthetic IQ generation and vary with host load.
 
+## CTCSS identification
+
+[Range Search tone identification](https://github.com/jasonherald/rtl-sdr/issues/1145) listens to one confirmed NFM channel. The receiver supplies continuous 48 kHz mono audio after deemphasis and before the speaker high-pass filter. Buffered opening audio goes straight to the listening and transcript paths. Analysis begins on subsequent verified blocks. Waiting for a tone cannot keep a search on a channel.
+
+The [identifier](../../crates/sdr-dsp/src/tone_detect/identify.rs) shares the 51 supported tones, Goertzel coefficients and 400 ms window size with the normal CTCSS gate. One streaming bank serves the search, independent of the number of channels. In each window the winner must reach the default normalized magnitude of 0.1, exceed or equal 1.5 times the magnitude of **every** competing tone and reach 0.001 peak amplitude. Three consecutive windows must agree. A phase error over 45° between windows restarts confirmation. This rejected a 120 Hz hum that the magnitude test alone labeled 118.8 Hz. A steady signal matching an actual supported tone can still fool the detector.
+
+Quiet intervals discard partial evidence, including during the reply delay. A reply must establish its own tone. Progress and final measurements carry the call identity, the latest transmission’s reading and any conflict within that call. Discoveries suppresses the bookmark suggestion when the latest transmission is unknown or the frequency has multiple confirmed tones. Choosing a tone in the dialog uses the ordinary CTCSS gate on recall.
+
+Run the [on/off comparison](../../crates/sdr-core/src/controller/tests/cluster/range/tones.rs) with the following command.
+
+```sh
+cargo test --release --locked -p sdr-core --lib --features sdr-transcription/whisper-cpu \
+  range_ctcss_cost -- --ignored --nocapture --test-threads=1
+```
+
+Each `ctcss` record gives identification enabled, DSP thread CPU as a percentage of one core, milliseconds from RF onset to the first audible read and stereo frame count. The test alternates the order over ten pairs. Each run feeds the controller a 1.8 s call with 100 Hz CTCSS at 200 kS/s, in 10 ms reads with the high-pass filter enabled. It excludes signal generation, USB transport and playback.
+
+On this machine, median CPU was 2.10% of one core with identification off and 2.16% with it on. All 20 runs produced one hit, the first audible read at 60 ms and 86,400 stereo frames. The separate equality test compared each read and every transcript message, including sample order. The [GTK tests](../../crates/sdr-ui/src/window/dsp_events/scanner_handoff_tests/range_panel/bookmarks/tones.rs) saved and recalled 151.4 Hz, then verified that the recalled gate rejected 150.0 Hz and opened for 151.4 Hz.
+
 ## Live hardware
 
 One Airspy and one RTL2838 were attached at the same time. Each ran alone, with bias power off, temporary settings, the waterfall FFT off and no recording. The [hardware test](../../crates/sdr-core/src/controller/tests/cluster/comparison/live/search.rs) starts at 146 MHz, warms up on 300 ms of IQ, then measures three complete upward sweeps of the 801 centers from 150 to 160 MHz. The 100 ms dwell is the idle setting. Verifying candidates takes additional time even when the −1 dB manual gate rejects them. No call took ownership during these sweeps.
