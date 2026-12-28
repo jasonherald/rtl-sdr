@@ -137,7 +137,7 @@ impl Ui {
             }
             changed = true;
         }
-        self.measurements(&live, None);
+        changed |= self.measurements(&live, None);
         if live.source != self.state.source_id.get() && !live.stopping {
             range.live.replace(Some(live));
             self.stop();
@@ -149,14 +149,18 @@ impl Ui {
         range.live.replace(Some(live));
     }
 
-    fn measurements(&self, live: &Live, terminal: Option<bool>) {
+    fn measurements(&self, live: &Live, terminal: Option<bool>) -> bool {
+        let mut changed = false;
         let mut history = self.state.range_search.history.borrow_mut();
         if let Some(progress) = live.events.take_progress() {
+            let before = history.tone_for(progress.target);
             history.progress(progress);
+            changed = before != history.tone_for(progress.target);
         }
         if let Some(lost) = terminal {
             history.finish(live.id, lost);
         }
+        changed
     }
 
     fn apply_event(&self, live: &mut Live, event: RangeEvent) -> Option<String> {
@@ -279,7 +283,15 @@ impl Ui {
         let target = live.status.and_then(|s| s.target.map(|t| (t, s.held)));
         self.channel.set_subtitle(&target.map_or_else(
             || ACTIVE_CHANNEL_PLACEHOLDER.into(),
-            |(t, _)| format!("{} MHz", mhz(t.frequency_hz)),
+            |(t, _)| {
+                let mut label = format!("{} MHz", mhz(t.frequency_hz));
+                let reading = self.state.range_search.history.borrow().tone_for(t);
+                if reading != sdr_dsp::tone_detect::CtcssReading::Unknown {
+                    label.push_str(" · ");
+                    label.push_str(&super::history::tone_label(reading));
+                }
+                label
+            },
         ));
         self.show_axis(live);
         self.actions(Actions::for_live(live));
@@ -351,7 +363,8 @@ impl Ui {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade().filter(|u| u.actions_for.get() == for_call) {
-                    ui.bookmark(station);
+                    let reading = ui.state.range_search.history.borrow().tone_for(target);
+                    ui.bookmark(station, reading);
                 }
             });
             row.append(&button);

@@ -112,6 +112,9 @@
 
 use sdr_types::DspError;
 
+mod identify;
+pub use identify::{CtcssIdentifier, CtcssReading, CtcssTone};
+
 /// AF chain sample rate in Hz. Matches `sdr-radio::af_chain`'s
 /// `DEFAULT_AUDIO_RATE` — if that ever changes, the `CTCSS_WINDOW_MS`
 /// math below needs to be revisited.
@@ -387,6 +390,10 @@ fn goertzel_magnitude(samples: &[f32], coeff: f32) -> f32 {
     // Magnitude squared is algebraically `|DFT[f_target]|²` which is
     // non-negative, but f32 rounding at the recurrence boundary can
     // produce tiny negative values — clamp before sqrt to avoid NaN.
+    magnitude_from_states(s1, s2, coeff)
+}
+
+fn magnitude_from_states(s1: f32, s2: f32, coeff: f32) -> f32 {
     (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0).sqrt()
 }
 
