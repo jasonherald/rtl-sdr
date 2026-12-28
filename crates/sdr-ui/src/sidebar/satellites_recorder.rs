@@ -217,6 +217,7 @@ pub struct SavedTune {
     pub bandwidth_hz: u32,
     pub was_running: bool,
     pub scanner_running: bool,
+    pub(crate) range_search: Option<crate::state::range_search::Interrupted>,
     /// Pre-AOS squelch master-switch state. Forced OFF at AOS,
     /// restored at LOS. Per #555.
     pub squelch_enabled: bool,

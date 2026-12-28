@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 mod calls;
 mod controls;
+mod handoff;
 
 fn toggle_scanner(switch: &gtk4::Switch) {
     let f8 = crate::shortcuts::scanner_action(switch);
@@ -128,15 +129,17 @@ fn visit(req: &RangeRequest) -> Visit {
     }
 }
 
-fn window(req: &RangeRequest, v: Visit, total: usize) {
+fn window(req: &RangeRequest, v: Visit) {
+    let windows = req.prepared_windows_for_test().unwrap();
+    let w = &windows[v.window];
     req.emit_for_test(
         v,
         Event::Window {
-            center_hz: LOW + 25_000,
-            tuner_hz: 150_025_000,
-            total,
-            first_hz: LOW,
-            last_hz: LOW + 50_000,
+            center_hz: w.center_hz,
+            tuner_hz: w.tuner_hz,
+            total: windows.len(),
+            first_hz: w.channels_hz()[0],
+            last_hz: *w.channels_hz().last().unwrap(),
             effective_rate_hz: 250_000.0,
         },
     )

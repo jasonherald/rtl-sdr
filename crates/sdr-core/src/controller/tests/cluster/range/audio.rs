@@ -260,3 +260,21 @@ fn rejected_voice_gate_never_owns_the_transcript() {
     assert!(hits(&events).is_empty());
     assert!(rig.state.transcript_owner.is_none());
 }
+
+#[test]
+fn saturated_status_queue_preserves_an_accepted_lockout_before_terminal_failure() {
+    let mut rig = Rig::new(None);
+    let events = start(&mut rig, pair());
+    let hit = acquire(&mut rig, &events, Input::Upper);
+    // Fill the regular 64 slots with transitions on the same valid target.
+    for _ in 0..32 {
+        rig.command(UiToDsp::RangeSearch(Command::Hold(hit.target)));
+        rig.command(UiToDsp::RangeSearch(Command::Resume(hit.target)));
+    }
+    rig.command(UiToDsp::RangeSearch(Command::Lockout(hit.target)));
+    let changes: Vec<_> = events.try_iter().map(|e| e.kind).collect();
+    assert!(
+        matches!(changes.as_slice(), [.., Event::HitEnded {target,..}, Event::LockedOut(UPPER), Event::Failed(reason)] if *target == hit.target && reason.contains("queue full"))
+    );
+    assert!(rig.state.cluster.is_none() && rig.state.transcript_owner.is_none());
+}

@@ -570,21 +570,23 @@ fn on_restore_tune(deps: &RecorderDeps, saved: sidebar::satellites_recorder::Sav
     // guarded against no-op writes for cleaner
     // tracing logs.
     restore_audio_chain(deps, &saved);
-    // Re-arm the scanner if it was running pre-AOS.
-    // The AOS-side `deps.tune` call goes through
-    // `tune_to_satellite`, which fires
-    // `ScannerForceDisable::trigger("satellite tune")`
-    // as a manual-tune side effect — without this
-    // restore, an active pre-AOS scan would be left
-    // permanently off after the pass. Same idiom as
-    // `was_running`: snapshot the user's pre-AOS
-    // state, return them to it. `set_active(true)`
-    // fires the switch's notify handler, which
-    // dispatches `SetScannerEnabled(true)` to the
-    // engine — same path a manual flip takes.
-    if saved.scanner_running && !deps.scanner_switch.is_active() {
-        tracing::info!("auto-record: re-arming scanner (was running pre-AOS)");
-        deps.scanner_switch.set_active(true);
+    restore_scan(deps, &saved);
+}
+
+fn restore_scan(deps: &RecorderDeps, saved: &sidebar::satellites_recorder::SavedTune) {
+    if !saved.scanner_running || deps.scanner_switch.is_active() {
+        return;
+    }
+    // The receiver is still reserved here. A range needs a fresh preview
+    // after release, since the pass temporarily changed tune and squelch.
+    let range = &deps.state.range_search;
+    match (saved.range_search, range.selected.get()) {
+        (Some(search), true) => range.after_pass.set(Some(search)),
+        (None, false) => deps.scanner_switch.set_active(true),
+        _ => post_toast(
+            &deps.toast_overlay,
+            "Scanner mode changed during the pass. Press F8 to start.",
+        ),
     }
 }
 

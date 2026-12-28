@@ -30,6 +30,7 @@ pub enum Edit {
 
 /// Receiver ownership and display state outlive individual sidebar widgets.
 pub(crate) struct Live {
+    pub parked_hz: u64,
     pub id: u64,
     pub source: crate::messages::SourceSelectionId,
     pub grid: FrequencyGrid,
@@ -48,7 +49,18 @@ pub(crate) struct Window {
     pub last_hz: u64,
 }
 
+/// Identity of a search interrupted by an automatic satellite pass.
+/// Only the same session, receiver and grid may request one fresh Start.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Interrupted {
+    pub parked_hz: u64,
+    pub session: u64,
+    pub source: crate::messages::SourceSelectionId,
+    pub grid: FrequencyGrid,
+}
+
 pub struct RangeSearch {
+    pub(crate) after_pass: Cell<Option<Interrupted>>,
     pub(crate) live: RefCell<Option<Live>>,
     pub(crate) selected: Cell<bool>,
     pub(crate) generation: Cell<u64>,
@@ -63,6 +75,7 @@ pub struct RangeSearch {
 impl RangeSearch {
     pub(super) fn load(config: Arc<ConfigManager>) -> Rc<Self> {
         Rc::new(Self {
+            after_pass: Cell::default(),
             live: RefCell::default(),
             selected: Cell::default(),
             generation: Cell::default(),
@@ -72,6 +85,17 @@ impl RangeSearch {
             overlay: glib::WeakRef::new(),
             notice: glib::WeakRef::new(),
             revision: Cell::new(0),
+        })
+    }
+
+    pub(crate) fn interrupted(&self) -> Option<Interrupted> {
+        let live = self.live.borrow();
+        let search = live.as_ref().filter(|s| !s.stopping)?;
+        Some(Interrupted {
+            session: search.id,
+            parked_hz: search.parked_hz,
+            source: search.source,
+            grid: search.grid,
         })
     }
 

@@ -75,7 +75,7 @@ impl Ui {
         clippy::cast_sign_loss,
         reason = "bounded whole millisecond adjustments"
     )]
-    fn grid(&self) -> Result<FrequencyGrid, String> {
+    pub(super) fn grid(&self) -> Result<FrequencyGrid, String> {
         let rows = &self.rows;
         let lower_hz = parse_mhz(&rows.lower.text()).map_err(|_| "Enter the lower limit in MHz")?;
         let upper_hz = parse_mhz(&rows.upper.text()).map_err(|_| "Enter the upper limit in MHz")?;

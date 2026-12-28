@@ -1,27 +1,29 @@
 use super::Ui;
-use crate::messages::{RangePreview, RangeReceiver, UiToDsp};
-use crate::state::range_search::{Edit, Selection};
+use crate::messages::{RangePreflightError, RangePreview, RangeReceiver, UiToDsp};
+use crate::state::range_search::{Edit, Interrupted, Selection};
 use gtk4::gio;
 use libadwaita::prelude::*;
 use sdr_scanner::range::FrequencyGrid;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-type Snapshot = Result<RangeReceiver, String>;
-type Planned = Result<RangePreview, String>;
+type Snapshot = Result<RangeReceiver, RangePreflightError>;
+type Planned = Result<RangePreview, RangePreflightError>;
 
 /// At most one outstanding inspection per form. Editing drops the old
 /// reply channels, so neither a late inspection nor a slow plan can enable
 /// Start for a different range.
 #[derive(Default)]
 pub(super) struct Preview {
+    rearm: Option<Interrupted>,
     draft: Option<(FrequencyGrid, Instant)>,
     pub(super) selection: Option<Selection>,
     next_check: Option<Instant>,
     inspection: Option<mpsc::Receiver<Snapshot>>,
     receiver: Option<RangeReceiver>,
     planning: Option<mpsc::Receiver<Planned>>,
-    plan: Option<Planned>,
+    plan: Option<Result<RangePreview, String>>,
     reason: Option<String>,
     pub(super) last_label: Option<String>,
 }
@@ -34,7 +36,13 @@ impl Preview {
         }
     }
 
-    fn accept(&mut self, ui: &Ui, answer: Snapshot) {
+    fn windows_empty(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|s| s.lockouts.len() == s.grid.count() as usize)
+    }
+
+    fn accept(&mut self, ui: &Ui, answer: Result<RangeReceiver, String>) {
         self.reason = answer.as_ref().err().cloned();
         let receiver = answer.ok();
         if self.receiver == receiver {
@@ -87,7 +95,7 @@ impl Preview {
     }
 
     fn ready(&self, ui: &Ui) -> Result<(), String> {
-        if ui.state.satellite_blocks_tuning() {
+        if ui.state.satellite_owns_receiver() {
             return Err("A satellite pass has the receiver".into());
         }
         if ui.state.wefax_enabled.get() {
@@ -128,9 +136,11 @@ impl Preview {
     }
 }
 
-fn poll<T>(pending: &mut Option<mpsc::Receiver<Result<T, String>>>) -> Option<Result<T, String>> {
+fn poll<T>(
+    pending: &mut Option<mpsc::Receiver<Result<T, RangePreflightError>>>,
+) -> Option<Result<T, String>> {
     let result = match pending.as_ref()?.try_recv() {
-        Ok(value) => value,
+        Ok(value) => value.map_err(|error| error.to_string()),
         Err(mpsc::TryRecvError::Empty) => return None,
         Err(mpsc::TryRecvError::Disconnected) => Err("Receiver preview unavailable".into()),
     };
@@ -139,7 +149,49 @@ fn poll<T>(pending: &mut Option<mpsc::Receiver<Result<T, String>>>) -> Option<Re
 }
 
 impl Ui {
-    pub(super) fn preview_tick(&self) {
+    pub(super) fn resume_after_pass(&self) {
+        if self.state.satellite_owns_receiver() {
+            return;
+        }
+        if let Some(saved) = self.state.range_search.after_pass.take() {
+            self.edited();
+            if self.grid().ok() == Some(saved.grid) {
+                self.preview.borrow_mut().rearm = Some(saved);
+            } else {
+                self.not_resumed("Search settings changed");
+            }
+        }
+    }
+
+    fn not_resumed(&self, reason: &str) {
+        self.active.set_visible(true);
+        self.status
+            .set_subtitle(&format!("Search did not resume after the pass · {reason}"));
+    }
+
+    fn rearm(&self, saved: Interrupted, ready: bool, label: &str) {
+        let state = &self.state;
+        if !ready {
+            self.not_resumed(label);
+        } else if saved.session != state.range_search.last_session.get()
+            || saved.source != state.source_id.get()
+            || self
+                .preview
+                .borrow()
+                .receiver
+                .as_ref()
+                .is_none_or(|r| r.center_hz != saved.parked_hz)
+            || state.stop_pending()
+            || state.audio_recording_active.get()
+            || state.iq_recording_active.get()
+        {
+            self.not_resumed("Receiver changed or busy");
+        } else if let Some(sw) = self.master.upgrade() {
+            sw.set_active(true);
+        }
+    }
+
+    pub(super) fn preview_tick(self: &Rc<Self>) {
         let mut view = self.preview.borrow_mut();
         if let Some((grid, due)) = view.draft {
             if Instant::now() < due {
@@ -160,8 +212,10 @@ impl Ui {
                 return;
             }
         }
-        let Some(s) = &view.selection else { return };
-        let ready = if s.lockouts.len() == s.grid.count() as usize {
+        if view.selection.is_none() {
+            return;
+        }
+        let ready = if view.windows_empty() {
             Err("All locked · unlock a frequency to start".into())
         } else {
             view.inspect(self);
@@ -171,7 +225,13 @@ impl Ui {
         let label = ready.err().unwrap_or_else(|| "Start search · F8".into());
         if view.last_label.as_ref() != Some(&label) {
             self.switch(false, enabled, &label);
-            view.last_label = Some(label);
+            view.last_label = Some(label.clone());
+        }
+        if (view.plan.is_some() || view.reason.is_some() || view.windows_empty())
+            && let Some(saved) = view.rearm.take()
+        {
+            drop(view);
+            self.rearm(saved, enabled, &label);
         }
     }
 }

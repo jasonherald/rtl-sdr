@@ -39,7 +39,8 @@ impl IqRecordingSummary {
 use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
 mod range;
 pub use range::{
-    RangeEvent, RangeEventKind, RangeEvents, RangeHit, RangePreview, RangeReceiver, RangeRequest,
+    RangeEvent, RangeEventKind, RangeEvents, RangeHit, RangePreflightError, RangePreview,
+    RangeReceiver, RangeRequest,
 };
 pub(crate) use range::{RangeOutput, validate_bands};
 mod cluster;
@@ -599,7 +600,7 @@ pub struct BiasTeeStatus {
 #[derive(Debug)]
 pub enum UiToDsp {
     /// Read-only snapshot for off-thread planning. No tune or scanner transition.
-    InspectRange(std::sync::mpsc::SyncSender<Result<RangeReceiver, String>>),
+    InspectRange(std::sync::mpsc::SyncSender<Result<RangeReceiver, RangePreflightError>>),
     /// One immutable, local NFM range. Use a new subscription on restart.
     StartRangeSearch(Box<RangeRequest>),
     /// A stale session or retired target cannot change the current search.

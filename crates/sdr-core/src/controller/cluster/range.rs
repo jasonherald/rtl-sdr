@@ -4,7 +4,9 @@ use super::super::transcription;
 use super::{
     ClusterEvent, Continuity, DspState, DspToUi, Scan, Session, SourceType, audio, mpsc, plan,
 };
-use crate::messages::{RangeEventKind as Event, RangeReceiver, RangeRequest};
+use crate::messages::{
+    RangeEventKind as Event, RangePreflightError as Preflight, RangeReceiver, RangeRequest,
+};
 use sdr_scanner::{
     cluster::{ClusterConfig, ClusterReceiver},
     range::{
@@ -30,28 +32,28 @@ pub(super) struct Search {
 type Tx = mpsc::Sender<DspToUi>;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn geometry(state: &DspState) -> Result<ReceiverGeometry, String> {
+fn geometry(state: &DspState) -> Result<ReceiverGeometry, Preflight> {
     let rate = state.sample_rate;
-    let source = state.source.as_ref().ok_or("Receiver unavailable")?;
+    let source = state.source.as_ref().ok_or(Preflight::Unavailable)?;
     if !state.running
         || !(1.0..=f64::from(u32::MAX)).contains(&rate)
         || rate.fract() != 0.0
         || rate.to_bits() != source.sample_rate().to_bits()
         || rate.to_bits() != state.frontend.sample_rate().to_bits()
     {
-        return Err("Range Search needs a confirmed receiver sample rate".into());
+        return Err(Preflight::Rate);
     }
     match state.source_type {
         SourceType::Airspy if source.iq_loss().is_some() => (),
         SourceType::RtlSdr if state.direct_sampling_mode != 0 => {
-            return Err("Turn off direct sampling to search the RTL-SDR tuner range".into());
+            return Err(Preflight::DirectSampling);
         }
         SourceType::RtlSdr if source.read_segment().is_some() => (),
-        _ => return Err("Range Search needs a local Airspy or RTL-SDR with verified IQ".into()),
+        _ => return Err(Preflight::Unverified),
     }
     let bands = source.tuner_bands();
     let (Some(first), Some(last)) = (bands.first(), bands.last()) else {
-        return Err("Cannot verify this tuner's frequency limits".into());
+        return Err(Preflight::Limits);
     };
     Ok(ReceiverGeometry {
         source_id: state.source_id.0,
@@ -66,7 +68,7 @@ fn geometry(state: &DspState) -> Result<ReceiverGeometry, String> {
 /// Cheap enough to obtain while streaming. Constructing the full preview
 /// plan and its FFT belongs on a worker, never on the receiver or GTK thread.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeReceiver, String> {
+pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeReceiver, Preflight> {
     let geometry = geometry(state)?;
     let center_hz = state.center_freq as u64;
     let unavailable = match plan::check_source(state, state.source_id, center_hz) {
@@ -85,7 +87,7 @@ pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeRece
     let bands = state
         .source
         .as_ref()
-        .ok_or("Receiver unavailable")?
+        .ok_or(Preflight::Unavailable)?
         .tuner_bands()
         .to_vec();
     Ok(RangeReceiver {
@@ -107,7 +109,7 @@ fn prepare(
         return Err("Range Search request expired. Start a new session".into());
     }
     state.last_range_session = Some(request.session);
-    let receiver = inspect_range(state)?;
+    let receiver = inspect_range(state).map_err(|e| e.to_string())?;
     if let Some(reason) = receiver.unavailable {
         return Err(reason);
     }
@@ -129,7 +131,10 @@ fn prepare(
         preview.plan
     } else {
         // Direct controller clients may start without an interactive preview.
-        receiver.plan(request.grid, &request.locked)?.plan
+        receiver
+            .plan(request.grid, &request.locked)
+            .map_err(|e| e.to_string())?
+            .plan
     };
     Ok((geometry, plan::profile(state, false), plan))
 }
@@ -215,7 +220,11 @@ impl Search {
     ) -> Result<Continuity, String> {
         let visit = self.sweep.status().visit;
         self.plan
-            .validate(self.grid, geometry(state)?, self.sweep.lockouts())
+            .validate(
+                self.grid,
+                geometry(state).map_err(|e| e.to_string())?,
+                self.sweep.lockouts(),
+            )
             .map_err(|e| e.to_string())?;
         let window = &self.plan.windows()[visit.window];
         let receiver = self
@@ -232,7 +241,7 @@ impl Search {
             Some(marker) if center.to_bits() == state.center_freq.to_bits() => marker,
             _ => super::confirm_stream(state, tx, center, true)?,
         };
-        if geometry(state)? != self.geometry {
+        if geometry(state).map_err(|e| e.to_string())? != self.geometry {
             return Err("Receiver changed during Range Search tune".into());
         }
         self.settling = Some(receiver);
@@ -321,7 +330,7 @@ impl Search {
                     .as_ref()
                     .ok_or("Receiver unavailable")?
                     .tuner_bands();
-                crate::messages::validate_bands(bands, &self.plan)?;
+                crate::messages::validate_bands(bands, &self.plan).map_err(|e| e.to_string())?;
                 self.sweep
                     .replan(
                         status.visit,
@@ -381,7 +390,7 @@ pub(in crate::controller) fn ready_to_read(state: &mut DspState, tx: &Tx) -> boo
         return true;
     };
     let result = search.output.check().map_err(String::from).and_then(|()| {
-        if geometry(state)? != search.geometry
+        if geometry(state).map_err(|e| e.to_string())? != search.geometry
             || !plan::same_display_center(state.center_freq, search.center())
         {
             Err("Range Search receiver changed".into())

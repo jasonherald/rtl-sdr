@@ -165,7 +165,7 @@ fn keyboard_focus_units_and_actions_fit_the_sidebar() {
     assert!(panel.master_switch.grab_focus());
     let req = rig.start();
     let v = visit(&req);
-    window(&req, v, 1);
+    window(&req, v);
     call(
         &req,
         Target {

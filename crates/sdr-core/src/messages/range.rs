@@ -15,7 +15,25 @@ use std::{
     },
 };
 
-use sdr_scanner::range::windows::{RangePlan, ReceiverGeometry};
+use sdr_scanner::range::windows::{RangePlan, ReceiverGeometry, WindowError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RangePreflightError {
+    #[error("Receiver unavailable")]
+    Unavailable,
+    #[error("Range Search needs a confirmed receiver sample rate")]
+    Rate,
+    #[error("Turn off direct sampling to search the RTL-SDR tuner range")]
+    DirectSampling,
+    #[error("Range Search needs a local Airspy or RTL-SDR with verified IQ")]
+    Unverified,
+    #[error("Cannot verify this tuner's frequency limits")]
+    Limits,
+    #[error(transparent)]
+    Plan(#[from] WindowError),
+    #[error("{0} Hz requires a tune inside a gap in this receiver's coverage")]
+    Gap(u64),
+}
 
 /// Verified receiver snapshot for a UI preview. The controller repeats
 /// preflight against live state on Start, even for an unchanged grid.
@@ -46,9 +64,12 @@ impl RangePreview {
 }
 
 impl RangeReceiver {
-    pub fn plan(self, grid: FrequencyGrid, locked: &BTreeSet<u64>) -> Result<RangePreview, String> {
-        let plan = RangePlan::new(grid, self.geometry, locked, self.center_hz)
-            .map_err(|e| e.to_string())?;
+    pub fn plan(
+        self,
+        grid: FrequencyGrid,
+        locked: &BTreeSet<u64>,
+    ) -> Result<RangePreview, RangePreflightError> {
+        let plan = RangePlan::new(grid, self.geometry, locked, self.center_hz)?;
         validate_bands(&self.bands, &plan)?;
         Ok(RangePreview {
             receiver: self,
@@ -60,16 +81,13 @@ impl RangeReceiver {
 pub(crate) fn validate_bands(
     bands: &[std::ops::RangeInclusive<u32>],
     plan: &RangePlan,
-) -> Result<(), String> {
+) -> Result<(), RangePreflightError> {
     if let Some(window) = plan
         .windows()
         .iter()
         .find(|w| !bands.iter().any(|b| b.contains(&w.tuner_hz)))
     {
-        return Err(format!(
-            "{} Hz requires a tune inside a gap in this receiver's coverage",
-            window.center_hz
-        ));
+        return Err(RangePreflightError::Gap(window.center_hz));
     }
     Ok(())
 }
@@ -146,8 +164,9 @@ pub struct RangeEvents {
 }
 
 impl RangeEvents {
-    /// One queue's worth of events, including the two reserved terminal slots.
-    pub const MAX_BATCH: usize = CAPACITY + 2;
+    /// One queue's worth of events, including the reserved slots for a final
+    /// hit end, an accepted lockout and the terminal report.
+    pub const MAX_BATCH: usize = CAPACITY + 3;
 
     pub fn try_recv(&self) -> Result<RangeEvent, mpsc::TryRecvError> {
         let event = self.rx.try_recv()?;
@@ -167,6 +186,14 @@ pub(crate) struct RangeOutput {
 }
 
 impl RangeRequest {
+    /// Replay exactly the windows that the GTK preview handed to Start.
+    #[cfg(feature = "test-support")]
+    pub fn prepared_windows_for_test(
+        &self,
+    ) -> Option<&[sdr_scanner::range::windows::SearchWindow]> {
+        self.preview.as_ref().map(|p| p.plan.windows())
+    }
+
     /// Drive the actual session queue from an isolated UI test.
     #[cfg(feature = "test-support")]
     pub fn emit_for_test(&self, visit: Visit, kind: RangeEventKind) -> Result<(), &'static str> {
@@ -191,7 +218,8 @@ impl RangeRequest {
         grid: FrequencyGrid,
         locked: BTreeSet<u64>,
     ) -> (Self, RangeEvents) {
-        // Reserve space for the last hit end and the terminal failure.
+        // An accepted exclusion must survive a full status queue, even
+        // when a call ends and the following window fails to start.
         let (tx, rx) = mpsc::sync_channel(RangeEvents::MAX_BATCH);
         let pending = Arc::new(AtomicUsize::new(0));
         let events = RangeOutput {
@@ -222,17 +250,66 @@ impl RangeOutput {
 
     pub(crate) fn send(&self, event: RangeEvent) -> Result<(), &'static str> {
         let pending = self.pending.upgrade().ok_or(DISCONNECTED)?;
-        let terminal = matches!(
+        let reserved = matches!(
             event.kind,
             RangeEventKind::HitEnded { .. }
+                | RangeEventKind::LockedOut(_)
+                | RangeEventKind::Rejected(_)
                 | RangeEventKind::Stopped
                 | RangeEventKind::Empty
                 | RangeEventKind::Failed(_)
         );
-        if !terminal && pending.load(Ordering::Relaxed) >= CAPACITY {
+        if !reserved && pending.load(Ordering::Relaxed) >= CAPACITY {
             return Err("Range Search event queue full");
         }
         pending.fetch_add(1, Ordering::Relaxed);
         self.tx.try_send(event).map_err(|_| DISCONNECTED)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdr_scanner::range::{RangeSettings, sweep::Phase};
+    #[test]
+    fn rejection_and_failure_can_always_follow_a_full_status_queue() {
+        for kind in [
+            RangeEventKind::Rejected("changed".into()),
+            RangeEventKind::Failed("lost".into()),
+        ] {
+            let grid = RangeSettings::new(150_000_000, 150_000_000)
+                .grid()
+                .expect("grid");
+            let source_id = SourceSelectionId(1);
+            let (request, events) =
+                RangeRequest::new(source_id, 1, 150_000_000, grid, BTreeSet::new());
+            let visit = Visit {
+                session: 1,
+                serial: 0,
+                window: 0,
+            };
+            let emit = |kind| {
+                request.events.send(RangeEvent {
+                    source_id,
+                    visit,
+                    kind,
+                })
+            };
+            let status = Status {
+                visit,
+                phase: Phase::Searching,
+                held: false,
+                target: None,
+            };
+            for _ in 0..CAPACITY {
+                assert!(emit(RangeEventKind::Status(status)).is_ok());
+            }
+            assert!(emit(RangeEventKind::Status(status)).is_err());
+            assert!(emit(kind).is_ok());
+            assert!(matches!(
+                events.try_iter().last().map(|e| e.kind),
+                Some(RangeEventKind::Rejected(_) | RangeEventKind::Failed(_))
+            ));
+        }
     }
 }

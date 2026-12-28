@@ -133,6 +133,7 @@ impl Ui {
             .set_visible(self.actions_for.get().is_some());
         self.active.set_visible(!selected);
         if !selected {
+            range.after_pass.set(None);
             self.preview.replace(Preview::default());
             self.status.set_subtitle("Off");
             if let Some(row) = self.master_row.upgrade() {
@@ -160,6 +161,7 @@ impl Ui {
         if self.state.range_search.live.borrow().is_some() {
             self.receive();
         } else {
+            self.resume_after_pass();
             self.preview_tick();
         }
     }

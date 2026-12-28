@@ -14,7 +14,7 @@ fn only_accepted_exclusions_persist_and_all_locked_recovers() {
         frequency_hz: LOW,
         first_end_sample: 1,
     };
-    window(&req, v, 1);
+    window(&req, v);
     call(&req, target, Phase::Listening, false);
     tick(panel);
     action(panel, "Lock out").emit_clicked();
@@ -52,6 +52,21 @@ fn only_accepted_exclusions_persist_and_all_locked_recovers() {
     assert!(panel.state_row.subtitle().unwrap().contains("new geometry"));
 }
 
+fn assert_window(rig: &Rig, panel: &ScannerPanel, req: &RangeRequest, index: usize) {
+    let windows = req.prepared_windows_for_test().unwrap();
+    assert_ne!(windows[0].center_hz, windows[1].center_hz);
+    let w = &windows[index];
+    let mhz = |f: u64| format!("{:.6}", f64::from(u32::try_from(f).unwrap()) / 1e6);
+    let first = mhz(w.channels_hz()[0]);
+    let last = mhz(*w.channels_hz().last().unwrap());
+    let text = panel.window_row.subtitle().unwrap();
+    assert!(text.contains(&format!("{} of 2", index + 1)));
+    assert!(text.contains(&format!("{first} to {last} MHz")));
+    assert!(text.contains(&format!("Center {} MHz", mhz(w.center_hz))));
+    let axis = rig.ctx.spectrum_handle.scanner_axis_lock().unwrap();
+    assert_eq!(axis.cluster_center_hz, Some(w.center_hz));
+}
+
 fn second_window(rig: &Rig) -> (Box<RangeRequest>, Target) {
     let panel = rig.panel();
     let ctx = &rig.ctx;
@@ -70,28 +85,30 @@ fn second_window(rig: &Rig) -> (Box<RangeRequest>, Target) {
         rig.rx.try_recv(),
         Ok(UiToDsp::SetFftEnabled(false))
     ));
-    window(&req, visit(&req), 2);
+    window(&req, visit(&req));
+    tick(panel);
+    assert_window(rig, panel, &req, 0);
     let v = Visit {
         serial: 1,
         window: 1,
         ..visit(&req)
     };
-    window(&req, v, 2);
+    window(&req, v);
     let target = Target {
         visit: v,
-        frequency_hz: LOW,
+        frequency_hz: req.prepared_windows_for_test().unwrap()[1].channels_hz()[0],
         first_end_sample: 21,
     };
     call(&req, target, Phase::Listening, false);
     crate::window::poll_receiver_display(ctx, &sdr_core::SharedFftBuffer::new(4));
-    assert!(panel.window_row.subtitle().unwrap().contains("2 of 2"));
+    assert_window(rig, panel, &req, 1);
+    let hz = f64::from(u32::try_from(target.frequency_hz).unwrap());
     assert_eq!(
-        panel.active_channel_row.subtitle().as_deref(),
-        Some("150.000000 MHz")
+        panel.active_channel_row.subtitle().unwrap().as_str(),
+        format!("{:.6} MHz", hz / 1e6)
     );
     let axis = ctx.spectrum_handle.scanner_axis_lock().unwrap();
-    assert_eq!(axis.active_channel_hz, Some(150_000_000.0));
-    assert_eq!(axis.cluster_center_hz, Some(LOW + 25_000));
+    assert_eq!(axis.active_channel_hz, Some(hz));
     (req, target)
 }
 
@@ -111,6 +128,7 @@ fn held_call_and_latest_window_survive_minimize_and_panel_rebuild() {
     tick(panel);
     let rebuilt = connect(&ctx.state, &ctx.spectrum_handle);
     let new = &rebuilt.scanner;
+    assert_window(&rig, new, &req, 1);
     assert!(new.master_switch.is_active());
     assert_eq!(new.mode_row.selected(), MODE_RANGE);
     assert_eq!(new.state_row.subtitle().as_deref(), Some("Held · quiet"));
@@ -121,9 +139,10 @@ fn held_call_and_latest_window_survive_minimize_and_panel_rebuild() {
         ..target
     };
     call(&req, next, Phase::Waiting, false);
-    window(&req, visit(&req), 2);
+    window(&req, visit(&req));
     tick(panel);
     tick(new);
+    assert_window(&rig, new, &req, 1);
     assert_eq!(
         new.state_row.subtitle().as_deref(),
         Some("Waiting for reply")
@@ -164,7 +183,7 @@ fn late_click_and_bookmark_events_cannot_affect_a_new_call() {
     let panel = rig.panel();
     let req = rig.start();
     let v = visit(&req);
-    window(&req, v, 1);
+    window(&req, v);
     verify_opening(&req, panel, v);
     let target = Target {
         visit: v,

@@ -35,12 +35,14 @@ impl Ui {
         let grid = selection.grid;
         let (request, events) =
             RangeRequest::new(source, id, plan.center_hz(), grid, selection.lockouts);
+        let parked_hz = request.center_hz;
         let start = UiToDsp::StartRangeSearch(Box::new(request.with_preview(plan)));
         if self.state.ui_tx.send(start).is_err() {
             self.finish("Receiver disconnected");
             return;
         }
         let live = Live {
+            parked_hz,
             id,
             source,
             grid,

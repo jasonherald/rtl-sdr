@@ -59,6 +59,7 @@ fn pinned_saved_tune() -> SavedTune {
         mode: DemodMode::Wfm,
         bandwidth_hz: SAVED_BANDWIDTH_HZ,
         was_running: false,
+        range_search: None,
         scanner_running: true, // pin: pre-AOS scan must come back at LOS
         // pin: pre-AOS audio-chain settings must come back at LOS
         squelch_enabled: true,

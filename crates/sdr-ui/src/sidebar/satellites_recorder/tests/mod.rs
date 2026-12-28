@@ -59,6 +59,7 @@ pub(crate) fn default_tune() -> SavedTune {
         mode: DemodMode::Wfm,
         bandwidth_hz: 200_000,
         was_running: true,
+        range_search: None,
         scanner_running: false,
         squelch_enabled: false,
         auto_squelch_enabled: false,
