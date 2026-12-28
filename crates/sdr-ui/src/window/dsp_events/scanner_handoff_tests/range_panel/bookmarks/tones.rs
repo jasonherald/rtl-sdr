@@ -96,7 +96,7 @@ fn bookmark_checks_for_conflicting_tones_before_the_next_paint() {
 
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
-fn clear_removes_live_tone_without_losing_the_channel() {
+fn clear_preserves_current_tone_without_recreating_the_row() {
     let app = Browser::new(None);
     let req = app.start();
     let panel = app.rig.panel();
@@ -113,6 +113,43 @@ fn clear_removes_live_tone_without_losing_the_channel() {
             .contains("CTCSS")
     );
     panel.history.clear.emit_clicked();
+    assert!(panel.history.list.row_at_index(0).is_none());
+    assert!(
+        panel
+            .active_channel_row
+            .subtitle()
+            .unwrap()
+            .contains("CTCSS 100.0 Hz")
+    );
+    action(panel, "Bookmark").emit_clicked();
+    assert!(choice(&app).unwrap().title().contains("100.0 Hz"));
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn identification_can_complete_after_clear_but_cannot_cross_calls() {
+    let app = Browser::new(None);
+    let req = app.start();
+    let panel = app.rig.panel();
+    let id = history::begin(&req, HIGH, 1);
+    call(&req, id, Phase::Listening, false);
+    tick(panel);
+    panel.history.clear.emit_clicked();
+    req.progress_for_test(measurement(id, 123.0));
+    tick(panel);
+    assert!(panel.history.list.row_at_index(0).is_none());
+    assert!(
+        panel
+            .active_channel_row
+            .subtitle()
+            .unwrap()
+            .contains("CTCSS 123.0 Hz")
+    );
+    end(&req, measurement(id, 123.0));
+    let next = history::begin(&req, HIGH, 5);
+    call(&req, next, Phase::Listening, false);
+    req.progress_for_test(measurement(id, 123.0));
+    tick(panel);
     assert_eq!(
         panel.active_channel_row.subtitle().as_deref(),
         Some("150.012500 MHz")

@@ -45,11 +45,15 @@ pub(crate) struct Summary {
 impl Summary {
     /// Do not suggest the previous transmission's tone on a fresh call.
     pub fn tone(self) -> CtcssReading {
-        if self.tones.observed == CtcssReading::Mixed {
-            CtcssReading::Mixed
-        } else {
-            self.tones.latest
-        }
+        reading(self.tones)
+    }
+}
+
+fn reading(tones: RangeTones) -> CtcssReading {
+    if tones.observed == CtcssReading::Mixed {
+        CtcssReading::Mixed
+    } else {
+        tones.latest
     }
 }
 
@@ -67,6 +71,8 @@ struct Open {
     heard: SystemTime,
     credited: Duration,
     last_sample: u64,
+    // The current transmission can outlive its discovery row after Clear.
+    tones: RangeTones,
 }
 
 #[derive(Default)]
@@ -116,8 +122,11 @@ impl History {
         self.open
             .as_ref()
             .filter(|call| call.target == target)
-            .and_then(|_| self.rows.get(&target.frequency_hz))
-            .map_or(CtcssReading::Unknown, |row| row.tone())
+            .map_or(CtcssReading::Unknown, |call| {
+                self.rows
+                    .get(&target.frequency_hz)
+                    .map_or_else(|| reading(call.tones), |row| row.tone())
+            })
     }
 
     fn changed(&mut self) {
@@ -126,7 +135,6 @@ impl History {
 
     pub fn clear(&mut self) {
         self.rows.clear();
-        self.open = None;
         self.selected = None;
         self.incomplete = false;
         self.evicted = false;
@@ -168,6 +176,7 @@ impl History {
                 return;
             }
             if visit.session != old.session && Some(old.session) != resumed_from {
+                self.open = None;
                 self.clear();
             } else {
                 self.retire(false);
@@ -246,6 +255,7 @@ impl History {
             heard,
             credited: Duration::ZERO,
             last_sample: hit.start_sample,
+            tones: RangeTones::default(),
         });
         self.changed();
     }
@@ -272,17 +282,19 @@ impl History {
         else {
             return;
         };
+        let delta = active.saturating_sub(call.credited);
+        call.credited = active;
+        call.last_sample = totals.last_open_sample;
+        call.tones.latest = totals.tones.latest;
+        call.tones.observed = call.tones.observed.combine(totals.tones.observed);
+        // Keep tracking validated progress without recreating a cleared row.
         let Some(row) = self.rows.get_mut(&call.target.frequency_hz) else {
             return;
         };
-        row.active = row
-            .active
-            .saturating_add(active.saturating_sub(call.credited));
+        row.active = row.active.saturating_add(delta);
         row.tones.latest = totals.tones.latest;
         row.tones.observed = row.tones.observed.combine(totals.tones.observed);
         row.last = last;
-        call.credited = active;
-        call.last_sample = totals.last_open_sample;
         if let Some(peak) = totals.peak_if_dbfs.filter(|p| p.is_finite()) {
             row.peak_if_dbfs = Some(row.peak_if_dbfs.map_or(peak, |prior| prior.max(peak)));
         }
@@ -316,10 +328,10 @@ impl History {
     }
 
     fn retire(&mut self, totals_received: bool) {
-        if let Some(call) = self.open.take() {
-            if let Some(row) = self.rows.get_mut(&call.target.frequency_hz) {
-                row.interrupted = true;
-            }
+        if let Some(call) = self.open.take()
+            && let Some(row) = self.rows.get_mut(&call.target.frequency_hz)
+        {
+            row.interrupted = true;
             self.incomplete |= !totals_received;
             self.changed();
         }
