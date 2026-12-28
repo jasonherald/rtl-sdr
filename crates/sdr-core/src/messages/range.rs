@@ -27,12 +27,33 @@ pub struct RangeReceiver {
     pub unavailable: Option<String>,
 }
 
+/// Keep the validated plan and its receiver snapshot inseparable. GTK can
+/// display the count and hand the plan back without cloning its windows.
+#[derive(Debug)]
+pub struct RangePreview {
+    pub(crate) receiver: RangeReceiver,
+    pub(crate) plan: RangePlan,
+}
+
+impl RangePreview {
+    pub fn window_count(&self) -> usize {
+        self.plan.windows().len()
+    }
+
+    pub fn center_hz(&self) -> u64 {
+        self.receiver.center_hz
+    }
+}
+
 impl RangeReceiver {
-    pub fn plan(&self, grid: FrequencyGrid, locked: &BTreeSet<u64>) -> Result<RangePlan, String> {
+    pub fn plan(self, grid: FrequencyGrid, locked: &BTreeSet<u64>) -> Result<RangePreview, String> {
         let plan = RangePlan::new(grid, self.geometry, locked, self.center_hz)
             .map_err(|e| e.to_string())?;
         validate_bands(&self.bands, &plan)?;
-        Ok(plan)
+        Ok(RangePreview {
+            receiver: self,
+            plan,
+        })
     }
 }
 
@@ -63,7 +84,7 @@ pub struct RangeRequest {
     pub grid: FrequencyGrid,
     pub locked: BTreeSet<u64>,
     pub(crate) events: RangeOutput,
-    pub(crate) preview: Option<RangeReceiver>,
+    pub(crate) preview: Option<RangePreview>,
 }
 
 #[derive(Debug)]
@@ -158,7 +179,7 @@ impl RangeRequest {
 
     /// Require that the preview still describes this receiver on takeover.
     #[must_use]
-    pub fn with_preview(mut self, preview: RangeReceiver) -> Self {
+    pub fn with_preview(mut self, preview: RangePreview) -> Self {
         self.preview = Some(preview);
         self
     }

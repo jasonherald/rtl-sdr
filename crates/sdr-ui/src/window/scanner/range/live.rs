@@ -17,8 +17,8 @@ impl Ui {
             self.show_live(live);
             return;
         }
-        let ready = self.preview.borrow().approved(self);
-        let (selection, receiver) = match ready {
+        let ready = self.preview.borrow_mut().approved(self);
+        let (selection, plan) = match ready {
             Ok(pair) => pair,
             Err(reason) => {
                 self.switch(false, false, &reason);
@@ -34,8 +34,8 @@ impl Ui {
         let source = self.state.source_id.get();
         let grid = selection.grid;
         let (request, events) =
-            RangeRequest::new(source, id, receiver.center_hz, grid, selection.lockouts);
-        let start = UiToDsp::StartRangeSearch(Box::new(request.with_preview(receiver)));
+            RangeRequest::new(source, id, plan.center_hz(), grid, selection.lockouts);
+        let start = UiToDsp::StartRangeSearch(Box::new(request.with_preview(plan)));
         if self.state.ui_tx.send(start).is_err() {
             self.finish("Receiver disconnected");
             return;

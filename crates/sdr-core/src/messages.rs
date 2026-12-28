@@ -38,7 +38,9 @@ impl IqRecordingSummary {
 
 use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
 mod range;
-pub use range::{RangeEvent, RangeEventKind, RangeEvents, RangeHit, RangeReceiver, RangeRequest};
+pub use range::{
+    RangeEvent, RangeEventKind, RangeEvents, RangeHit, RangePreview, RangeReceiver, RangeRequest,
+};
 pub(crate) use range::{RangeOutput, validate_bands};
 mod cluster;
 pub use cluster::{ClusterEvent, ClusterSpeech, ClusterStatus, ClusterWindowRequest};

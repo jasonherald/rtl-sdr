@@ -83,7 +83,7 @@ fn second_window(rig: &Rig) -> (Box<RangeRequest>, Target) {
         first_end_sample: 21,
     };
     call(&req, target, Phase::Listening, false);
-    tick(panel);
+    crate::window::poll_receiver_display(ctx, &sdr_core::SharedFftBuffer::new(4));
     assert!(panel.window_row.subtitle().unwrap().contains("2 of 2"));
     assert_eq!(
         panel.active_channel_row.subtitle().as_deref(),

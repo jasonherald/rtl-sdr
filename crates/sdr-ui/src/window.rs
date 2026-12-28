@@ -1422,17 +1422,20 @@ pub fn build_window(
                 }
             }
         }
-        // Apply the latest range visit before matching its FFT tag. This
-        // stays live when the waterfall is disabled or the tray is hidden.
-        if let Some(tick) = dsp_event_ctx.scanner_panel.range_tick.get() {
-            tick();
-        }
-        // Apply queued window changes before evaluating the latest FFT tag.
-        spectrum_handle.poll_receiver_frame(&fft_shared);
+        poll_receiver_display(&dsp_event_ctx, &fft_shared);
         glib::ControlFlow::Continue
     });
 
     Some(state)
+}
+
+/// Drain receiver visits before matching the newest FFT tag. Range events
+/// must still reach the panel when minimized or the waterfall is disabled.
+fn poll_receiver_display(ctx: &DspEventCtx, fft: &sdr_core::SharedFftBuffer) {
+    if let Some(tick) = ctx.scanner_panel.range_tick.get() {
+        tick();
+    }
+    ctx.spectrum_handle.poll_receiver_frame(fft);
 }
 
 // "Tune to satellite" closure used by the Satellites panel's

@@ -1,5 +1,5 @@
 use super::Ui;
-use crate::messages::{RangeReceiver, UiToDsp};
+use crate::messages::{RangePreview, RangeReceiver, UiToDsp};
 use crate::state::range_search::{Edit, Selection};
 use gtk4::gio;
 use libadwaita::prelude::*;
@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 type Snapshot = Result<RangeReceiver, String>;
-type Count = Result<usize, String>;
+type Planned = Result<RangePreview, String>;
 
 /// At most one outstanding inspection per form. Editing drops the old
 /// reply channels, so neither a late inspection nor a slow plan can enable
@@ -20,8 +20,8 @@ pub(super) struct Preview {
     next_check: Option<Instant>,
     inspection: Option<mpsc::Receiver<Snapshot>>,
     receiver: Option<RangeReceiver>,
-    planning: Option<mpsc::Receiver<Count>>,
-    windows: Option<Count>,
+    planning: Option<mpsc::Receiver<Planned>>,
+    plan: Option<Planned>,
     reason: Option<String>,
     pub(super) last_label: Option<String>,
 }
@@ -42,7 +42,7 @@ impl Preview {
         }
         self.receiver.clone_from(&receiver);
         self.planning = None;
-        self.windows = None;
+        self.plan = None;
         let Some(selection) = self.selection.clone() else {
             return;
         };
@@ -53,9 +53,7 @@ impl Preview {
             // Dense plans build a real detector and FFT. Keep that work
             // off both the GTK event loop and the streaming DSP thread.
             gio::spawn_blocking(move || {
-                let result = receiver
-                    .plan(selection.grid, &selection.lockouts)
-                    .map(|plan| plan.windows().len());
+                let result = receiver.plan(selection.grid, &selection.lockouts);
                 let _ = reply.try_send(result);
             });
         }
@@ -77,15 +75,18 @@ impl Preview {
         if let Some(answer) = poll(&mut self.inspection) {
             self.accept(ui, answer);
         }
-        if let Some(count) = poll(&mut self.planning) {
+        if let Some(plan) = poll(&mut self.planning) {
             if let Some(selection) = &self.selection {
-                ui.show_grid(selection, count.as_ref().ok().copied());
+                ui.show_grid(
+                    selection,
+                    plan.as_ref().ok().map(RangePreview::window_count),
+                );
             }
-            self.windows = Some(count);
+            self.plan = Some(plan);
         }
     }
 
-    fn ready(&self, ui: &Ui) -> Result<&RangeReceiver, String> {
+    fn ready(&self, ui: &Ui) -> Result<(), String> {
         if ui.state.satellite_blocks_tuning() {
             return Err("A satellite pass has the receiver".into());
         }
@@ -111,17 +112,19 @@ impl Preview {
         if let Some(reason) = &receiver.unavailable {
             return Err(reason.clone());
         }
-        match &self.windows {
+        match &self.plan {
             None => Err("Planning windows…".into()),
             Some(Err(error)) => Err(error.clone()),
-            Some(Ok(0)) => Err("Unlock a frequency to start".into()),
-            Some(Ok(_)) => Ok(receiver),
+            Some(Ok(plan)) if plan.window_count() == 0 => Err("Unlock a frequency to start".into()),
+            Some(Ok(_)) => Ok(()),
         }
     }
 
-    pub(super) fn approved(&self, ui: &Ui) -> Result<(Selection, RangeReceiver), String> {
-        let selection = self.selection.clone().ok_or("Check the range settings")?;
-        Ok((selection, self.ready(ui)?.clone()))
+    pub(super) fn approved(&mut self, ui: &Ui) -> Result<(Selection, RangePreview), String> {
+        self.ready(ui)?;
+        let selection = self.selection.take().ok_or("Check the range settings")?;
+        let plan = self.plan.take().ok_or("Planning windows…")??;
+        Ok((selection, plan))
     }
 }
 

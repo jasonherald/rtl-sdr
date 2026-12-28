@@ -98,7 +98,7 @@ pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeRece
 
 fn prepare(
     state: &mut DspState,
-    request: &RangeRequest,
+    request: &mut RangeRequest,
 ) -> Result<(ReceiverGeometry, ClusterConfig, RangePlan), String> {
     if state
         .last_range_session
@@ -113,16 +113,29 @@ fn prepare(
     }
     if receiver.geometry.source_id != request.source_id.0
         || receiver.center_hz != request.center_hz
-        || request.preview.as_ref().is_some_and(|old| *old != receiver)
+        || request
+            .preview
+            .as_ref()
+            .is_some_and(|old| old.receiver != receiver)
     {
         return Err("Receiver changed. Check the updated preview and start again".into());
     }
-    let plan = receiver.plan(request.grid, &request.locked)?;
-    Ok((receiver.geometry, plan::profile(state, false), plan))
+    let geometry = receiver.geometry;
+    let plan = if let Some(preview) = request.preview.take() {
+        preview
+            .plan
+            .validate(request.grid, geometry, &request.locked)
+            .map_err(|e| e.to_string())?;
+        preview.plan
+    } else {
+        // Direct controller clients may start without an interactive preview.
+        receiver.plan(request.grid, &request.locked)?.plan
+    };
+    Ok((geometry, plan::profile(state, false), plan))
 }
 
-pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, request: RangeRequest) {
-    let prepared = prepare(state, &request);
+pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, mut request: RangeRequest) {
+    let prepared = prepare(state, &mut request);
     let visit = Visit {
         session: request.session,
         serial: 0,
