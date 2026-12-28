@@ -23,10 +23,13 @@ fn receiver() -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
     (rig, cursor, signal)
 }
 
-fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: bool) {
-    let (mut rig, cursor, signal) = receiver();
-    let (tx, transcript) = mpsc::sync_channel(512);
-    rig.command(UiToDsp::EnableTranscription(tx));
+fn start_call(
+    rig: &mut Rig,
+    signal: &mpsc::Sender<replay::Burst>,
+    mode: Mode,
+    tone_hz: Option<f64>,
+    gate: CtcssMode,
+) -> u64 {
     let mut channel = bookmark(OFFSET);
     channel.ctcss = Some(gate);
     let hz = channel.key.frequency_hz;
@@ -39,7 +42,7 @@ fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: 
         })
         .expect("connected replay");
     start_scan(
-        &mut rig,
+        rig,
         mode,
         vec![
             channel,
@@ -48,7 +51,29 @@ fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: 
             bookmark(AWAY + OFFSET),
         ],
     );
+    hz
+}
 
+fn check_transcript(rx: &mpsc::Receiver<TranscriptionInput>, muted: bool, read: usize) -> bool {
+    let mut opened = false;
+    for event in rx.try_iter() {
+        match event {
+            TranscriptionInput::SquelchOpened => {
+                assert!(!muted, "transcription opened at read {read}");
+                opened = true;
+            }
+            TranscriptionInput::Samples(_) => assert!(!muted),
+            _ => (),
+        }
+    }
+    opened
+}
+
+fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: bool) {
+    let (mut rig, cursor, signal) = receiver();
+    let (tx, transcript) = mpsc::sync_channel(512);
+    rig.command(UiToDsp::EnableTranscription(tx));
+    let hz = start_call(&mut rig, &signal, mode, tone_hz, gate);
     let mut first = None;
     let mut advanced = false;
     let mut opened = false;
@@ -69,16 +94,7 @@ fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: 
                 read * 10
             );
         }
-        for event in transcript.try_iter() {
-            match event {
-                TranscriptionInput::SquelchOpened => {
-                    assert!(!muted, "transcription opened at read {read}");
-                    opened = true;
-                }
-                TranscriptionInput::Samples(_) => assert!(!muted),
-                _ => (),
-            }
-        }
+        opened |= check_transcript(&transcript, muted, read);
         if let Some(owner) = audible_owner(&rig.state) {
             assert_eq!(owner, hz);
             first.get_or_insert(read);
