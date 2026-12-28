@@ -14,6 +14,7 @@ fn frame(tag: Option<u64>, db: f32) -> SharedFftBuffer {
             center_hz: tag.unwrap_or(FIRST) as f64,
             span_hz: 200_000.0,
             cluster_center_hz: tag,
+            ..FftGeometry::default()
         },
     )
 }

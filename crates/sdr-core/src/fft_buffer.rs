@@ -31,6 +31,8 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct FftGeometry {
     pub source_id: crate::messages::SourceSelectionId,
+    pub local_tuner: bool,
+    pub converter_offset_hz: f64,
     pub center_hz: f64,
     pub span_hz: f64,
     pub cluster_center_hz: Option<u64>,
@@ -165,6 +167,7 @@ mod tests {
             center_hz: 200.0,
             span_hz: 2_500_000.0,
             cluster_center_hz: Some(200),
+            ..FftGeometry::default()
         };
         buf.write(&[1.0]);
         buf.write_frame(&[2.0], visit);

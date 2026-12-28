@@ -126,6 +126,15 @@ impl RangeSearch {
         })
     }
 
+    pub(crate) fn preview(&self, grid: FrequencyGrid) -> Result<Selection, PreferencesError> {
+        let prefs = self.prefs.borrow();
+        let saved = prefs.as_ref().map_err(|_| PreferencesError::Conflict)?;
+        Ok(Selection {
+            grid,
+            lockouts: saved.lockouts_for(Some(grid)).clone(),
+        })
+    }
+
     pub fn unsaved(&self) -> bool {
         self.prefs
             .borrow()

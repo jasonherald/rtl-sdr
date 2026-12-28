@@ -129,12 +129,13 @@ impl Ui {
         let last = centers.next_back().unwrap_or(first);
         let upper = grid.settings().upper_hz;
         let mut info = format!(
-            "{} · {} to {} MHz\n{} centers · {} locked",
+            "{} · {} to {} MHz\n{} centers · {} locked\n{} kHz step",
             direction(grid),
             mhz(first),
             mhz(last),
             grid.count(),
-            selection.lockouts.len()
+            selection.lockouts.len(),
+            khz(grid.settings().spacing_hz)
         );
         if let Some(n) = windows {
             let _ = write!(info, " · {n} {}", if n == 1 { "window" } else { "windows" });

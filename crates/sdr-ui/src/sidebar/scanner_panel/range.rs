@@ -12,6 +12,7 @@ pub(crate) struct RangeRows {
     pub bandwidth: adw::EntryRow,
     pub direction: adw::ComboRow,
     pub preview: adw::ActionRow,
+    pub cancel: gtk4::Button,
     pub timing: adw::PreferencesGroup,
     pub dwell: adw::SpinRow,
     pub hang: adw::SpinRow,
@@ -91,6 +92,10 @@ impl RangeRows {
         }
         grid.add(&direction);
         grid.add(&preview);
+        let cancel = gtk4::Button::with_label("Cancel selected range");
+        cancel.set_visible(false);
+        cancel.set_margin_top(6);
+        grid.add(&cancel);
         let (timing, dwell, hang) = range_timing();
         let (exclusions, locked, unlock, clear) = exclusions();
         let actions = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -105,6 +110,7 @@ impl RangeRows {
             bandwidth,
             direction,
             preview,
+            cancel,
             timing,
             dwell,
             hang,

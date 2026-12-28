@@ -202,14 +202,17 @@ impl Ui {
                 return;
             }
             view.draft = None;
-            let result = self
-                .state
-                .range_search
-                .apply(Edit::Select(grid), |selection| {
-                    self.show_grid(&selection, None);
-                    self.show_exclusions(&selection);
-                    view.selection = Some(selection);
-                });
+            let range = &self.state.range_search;
+            let mut display = |selection| {
+                self.show_grid(&selection, None);
+                self.show_exclusions(&selection);
+                view.selection = Some(selection);
+            };
+            let result = if self.original.borrow().is_some() {
+                range.preview(grid).map(&mut display)
+            } else {
+                range.apply(Edit::Select(grid), display)
+            };
             if let Err(error) = result {
                 self.switch(false, false, &error.to_string());
                 self.rows.preview.set_subtitle(&error.to_string());

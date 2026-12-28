@@ -529,6 +529,10 @@ pub fn build_window(
     );
 
     wire_activity_bar_clicks(&left_activity_bar, &left_stack, &left_split_view);
+    spectrum_handle
+        .selection
+        .sidebar
+        .set(left_activity_bar.buttons.get("scanner"));
     wire_activity_bar_clicks(&right_activity_bar, &right_stack, &right_split_view);
 
     // Persistence — wire AFTER the seed so the initial sets don't

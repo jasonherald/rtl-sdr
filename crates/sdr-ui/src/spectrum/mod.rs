@@ -14,6 +14,7 @@ pub mod waterfall;
 mod build;
 mod handle;
 mod interaction;
+pub(crate) mod selection;
 
 pub use build::build_spectrum_view;
 pub use handle::{ScannerAxisLock, SpectrumHandle};

@@ -36,7 +36,7 @@ fn fresh_install_validates_before_f8_and_stops_while_tuning() {
     assert_eq!(panel.state_row.subtitle().as_deref(), Some("Stopped"));
 }
 
-fn restored() -> Rig {
+pub(super) fn restored() -> Rig {
     let settings = sdr_scanner::range::RangeSettings {
         direction: sdr_scanner::range::Direction::Down,
         hang_ms: 900,
