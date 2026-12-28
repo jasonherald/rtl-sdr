@@ -36,6 +36,7 @@ use crate::messages::UiToDsp;
 /// widget refcount cycle. Per the 8-parameter gate (#819,
 /// PR #880 `ClientSetupDeps` precedent).
 pub(super) struct SpectrumShared {
+    pub(super) selection: Rc<super::selection::Tool>,
     pub(super) vfo_state: Rc<RefCell<VfoState>>,
     pub(super) fft_state: Rc<RefCell<Option<FftPlotState>>>,
     pub(super) waterfall_state: Rc<RefCell<Option<WaterfallState>>>,
@@ -56,6 +57,7 @@ pub(super) struct SpectrumShared {
 /// gate (#819).
 pub(super) fn new_spectrum_shared() -> Rc<SpectrumShared> {
     Rc::new(SpectrumShared {
+        selection: super::selection::Tool::new(),
         vfo_state: Rc::new(RefCell::new(VfoState::default())),
         fft_state: Rc::new(RefCell::new(None)),
         waterfall_state: Rc::new(RefCell::new(None)),
@@ -111,9 +113,10 @@ pub fn build_spectrum_view(
     let waterfall_area = build_waterfall_area(&shared);
     let signal_history_area = build_signal_history_area(&shared);
 
-    // Attach interaction gestures to both the waterfall and FFT areas.
+    // Both panes support selecting. Tuning and filter edits remain waterfall-only.
     attach_click_gesture(&waterfall_area, &shared, dsp_tx.clone());
     attach_drag_gesture(&waterfall_area, &shared, dsp_tx);
+    fft_area.add_controller(shared.selection.drag_gesture());
     // Scroll-to-zoom on both spectrum panes. They share `vfo_state`, so each
     // zoom redraws both panes to keep them in sync. Per #657.
     attach_scroll_gesture(&fft_area, &waterfall_area, &shared);
@@ -124,6 +127,7 @@ pub fn build_spectrum_view(
         &waterfall_area,
         &signal_history_area,
         &vfo_reset_button,
+        &shared.selection,
     );
 
     let handle = spectrum_handle_from(
@@ -149,6 +153,8 @@ fn spectrum_handle_from(
     vfo_reset_button: gtk4::Button,
 ) -> SpectrumHandle {
     SpectrumHandle {
+        selection: Rc::clone(&shared.selection),
+        converter_offset_hz: Cell::new(0.0),
         fft_state: Rc::clone(&shared.fft_state),
         waterfall_state: Rc::clone(&shared.waterfall_state),
         signal_history_state: Rc::clone(&shared.signal_history_state),
@@ -207,6 +213,7 @@ fn assemble_spectrum_layout(
     waterfall_area: &gtk4::DrawingArea,
     signal_history_area: &gtk4::DrawingArea,
     vfo_reset_button: &gtk4::Button,
+    selection: &Rc<super::selection::Tool>,
 ) -> gtk4::Box {
     let paned = gtk4::Paned::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -233,6 +240,7 @@ fn assemble_spectrum_layout(
     let spectrum_overlay = gtk4::Overlay::builder().hexpand(true).vexpand(true).build();
     spectrum_overlay.set_child(Some(&paned));
     spectrum_overlay.add_overlay(vfo_reset_button);
+    selection.install(&spectrum_overlay, fft_area, waterfall_area);
 
     // Wrap the signal history DrawingArea in a collapsible expander.
     let expander = gtk4::Expander::builder()
@@ -311,6 +319,7 @@ fn install_fft_draw_func(area: &gtk4::DrawingArea, shared: &Rc<SpectrumShared>) 
             );
 
             s.vfo_renderer.render(cr, &vfo, width, height);
+            shared.selection.paint(cr, width, height);
         }
     });
 }
@@ -409,6 +418,7 @@ fn build_waterfall_area(shared: &Rc<SpectrumShared>) -> gtk4::DrawingArea {
             );
 
             s.vfo_renderer.render(cr, &vfo, width, height);
+            shared.selection.paint(cr, width, height);
         }
     });
 

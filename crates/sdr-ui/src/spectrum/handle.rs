@@ -22,6 +22,8 @@ use crate::spectrum::AVERAGING_ALPHA;
 /// Obtained from `build_spectrum_view` and used by the `DspToUi::FftData`
 /// handler to update both the FFT plot and waterfall with real DSP data.
 pub struct SpectrumHandle {
+    pub(crate) selection: Rc<super::selection::Tool>,
+    pub(super) converter_offset_hz: Cell<f64>,
     // Fields are `pub(super)` (not private) because
     // `build::build_spectrum_view` constructs this struct with a
     // literal from its sibling module post-#819-split; nothing
@@ -147,16 +149,29 @@ impl SpectrumHandle {
                 .and_then(|lock| lock.cluster_center_hz);
             let center = cluster.map_or(self.center_freq.get(), |hz| hz as f64);
             if geometry.source_id == source
+                && geometry.converter_offset_hz.to_bits()
+                    == self.converter_offset_hz.get().to_bits()
                 && geometry.cluster_center_hz == cluster
                 && geometry.center_hz.to_bits() == center.to_bits()
                 && geometry.span_hz.to_bits() == self.full_bandwidth.get().to_bits()
             {
                 self.push_fft_data(data);
+                self.selection.capture(geometry);
             }
         });
     }
 
+    /// Use the acknowledged mapping, never an optimistic edit. The DSP
+    /// can reject a converter change without changing the current stream.
+    pub(crate) fn set_converter_offset(&self, active_hz: f64) {
+        if self.converter_offset_hz.replace(active_hz).to_bits() != active_hz.to_bits() {
+            self.reset_trace();
+            self.update_waterfall_axis(true);
+        }
+    }
+
     fn reset_trace(&self) {
+        self.selection.invalidate();
         self.avg_buffer.borrow_mut().clear();
         if let Some(plot) = self.fft_state.borrow_mut().as_mut() {
             plot.current_data.clear();
@@ -210,6 +225,7 @@ impl SpectrumHandle {
         if let Some(s) = self.waterfall_state.borrow_mut().as_mut() {
             let target_width = waterfall::supported_texture_width_for(data.len());
             if target_width != s.renderer.texture_width() {
+                self.selection.invalidate();
                 s.renderer.resize(data.len());
             }
             // Scanner-axis lock takes precedence: project narrow
@@ -288,6 +304,7 @@ impl SpectrumHandle {
     /// isn't currently playing (no incoming data to trigger a
     /// natural redraw).
     pub fn clear_displays(&self) {
+        self.selection.invalidate();
         if let Some(s) = self.waterfall_state.borrow_mut().as_mut() {
             s.renderer.clear();
         }
@@ -527,6 +544,9 @@ impl SpectrumHandle {
     /// with the gesture, so they don't need to go through this
     /// method. Per issue #341.
     pub fn set_vfo_offset(&self, offset_hz: f64) {
+        if self.vfo_offset_hz().to_bits() != offset_hz.to_bits() {
+            self.selection.cancel();
+        }
         self.vfo_state.borrow_mut().offset_hz = offset_hz;
         self.fft_area.queue_draw();
         self.waterfall_area.queue_draw();

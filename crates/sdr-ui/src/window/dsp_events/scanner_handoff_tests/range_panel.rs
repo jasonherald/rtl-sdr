@@ -14,6 +14,7 @@ mod calls;
 mod controls;
 mod handoff;
 mod history;
+mod selection;
 
 fn toggle_scanner(switch: &gtk4::Switch) {
     let f8 = crate::shortcuts::scanner_action(switch);

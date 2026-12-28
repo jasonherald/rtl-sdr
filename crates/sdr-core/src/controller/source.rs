@@ -1796,6 +1796,9 @@ pub(super) fn handle_set_converter_offset(
         let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
     } else {
         super::wefax::reset_if_retuned(state, previous_offset_hz, offset_hz);
+        if previous_offset_hz.to_bits() != offset_hz.to_bits() {
+            state.frontend.reset_fft_accumulation();
+        }
     }
     let _ = dsp_tx.send(DspToUi::ConverterOffsetApplied {
         requested_hz: offset_hz,

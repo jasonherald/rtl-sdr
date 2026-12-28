@@ -46,6 +46,9 @@ fn on_spectrum_click(
     dsp_tx: &std::sync::mpsc::Sender<UiToDsp>,
     x: f64,
 ) {
+    if shared.selection.select.is_active() {
+        return;
+    }
     let width = f64::from(area.width());
 
     // Scanner-locked path: the X axis represents an
@@ -93,14 +96,14 @@ fn on_spectrum_click(
     );
     drop(vfo);
 
-    send_vfo_gesture(shared, dsp_tx, offset, None);
+    send_vfo_gesture(&shared.vfo_offset_callback, dsp_tx, offset, None);
     area.queue_draw();
 }
 
 /// Only a queued offset will have a receiver reply. Notify GTK after
 /// releasing the overlay borrow and successfully sending the offset.
 fn send_vfo_gesture(
-    shared: &SpectrumShared,
+    callback: &super::VfoOffsetCallback,
     dsp_tx: &std::sync::mpsc::Sender<UiToDsp>,
     offset: f64,
     bandwidth: Option<f64>,
@@ -112,7 +115,7 @@ fn send_vfo_gesture(
     if let Some(width) = bandwidth {
         let _ = dsp_tx.send(UiToDsp::SetBandwidth(width));
     }
-    if let Some(cb) = shared.vfo_offset_callback.borrow().as_ref() {
+    if let Some(cb) = callback.borrow().as_ref() {
         cb(offset);
     }
 }
@@ -152,7 +155,9 @@ pub(super) fn attach_drag_gesture(
     shared: &Rc<SpectrumShared>,
     dsp_tx: std::sync::mpsc::Sender<UiToDsp>,
 ) {
-    let drag = gtk4::GestureDrag::new();
+    // The waterfall's gesture carries both selection and tuning handlers.
+    // The FFT pane has its own gesture with selection handlers only.
+    let drag = shared.selection.drag_gesture();
 
     // Snapshot of VFO state at drag start, for computing deltas.
     let drag_start_offset_hz: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
@@ -167,7 +172,9 @@ pub(super) fn attach_drag_gesture(
         let Some(area) = area_weak_begin.upgrade() else {
             return;
         };
-        on_drag_begin(&area, &shared_begin, &start_offset, &start_bw, x);
+        if !shared_begin.selection.select.is_active() {
+            on_drag_begin(&area, &shared_begin, &start_offset, &start_bw, x);
+        }
     });
 
     // On drag update: move VFO or adjust bandwidth.
@@ -179,6 +186,9 @@ pub(super) fn attach_drag_gesture(
         let Some(area) = area_weak_update.upgrade() else {
             return;
         };
+        if shared_update.selection.select.is_active() {
+            return;
+        }
         on_drag_update(
             &area,
             &shared_update,
@@ -191,7 +201,7 @@ pub(super) fn attach_drag_gesture(
 
     // On drag end: clear drag state.
     let shared_end = Rc::clone(shared);
-    drag.connect_drag_end(move |_gesture, _offset_x, _offset_y| {
+    drag.connect_drag_end(move |_, _, _| {
         let mut vfo = shared_end.vfo_state.borrow_mut();
         vfo.dragging = false;
         vfo.bw_dragging = None;
@@ -288,7 +298,7 @@ fn on_drag_update(
         vfo.offset_hz = start_offset.get() + delta_hz;
         let offset = vfo.offset_hz;
         drop(vfo);
-        send_vfo_gesture(shared, dsp_tx, offset, None);
+        send_vfo_gesture(&shared.vfo_offset_callback, dsp_tx, offset, None);
         area.queue_draw();
     } else if let Some(handle) = vfo.bw_dragging
         && !vfo.bandwidth_locked
@@ -304,7 +314,7 @@ fn on_drag_update(
         let offset = vfo.offset_hz;
         let width = vfo.bandwidth_hz;
         drop(vfo);
-        send_vfo_gesture(shared, dsp_tx, offset, Some(width));
+        send_vfo_gesture(&shared.vfo_offset_callback, dsp_tx, offset, Some(width));
         area.queue_draw();
     }
 }
@@ -392,6 +402,7 @@ pub(super) fn attach_scroll_gesture(
 
             // dy > 0 = scroll down = zoom out; dy < 0 = scroll up = zoom in.
             vfo.zoom(cursor_hz, -dy);
+            shared.selection.cancel();
             drop(vfo);
 
             // Redraw BOTH panes — they share `vfo_state`, so a one-sided
@@ -425,22 +436,19 @@ mod tests {
 
     #[test]
     fn vfo_gesture_registers_one_reply_only_after_sending() {
-        use super::super::build::new_spectrum_shared;
         use super::UiToDsp;
-        let shared = new_spectrum_shared();
+        let callback = super::super::VfoOffsetCallback::default();
         let (tx, rx) = std::sync::mpsc::channel();
         let offsets = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = offsets.clone();
-        shared
-            .vfo_offset_callback
-            .replace(Some(Box::new(move |offset| {
-                seen.borrow_mut().push(offset);
-            })));
-        super::send_vfo_gesture(&shared, &tx, 250.0, Some(12_500.0));
+        callback.replace(Some(Box::new(move |offset| {
+            seen.borrow_mut().push(offset);
+        })));
+        super::send_vfo_gesture(&callback, &tx, 250.0, Some(12_500.0));
         assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetVfoOffset(250.0))));
         assert!(matches!(rx.try_recv(), Ok(UiToDsp::SetBandwidth(12_500.0))));
         drop(rx);
-        super::send_vfo_gesture(&shared, &tx, 500.0, None);
+        super::send_vfo_gesture(&callback, &tx, 500.0, None);
         assert_eq!(offsets.borrow().as_slice(), &[250.0]);
     }
 

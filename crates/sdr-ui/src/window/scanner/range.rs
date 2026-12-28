@@ -11,6 +11,7 @@ mod form;
 mod history;
 mod live;
 mod preview;
+mod selection;
 use preview::Preview;
 
 struct Ui {
@@ -28,6 +29,7 @@ struct Ui {
     axis: adw::ActionRow,
     spectrum: Rc<spectrum::SpectrumHandle>,
     preview: RefCell<Preview>,
+    original: RefCell<Option<selection::Original>>,
     history: history::View,
     bookmarks: bookmark::Destination,
     updating: Cell<bool>,
@@ -60,6 +62,7 @@ pub(super) fn connect(
         axis: panels.display.scanner_axis_row.clone(),
         spectrum: Rc::clone(spectrum),
         preview: RefCell::default(),
+        original: RefCell::default(),
         history: history::View::new(panel.history.clone()),
         bookmarks: bookmark::Destination::new(panels, overlay),
         updating: Cell::default(),
@@ -71,6 +74,7 @@ pub(super) fn connect(
     }
     ui.setup_form();
     ui.bind_history();
+    ui.bind_selection();
     ui.show_mode();
     bind_switches(panel, &ui);
     let _ = panel.range_tick.set(Box::new(move || ui.tick()));
@@ -164,6 +168,9 @@ impl Ui {
     }
 
     fn tick(self: &Rc<Self>) {
+        if self.current() {
+            self.spectrum.selection.refresh(self.selectable_axis());
+        }
         if !self.selected() {
             return;
         }

@@ -52,6 +52,14 @@ impl Ui {
             self.switch(false, false, "Restart the app to search again");
             return;
         };
+        if self.original.borrow().is_some() {
+            if let Err(error) = range.apply(Edit::Select(selection.grid), |_| {}) {
+                self.switch(false, false, &error.to_string());
+                return;
+            }
+            self.original.take();
+            self.drafting(false);
+        }
         range.last_session.set(id);
         let source = self.state.source_id.get();
         let grid = selection.grid;

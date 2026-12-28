@@ -32,11 +32,17 @@ fn unsupported_version_cannot_supply_a_selection_or_issue_a_tune() {
     let (tx, rx) = mpsc::channel();
     let app = AppState::new_shared(tx, Arc::clone(&config));
     assert_eq!(app.range_search.selection(), None);
-    assert!(
-        app.range_search
-            .apply(Edit::Select(grid()), |_| unreachable!())
-            .is_err()
-    );
+    let preview = app
+        .range_search
+        .preview(grid())
+        .expect_err("unknown version");
+    let edit = app
+        .range_search
+        .apply(Edit::Select(grid()), |_| unreachable!())
+        .expect_err("unknown version");
+    for error in [preview, edit] {
+        assert!(matches!(*error, PreferencesError::Version(99)));
+    }
     assert!(!app.is_running.get());
     assert!(rx.try_recv().is_err());
     config.read(|root| assert_eq!(root["range_search"]["version"], 99));
@@ -69,7 +75,10 @@ fn restored_selection_only_delivers_validated_changes_to_the_receiver_owner() {
             .is_err()
     );
     let other = RangeSettings::new(LOW, LOW).grid().expect("other");
-    assert!(model.apply(Edit::Clear(other), publish).is_err());
+    let conflict = model
+        .apply(Edit::Clear(other), publish)
+        .expect_err("different grid");
+    assert!(matches!(*conflict, PreferencesError::Conflict));
     assert!(receive.try_recv().is_err());
     until(|| !model.unsaved());
     let restored = AppState::new_shared(tx, load());

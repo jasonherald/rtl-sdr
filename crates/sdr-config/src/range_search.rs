@@ -84,9 +84,13 @@ impl RangePreferences {
 
     /// The current grid's exclusions, in ascending displayed Hz.
     pub fn lockouts(&self) -> &BTreeSet<u64> {
+        self.lockouts_for(self.grid)
+    }
+
+    /// Preview a different range without changing the active grid or dirty flag.
+    pub fn lockouts_for(&self, grid: Option<FrequencyGrid>) -> &BTreeSet<u64> {
         static EMPTY: BTreeSet<u64> = BTreeSet::new();
-        self.grid
-            .and_then(|g| self.exclusions.get(&GridKey::from(g)))
+        grid.and_then(|g| self.exclusions.get(&GridKey::from(g)))
             .unwrap_or(&EMPTY)
     }
 
