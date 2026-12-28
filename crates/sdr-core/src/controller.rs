@@ -1924,10 +1924,17 @@ fn process_iq_block(
             // Write FFT data to shared buffer (zero allocation — no Vec
             // cloned across threads, avoiding glibc arena fragmentation).
             if fft_ready {
-                if let Some(center) = cluster::panel_center(state) {
-                    fft_shared.write_frame(&state.fft_buf, Some(center));
-                } else if cluster::on_manual_center(state) {
-                    fft_shared.write(&state.fft_buf);
+                let cluster_center_hz = cluster::panel_center(state);
+                if cluster_center_hz.is_some() || cluster::on_manual_center(state) {
+                    fft_shared.write_frame(
+                        &state.fft_buf,
+                        crate::fft_buffer::FftGeometry {
+                            source_id: state.source_id,
+                            center_hz: state.center_freq,
+                            span_hz: state.frontend.sample_rate(),
+                            cluster_center_hz,
+                        },
+                    );
                 }
                 state.fft_buf.fill(0.0);
             }

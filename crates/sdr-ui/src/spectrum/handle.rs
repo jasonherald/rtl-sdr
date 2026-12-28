@@ -132,16 +132,52 @@ impl ScannerAxisLock {
 impl SpectrumHandle {
     /// Consume at most one frame after handling pending window changes.
     /// Frames crossing a visit or scanner handoff cannot update either pane.
-    pub(crate) fn poll_receiver_frame(&self, buffer: &sdr_core::SharedFftBuffer) {
-        buffer.take_frame_if_ready(|data, center| {
-            if self
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "receiver centers fit in exact integer Hz"
+    )]
+    pub(crate) fn poll_receiver_frame(
+        &self,
+        buffer: &sdr_core::SharedFftBuffer,
+        source: crate::messages::SourceSelectionId,
+    ) {
+        buffer.take_with_geometry(|data, geometry| {
+            let cluster = self
                 .scanner_axis_lock()
-                .and_then(|lock| lock.cluster_center_hz)
-                == center
+                .and_then(|lock| lock.cluster_center_hz);
+            let center = cluster.map_or(self.center_freq.get(), |hz| hz as f64);
+            if geometry.source_id == source
+                && geometry.cluster_center_hz == cluster
+                && geometry.center_hz.to_bits() == center.to_bits()
+                && geometry.span_hz.to_bits() == self.full_bandwidth.get().to_bits()
             {
                 self.push_fft_data(data);
             }
         });
+    }
+
+    fn reset_trace(&self) {
+        self.avg_buffer.borrow_mut().clear();
+        if let Some(plot) = self.fft_state.borrow_mut().as_mut() {
+            plot.current_data.clear();
+        }
+        self.fft_area.queue_draw();
+    }
+
+    /// Scanner rows have already been projected onto the wide axis. A hop
+    /// or a receiver rate change leaves that axis and its history intact.
+    fn update_waterfall_axis(&self, clear: bool) {
+        if let Some(waterfall) = self.waterfall_state.borrow_mut().as_mut() {
+            if clear {
+                waterfall.renderer.clear();
+            }
+            if self.scanner_axis_lock().is_none() {
+                waterfall
+                    .renderer
+                    .set_axis(self.center_freq.get(), self.full_bandwidth.get());
+            }
+        }
+        self.waterfall_area.queue_draw();
     }
 
     /// Push a new FFT frame into both the FFT plot and waterfall display.
@@ -291,14 +327,17 @@ impl SpectrumHandle {
             );
             return;
         }
+        if self.full_bandwidth.get().to_bits() == effective_sample_rate.to_bits() {
+            return;
+        }
+        self.reset_trace();
         let half = effective_sample_rate / 2.0;
         let mut vfo = self.vfo_state.borrow_mut();
         vfo.display_start_hz = -half;
         vfo.display_end_hz = half;
         vfo.max_span_hz = effective_sample_rate;
         self.full_bandwidth.set(effective_sample_rate);
-        self.fft_area.queue_draw();
-        self.waterfall_area.queue_draw();
+        self.update_waterfall_axis(self.scanner_axis_lock().is_none());
     }
 
     /// Export the current waterfall display as a PNG file.
@@ -327,7 +366,14 @@ impl SpectrumHandle {
     /// deliberately keeping the tuner center fixed and sliding the VFO
     /// passband to the click position instead.
     pub fn set_center_frequency(&self, freq_hz: f64) {
-        self.center_freq.set(freq_hz);
+        if self.center_freq.replace(freq_hz).to_bits() != freq_hz.to_bits()
+            && self
+                .scanner_axis_lock()
+                .is_none_or(|lock| lock.cluster_center_hz.is_none())
+        {
+            self.reset_trace();
+            self.update_waterfall_axis(false);
+        }
         self.vfo_state.borrow_mut().offset_hz = 0.0;
         self.fft_area.queue_draw();
         self.waterfall_area.queue_draw();
@@ -369,7 +415,10 @@ impl SpectrumHandle {
             );
             return;
         }
-        self.set_cluster_center(None);
+        let changed = self.scanner_axis_lock().is_none_or(|lock| {
+            lock.min_hz.to_bits() != min_hz.to_bits() || lock.max_hz.to_bits() != max_hz.to_bits()
+        });
+        self.reset_trace();
         *self.scanner_axis_lock.borrow_mut() = Some(ScannerAxisLock {
             min_hz,
             max_hz,
@@ -377,8 +426,7 @@ impl SpectrumHandle {
             active_channel_hz: None,
             active_channel_bw_hz: None,
         });
-        self.fft_area.queue_draw();
-        self.waterfall_area.queue_draw();
+        self.update_waterfall_axis(changed);
     }
 
     /// Keep waterfall history on the wide axis, but never average the
@@ -388,11 +436,7 @@ impl SpectrumHandle {
             && lock.cluster_center_hz != center
         {
             lock.cluster_center_hz = center;
-            self.avg_buffer.borrow_mut().clear();
-            if let Some(plot) = self.fft_state.borrow_mut().as_mut() {
-                plot.current_data.clear();
-            }
-            self.fft_area.queue_draw();
+            self.reset_trace();
         }
     }
 
@@ -458,10 +502,10 @@ impl SpectrumHandle {
     /// channel ± half BW" view on the next render. Per issue
     /// #516.
     pub fn exit_scanner_mode(&self) {
-        self.set_cluster_center(None);
-        *self.scanner_axis_lock.borrow_mut() = None;
-        self.fft_area.queue_draw();
-        self.waterfall_area.queue_draw();
+        if self.scanner_axis_lock.borrow_mut().take().is_some() {
+            self.reset_trace();
+            self.update_waterfall_axis(true);
+        }
     }
 
     /// Read-only accessor for the current lock state. Used by

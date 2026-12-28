@@ -86,6 +86,11 @@ pub struct WaterfallRenderer {
     /// wrap modulo `HISTORY_LINES`. See `render()` for the wrap-aware
     /// paint.
     pixel_buf: Vec<u8>,
+    /// Original center per physical row. Keep pixels untouched so even a
+    /// trip outside the visible band and back is lossless.
+    row_centers: Vec<f64>,
+    center_hz: f64,
+    span_hz: f64,
     /// Pre-allocated buffer for uploading one row of normalized pixel data.
     row_buffer: Vec<u8>,
     /// Width of the display in pixels (= number of FFT bins, capped).
@@ -119,6 +124,9 @@ impl WaterfallRenderer {
 
         Self {
             pixel_buf: vec![0u8; width * HISTORY_LINES * 4],
+            row_centers: vec![0.0; HISTORY_LINES],
+            center_hz: 0.0,
+            span_hz: 0.0,
             row_buffer: vec![0u8; width],
             display_width: width,
             colormap_bgra,
@@ -126,6 +134,23 @@ impl WaterfallRenderer {
             min_db: DEFAULT_MIN_DB,
             max_db: DEFAULT_MAX_DB,
             top_row: 0,
+        }
+    }
+
+    /// All rows share one span. The caller clears on a span or scanner-axis
+    /// change. While locked, the scanner projects each row before insertion
+    /// and the axis stays fixed regardless of receiver hops.
+    pub(super) fn set_axis(&mut self, center_hz: f64, span_hz: f64) {
+        self.center_hz = center_hz;
+        self.span_hz = span_hz;
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn shift_pixels(&self, row: usize) -> f64 {
+        if self.span_hz > 0.0 {
+            (self.row_centers[row] - self.center_hz) / self.span_hz * self.display_width as f64
+        } else {
+            0.0
         }
     }
 
@@ -173,6 +198,7 @@ impl WaterfallRenderer {
         // of `display_width · (HISTORY_LINES-1) · 4` bytes that used to
         // cost ~1 GB/sec at 4K.
         self.top_row = (self.top_row + HISTORY_LINES - 1) % HISTORY_LINES;
+        self.row_centers[self.top_row] = self.center_hz;
 
         // Write the new row into the physical slot for `top_row`.
         // Iterate the FULL `display_width`, not just `bin_count` —
@@ -241,6 +267,7 @@ impl WaterfallRenderer {
         // cadence. Per `CodeRabbit` round 2 on PR #562.
         if self.display_width == 0 {
             self.top_row = (self.top_row + HISTORY_LINES - 1) % HISTORY_LINES;
+            self.row_centers[self.top_row] = self.center_hz;
             return;
         }
 
@@ -286,6 +313,7 @@ impl WaterfallRenderer {
         // Step 3 — advance the ring + write pixels. Identical
         // to the unlocked tail-end of `push_line`.
         self.top_row = (self.top_row + HISTORY_LINES - 1) % HISTORY_LINES;
+        self.row_centers[self.top_row] = self.center_hz;
         let row_bytes = self.display_width * 4;
         let row_start = self.top_row * row_bytes;
         for (i, &val) in self.row_buffer.iter().enumerate() {
@@ -382,42 +410,35 @@ impl WaterfallRenderer {
         // reference this so they cover exactly the visible region.
         let display_extent_x = f64::from(width) / x_scale;
 
-        // Region A: physical rows [top_row..HISTORY_LINES) → display
-        // rows [0..region_a_rows). The source-surface origin's Y is
-        // set to `-top_row` so that user-space (display) row 0 samples
-        // source row `top_row` — i.e., the newest line lands at the
-        // top of the waterfall, exactly like the old shift-down.
-        let region_a_rows = HISTORY_LINES - self.top_row;
-        if region_a_rows > 0 {
-            let _ = cr.save();
-            cr.rectangle(0.0, 0.0, display_extent_x, region_a_rows as f64);
-            cr.clip();
-            let _ = cr.set_source_surface(&surface, src_offset_x, -(self.top_row as f64));
-            cr.source().set_filter(cairo::Filter::Nearest);
-            let _ = cr.paint();
-            let _ = cr.restore();
+        // Split at the ring wrap and only at retunes within each region.
+        // Translate in fractional source pixels before zoom. Outside the
+        // surface Cairo's Extend::None leaves the background uncovered.
+        let mut y = 0;
+        for region in [self.top_row..HISTORY_LINES, 0..self.top_row] {
+            let mut first = region.start;
+            while first < region.end {
+                let mut end = first + 1;
+                while end < region.end
+                    && self.row_centers[end].to_bits() == self.row_centers[first].to_bits()
+                {
+                    end += 1;
+                }
+                let rows = end - first;
+                let dx = self.shift_pixels(first);
+                if dx.abs() < self.display_width as f64 {
+                    let _ = cr.save();
+                    cr.rectangle(0.0, y as f64, display_extent_x, rows as f64);
+                    cr.clip();
+                    let _ =
+                        cr.set_source_surface(&surface, src_offset_x + dx, y as f64 - first as f64);
+                    cr.source().set_filter(cairo::Filter::Nearest);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
+                y += rows;
+                first = end;
+            }
         }
-
-        // Region B: physical rows [0..top_row) → display rows
-        // [region_a_rows..HISTORY_LINES). Source origin Y is set to
-        // `region_a_rows` so that user-space row `region_a_rows` samples
-        // source row 0 — i.e., the wrap stitches the oldest block
-        // seamlessly below region A.
-        if self.top_row > 0 {
-            let _ = cr.save();
-            cr.rectangle(
-                0.0,
-                region_a_rows as f64,
-                display_extent_x,
-                self.top_row as f64,
-            );
-            cr.clip();
-            let _ = cr.set_source_surface(&surface, src_offset_x, region_a_rows as f64);
-            cr.source().set_filter(cairo::Filter::Nearest);
-            let _ = cr.paint();
-            let _ = cr.restore();
-        }
-
         let _ = cr.restore();
     }
 
@@ -435,6 +456,7 @@ impl WaterfallRenderer {
     /// a fresh launch with no data yet.
     pub fn clear(&mut self) {
         self.pixel_buf.fill(0);
+        self.row_centers.fill(self.center_hz);
         self.top_row = 0;
     }
 
@@ -524,14 +546,22 @@ impl WaterfallRenderer {
     /// on the bottom. Used by [`Self::export_png`] and covered by a
     /// dedicated test so the ordering is verifiable without
     /// round-tripping through PNG I/O.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn linearized_pixel_buf(&self) -> Vec<u8> {
         let row_bytes = self.display_width * 4;
         let mut linear = vec![0u8; row_bytes * HISTORY_LINES];
         for display_row in 0..HISTORY_LINES {
             let physical_row = (self.top_row + display_row) % HISTORY_LINES;
-            let src = physical_row * row_bytes;
-            let dst = display_row * row_bytes;
-            linear[dst..dst + row_bytes].copy_from_slice(&self.pixel_buf[src..src + row_bytes]);
+            // The PNG has one pixel per bin. Round only once, at export.
+            let dx = self.shift_pixels(physical_row).round();
+            let skip = dx.abs() as usize;
+            if skip >= self.display_width {
+                continue;
+            }
+            let src = physical_row * row_bytes + if dx < 0.0 { skip * 4 } else { 0 };
+            let dst = display_row * row_bytes + if dx > 0.0 { skip * 4 } else { 0 };
+            let len = row_bytes - skip * 4;
+            linear[dst..dst + len].copy_from_slice(&self.pixel_buf[src..src + len]);
         }
         linear
     }
@@ -589,6 +619,7 @@ impl WaterfallRenderer {
         self.display_width = capped_width;
         self.pixel_buf = vec![0u8; capped_width * HISTORY_LINES * 4];
         self.row_buffer = vec![0u8; capped_width];
+        self.row_centers.fill(self.center_hz);
         self.top_row = 0;
         tracing::debug!(width = capped_width, "waterfall display reset");
     }

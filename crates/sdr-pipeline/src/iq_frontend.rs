@@ -288,7 +288,9 @@ impl IqFrontend {
         self.reset_fft_accumulation();
     }
 
-    fn reset_fft_accumulation(&mut self) {
+    /// Discard a partial display window on a retune without changing the
+    /// receive filters or rebuilding the FFT plan.
+    pub fn reset_fft_accumulation(&mut self) {
         self.fft_accum_count = 0;
         self.fft_skip_counter = 0;
         self.fft_accumulating = true;
