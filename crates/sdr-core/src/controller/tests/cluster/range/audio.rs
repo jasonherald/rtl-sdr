@@ -278,3 +278,51 @@ fn saturated_status_queue_preserves_an_accepted_lockout_before_terminal_failure(
     );
     assert!(rig.state.cluster.is_none() && rig.state.transcript_owner.is_none());
 }
+
+#[test]
+fn muted_calls_have_bounded_live_measurements_without_fft_or_transcription() {
+    let mut rig = Rig::new(None);
+    rig.command(UiToDsp::SetVolume(0.0));
+    rig.command(UiToDsp::SetFftEnabled(false));
+    assert!(rig.state.transcription_tx.is_none());
+    let events = start(&mut rig, pair());
+    read(&mut rig, 20, Input::Quiet);
+    assert!(events.take_progress().is_none());
+    let hit = acquire(&mut rig, &events, Input::Lower);
+    let first = events.take_progress().unwrap();
+    assert_eq!(first.target, hit.target);
+    assert!(first.active_samples > 0);
+    // Many detector intervals without a single UI poll. A queue of
+    // per-block measurements would already have stopped this receiver.
+    read(&mut rig, 180, Input::Lower);
+    read(&mut rig, 20, Input::Quiet);
+    let last = events.take_progress().unwrap();
+    assert!(last.active_samples > first.active_samples);
+    assert!(last.peak_if_dbfs.is_some_and(f32::is_finite));
+    assert!(events.take_progress().is_none());
+    assert!(rig.state.scanner_active());
+    stop(&mut rig, 1);
+    let ends = events
+        .try_iter()
+        .filter_map(|e| match e.kind {
+            Event::HitEnded {
+                target,
+                active_samples,
+                last_open_sample,
+                peak_if_dbfs,
+                interrupted: true,
+                ..
+            } => Some((target, active_samples, last_open_sample, peak_if_dbfs)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ends,
+        [(
+            hit.target,
+            last.active_samples,
+            last.last_open_sample,
+            last.peak_if_dbfs
+        )]
+    );
+}

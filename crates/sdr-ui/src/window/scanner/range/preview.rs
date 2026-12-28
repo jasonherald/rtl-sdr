@@ -188,6 +188,10 @@ impl Ui {
             self.not_resumed("Receiver changed or busy");
         } else if let Some(sw) = self.master.upgrade() {
             sw.set_active(true);
+            // Automatic resumption continues the same operator search.
+            if let Some(live) = state.range_search.live.borrow_mut().as_mut() {
+                live.resumed_from = Some(saved.session);
+            }
         }
     }
 

@@ -1416,8 +1416,7 @@ pub fn build_window(
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    tracing::warn!("DSP channel disconnected");
-                    crate::lrpt_viewer::recording::disconnected(&dsp_event_ctx.state);
+                    on_dsp_disconnect(&dsp_event_ctx);
                     return glib::ControlFlow::Break;
                 }
             }
@@ -1427,6 +1426,18 @@ pub fn build_window(
     });
 
     Some(state)
+}
+
+fn on_dsp_disconnect(ctx: &DspEventCtx) {
+    tracing::warn!("DSP channel disconnected");
+    // The range subscription is separate. Retire any open call before
+    // the main DSP poll disappears, preserving its last known totals.
+    if ctx.state.range_search.live.borrow().is_some()
+        && let Some(tick) = ctx.scanner_panel.range_tick.get()
+    {
+        tick();
+    }
+    crate::lrpt_viewer::recording::disconnected(&ctx.state);
 }
 
 /// Drain receiver visits before matching the newest FFT tag. Range events

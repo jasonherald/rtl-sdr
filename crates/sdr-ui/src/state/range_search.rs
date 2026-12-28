@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(crate) mod history;
+
 /// The complete receiver input for this grid. No hardware state or bookmarks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -30,6 +32,7 @@ pub enum Edit {
 
 /// Receiver ownership and display state outlive individual sidebar widgets.
 pub(crate) struct Live {
+    pub resumed_from: Option<u64>,
     pub parked_hz: u64,
     pub id: u64,
     pub source: crate::messages::SourceSelectionId,
@@ -60,6 +63,7 @@ pub(crate) struct Interrupted {
 }
 
 pub struct RangeSearch {
+    pub(crate) history: RefCell<history::History>,
     pub(crate) after_pass: Cell<Option<Interrupted>>,
     pub(crate) live: RefCell<Option<Live>>,
     pub(crate) selected: Cell<bool>,
@@ -75,6 +79,7 @@ pub struct RangeSearch {
 impl RangeSearch {
     pub(super) fn load(config: Arc<ConfigManager>) -> Rc<Self> {
         Rc::new(Self {
+            history: RefCell::default(),
             after_pass: Cell::default(),
             live: RefCell::default(),
             selected: Cell::default(),

@@ -101,6 +101,10 @@ Starting a scan ends a manual audio or IQ recording. Editing the list or skippin
 
 Press `F8` to start. The manual dial stays parked. **Receiver window** shows the part of the range being searched now. Calls outside that window can be missed. **Channel** shows the confirmed frequency. **Hold** keeps it through silence, **Resume** returns to automatic search and **Skip** moves on temporarily. **Lock out** remembers an exclusion for these limits and spacing. Stop with `F8` to change the range or unlock frequencies.
 
+**Discoveries** keeps the 256 most recently heard frequencies in memory. Sort by last heard, frequency or call count. Select a result to see its first and last local timestamps, mode and filter width without retuning. Peak IF is measured in dBFS before the volume control. Replies within the delay count as one call. Active time excludes silence and time spent on other windows.
+
+Results survive Stop, a refused start and automatic resumption after a satellite pass. **Clear history** leaves the live call, lockouts and bookmarks alone. A new search replaces the list when its first receiver window is confirmed. Closing the app discards the history.
+
 **Scanning and transcription can run together.** Channel markers identify the source of each conversation in the transcript. Manual tuning, recalling a bookmark or changing modes stops the scanner.
 
 To import frequencies from [RadioReference](https://www.radioreference.com), sign in with a premium account under **Preferences → Accounts** and choose **Test & Save**. Open the frequency browser in the header, search by US ZIP code and select channels to import. The desktop keyring stores your credentials.

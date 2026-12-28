@@ -1,7 +1,7 @@
 //! Emit one ordered call lifetime. Silence in hang retains ownership but
 //! contributes neither active time nor power to the final hit.
 use super::{DspState, Event, SearchWindow, Visit, transcription};
-use crate::messages::{RangeEvent, RangeHit, RangeOutput, SourceSelectionId};
+use crate::messages::{RangeEvent, RangeHit, RangeOutput, RangeProgress, SourceSelectionId};
 use sdr_scanner::{
     ChannelKey,
     cluster::ClusterBlock,
@@ -13,6 +13,23 @@ struct Call {
     target: Target,
     active: u64,
     peak_power: f32,
+    last_open: u64,
+    next_update: u64,
+}
+
+impl Call {
+    fn peak(&self) -> Option<f32> {
+        (self.peak_power > 0.0).then(|| 10.0 * self.peak_power.log10())
+    }
+
+    fn totals(&self) -> RangeProgress {
+        RangeProgress {
+            target: self.target,
+            active_samples: self.active,
+            last_open_sample: self.last_open,
+            peak_if_dbfs: self.peak(),
+        }
+    }
 }
 
 pub(super) struct Output {
@@ -22,6 +39,7 @@ pub(super) struct Output {
     last: Option<Status>,
     call: Option<Call>,
     end_sample: u64,
+    update_interval: u64,
 }
 
 impl Output {
@@ -33,6 +51,7 @@ impl Output {
             last: None,
             call: None,
             end_sample: 0,
+            update_interval: 0,
         }
     }
 
@@ -51,6 +70,11 @@ impl Output {
         })
     }
 
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "verified post-decimation sample rate in Hz"
+    )]
     pub(super) fn window(
         &mut self,
         visit: Visit,
@@ -60,6 +84,7 @@ impl Output {
     ) -> Result<(), &'static str> {
         self.last = None;
         self.end_sample = 0;
+        self.update_interval = (effective_rate_hz / 4.0).ceil() as u64;
         let frequencies = window.channels_hz();
         self.send(
             visit,
@@ -106,11 +131,17 @@ impl Output {
             target,
             active: 0,
             peak_power: 0.0,
+            last_open: self.end_sample,
+            next_update: 0,
         });
         Ok(())
     }
 
-    pub(super) fn end(&mut self, state: &mut DspState) -> Result<(), &'static str> {
+    pub(super) fn end(
+        &mut self,
+        state: &mut DspState,
+        interrupted: bool,
+    ) -> Result<(), &'static str> {
         transcription::set_owner(state, None);
         if let Some(call) = self.call.take() {
             self.send(
@@ -119,7 +150,9 @@ impl Output {
                     target: call.target,
                     end_sample: self.end_sample,
                     active_samples: call.active,
-                    peak_if_dbfs: (call.peak_power > 0.0).then(|| 10.0 * call.peak_power.log10()),
+                    peak_if_dbfs: call.peak(),
+                    last_open_sample: call.last_open,
+                    interrupted,
                 },
             )?;
         }
@@ -133,7 +166,7 @@ impl Output {
         block: &ClusterBlock<'_>,
     ) -> Result<(), &'static str> {
         if status.owner() != self.call.as_ref().map(|c| c.target) {
-            self.end(state)?;
+            self.end(state, false)?;
             if let Some(target) = status.owner() {
                 self.start(state, target)?;
             }
@@ -144,6 +177,17 @@ impl Output {
             let call = self.call.as_mut().ok_or("Unowned Range Search audio")?;
             call.active += block.end_sample - self.end_sample;
             call.peak_power = call.peak_power.max(block.if_power.unwrap_or_default());
+            call.last_open = block.end_sample;
+            if block.end_sample >= call.next_update {
+                self.events.progress(call.totals());
+                call.next_update = block.end_sample.saturating_add(self.update_interval);
+            }
+        } else if let Some(call) = &self.call
+            && call.last_open == self.end_sample
+            && call.active > 0
+        {
+            // Flush a short burst when entering hang. Silence adds nothing.
+            self.events.progress(call.totals());
         }
         self.end_sample = block.end_sample;
         transcription::send_cluster(state, audible, block.audio);

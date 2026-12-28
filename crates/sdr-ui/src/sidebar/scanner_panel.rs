@@ -10,6 +10,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use sdr_config::ConfigManager;
 
+pub(crate) mod history;
 mod range;
 pub(crate) use range::RangeRows;
 pub(crate) const MODE_RANGE: u32 = 2;
@@ -36,6 +37,7 @@ pub struct ScannerPanel {
     pub(crate) active_group: adw::PreferencesGroup,
     pub(crate) bookmark_timing: adw::PreferencesGroup,
     pub(crate) range: RangeRows,
+    pub(crate) history: history::HistoryRows,
     pub(crate) range_tick: std::rc::Rc<std::cell::OnceCell<Box<dyn Fn()>>>,
     pub mode_row: adw::ComboRow,
     pub priority_row: adw::SwitchRow,
@@ -359,10 +361,12 @@ pub fn build_scanner_panel() -> ScannerPanel {
     let active = active_rows();
     let (timing_group, default_dwell_row, default_hang_row) = timing_rows();
     let range = RangeRows::new();
+    let history = history::HistoryRows::new();
     active.group.add(&range.actions);
     let widget = adw::PreferencesPage::new();
     widget.add(&scanner_group);
     widget.add(&active.group);
+    widget.add(&history.group);
     widget.add(&timing_group);
     widget.add(&range.grid);
     widget.add(&range.timing);
@@ -374,6 +378,7 @@ pub fn build_scanner_panel() -> ScannerPanel {
         active_group: active.group,
         bookmark_timing: timing_group,
         range,
+        history,
         range_tick: std::rc::Rc::default(),
         master_switch,
         mode_row,

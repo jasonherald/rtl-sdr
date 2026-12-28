@@ -192,7 +192,11 @@ fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
             end_sample,
             active_samples,
             peak_if_dbfs,
-        } => Some((target, end_sample, active_samples, peak_if_dbfs)),
+            last_open_sample,
+            interrupted: false,
+        } if last_open_sample < end_sample => {
+            Some((target, end_sample, active_samples, peak_if_dbfs))
+        }
         _ => None,
     });
     let (id, end, active, peak) = ends.next().unwrap();
