@@ -459,3 +459,19 @@ fn cairo_retune_keeps_fractional_bin_shifts_under_zoom() {
     assert_eq!(linear_pixel(&data, 16, 1, 9), peak);
     assert_ne!(linear_pixel(&data, 16, 1, 10), peak);
 }
+
+#[test]
+fn zero_width_locked_frame_advances_history_without_writing_pixels() {
+    let mut renderer = WaterfallRenderer::new(0);
+    let lock = ScannerAxisLock {
+        min_hz: 144_000_000.0,
+        max_hz: 148_000_000.0,
+        cluster_center_hz: None,
+        active_channel_hz: Some(146_000_000.0),
+        active_channel_bw_hz: Some(12_500.0),
+    };
+    renderer.push_line_locked(&[-15.0; 16], 250_000.0, &lock);
+    assert_eq!(renderer.top_row, HISTORY_LINES - 1);
+    assert_eq!(renderer.pixel_buf, [] as [u8; 0]);
+    assert_eq!(renderer.row_buffer, [] as [u8; 0]);
+}

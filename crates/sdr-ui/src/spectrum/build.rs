@@ -86,6 +86,7 @@ fn init_pane_states(shared: &SpectrumShared) {
     *shared.waterfall_state.borrow_mut() = Some(WaterfallState {
         renderer: {
             let mut r = WaterfallRenderer::new(FFT_SIZE);
+            r.set_axis(shared.center_freq.get(), shared.full_bandwidth.get());
             r.set_db_range(DEFAULT_MIN_DB, DEFAULT_MAX_DB);
             r
         },
