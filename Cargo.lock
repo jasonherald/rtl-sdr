@@ -2987,6 +2987,7 @@ dependencies = [
  "keyring-core",
  "once_cell",
  "sdr-types",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
