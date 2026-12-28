@@ -129,3 +129,47 @@ fn a_fast_second_lockout_cannot_resurrect_the_first_skipped_carrier() {
         Phase::Verifying
     );
 }
+
+#[test]
+fn skip_survives_a_wrap_into_multiple_windows_without_silencing_neighbors() {
+    for (skipped, waiting) in [(A, true), (B, false)] {
+        let mut s = single(C);
+        let active = [skipped == A, skipped == B, true];
+        frame(&mut s, 10, active, None);
+        let first = frame(&mut s, 50, active, OPEN)
+            .status
+            .owner()
+            .expect("first");
+        assert_eq!(first.frequency_hz, skipped);
+        s.command(Command::Skip(first)).expect("skip");
+        frame(&mut s, 60, active, None);
+        let last = frame(&mut s, 100, active, OPEN)
+            .status
+            .owner()
+            .expect("last");
+        assert_eq!(last.frequency_hz, C);
+        s.command(Command::Lockout(last)).expect("lock out C");
+        s.replan(last.visit, [A, B].chunks(1), &BTreeSet::from([C]))
+            .expect("split");
+        settle(&mut s);
+        let phase = frame(&mut s, 10, [true], None).status.phase;
+        if waiting {
+            assert_eq!(phase, Phase::Searching);
+            frame(&mut s, 99, [true], None);
+            assert_eq!(s.status().phase, Phase::Searching);
+            frame(&mut s, 100, [true], None);
+            settle(&mut s);
+            assert_eq!(confirm(&mut s).frequency_hz, B);
+        } else {
+            assert_eq!(phase, Phase::Verifying);
+            assert_eq!(
+                frame(&mut s, 50, [true], OPEN)
+                    .status
+                    .owner()
+                    .expect("unskipped")
+                    .frequency_hz,
+                A
+            );
+        }
+    }
+}

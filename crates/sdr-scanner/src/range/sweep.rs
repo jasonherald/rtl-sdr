@@ -78,7 +78,9 @@ impl Status {
     fn observe(&mut self, selection: Selection, sample: u64, frequencies: &[u64]) -> Update {
         let previous = self.owner();
         self.phase = if let Some(i) = selection.owner {
-            self.target = Some(previous.unwrap_or(Target {
+            let current =
+                previous.filter(|t| t.visit == self.visit && t.frequency_hz == frequencies[i]);
+            self.target = Some(current.unwrap_or(Target {
                 visit: self.visit,
                 frequency_hz: frequencies[i],
                 first_end_sample: sample,
@@ -130,8 +132,8 @@ pub enum SweepError {
 }
 
 /// One session. Window membership is immutable between explicit plans.
-/// Skipped points need no persistent list. A cursor moves past the owner
-/// in the current window, then returns to zero on the next pass.
+/// A cursor moves past the owner within a window. Pending skips survive
+/// a change of window boundaries until the next completed dwell.
 pub struct RangeSweep {
     grid: FrequencyGrid,
     windows: Vec<Box<[u64]>>,
@@ -143,7 +145,7 @@ pub struct RangeSweep {
     after: Option<u64>,
     first: usize,
     // A Skip must still sit out a dwell if a lockout causes an early wrap.
-    skip_pending: bool,
+    skipped: BTreeSet<u64>,
 }
 
 fn checked_windows<'a>(
@@ -200,7 +202,7 @@ impl RangeSweep {
             receiver: None,
             after: None,
             first: 0,
-            skip_pending: false,
+            skipped: BTreeSet::new(),
         })
     }
 
@@ -226,6 +228,7 @@ impl RangeSweep {
             self.grid.settings(),
             &self.windows[visit.window],
             self.first,
+            &self.skipped,
         ) {
             return Err(SweepError::WrongReceiver);
         }
@@ -256,7 +259,7 @@ impl RangeSweep {
             let advance = block.selection.advance;
             emit(update, block);
             if advance {
-                self.skip_pending = false;
+                self.skipped.clear();
                 if self.windows.len() == 1 {
                     self.after = None;
                     return false;
@@ -295,7 +298,7 @@ impl RangeSweep {
     }
 
     fn can_unlock(&self) -> bool {
-        if self.skip_pending {
+        if !self.skipped.is_empty() {
             return false;
         }
         match self.status.phase {
@@ -337,14 +340,9 @@ impl RangeSweep {
             }
         }
         self.after = None;
-        // If a second owner was locked out immediately after Skip, the
-        // new single window can already be back at the skipped point.
-        let first = if self.skip_pending && self.windows.len() == 1 {
-            self.windows[0].len()
-        } else {
-            0
-        };
-        self.request(0, first);
+        // The new first window may contain skipped channels alongside
+        // eligible neighbors. Settling restores only those explicit skips.
+        self.request(0, 0);
         Ok(())
     }
 
@@ -379,7 +377,7 @@ impl RangeSweep {
             Command::Resume(_) if !self.status.held => return None,
             Command::Resume(_) if self.status.phase == Phase::Listening => self.pin(false),
             Command::Skip(t) | Command::Resume(t) => {
-                self.skip_pending = true;
+                self.skipped.insert(t.frequency_hz);
                 self.after = Some(t.frequency_hz);
                 self.receiver.as_mut()?.skip();
                 self.status.release(Phase::Searching);

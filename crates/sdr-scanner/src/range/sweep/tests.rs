@@ -84,7 +84,7 @@ fn frame<const N: usize>(s: &mut RangeSweep, ms: u64, rf: [bool; N], gate: Optio
     let hz = &s.windows[s.status.visit.window];
     let update = s.status.observe(selection, end, hz);
     if selection.advance {
-        s.skip_pending = false;
+        s.skipped.clear();
         if s.windows.len() > 1 {
             s.advance();
         } else {
@@ -408,4 +408,35 @@ fn stop_cancels_probe_hang_or_hold_exactly_once() {
         assert_eq!(s.command(STOP), None);
         assert!(s.push(before.visit, &[], |_, _| {}).is_err());
     }
+}
+
+#[test]
+fn a_direct_handoff_retires_the_old_target_and_rejects_its_commands() {
+    let mut s = single(B);
+    frame(&mut s, 10, [true; 2], None);
+    let old = frame(&mut s, 50, [true; 2], OPEN)
+        .status
+        .owner()
+        .expect("first");
+    let handoff = Selection {
+        selected: Some(1),
+        owner: Some(1),
+        audible: Some(1),
+        ..Selection::default()
+    };
+    let update = s.status.observe(handoff, 60 * MS, &[A, B]);
+    let new = update.status.owner().expect("second");
+    assert_eq!(new.frequency_hz, B);
+    assert_eq!(new.first_end_sample, 60 * MS);
+    assert_eq!(update.retired, Some(old));
+    assert_eq!(s.command(Command::Lockout(old)), None);
+    let continuing = s.status.observe(handoff, 70 * MS, &[A, B]);
+    assert_eq!(continuing.status.owner(), Some(new));
+    assert_eq!(continuing.retired, None);
+    assert!(
+        s.command(Command::Hold(new))
+            .expect("current target")
+            .status
+            .held
+    );
 }

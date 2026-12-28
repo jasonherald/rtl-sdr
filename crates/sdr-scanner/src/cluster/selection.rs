@@ -326,7 +326,10 @@ impl ClusterSelector {
         }
     }
 
-    pub(crate) fn start_sweep(&mut self, first: usize) {
+    pub(super) fn start_sweep(&mut self, first: usize, skipped: impl Fn(usize) -> bool) {
+        for (slot, member) in self.members.iter_mut().enumerate() {
+            member.attempted = skipped(slot);
+        }
         self.sweep_from = Some(first);
         self.pinned = false;
     }
@@ -337,10 +340,12 @@ impl ClusterSelector {
 
     pub(crate) fn skip(&mut self) {
         if let Some(slot) = self.phase.selected() {
-            self.start_sweep(slot + 1);
+            self.sweep_from = Some(slot + 1);
+            self.pinned = false;
             self.phase = Phase::Idle;
-            // Even a singleton has to sit out a complete new dwell.
-            self.begin_dwell();
+            // Restart the dwell timer without clearing earlier skips
+            // restored after a replan. Only advance begins a fresh pass.
+            self.dwell_until = self.clock.saturating_add(self.dwell);
         }
     }
 

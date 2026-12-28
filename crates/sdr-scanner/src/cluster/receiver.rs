@@ -193,6 +193,7 @@ impl ClusterReceiver {
         settings: crate::range::RangeSettings,
         frequencies: &[u64],
         first: usize,
+        skipped: &std::collections::BTreeSet<u64>,
     ) -> bool {
         if self.config.squelch == ClusterSquelch::Disabled
             || self.config.priority_interruption
@@ -212,7 +213,8 @@ impl ClusterReceiver {
             return false;
         }
         self.reset();
-        self.selector.start_sweep(first);
+        self.selector
+            .start_sweep(first, |slot| skipped.contains(&frequencies[slot]));
         true
     }
 
