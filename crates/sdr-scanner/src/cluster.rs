@@ -8,12 +8,13 @@ use crate::ScannerChannel;
 use std::ops::RangeInclusive;
 
 mod detector;
-mod geometry;
+pub(crate) mod geometry;
 mod receiver;
 mod rotation;
 mod selection;
 
 pub use detector::{ChannelActivity, ClusterDetector, DetectorError};
+pub use geometry::panel_geometry;
 pub use receiver::{ClusterBlock, ClusterConfig, ClusterReceiver, ClusterSquelch, ReceiveError};
 pub use rotation::{ClusterRotation, RotationError};
 pub use selection::{ClusterSelector, GateReport, Selection, SelectionError};

@@ -173,5 +173,7 @@ fn decimal_hz(input: &str, places: u32) -> Option<u64> {
     value.checked_mul(10_u64.pow(padding))
 }
 
+pub mod windows;
+
 #[cfg(test)]
 mod tests;

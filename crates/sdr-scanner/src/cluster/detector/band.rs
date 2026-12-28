@@ -146,6 +146,7 @@ pub(super) fn plan(
     indices: &[usize],
     center: u64,
     rate: f64,
+    span_hz: Option<u32>,
 ) -> Result<(u32, Vec<Band>), DetectorError> {
     if indices.is_empty() || !indices.windows(2).all(|pair| pair[0] < pair[1]) {
         return Err(DetectorError::InvalidMembership);
@@ -168,7 +169,7 @@ pub(super) fn plan(
         return Err(DetectorError::UnsupportedRate);
     }
     let len = (bins as u32).max(64).next_power_of_two();
-    let strips = unoccupied_strips(&passbands, len, rate);
+    let strips = unoccupied_strips(&passbands, len, rate, span_hz);
     let packed = packed_channels(&passbands, f64::from(len) / rate);
     let bands = passbands
         .iter()
@@ -185,8 +186,24 @@ pub(super) fn plan(
 /// Find full strips of unused spectrum once for the entire tuned window.
 /// Reserve a guard around every passband, even when the channel is quiet.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn unoccupied_strips(passbands: &[Passband], len: u32, rate: f64) -> Vec<usize> {
+fn unoccupied_strips(
+    passbands: &[Passband],
+    len: u32,
+    rate: f64,
+    span_hz: Option<u32>,
+) -> Vec<usize> {
     let mut free = vec![true; len as usize];
+    if let Some(span) = span_hz {
+        // The DC bin extends half a bin either side of N/2. Round
+        // inward so even a partial bin in an edge guard excludes its
+        // entire strip. The FFT and gate still run at the true IQ rate.
+        let middle = 0.5 * f64::from(len) + 0.5;
+        let half = 0.5 * f64::from(span).min(rate) * f64::from(len) / rate;
+        let first = (middle - half).ceil() as usize;
+        let end = (middle + half).floor() as usize;
+        free[..first].fill(false);
+        free[end..].fill(false);
+    }
     for passband in passbands {
         let (low, high) = passband.bins(len, rate);
         let first = (low as usize).saturating_sub(GUARD_BINS);
@@ -309,6 +326,17 @@ impl Band {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_a_fractional_guard_bin_excludes_the_whole_noise_strip() {
+        // 250 Hz bins, with the lowest edge of the strip at bin 24
+        // exactly 26,125 Hz below DC. The strip at 224 ends 25,875 Hz above.
+        let available = |span| unoccupied_strips(&[], 256, 64_000.0, Some(span));
+        assert!(available(52_250).contains(&24));
+        assert!(!available(52_249).contains(&24));
+        assert!(available(51_750).contains(&224));
+        assert!(!available(51_749).contains(&224));
+    }
 
     #[test]
     fn symmetric_fallback_requires_measured_strips_on_both_sides() {

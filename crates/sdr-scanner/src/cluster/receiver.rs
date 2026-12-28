@@ -120,7 +120,19 @@ impl ClusterReceiver {
         rate: f64,
         config: ClusterConfig,
     ) -> Result<Self, ReceiveError> {
-        let detector = ClusterDetector::new(&channels, window, center_hz, rate)?;
+        Self::with_reference_span(channels, window, center_hz, rate, config, None)
+    }
+
+    pub(crate) fn with_reference_span(
+        channels: Arc<[ScannerChannel]>,
+        window: &ScanCluster,
+        center_hz: u64,
+        rate: f64,
+        config: ClusterConfig,
+        span_hz: Option<u32>,
+    ) -> Result<Self, ReceiveError> {
+        let detector =
+            ClusterDetector::with_reference_span(&channels, window, center_hz, rate, span_hz)?;
         let mut selector = ClusterSelector::new(&channels, &detector, config.device_voice)?
             .with_priority_interruption(config.priority_interruption);
         if matches!(config.squelch, ClusterSquelch::Manual(level) if !level.is_finite())
