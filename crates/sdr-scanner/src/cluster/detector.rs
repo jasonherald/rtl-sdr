@@ -60,6 +60,17 @@ pub struct ClusterDetector {
 }
 
 impl ClusterDetector {
+    /// Check trial window membership without allocating FFT engines and IQ
+    /// buffers for the different candidate centers of a Range Search.
+    pub(crate) fn check_bands(
+        channels: &[ScannerChannel],
+        indices: &[usize],
+        center_hz: u64,
+        rate: f64,
+    ) -> Result<(), DetectorError> {
+        band::plan(channels, indices, center_hz, rate).map(|_| ())
+    }
+
     /// Use the same snapshot as the planner, the actual tuned center and
     /// the effective complex rate **after** frontend decimation. Rebuild on
     /// changes to membership, geometry, sample rate or tuning.
