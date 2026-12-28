@@ -253,6 +253,18 @@ impl Stream {
             }
             return Ok(rate);
         }
+        Self::change_fresh(slot, device, previous, requested)
+    }
+
+    /// Force a new callback generation even when the tune is unchanged.
+    pub fn change_fresh(
+        slot: &mut Option<Self>,
+        device: &mut impl Receiver,
+        previous: Setting,
+        requested: Setting,
+    ) -> Result<u32, SourceError> {
+        let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
+        let rate = stream.rate;
         let losses = Arc::clone(&stream.losses);
         let stopped = super::diagnostics::pause(device, &losses);
         // Retire the partial block and every queued or racing callback.

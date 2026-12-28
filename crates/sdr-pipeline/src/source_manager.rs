@@ -121,6 +121,12 @@ pub trait Source: Send {
         None
     }
 
+    /// Conservative physical tuner bands, ordered low to high, before
+    /// converter correction. Empty means the source cannot verify coverage.
+    fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
+        &[]
+    }
+
     /// List of supported sample rates in Hz.
     fn sample_rates(&self) -> &[f64];
 

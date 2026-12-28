@@ -1,0 +1,322 @@
+use super::*;
+
+fn rejected(events: &RangeEvents) {
+    assert!(matches!(
+        events.try_recv().unwrap().kind,
+        Event::Rejected(_)
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn capture_owners_and_unverified_settings_are_rejected_before_tuning() {
+    let cases: &[fn(&mut Rig)] = &[
+        |rig| rig.state.acars_pre_lock = Some(test_pre_lock_snapshot()),
+        |rig| rig.state.orbcomm_enabled = true,
+        |rig| rig.state.wefax_handoff = Some(WefaxHandoff::Tuned),
+        |rig| rig.state.wefax_image = Some(sdr_radio::wefax_image::WefaxImage::new().handle()),
+        |rig| rig.state.sstv_image = Some(sdr_radio::sstv_image::SstvImage::new().handle()),
+        |rig| rig.state.lrpt_image = Some(sdr_radio::lrpt_image::LrptImage::new()),
+        |rig| rig.state.source_id = SourceSelectionId(8),
+        |rig| rig.state.source_type = SourceType::Network,
+        |rig| rig.state.sample_rate = 250_000.0,
+        |rig| rig.state.converter_offset_hz = 0.25,
+        |rig| rig.state.radio.set_squelch_enabled(false),
+        |rig| rig.command(UiToDsp::SetFmIfNrEnabled(true)),
+    ];
+    for case in cases {
+        let mut rig = Rig::new(None);
+        case(&mut rig);
+        rejected(&begin(&mut rig, 1, pair()));
+        assert!(rig.tunes.try_recv().is_err());
+        assert!(!rig.state.scanner_active());
+    }
+}
+
+#[test]
+fn rejected_and_empty_plans_never_claim_the_receiver() {
+    let mut rig = Rig::new(None);
+    let (mut req, events) = request(1, pair());
+    req.locked.insert(HOME);
+    rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
+    rejected(&events);
+    let (mut req, events) = request(2, pair());
+    req.locked.extend([UPPER, LOWER]);
+    rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
+    assert!(matches!(events.try_recv().unwrap().kind, Event::Empty));
+    let mut invalid = wide();
+    invalid.upper_hz = 1_900_000_000;
+    invalid.spacing_hz = 1_700_000_000;
+    rejected(&begin(&mut rig, 3, invalid));
+    let (req, rx) = request(4, pair());
+    drop(rx);
+    rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
+    assert!(rig.tunes.try_recv().is_err());
+}
+
+#[test]
+fn only_a_confirmed_tune_interrupts_a_manual_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    for mut rig in receivers() {
+        for iq in [false, true] {
+            let path = dir.path().join("test.wav");
+            rig.command(if iq {
+                UiToDsp::StartIqRecording(path)
+            } else {
+                UiToDsp::StartAudioRecording(path)
+            });
+            let id = if iq { 3 } else { 1 };
+            rig.reject
+                .send(SourceError::TuneFailed("refused".into()))
+                .unwrap();
+            rejected(&begin(&mut rig, id, pair()));
+            assert!(crate::controller::audio::recording_active(&rig.state));
+            let events = begin(&mut rig, id + 1, pair());
+            assert!(matches!(
+                events.try_recv().unwrap().kind,
+                Event::Window { .. }
+            ));
+            assert!(!crate::controller::audio::recording_active(&rig.state));
+            assert_eq!(
+                rig.ui
+                    .try_iter()
+                    .filter(|e| matches!(e, DspToUi::ScannerMutexStopped(_)))
+                    .count(),
+                1
+            );
+            stop(&mut rig, id + 1);
+        }
+    }
+}
+
+fn away(rig: &mut Rig) -> RangeEvents {
+    let events = start(
+        rig,
+        RangeSettings {
+            direction: Direction::Down,
+            ..wide()
+        },
+    );
+    assert!(rig.tunes.try_recv().unwrap() > f64::from(CENTER));
+    events
+}
+
+#[test]
+fn manual_tune_supersedes_parked_center_and_scheduled_recording_stays_protected() {
+    for mut rig in receivers() {
+        let events = away(&mut rig);
+        let manual = 144_050_000.0;
+        rig.command(tune_request(manual));
+        assert_eq!(rig.tunes.try_iter().collect::<Vec<_>>(), [manual]);
+        assert_eq!(rig.state.center_freq.to_bits(), manual.to_bits());
+        assert_eq!(rig.state.vfo_offset.to_bits(), 0.0_f64.to_bits());
+        assert!(matches!(events.try_recv().unwrap().kind, Event::Stopped));
+    }
+    let mut rig = rtl::rig(None, false);
+    let events = away(&mut rig);
+    let pass = 137_900_000.0;
+    rig.command(UiToDsp::TrySatelliteTune(pass));
+    assert_eq!(rig.tunes.try_iter().collect::<Vec<_>>(), [pass]);
+    assert!(matches!(events.try_recv().unwrap().kind, Event::Stopped));
+    let dir = tempfile::tempdir().unwrap();
+    rig.command(UiToDsp::StartSatelliteAudioRecording(
+        dir.path().join("pass.wav"),
+    ));
+    let (mut req, rx) = request(2, pair());
+    req.center_hz = 137_900_000;
+    rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
+    rejected(&rx);
+    assert!(rig.state.audio_writer.is_some());
+    assert!(rig.tunes.try_recv().is_err());
+}
+
+#[test]
+fn a_failed_manual_takeover_returns_home_and_failed_restore_stops_playback() {
+    for mut rig in receivers() {
+        let events = away(&mut rig);
+        rig.reject
+            .send(SourceError::TuneFailed("manual".into()))
+            .unwrap();
+        rig.command(tune_request(144_050_000.0));
+        assert_eq!(
+            rig.tunes.try_iter().collect::<Vec<_>>(),
+            [144_050_000.0, f64::from(CENTER)]
+        );
+        assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
+        assert!(rig.state.running);
+        assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+    }
+    for mut rig in receivers() {
+        let events = away(&mut rig);
+        rig.reject
+            .send(SourceError::TuneFailed("restore".into()))
+            .unwrap();
+        stop(&mut rig, 1);
+        assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
+        assert!(rig.state.cluster.is_none() && !rig.state.running);
+        assert_eq!(rig.state.center_freq.to_bits(), f64::from(CENTER).to_bits());
+    }
+}
+
+#[test]
+fn gap_edit_or_lost_subscriber_retires_before_processing_more_iq() {
+    for mut rig in receivers() {
+        let events = away(&mut rig);
+        rig.read(Input::Gap);
+        assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
+        assert!(rig.state.cluster.is_none());
+        assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+    }
+    for mut rig in receivers() {
+        drop(away(&mut rig));
+        rig.read(Input::Upper);
+        assert!(rig.state.cluster.is_none());
+        assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+    }
+    let mut rig = Rig::new(None);
+    let events = start(&mut rig, pair());
+    rig.command(UiToDsp::SetSquelchEnabled(false));
+    assert!(matches!(events.try_recv().unwrap().kind, Event::Stopped));
+    assert!(!rig.state.scanner_active());
+}
+
+#[test]
+fn range_and_bookmark_scanning_never_steal_each_others_receiver() {
+    let mut rig = Rig::new(None);
+    let engine = rig.start(false);
+    rejected(&begin(&mut rig, 1, pair()));
+    rig.command(UiToDsp::SetScannerEnabled(false));
+    drop(engine);
+    let events = begin(&mut rig, 2, pair());
+    rig.command(UiToDsp::UpdateScannerChannels(vec![bookmark(OFFSET)]));
+    rig.command(UiToDsp::SetScannerEnabled(true));
+    assert!(!rig.state.scanner.is_enabled());
+    rig.request(|_| {}).assert_rejected();
+    assert_eq!(
+        acquire(&mut rig, &events, Input::Upper).target.frequency_hz,
+        UPPER
+    );
+}
+
+#[test]
+fn accepted_lockout_replans_by_hz_and_last_exclusion_restores_home() {
+    let mut rig = Rig::new(None);
+    let events = start(&mut rig, pair());
+    for (signal, hz) in [(Input::Upper, UPPER), (Input::Lower, LOWER)] {
+        let target = acquire(&mut rig, &events, signal).target;
+        assert_eq!(target.frequency_hz, hz);
+        rig.command(UiToDsp::RangeSearch(Command::Lockout(target)));
+        assert!(
+            matches!(events.try_recv().unwrap().kind, Event::HitEnded {target: id,..} if id == target)
+        );
+        assert!(matches!(events.try_recv().unwrap().kind, Event::LockedOut(value) if value == hz));
+    }
+    assert!(matches!(events.try_recv().unwrap().kind, Event::Empty));
+    assert!(!rig.state.scanner_active());
+    assert_eq!(rig.tunes.try_iter().count(), 1);
+}
+
+#[test]
+fn a_delayed_confirmation_does_not_publish_early_or_claim_an_abandoned_request() {
+    for abandoned in [false, true] {
+        let (release, wait) = mpsc::channel();
+        let mut rig = Rig::live(|mut source| {
+            source.confirm = Some(wait);
+            Box::new(source)
+        });
+        let (req, events) = request(
+            1,
+            RangeSettings {
+                direction: Direction::Down,
+                ..wide()
+            },
+        );
+        let tunes = rig.tunes;
+        let observer = std::thread::spawn(move || {
+            let hz = tunes
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert!(hz > f64::from(CENTER));
+            assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            let kept = if abandoned {
+                drop(events);
+                None
+            } else {
+                Some(events)
+            };
+            release.send(()).unwrap();
+            (kept, tunes)
+        });
+        handle_command(
+            &mut rig.state,
+            &rig.tx,
+            UiToDsp::StartRangeSearch(Box::new(req)),
+        );
+        let (events, tunes) = observer.join().unwrap();
+        assert_eq!(rig.state.scanner_active(), !abandoned);
+        if let Some(events) = events {
+            assert!(matches!(
+                events.try_recv().unwrap().kind,
+                Event::Window { .. }
+            ));
+            assert!(tunes.try_recv().is_err());
+        } else {
+            assert_eq!(tunes.try_recv(), Ok(f64::from(CENTER)));
+            assert!(rig.state.transcript_owner.is_none());
+        }
+    }
+}
+
+#[test]
+fn stale_rtl_ack_or_failed_airspy_rollback_is_never_a_window() {
+    let mut rtl = rtl::rig(None, true);
+    rejected(&begin(&mut rtl, 1, pair()));
+    assert!(!rtl.state.scanner_active());
+    let mut rig = Rig::new(Some(SourceError::TuneRestoreFailed {
+        tune: "refused".into(),
+        restore: "lost".into(),
+    }));
+    rejected(&begin(&mut rig, 1, pair()));
+    assert!(!rig.state.running && !rig.state.scanner_active());
+}
+
+#[test]
+fn converter_changes_physical_center_once_and_geometry_drift_aborts_the_visit() {
+    let mut rig = Rig::new(None);
+    rig.state.converter_offset_hz = 120_000_000.0;
+    let events = begin(&mut rig, 1, pair());
+    assert!(matches!(
+        events.try_recv().unwrap().kind,
+        Event::Window {
+            center_hz: HOME,
+            tuner_hz: 266_000_000,
+            ..
+        }
+    ));
+    assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+    rig.state.sample_rate = 250_000.0;
+    rig.read(Input::Upper);
+    assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
+    assert!(rig.state.cluster.is_none());
+}
+
+#[test]
+fn physical_limits_and_a_gap_in_a_later_window_reject_before_first_tune() {
+    const LIMITED: std::ops::RangeInclusive<u32> = 100_000_000..=146_400_000;
+    const CASES: &[&[std::ops::RangeInclusive<u32>]] = &[
+        &[],
+        &[LIMITED],
+        &[100_000_000..=146_400_000, 147_500_000..=160_000_000],
+    ];
+    for &bands in CASES {
+        let mut rig = Rig::live(|mut source| {
+            source.bands = bands;
+            Box::new(source)
+        });
+        rejected(&begin(&mut rig, 1, wide()));
+        assert!(rig.tunes.try_recv().is_err());
+    }
+}

@@ -77,6 +77,8 @@ pub enum ReceiveError {
 /// When absent the speaker gets silence and transcription gets no speech.
 pub struct ClusterBlock<'a> {
     pub end_sample: u64,
+    /// Mean squared complex amplitude at the audible VFO output.
+    pub if_power: Option<f32>,
     pub selection: Selection,
     pub audible: Option<usize>,
     pub audio: &'a [Stereo],
@@ -184,6 +186,15 @@ impl ClusterReceiver {
     #[must_use]
     pub fn max_audio_frames(&self) -> usize {
         self.audio.len()
+    }
+
+    /// Space for a contiguous read plus any deferred opening intervals.
+    pub fn max_frames_per_read(&self, pairs: usize) -> usize {
+        self.max_audio_frames().saturating_mul(
+            pairs
+                .div_ceil(self.detector.stride)
+                .saturating_add(onset::HISTORY),
+        )
     }
 
     /// Discard the entire partial interval, path and all gate history.
@@ -318,9 +329,10 @@ impl ClusterReceiver {
     ) -> Result<bool, ReceiveError> {
         let previous = self.current;
         let mut count = 0;
+        let mut power = 0.0;
         let mut gates = None;
         if let (Some(path), Some(_)) = (&mut self.path, previous.selected) {
-            count = path.process(&self.input, &mut self.audio)?;
+            (count, power) = path.process(&self.input, &mut self.audio)?;
             if count > 0 {
                 gates = Some(GateReport::from_radio(path.index, &path.radio));
             }
@@ -343,7 +355,7 @@ impl ClusterReceiver {
             .filter(|&index| count > 0 && (previous.audible == Some(index) || confirmed.is_some()));
         if matches!(decision, Decision::Hold) {
             self.onset
-                .hold(end_sample, self.current, &self.audio[..count]);
+                .hold(end_sample, self.current, power, &self.audio[..count]);
             return Ok(false);
         }
         self.onset
@@ -354,6 +366,7 @@ impl ClusterReceiver {
         }
         Ok(emit(ClusterBlock {
             end_sample,
+            if_power: audible.map(|_| power),
             selection: self.current,
             audible,
             audio: &self.audio[..count],
@@ -476,16 +489,26 @@ impl Path {
         })
     }
 
-    fn process(&mut self, iq: &[Complex], audio: &mut [Stereo]) -> Result<usize, ReceiveError> {
+    #[allow(clippy::cast_precision_loss, reason = "one bounded NFM IF interval")]
+    fn process(
+        &mut self,
+        iq: &[Complex],
+        audio: &mut [Stereo],
+    ) -> Result<(usize, f32), ReceiveError> {
         let n = self.vfo.process(iq, &mut self.baseband)?;
         if n == 0 {
-            return Ok(0);
+            return Ok((0, 0.0));
         }
+        let power = self.baseband[..n]
+            .iter()
+            .map(|s| s.re.mul_add(s.re, s.im * s.im))
+            .sum::<f32>()
+            / n as f32;
         let count = self.radio.process(&self.baseband[..n], audio)?;
         let gate = self.radio.if_chain();
         if gate.squelch_ready() && !gate.squelch_open() {
             self.radio.af_chain_mut().reset_squelch_history();
         }
-        Ok(count)
+        Ok((count, power))
     }
 }

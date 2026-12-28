@@ -212,6 +212,20 @@ fn successful_changes_exclude_the_partial_block_queue_and_late_callbacks() {
 }
 
 #[test]
+fn fresh_tune_at_the_same_center_retires_the_partial_block_and_callbacks() {
+    let (mut device, mut slot) = pending();
+    let previous = Setting::Frequency(100_000_000);
+    Stream::change_fresh(&mut slot, &mut device, previous, previous).expect("new generation");
+    let mut stream = slot.expect("restarted");
+    assert_eq!(device.changes, [previous]);
+    assert!(!device.callbacks[0](&Samples::Float32(&[-1.0; 2]), 0));
+    assert_eq!(read(&mut stream), None);
+    settle(&mut device, &mut stream, false);
+    deliver(&mut device, 3, -0.125);
+    assert_eq!(read(&mut stream), Some(Complex::new(-0.25, -0.25)));
+}
+
+#[test]
 fn same_hardware_target_preserves_the_partial_block_and_queue() {
     for (previous, _) in TARGETS {
         let (mut device, mut slot) = pending();

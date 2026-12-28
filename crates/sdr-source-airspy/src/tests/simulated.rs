@@ -75,3 +75,52 @@ fn simulated_failed_initial_tune_leaves_no_session_and_allows_retry() -> Result<
     receive(&radio, &mut source)?;
     source.stop()
 }
+
+#[test]
+fn same_frequency_search_restarts_public_stream_and_flushes_old_iq() -> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let mut source = AirspySource {
+        simulated: Some(radio.clone()),
+        ..AirspySource::new()
+    };
+    assert_eq!(source.tuner_bands(), []);
+    assert!(matches!(
+        source.tune_fresh(147_000_000.0),
+        Err(SourceError::NotRunning)
+    ));
+    assert_eq!(tunes(&radio), []);
+    source.tune(146_000_000.0)?;
+    source.start()?;
+    assert!(
+        source
+            .tuner_bands()
+            .iter()
+            .any(|band| band.contains(&146_000_000))
+    );
+    receive(&radio, &mut source)?;
+    source.tune_fresh(146_000_000.0)?;
+    assert_eq!(tunes(&radio), [146_000_000, 146_000_000]);
+    receive(&radio, &mut source)?;
+    source.tune_fresh(146_500_000.0)?;
+    receive(&radio, &mut source)?;
+    radio.fail_next(Command::SetFreq, TransferError::Stall);
+    assert!(matches!(
+        source.tune_fresh(147_000_000.0),
+        Err(SourceError::TuneFailed(_))
+    ));
+    assert_eq!(source.frequency, 146_500_000.0);
+    assert_eq!(
+        tunes(&radio),
+        [
+            146_000_000,
+            146_000_000,
+            146_500_000,
+            147_000_000,
+            146_500_000
+        ]
+    );
+    receive(&radio, &mut source)?;
+    source.stop()?;
+    assert_eq!(source.tuner_bands(), []);
+    Ok(())
+}

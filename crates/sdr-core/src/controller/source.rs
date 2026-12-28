@@ -1070,6 +1070,19 @@ pub(super) fn handle_tune(
         }
         return;
     }
+    if super::cluster::range_active(state) {
+        // Take the new frequency directly. Restoring the parked center first
+        // would add a redundant write that could itself lose the receiver.
+        if let Err(error) = super::cluster::manual_tune(state, dsp_tx, freq) {
+            if state.source_type == SourceType::Airspy {
+                reject_airspy_tune(state, dsp_tx, id, freq);
+            }
+            let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {error}")));
+        } else if state.source_type == SourceType::Airspy {
+            let _ = dsp_tx.send(DspToUi::AirspyTuneAccepted { id });
+        }
+        return;
+    }
     // INFO-level so silent-fail demod regressions can be diagnosed
     // by grepping the log alone. Pairs with `tune_to_target`'s
     // TUNE_REQUEST line on the UI side.
