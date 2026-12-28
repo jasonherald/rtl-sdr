@@ -297,29 +297,32 @@ pub(super) fn bookmarks_path() -> std::path::PathBuf {
     path
 }
 
-pub fn load_bookmarks() -> Vec<Bookmark> {
+/// A missing file starts a new list.
+///
+/// # Errors
+/// Returns any other read error or invalid bookmark data.
+pub fn load_bookmarks() -> io::Result<Vec<Bookmark>> {
     load_bookmarks_at(&bookmarks_path())
 }
 
-pub(super) fn load_bookmarks_at(path: &Path) -> Vec<Bookmark> {
-    let Ok(data) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    match serde_json::from_str(&data) {
-        Ok(bookmarks) => bookmarks,
-        Err(e) => {
-            tracing::warn!(?path, "failed to parse bookmarks, starting fresh: {e}");
-            Vec::new()
-        }
+pub(super) fn load_bookmarks_at(path: &Path) -> io::Result<Vec<Bookmark>> {
+    match std::fs::read_to_string(path) {
+        Ok(data) => serde_json::from_str(&data)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
 /// Replace the saved list only after the new JSON is safely written.
 ///
 /// # Errors
-/// Returns serialization, directory creation and file write errors.
+/// Returns read, serialization, directory creation and file write errors.
 pub fn save_bookmarks(bookmarks: &[Bookmark]) -> io::Result<()> {
-    save_bookmarks_at(&bookmarks_path(), bookmarks)
+    let path = bookmarks_path();
+    // Standalone callers have no session store to remember a failed load.
+    load_bookmarks_at(&path)?;
+    save_bookmarks_at(&path, bookmarks)
 }
 
 pub(super) fn save_bookmarks_at(path: &Path, bookmarks: &[Bookmark]) -> io::Result<()> {

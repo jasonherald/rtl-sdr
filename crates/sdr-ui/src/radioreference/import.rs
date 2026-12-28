@@ -52,11 +52,7 @@ pub(super) fn save_selection(
     }
     if let Err(error) = store.append_saved(additions) {
         tracing::warn!(%error, "RadioReference bookmark import failed");
-        show_status(
-            status,
-            &format!("Import failed. {error}. Try again."),
-            false,
-        );
+        show_status(status, &format!("Import failed. {error}"), false);
         return false;
     }
     tracing::info!(count, "imported RadioReference frequencies as bookmarks");

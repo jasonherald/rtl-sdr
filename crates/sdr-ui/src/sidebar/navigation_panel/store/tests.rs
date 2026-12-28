@@ -35,7 +35,10 @@ fn bookmark_save_follows_a_symlink() -> io::Result<()> {
     save_bookmarks_at(&path, &[station()])?;
     assert!(path.is_symlink());
     assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o600);
-    assert_eq!(load_bookmarks_at(&target)[0].frequency, station().frequency);
+    assert_eq!(
+        load_bookmarks_at(&target)?[0].frequency,
+        station().frequency
+    );
     Ok(())
 }
 
@@ -49,7 +52,7 @@ fn bookmark_save_reports_directory_creation_errors_and_creates_missing_parents()
     assert_eq!(fs::read_to_string(&parent)?, "blocked");
     fs::remove_file(parent)?;
     save_bookmarks_at(&path, &[station()])?;
-    assert_eq!(load_bookmarks_at(&path)[0].name, "Dispatch");
+    assert_eq!(load_bookmarks_at(&path)?[0].name, "Dispatch");
     Ok(())
 }
 
@@ -74,8 +77,8 @@ fn failed_bookmark_toggles_stay_live_and_retry_saves_the_latest_list() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let parent = dir.path().join("offline");
     let path = parent.join("bookmarks.json");
-    fs::write(&parent, "blocked").expect("block bookmark directory");
     let store = BookmarkStore::open(path.clone());
+    fs::write(&parent, "blocked").expect("block bookmark directory");
     store.borrow_mut().push(station());
     let overlay = adw::ToastOverlay::new();
     store.connect_overlay(&overlay);
@@ -106,7 +109,7 @@ fn failed_bookmark_toggles_stay_live_and_retry_saves_the_latest_list() {
     fs::remove_file(parent).expect("restore storage");
     latest.emit_by_name::<()>("button-clicked", &[]);
     assert!(store.notice.upgrade().is_none());
-    let saved = load_bookmarks_at(&path);
+    let saved = load_bookmarks_at(&path).expect("saved edits");
     assert!(saved[0].scan_enabled);
     assert_eq!(saved[0].priority, 1);
     assert_eq!(changes.get(), 2);
@@ -116,4 +119,41 @@ fn failed_bookmark_toggles_stay_live_and_retry_saves_the_latest_list() {
     assert!(store.borrow().is_empty());
     assert_eq!(fs::read_to_string(&path).expect("saved list"), "[]");
     assert_eq!(changes.get(), 3);
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn unreadable_bookmark_file_is_never_overwritten() {
+    adw::init().expect("GTK display");
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("bookmarks.json");
+    for original in [
+        b"\xff\xfe".as_slice(),
+        b"[",
+        br#"[{"frequency":"invalid"}]"#,
+    ] {
+        fs::write(&path, original).expect("unreadable file");
+        let store = BookmarkStore::open(path.clone());
+        let overlay = adw::ToastOverlay::new();
+        store.connect_overlay(&overlay);
+        let warning = store.notice.upgrade().expect("load warning");
+        assert!(
+            warning
+                .title()
+                .expect("message")
+                .contains("Could not load bookmarks")
+        );
+        assert!(warning.button_label().is_none());
+        store.borrow_mut().push(station());
+        assert!(!store.save_edits());
+        assert!(store.append_saved(vec![station()]).is_err());
+        assert_eq!(store.borrow().len(), 1);
+        assert_eq!(fs::read(&path).expect("original file"), original);
+
+        // Fixing access cannot make a list that missed the original safe to write.
+        fs::write(&path, b"[]").expect("repaired file");
+        assert!(!store.save_edits());
+        assert_eq!(fs::read(&path).expect("repaired file"), b"[]");
+        assert!(BookmarkStore::open(path.clone()).save_edits());
+    }
 }

@@ -9,8 +9,8 @@ fn bookmark_add_and_save_keep_the_live_station_until_storage_recovers() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let parent = dir.path().join("offline");
     let path = parent.join("bookmarks.json");
-    fs::write(&parent, "blocked").expect("block bookmark directory");
     let store = BookmarkStore::open(path.clone());
+    fs::write(&parent, "blocked").expect("block bookmark directory");
     let overlay = adw::ToastOverlay::new();
     store.connect_overlay(&overlay);
     let mut panels = sidebar::build_panels();

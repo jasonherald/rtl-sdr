@@ -35,8 +35,8 @@ fn bookmark_import_after_failed_edit_preserves_session_and_retries_once() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let parent = dir.path().join("offline");
     let path = parent.join("bookmarks.json");
-    fs::write(&parent, "blocked").expect("block bookmark directory");
     let store = BookmarkStore::open(path.clone());
+    fs::write(&parent, "blocked").expect("block bookmark directory");
     let mut prior = Bookmark::new("Existing", 150_000_000, DemodMode::Nfm, 12_500.0);
     prior.scan_enabled = true;
     store.borrow_mut().push(prior);
@@ -65,4 +65,22 @@ fn bookmark_import_after_failed_edit_preserves_session_and_retries_once() {
     assert_eq!(list[1].name, "Fire - Dispatch");
     assert_eq!(list[1].rr_import_id.as_deref(), Some("2"));
     assert_eq!(list[1].frequency, 150_012_500);
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn bookmark_import_cannot_replace_a_file_that_failed_to_load() {
+    libadwaita::init().expect("GTK display");
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("bookmarks.json");
+    let original = b"\xff\xfe";
+    fs::write(&path, original).expect("invalid UTF-8");
+    let store = BookmarkStore::open(path.clone());
+    let rows = choices(&store);
+    rows[1].borrow_mut().selected = true;
+    let status = gtk4::Label::new(None);
+    assert!(!save_selection(&rows, &store, &status));
+    assert!(status.text().contains("Could not load bookmarks"));
+    assert!(store.borrow().is_empty());
+    assert_eq!(fs::read(path).expect("untouched file"), original);
 }
