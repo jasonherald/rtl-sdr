@@ -611,6 +611,7 @@ pub fn build_window(
         .build();
 
     window.add_breakpoint(breakpoint);
+    window.add_controller(spectrum_handle.selection.escape_controller());
 
     // Auto-pause waterfall when the window is minimized (#647).
     // Surface-level state listening: GTK4 exposes `is_active` /

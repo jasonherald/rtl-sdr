@@ -155,8 +155,8 @@ pub(super) fn attach_drag_gesture(
     shared: &Rc<SpectrumShared>,
     dsp_tx: std::sync::mpsc::Sender<UiToDsp>,
 ) {
-    // Share the gesture sequence so the selection and tuning controllers
-    // cannot compete for a press. FFT only installs the selection handlers.
+    // The waterfall's gesture carries both selection and tuning handlers.
+    // The FFT pane has its own gesture with selection handlers only.
     let drag = shared.selection.drag_gesture();
 
     // Snapshot of VFO state at drag start, for computing deltas.

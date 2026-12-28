@@ -72,7 +72,8 @@ pub struct RangeSearch {
     pub(crate) generation: Cell<u64>,
     pub(crate) last_session: Cell<u64>,
     config: Arc<ConfigManager>,
-    prefs: RefCell<Result<RangePreferences, PreferencesError>>,
+    // Retain the original load error for both preview and subsequent edits.
+    prefs: RefCell<Result<RangePreferences, Rc<PreferencesError>>>,
     overlay: glib::WeakRef<adw::ToastOverlay>,
     notice: glib::WeakRef<adw::Toast>,
     revision: Cell<u64>,
@@ -87,7 +88,7 @@ impl RangeSearch {
             selected: Cell::default(),
             generation: Cell::default(),
             last_session: Cell::default(),
-            prefs: RefCell::new(config.range_search()),
+            prefs: RefCell::new(config.range_search().map_err(Rc::new)),
             config,
             overlay: glib::WeakRef::new(),
             notice: glib::WeakRef::new(),
@@ -126,9 +127,9 @@ impl RangeSearch {
         })
     }
 
-    pub(crate) fn preview(&self, grid: FrequencyGrid) -> Result<Selection, PreferencesError> {
+    pub(crate) fn preview(&self, grid: FrequencyGrid) -> Result<Selection, Rc<PreferencesError>> {
         let prefs = self.prefs.borrow();
-        let saved = prefs.as_ref().map_err(|_| PreferencesError::Conflict)?;
+        let saved = prefs.as_ref().map_err(Rc::clone)?;
         Ok(Selection {
             grid,
             lockouts: saved.lockouts_for(Some(grid)).clone(),
@@ -149,16 +150,16 @@ impl RangeSearch {
         self: &Rc<Self>,
         edit: Edit,
         update: impl FnOnce(Selection),
-    ) -> Result<(), PreferencesError> {
+    ) -> Result<(), Rc<PreferencesError>> {
         {
             let mut prefs = self.prefs.borrow_mut();
-            let saved = prefs.as_mut().map_err(|_| PreferencesError::Conflict)?;
+            let saved = prefs.as_mut().map_err(|error| Rc::clone(error))?;
             match edit {
                 Edit::Select(grid) => saved.select(grid),
                 Edit::Lockout(grid, _) | Edit::Unlock(grid, _) | Edit::Clear(grid)
                     if saved.grid() != Some(grid) =>
                 {
-                    return Err(PreferencesError::Conflict);
+                    return Err(PreferencesError::Conflict.into());
                 }
                 Edit::Lockout(_, hz) => {
                     saved.lock_out(hz)?;

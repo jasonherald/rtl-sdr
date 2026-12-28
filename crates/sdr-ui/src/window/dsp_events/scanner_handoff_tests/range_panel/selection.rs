@@ -117,7 +117,7 @@ fn press(rig: &Rig, key: gdk::Key, modifiers: gdk::ModifierType) {
 
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
-fn keyboard_selection_escape_and_zero_width_never_tune() {
+fn keyboard_selection_and_zero_width_never_tune() {
     let rig = Rig::new(&json!({}));
     capture(&rig, true);
     let tool = &rig.ctx.spectrum_handle.selection;
@@ -125,9 +125,6 @@ fn keyboard_selection_escape_and_zero_width_never_tune() {
     assert!(!tool.search.is_sensitive());
     tool.search.emit_clicked();
     assert!(!rig.panel().range.cancel.is_visible());
-    tool.select.set_active(true);
-    press(&rig, gdk::Key::Escape, gdk::ModifierType::empty());
-    assert!(!tool.select.is_active());
     tool.select.set_active(true);
     press(&rig, gdk::Key::Right, gdk::ModifierType::empty());
     press(&rig, gdk::Key::Left, gdk::ModifierType::SHIFT_MASK);
@@ -241,4 +238,31 @@ fn inactive_tool_leaves_fft_passive_and_waterfall_click_tuning_enabled() {
         rig.rx.try_recv(),
         Ok(UiToDsp::SetVfoOffset(62_500.0))
     ));
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn window_escape_cancels_only_an_active_mark_with_focus_elsewhere() {
+    let rig = Rig::new(&json!({}));
+    capture(&rig, true);
+    let tool = &rig.ctx.spectrum_handle.selection;
+    let window = gtk4::Window::new();
+    let field = gtk4::Entry::new();
+    window.set_child(Some(&field));
+    let keys = tool.escape_controller();
+    window.add_controller(keys.clone());
+    assert_eq!(keys.propagation_phase(), gtk4::PropagationPhase::Capture);
+    let press = |key: gdk::Key| {
+        keys.emit_by_name::<bool>("key-pressed", &[&key, &0_u32, &gdk::ModifierType::empty()])
+    };
+    tool.select.set_active(true);
+    assert!(field.grab_focus());
+    assert!(tool.search.is_visible());
+    assert!(!press(gdk::Key::Left));
+    assert!(press(gdk::Key::Escape));
+    assert!(!tool.select.is_active());
+    assert!(!tool.search.is_visible());
+    assert!(!press(gdk::Key::Escape));
+    assert!(rig.rx.try_recv().is_err());
+    window.close();
 }

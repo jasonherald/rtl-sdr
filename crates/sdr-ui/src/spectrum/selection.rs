@@ -180,6 +180,25 @@ impl Tool {
         }
     }
 
+    /// Capture Escape across the whole window, including when focus has
+    /// moved to a sidebar field. Arrow keys stay local to the tool buttons.
+    pub(crate) fn escape_controller(self: &Rc<Self>) -> gtk4::EventControllerKey {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape
+                && let Some(tool) = weak.upgrade()
+                && tool.mark.get().is_some()
+            {
+                tool.cancel();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        keys
+    }
+
     #[cfg(test)]
     pub(crate) fn pane(&self, index: usize) -> gtk4::DrawingArea {
         self.panes[index]
@@ -244,10 +263,6 @@ impl Tool {
             return false;
         };
         let delta = match key {
-            gdk::Key::Escape => {
-                self.cancel();
-                return true;
-            }
             gdk::Key::Left => -0.01,
             gdk::Key::Right => 0.01,
             _ => return false,
