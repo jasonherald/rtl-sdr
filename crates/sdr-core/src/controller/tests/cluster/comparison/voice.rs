@@ -202,6 +202,11 @@ fn call_until(end: usize) -> Visit {
     scan
 }
 
+fn assert_muted_tail(event: Option<TranscriptionInput>) {
+    assert!(matches!(event, Some(TranscriptionInput::Samples(pcm))
+        if !pcm.is_empty() && pcm.iter().all(|&sample| sample == 0.0)));
+}
+
 #[test]
 fn continuous_carrier_gets_the_voice_hold_then_exactly_the_configured_hang() {
     let mut scan = call_until(48);
@@ -217,16 +222,22 @@ fn continuous_carrier_gets_the_voice_hold_then_exactly_the_configured_hang() {
     assert!((50..=60).contains(&closed), "closed on read {closed}");
     assert_eq!(scan.rig.state.scanner.state(), ScannerState::Hanging);
     assert_silence(&scan.rig.state);
-    assert!(matches!(
-        scan.transcript.try_iter().last(),
-        Some(TranscriptionInput::SquelchClosed)
-    ));
-    for _ in 0..3 {
-        scan.read_muted();
-        assert_eq!(scan.rig.state.center_freq.to_bits(), center);
+    // Auto Break needs the post-gate tail of the same transmission.
+    // No second open or unfiltered audio may accompany that tail.
+    let mut events = scan.transcript.try_iter();
+    assert!(events.any(|event| matches!(event, TranscriptionInput::SquelchClosed)));
+    assert_muted_tail(events.next());
+    assert!(events.next().is_none());
+    for read in 1..=4 {
+        read_block(&mut scan.rig);
+        assert_silence(&scan.rig.state);
+        assert_muted_tail(scan.transcript.try_recv().ok());
+        assert_eq!(scan.rig.state.center_freq.to_bits() == center, read < 4);
     }
-    scan.read_muted();
-    assert_ne!(scan.rig.state.center_freq.to_bits(), center);
+    assert!(matches!(
+        scan.transcript.try_recv(),
+        Ok(TranscriptionInput::ChannelChanged(_))
+    ));
 }
 
 fn reply(audio: Modulation) -> Visit {

@@ -19,8 +19,8 @@ pub enum SquelchState {
 }
 
 impl SquelchState {
-    /// Startup passthrough and unverified audio never belong in a transcript.
-    pub fn is_pending(self) -> bool {
+    /// The scanner is waiting for a carrier or audio decision.
+    pub(crate) fn is_pending(self) -> bool {
         matches!(
             self,
             Self::Calibrating | Self::PendingTone | Self::PendingVoice

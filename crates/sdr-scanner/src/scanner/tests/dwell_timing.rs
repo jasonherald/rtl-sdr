@@ -111,6 +111,43 @@ fn voice_after_tone_cannot_extend_the_overall_confirmation_deadline() {
 }
 
 #[test]
+fn tone_loss_after_voice_closes_does_not_extend_the_original_hang() {
+    let mut s = tone_scan();
+    s.handle_event(tick(TICK_PAST_SETTLE));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Open));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingVoice));
+    s.handle_event(tick((DEFAULT_HANG_MS - 50) * RATE / 1000));
+    assert!(s.is_transcript_tail());
+    // The transmitter is still keyed. Losing its tone ends the trusted
+    // audio tail, but cannot buy another verification window.
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingTone));
+    assert!(!s.is_transcript_tail());
+    s.handle_event(tick(RATE / 20 - 1));
+    assert_eq!(s.state(), ScannerState::Hanging);
+    assert!(has_retune(&s.handle_event(tick(1))));
+}
+
+#[test]
+fn tone_loss_on_the_original_carrier_preserves_the_next_reply_budget() {
+    let mut s = tone_scan();
+    s.handle_event(tick(TICK_PAST_SETTLE));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Open));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingVoice));
+    s.handle_event(tick(RATE / 10));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingTone));
+    s.handle_event(tick((DEFAULT_HANG_MS - 160) * RATE / 1000));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Closed));
+    s.handle_event(tick(RATE / 100));
+    // A fresh carrier with 50 ms left needs three full CTCSS windows.
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingTone));
+    s.handle_event(tick(1200 * RATE / 1000));
+    assert_eq!(s.state(), ScannerState::Hanging);
+    assert!(!s.is_transcript_tail());
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Open));
+    assert_eq!(s.state(), ScannerState::Listening);
+}
+
+#[test]
 fn a_silent_carrier_tail_preserves_time_to_check_a_late_reply() {
     let mut s = tone_scan();
     s.handle_event(tick(TICK_PAST_SETTLE));

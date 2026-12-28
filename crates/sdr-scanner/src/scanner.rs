@@ -111,7 +111,7 @@ enum Phase {
     },
     Hanging {
         idx: usize,
-        /// A voice gate closing on the same continuous carrier starts
+        /// A voice or tone gate closing on a continuous carrier starts
         /// the normal hang. Only a new carrier can need extra reply time.
         carrier_ended: bool,
         /// `None` → seed on next `SampleTick`; `Some(n)` → n µs remaining.
@@ -241,6 +241,17 @@ impl Scanner {
     /// Current public-facing phase. Cheap (no allocation).
     pub fn state(&self) -> ScannerState {
         self.phase.as_state()
+    }
+
+    /// Auto Break can consume post-close audio from the confirmed call
+    /// while hanging, but must not receive a new, unverified reply.
+    #[must_use]
+    pub fn is_transcript_tail(&self) -> bool {
+        let Phase::Hanging { carrier_ended, .. } = self.phase else {
+            return false;
+        };
+        self.squelch == SquelchState::Closed
+            || (!carrier_ended && self.squelch == SquelchState::PendingVoice)
     }
 
     /// Whether the scanner is user-enabled. Distinct from
@@ -636,20 +647,20 @@ impl Scanner {
         // sample-rate change neither drains a dwell in a few ms nor
         // stretches a hang to tens of seconds (#759).
         let elapsed_us = self.tick_elapsed_us(samples_consumed, sample_rate_hz);
-        // The original carrier can outlast the speech on it. Its silent
-        // tail neither extends the hang nor spends the next reply's time.
-        let gate = match (&self.phase, self.squelch) {
-            (
-                Phase::Hanging {
-                    carrier_ended: false,
-                    ..
-                },
-                SquelchState::PendingVoice,
-            ) => SquelchState::Closed,
-            _ => self.squelch,
+        // Losing voice or tone while the transmitter stays keyed must
+        // neither extend the hang nor spend a future reply's budget.
+        let (dwell_elapsed_us, probing) = if matches!(
+            self.phase,
+            Phase::Hanging {
+                carrier_ended: false,
+                ..
+            }
+        ) {
+            (elapsed_us, false)
+        } else {
+            let dwell = self.budget.advance(self.squelch, elapsed_us);
+            (dwell, self.budget.verifying(self.squelch))
         };
-        let dwell_elapsed_us = self.budget.advance(gate, elapsed_us);
-        let probing = self.budget.verifying(gate);
         let next_phase: Option<Phase> = match &mut self.phase {
             Phase::Idle
             | Phase::Listening {
