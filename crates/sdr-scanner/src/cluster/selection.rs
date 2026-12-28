@@ -2,9 +2,12 @@
 //! the path, but only a verified channel can own audio or transcription.
 
 use super::{ChannelActivity, ClusterDetector};
-use crate::{SETTLE_MS, ScannerChannel, scanner::PROVISIONAL_CONFIRM_MS};
+use crate::{
+    SETTLE_MS, ScannerChannel,
+    scanner::{CTCSS_PROBE_MS, PROVISIONAL_CONFIRM_MS},
+};
 use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
-use sdr_dsp::tone_detect::{CTCSS_MIN_HITS, CTCSS_WINDOW_MS, ctcss_tone_index};
+use sdr_dsp::tone_detect::ctcss_tone_index;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::RadioModule;
 use sdr_radio::af_chain::CtcssMode;
@@ -145,12 +148,7 @@ impl Member {
         // A tone needs consecutive full windows and may start in a partial one.
         let budget = match ctcss {
             CtcssMode::Off => warmup_budget,
-            CtcssMode::Tone(_) => {
-                let windows = u32::try_from(CTCSS_MIN_HITS + 1).unwrap_or(u32::MAX);
-                let ms = f64::from(CTCSS_WINDOW_MS) * f64::from(windows)
-                    + f64::from(SETTLE_MS + PROVISIONAL_CONFIRM_MS);
-                warmup_budget.max(samples(rate, ms))
-            }
+            CtcssMode::Tone(_) => warmup_budget.max(samples(rate, f64::from(CTCSS_PROBE_MS))),
         };
         Ok(Self {
             index,

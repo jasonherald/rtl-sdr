@@ -122,7 +122,7 @@ fn reset_mode_session_boundaries(
     // alignment instead of carrying a stale phase
     // from before the mode switch.
     state.audio_tap_phase = 0;
-    state.squelch_was_open = false;
+    state.scanner_squelch = sdr_scanner::SquelchState::Closed;
     // Mode switch rebuilds the AF chain + CTCSS
     // detector + voice squelch — edge trackers
     // must match the new closed state.

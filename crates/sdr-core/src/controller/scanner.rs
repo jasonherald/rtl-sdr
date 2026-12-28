@@ -283,18 +283,30 @@ pub(super) fn emit_scanner_active_channel(
 /// A rejected hop still receives samples at the previous tune. Keep
 /// the normal muted dwell and its timeout, ignoring those squelch edges.
 pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, open: bool) {
-    if state.scanner_retune_failed || open == state.squelch_was_open {
+    use sdr_scanner::SquelchState;
+    if state.scanner_retune_failed || !state.scanner.is_enabled() {
         return;
     }
-    let edge = if open {
-        sdr_scanner::SquelchState::Open
+    let gated = state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off;
+    let edge = if !open {
+        // As in Cluster, a new carrier must prove its own tone even if
+        // the previous one ended less than three windows ago.
+        if gated && state.radio.if_chain().squelch_ready() {
+            state.radio.af_chain_mut().reset_squelch_history();
+        }
+        SquelchState::Closed
+    } else if gated && (!state.radio.ctcss_sustained() || !state.radio.if_chain().squelch_ready()) {
+        SquelchState::PendingTone
     } else {
-        sdr_scanner::SquelchState::Closed
+        SquelchState::Open
     };
+    if edge == state.scanner_squelch {
+        return;
+    }
     let cmds = state
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::SquelchEdge(edge));
-    state.squelch_was_open = open;
+    state.scanner_squelch = edge;
     apply_scanner_commands(state, dsp_tx, cmds);
 }
 
