@@ -239,6 +239,7 @@ pub(super) fn connect_scanner_panel(
     let scanner = &panels.scanner;
 
     wire_modes(scanner, config);
+    state.range_search.attach(toast_overlay);
     wire_scanner_master_switch(
         panels,
         state,

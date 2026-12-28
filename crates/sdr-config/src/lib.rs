@@ -5,6 +5,7 @@
 
 pub mod keyring_store;
 pub use keyring_store::KeyringStore;
+pub mod range_search;
 mod satellite_overrides;
 pub use sdr_types::SatelliteOverrides;
 

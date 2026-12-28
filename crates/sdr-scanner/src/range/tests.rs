@@ -1,4 +1,7 @@
 use super::*;
+use crate::{
+    DEFAULT_DWELL_MS, DEFAULT_HANG_MS, DWELL_MAX_MS, DWELL_MIN_MS, HANG_MAX_MS, HANG_MIN_MS,
+};
 
 #[test]
 fn inclusive_default_grid_has_801_centers_in_either_direction() {
