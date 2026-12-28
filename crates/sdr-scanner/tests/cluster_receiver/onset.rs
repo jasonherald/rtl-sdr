@@ -4,11 +4,17 @@ use sdr_dsp::voice_squelch::VoiceSquelchMode;
 
 const START: usize = 80 * MS;
 const FIRST_LOOK: usize = 1_024;
+const PACKED_STEP: i16 = 12_500;
+const PARTIAL_START: usize = 65 * MS;
 
 fn burst(duration_ms: usize) -> Vec<Complex> {
+    burst_at(START, duration_ms)
+}
+
+fn burst_at(start: usize, duration_ms: usize) -> Vec<Complex> {
     let mut iq = vec![Complex::default(); 300 * MS];
     mix(
-        &mut iq[START..START + duration_ms * MS],
+        &mut iq[start..start + duration_ms * MS],
         LOWER,
         LOWER_AUDIO,
         100.0,
@@ -93,19 +99,30 @@ fn cold_start_auto_and_restricted_gates_cannot_use_fast_confirmation() {
     tone.ctcss = Some(CtcssMode::Tone(123.0));
     let mut voice = ch.clone();
     voice.voice_squelch = Some(VoiceSquelchMode::Snr { threshold_db: 6.0 });
-    for (profile, threshold, start) in [
-        (ch.clone(), MANUAL, START),
-        (ch.clone(), ClusterSquelch::Auto, 0),
-        (ch, ClusterSquelch::Manual(-1.0), 0),
-        (tone, MANUAL, 0),
-        (voice, MANUAL, 0),
+    for (profile, threshold, cold_start) in [
+        (ch.clone(), MANUAL, true),
+        (ch.clone(), ClusterSquelch::Auto, false),
+        (ch, ClusterSquelch::Manual(-1.0), false),
+        (tone, MANUAL, false),
+        (voice, MANUAL, false),
     ] {
-        let mut rx = receiver(&[profile], threshold);
-        let out = receive(&mut rx, &burst(70)[start..], CHUNKS);
-        assert!(
-            out.iter()
-                .all(|f| f.selection.owner.is_none() && f.audible.is_none())
-        );
+        for packed in [false, true] {
+            let mut channels = vec![profile.clone()];
+            let onset = if packed {
+                channels.push(channel("neighbor", LOWER - PACKED_STEP));
+                PARTIAL_START
+            } else {
+                START
+            };
+            let mut rx = receiver(&channels, threshold);
+            let iq = burst_at(onset, 70);
+            let input = if cold_start { &iq[onset..] } else { &iq[..] };
+            let out = receive(&mut rx, input, CHUNKS);
+            assert!(
+                out.iter()
+                    .all(|f| f.selection.owner.is_none() && f.audible.is_none())
+            );
+        }
     }
 }
 
@@ -176,6 +193,84 @@ fn existing_carrier_and_new_priority_both_keep_standard_verification() {
     assert_standard_check(&mut rx, &iq, 1, None);
     rx.reset();
     assert_standard_check(&mut rx, &iq, 0, Some(1));
+}
+
+fn packed_receiver() -> ClusterReceiver {
+    receiver(
+        &[
+            channel("wanted", LOWER),
+            channel("neighbor", LOWER - PACKED_STEP),
+        ],
+        MANUAL,
+    )
+}
+
+#[test]
+fn packed_call_across_the_fft_boundary_keeps_audio_in_order() {
+    // A 1,024-pair FFT ends at 65.12 ms. Move the attack to either side
+    // and change voice frequency halfway through the call to check order.
+    for start in [PARTIAL_START - MS, PARTIAL_START, PARTIAL_START + MS] {
+        let mut iq = vec![Complex::default(); 250 * MS];
+        let change = start + 35 * MS;
+        mix(&mut iq[start..change], LOWER, LOWER_AUDIO, 100.0);
+        mix(&mut iq[change..start + 70 * MS], LOWER, UPPER_AUDIO, 100.0);
+        let mut rx = packed_receiver();
+        let out = receive(&mut rx, &iq, CHUNKS);
+        rx.reset();
+        assert!(out == receive(&mut rx, &iq, &[iq.len()]));
+        let pcm: Vec<_> = out
+            .iter()
+            .filter(|frame| frame.audible.is_some())
+            .flat_map(|frame| {
+                assert_eq!(frame.audible, Some(0));
+                frame.audio.iter().copied()
+            })
+            .collect();
+        let window = 10 * AUDIO_RATE as usize / 1_000;
+        assert!(pcm.len() >= 4 * window, "start at pair {start}");
+        let first = &pcm[..window];
+        let last = &pcm[3 * window..4 * window];
+        assert!(magnitude(first, LOWER_AUDIO) > 2.0 * magnitude(first, UPPER_AUDIO));
+        assert!(magnitude(last, UPPER_AUDIO) > 2.0 * magnitude(last, LOWER_AUDIO));
+    }
+}
+
+#[test]
+fn sustained_edge_power_stays_silent_then_a_real_call_gets_standard_verification() {
+    let mut rx = packed_receiver();
+    let mut edge = vec![Complex::default(); 200 * MS];
+    // Even after quiet, sustained power on the shared edge must not
+    // qualify the following call for a shortened check.
+    mix(
+        &mut edge[START..],
+        LOWER - PACKED_STEP / 2,
+        LOWER_AUDIO,
+        100.0,
+    );
+    let frames = receive(&mut rx, &edge, CHUNKS);
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.selection.selected.is_none())
+    );
+    assert_standard_check(&mut rx, &burst_at(0, 300), 0, None);
+}
+
+#[test]
+fn a_stream_boundary_discards_a_partial_leading_edge() {
+    let mut rx = packed_receiver();
+    // Discontinuity immediately after a partial leading frame. A carrier
+    // already active on the new stream must start with no onset credit.
+    let mut partial = vec![Complex::default(); FIRST_LOOK + 60 * MS];
+    mix(&mut partial[PARTIAL_START..], LOWER, LOWER_AUDIO, 100.0);
+    let before = receive(&mut rx, &partial, CHUNKS);
+    assert!(
+        before
+            .iter()
+            .all(|frame| frame.selection.selected.is_none())
+    );
+    rx.reset();
+    assert_standard_check(&mut rx, &burst_at(0, 300), 0, None);
 }
 
 #[test]
