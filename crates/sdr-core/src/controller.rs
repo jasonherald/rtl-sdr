@@ -1814,12 +1814,13 @@ fn process_iq_block(
         stop_source(state, dsp_tx);
         return;
     }
+    let read_len = scanner::iq_read_len(state);
     let Some(source) = &mut state.source else {
         return;
     };
 
     let loss;
-    let iq_count = match source.read_samples(&mut state.iq_buf, SOURCE_READ_WAIT) {
+    let iq_count = match source.read_samples(&mut state.iq_buf[..read_len], SOURCE_READ_WAIT) {
         Ok(ReadOutcome::Idle) => {
             if state.iq_loss.status_due() {
                 state.iq_loss.observe(source.iq_loss(), dsp_tx, false);

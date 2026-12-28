@@ -7,19 +7,25 @@ use sdr_transcription::TranscriptionInput;
 const AWAY: i32 = 1_000_000;
 const TARGET: f32 = 118.8;
 const CALL_START: usize = 8; // 80 ms into the visit, inside default dwell
+const SLOW_RTL_RATE: f64 = 250_000.0;
 
 fn receiver() -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
+    let (mut rig, cursor, signal) = receiver_at(f64::from(RATE));
+    rig.state.iq_buf.truncate(READ_LEN);
+    (rig, cursor, signal)
+}
+
+fn receiver_at(rate: f64) -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
     let cursor = Arc::new(AtomicUsize::new(0));
     let (signal, rx) = mpsc::channel();
-    let mut rig = Rig::live(|source| {
+    let rig = Rig::live(|source| {
         Box::new(replay::Replay::sweeping(
-            f64::from(RATE),
+            rate,
             cursor.clone(),
             source.tunes,
             rx,
         ))
     });
-    rig.state.iq_buf.truncate(READ_LEN);
     (rig, cursor, signal)
 }
 
@@ -135,6 +141,65 @@ fn both_modes_pass_a_matching_call_and_do_not_delay_ungated_audio() {
     for mode in [Mode::Sequential, Mode::Cluster] {
         replay_tone(mode, Some(118.8), CtcssMode::Tone(TARGET), true);
         replay_tone(mode, Some(120.0), CtcssMode::Off, true);
+    }
+}
+
+fn slow_rtl_visit(auto: bool, tone_hz: f64) -> (bool, usize) {
+    let (mut rig, cursor, signal) = receiver_at(SLOW_RTL_RATE);
+    configure(&mut rig, SLOW_RTL_RATE, SourceType::RtlSdr);
+    let full = rig.state.iq_buf.len();
+    assert_eq!(full, 16_384);
+    rig.state.radio.set_squelch_enabled(!auto);
+    rig.state.radio.set_auto_squelch_enabled(auto);
+    let mut channel = bookmark(OFFSET);
+    channel.dwell_ms = 200;
+    channel.ctcss = Some(CtcssMode::Tone(TARGET));
+    let hz = channel.key.frequency_hz;
+    signal
+        .send(replay::Burst {
+            hz,
+            tone_hz: Some(tone_hz),
+            start: 0,
+            end: samples(SLOW_RTL_RATE, 2500),
+        })
+        .expect("connected replay");
+    start_windows(&mut rig, Mode::Sequential, channel);
+    let center = rig.state.center_freq.to_bits();
+    loop {
+        let ready = rig.state.radio.if_chain().squelch_ready();
+        let before = cursor.load(Ordering::Relaxed);
+        read_block(&mut rig);
+        let elapsed = cursor.load(Ordering::Relaxed);
+        assert!(elapsed > before && elapsed <= samples(SLOW_RTL_RATE, 2000));
+        if ready || !auto {
+            assert_eq!(elapsed - before, full, "full reads outside calibration");
+        }
+        if rig.state.center_freq.to_bits() != center {
+            assert_silence(&rig.state);
+            return (false, elapsed);
+        }
+        if let Some(owner) = audible_owner(&rig.state) {
+            assert_eq!(owner, hz);
+            assert!(rig.state.radio.if_chain().squelch_ready());
+            assert!(rig.state.radio.ctcss_sustained());
+            assert_eq!(rig.state.scanner.state(), ScannerState::Listening);
+            return (true, elapsed);
+        }
+        assert_silence(&rig.state);
+    }
+}
+
+#[test]
+fn slow_rtl_reads_leave_time_for_auto_squelch_and_tone_confirmation() {
+    let confirmation = samples(SLOW_RTL_RATE, 1200);
+    let budget = samples(SLOW_RTL_RATE, 1730);
+    for auto in [false, true] {
+        let (heard, elapsed) = slow_rtl_visit(auto, 118.8);
+        assert!(heard, "auto={auto} left after {elapsed} pairs");
+        assert!((confirmation..=budget).contains(&elapsed));
+        let (heard, elapsed) = slow_rtl_visit(auto, 120.0);
+        assert!(!heard, "auto={auto} admitted hum");
+        assert!((budget..budget + 16_384).contains(&elapsed));
     }
 }
 
