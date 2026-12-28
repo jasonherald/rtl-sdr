@@ -9,6 +9,8 @@ const CENTERS: [i32; 4] = [-STEP, 0, STEP, GAP];
 const TONE: f64 = 100.0;
 const TONE_DEVIATION: f64 = 300.0;
 const NOISE: f32 = 0.002;
+const DC_AMPLITUDE: f32 = 0.25;
+const WEAK_AMPLITUDE: f32 = 0.001;
 
 pub(super) struct Replay {
     rate: [f64; 1],
@@ -81,9 +83,9 @@ fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
             let background = Complex::new(noise(), noise());
             match scene {
                 Scene::Noise => background,
-                Scene::Dc => background + Complex::new(0.25, 0.0),
+                Scene::Dc => background + Complex::new(DC_AMPLITUDE, 0.0),
                 Scene::Between => background + carrier(0) * AMPLITUDE,
-                Scene::Weak => background + carrier(STEP) * 0.001,
+                Scene::Weak => background + carrier(STEP) * WEAK_AMPLITUDE,
                 Scene::Grid(signal) => background + carrier(signal.hz) * AMPLITUDE,
                 Scene::Overlap => background + carrier(-STEP) * 0.38 + carrier(STEP) * 0.24,
                 Scene::Neighbor => background + carrier(3 * STEP) * 0.8,
@@ -135,8 +137,8 @@ impl Replay {
     ) -> Self {
         let start = if scene == Scene::Noise { 0 } else { onset };
         let stop = match scene {
-            Scene::Short => onset + (SHORT_END_MS - ONSET_MS),
-            Scene::Blip => onset + 30,
+            Scene::Short => onset + SHORT_MS,
+            Scene::Blip => onset + BLIP_MS,
             _ => DURATION_MS,
         };
         Self {
@@ -308,8 +310,8 @@ fn reads_straddling_burst_and_eof_leave_the_rest_of_the_buffer_alone() {
         };
         let n = count.get();
         for (i, sample) in block[..n].iter().enumerate() {
-            let present =
-                (samples(rate, ONSET_MS)..samples(rate, SHORT_END_MS)).contains(&(previous + i));
+            let present = (samples(rate, ONSET_MS)..samples(rate, ONSET_MS + SHORT_MS))
+                .contains(&(previous + i));
             assert_eq!(
                 *sample != Complex::default(),
                 present,

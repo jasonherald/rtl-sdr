@@ -25,7 +25,9 @@ const STEP: i32 = 12_500;
 const GAP: i32 = -STEP / 2;
 const DENSE_BW: f64 = 12_000.0;
 const ONSET_MS: usize = 80;
-const SHORT_END_MS: usize = 150;
+const SHORT_MS: usize = 70;
+const BLIP_MS: usize = 30;
+const MIN_SHORT_FRAMES: usize = 4 * AUDIO_READ_FRAMES; // 40 ms at 48 kHz
 const DURATION_MS: usize = 520;
 const AIRSPY_RATE: f64 = 2_500_000.0;
 const RTL_RATE: f64 = 2_400_000.0;
@@ -46,6 +48,22 @@ enum Scene {
     Weak,
     Overlap,
 }
+impl Scene {
+    fn expects_silence(self) -> bool {
+        match self {
+            Self::Call | Self::Third | Self::Wide(_) | Self::Short | Self::Overlap => false,
+            Self::Grid(signal) => signal.expected().is_none(),
+            Self::Blip
+            | Self::Noise
+            | Self::WrongTone
+            | Self::Neighbor
+            | Self::Weak
+            | Self::Dc
+            | Self::Between => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Sequential,
@@ -123,6 +141,16 @@ struct Measurement {
     tunes: usize,
     first: Option<(usize, u64)>,
     active_frames: usize,
+}
+
+// Check the final PCM directly, including sub-threshold samples and both
+// channels. A missing discovery or transcript owner cannot prove silence.
+fn assert_silence(state: &DspState) {
+    let written = &state.audio_buf[..state.audio_frames_written as usize];
+    assert!(
+        written.iter().all(|s| *s == sdr_types::Stereo::default()),
+        "unexpected nonzero PCM in a negative control"
+    );
 }
 
 // Capture the first audible block, not an RF nomination or a successful tune.
@@ -230,7 +258,9 @@ fn capture(
         if let Scene::Grid(signal) = scene {
             signal.check_owner(&rig.state);
         }
-        if scene == Scene::Short {
+        if scene.expects_silence() {
+            assert_silence(&rig.state);
+        } else if scene == Scene::Short {
             let n = rig.state.audio_frames_written as usize;
             result.active_frames += rig.state.audio_buf[..n]
                 .iter()
@@ -318,7 +348,7 @@ fn compare(device: SourceType, rate: f64, scene: Scene) {
             eprintln!("short,{device:?},{rate},{}", m.active_frames);
             // A short tail alone is insufficient. Require at least 40 ms
             // of above-floor stereo output at 48 kHz.
-            assert!(m.active_frames >= 40 * 48, "{rate} {m:?}");
+            assert!(m.active_frames >= MIN_SHORT_FRAMES, "{rate} {m:?}");
         }
     }
 }

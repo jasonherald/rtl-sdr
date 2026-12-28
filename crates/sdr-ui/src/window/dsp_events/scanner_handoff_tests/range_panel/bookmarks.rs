@@ -6,8 +6,9 @@ use crate::sidebar::{
 };
 use std::{fs, path::PathBuf};
 
-const HIGH: u64 = LOW + 12_500;
-const BELOW: u64 = LOW - 12_500;
+const SPACING_HZ: u64 = 12_500;
+const HIGH: u64 = LOW + SPACING_HZ;
+const BELOW: u64 = LOW - SPACING_HZ;
 
 struct Browser {
     rig: Rig,
@@ -484,7 +485,7 @@ fn empty_bookmark_search_can_hold_skip_lock_save_and_restart() {
     action(panel, "Skip").emit_clicked();
     rig.command(Command::Skip(station));
     history::end(&req, station);
-    let nuisance = history::begin(&req, HIGH + 12_500, 2);
+    let nuisance = history::begin(&req, HIGH + SPACING_HZ, 2);
     call(&req, nuisance, Phase::Listening, false);
     tick(panel);
     action(panel, "Lock out").emit_clicked();

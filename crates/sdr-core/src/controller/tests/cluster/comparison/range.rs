@@ -7,6 +7,12 @@ use std::collections::BTreeSet;
 
 mod sweep;
 
+const LOW_HZ: u64 = 150_000_000;
+const HIGH_HZ: u64 = 160_000_000;
+const SPACING_HZ: u32 = STEP as u32;
+const SPARSE_HZ: u32 = 2 * SPACING_HZ;
+const SHORT_ONSETS_MS: &[usize] = &[ONSET_MS, 83, 87, 91];
+
 pub(super) fn plan(rig: &mut Rig, settings: RangeSettings, locked: &BTreeSet<u64>) -> RangePlan {
     let (tx, rx) = mpsc::sync_channel(1);
     rig.command(UiToDsp::InspectRange(tx));
@@ -19,7 +25,7 @@ pub(super) fn plan(rig: &mut Rig, settings: RangeSettings, locked: &BTreeSet<u64
 }
 
 pub(super) fn example() -> RangeSettings {
-    RangeSettings::new(150_000_000, 160_000_000)
+    RangeSettings::new(LOW_HZ, HIGH_HZ)
 }
 
 pub(super) fn start(
@@ -49,7 +55,7 @@ pub(super) fn stop(rig: &mut Rig, session: u64) {
 pub(super) fn start_pair(rig: &mut Rig) -> RangeEvents {
     let hz = |offset| u64::from(CENTER.strict_add_signed(offset));
     let mut settings = RangeSettings::new(hz(-STEP), hz(STEP));
-    settings.spacing_hz = 25_000;
+    settings.spacing_hz = SPARSE_HZ;
     start(rig, 1, settings, BTreeSet::new())
 }
 
@@ -88,7 +94,7 @@ fn check_range(m: &Measurement, scene: Scene, rate: f64) {
         "{scene:?} {rate}"
     );
     if scene == Scene::Short {
-        assert!(m.active_frames >= 4 * AUDIO_READ_FRAMES, "{rate} {m:?}");
+        assert!(m.active_frames >= MIN_SHORT_FRAMES, "{rate} {m:?}");
     }
 }
 
@@ -160,7 +166,7 @@ fn range_timing_matrix() {
             .chain(CONTROLS)
         {
             let onsets: &[usize] = match scene {
-                Scene::Short | Scene::Blip => &[80, 83, 87, 91],
+                Scene::Short | Scene::Blip => SHORT_ONSETS_MS,
                 _ => &[ONSET_MS],
             };
             for &onset in onsets {

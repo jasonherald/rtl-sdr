@@ -4,7 +4,11 @@ use super::*;
 use crate::messages::RangeEvent;
 use sdr_scanner::range::{Direction, windows::SearchWindow};
 
-const LOW: u64 = 150_000_000;
+const CHANNELS: usize = 64;
+const FULL_COUNT: usize = 801;
+const NARROW_HZ: u32 = 8_000;
+const EARLY_MS: usize = 65;
+const PARTIAL_FFT_RATE: f64 = 3_200_000.0;
 const CONVERTER: u64 = 120_000_000;
 
 #[derive(Clone, Copy, Debug)]
@@ -18,19 +22,25 @@ enum Grid {
 
 impl Grid {
     fn settings(self, direction: Direction) -> (RangeSettings, BTreeSet<u64>) {
-        let (count, step) = match self {
-            Self::Single => (1, 12_500),
-            Self::Dense | Self::Converted => (64, 12_500),
-            Self::Sparse => (64, 25_000),
-            Self::Full => (801, 12_500),
+        let (count, spacing) = match self {
+            Self::Single => (1, SPACING_HZ),
+            Self::Dense | Self::Converted => (CHANNELS, SPACING_HZ),
+            Self::Sparse => (CHANNELS, SPARSE_HZ),
+            Self::Full => (FULL_COUNT, SPACING_HZ),
         };
-        let mut settings = RangeSettings::new(LOW, LOW + (count - 1) * step);
+        let step = u64::from(spacing);
+        let mut settings = RangeSettings::new(LOW_HZ, LOW_HZ + (count - 1) as u64 * step);
         settings.direction = direction;
-        settings.spacing_hz = step as u32;
+        settings.spacing_hz = spacing;
         let mut locked = BTreeSet::new();
         if matches!(self, Self::Converted) {
-            settings.bandwidth_hz = 8_000;
-            locked.extend([LOW, LOW + 11 * step, LOW + 32 * step, settings.upper_hz]);
+            settings.bandwidth_hz = NARROW_HZ;
+            locked.extend([
+                LOW_HZ,
+                LOW_HZ + 11 * step,
+                LOW_HZ + 32 * step,
+                settings.upper_hz,
+            ]);
         }
         (settings, locked)
     }
@@ -44,6 +54,28 @@ enum Probe {
     // Arrival phase can leave a partial FFT without enough evidence
     // for short-call verification. Count misses without relaxing a gate.
     Early,
+}
+
+// #1159 observed these limits separately in Up and Down at the earlier
+// onset. A change in window count or another source needs fresh evidence.
+fn allowed_misses(
+    device: SourceType,
+    rate: f64,
+    grid: Grid,
+    probe: Probe,
+    windows: usize,
+) -> usize {
+    if device == SourceType::RtlSdr
+        && rate.to_bits() == PARTIAL_FFT_RATE.to_bits()
+        && probe == Probe::Early
+    {
+        return match (grid, windows) {
+            (Grid::Dense, 1) => 1,
+            (Grid::Full, 4) => 4,
+            _ => 0,
+        };
+    }
+    0
 }
 
 struct Search {
@@ -163,8 +195,16 @@ impl Search {
     fn schedule(&self, probe: Probe, first_hz: u64, center_hz: u64) {
         let rate = self.rig.state.sample_rate;
         if probe != Probe::Quiet && self.visited <= self.plan.windows().len() {
-            let onset = if probe == Probe::Edge { ONSET_MS } else { 65 };
-            let length = if probe == Probe::Blip { 30 } else { 70 };
+            let onset = if probe == Probe::Edge {
+                ONSET_MS
+            } else {
+                EARLY_MS
+            };
+            let length = if probe == Probe::Blip {
+                BLIP_MS
+            } else {
+                SHORT_MS
+            };
             let start = self.now() + samples(rate, onset);
             self.signal
                 .send(replay::Burst {
@@ -173,7 +213,10 @@ impl Search {
                     end: start + samples(rate, length),
                 })
                 .unwrap();
-        } else if probe == Probe::Quiet && self.visited == 1 && self.plan.eligible_count() == 801 {
+        } else if probe == Probe::Quiet
+            && self.visited == 1
+            && self.plan.eligible_count() == FULL_COUNT
+        {
             // A complete call on the far endpoint finishes while we're away.
             let away = self
                 .plan
@@ -188,7 +231,7 @@ impl Search {
                 .send(replay::Burst {
                     hz: *away,
                     start: 0,
-                    end: samples(rate, 70),
+                    end: samples(rate, SHORT_MS),
                 })
                 .unwrap();
         }
@@ -219,6 +262,9 @@ impl Search {
         if self.visited != visit {
             assert!(self.rig.state.transcript_owner.is_none());
             assert!(self.pending.is_none());
+        } else if matches!(probe, Probe::Quiet | Probe::Blip) {
+            assert_silence(&self.rig.state);
+            assert!(self.rig.state.transcript_owner.is_none());
         } else if let Some(owner) = audible_owner(&self.rig.state) {
             assert_eq!(self.last_hit, Some(self.visited));
             assert_eq!(owner, self.window().channels_hz()[0]);
@@ -253,18 +299,15 @@ fn walk(device: SourceType, rate: f64, grid: Grid, direction: Direction, probe: 
         .and_then(|(end, start)| end.checked_sub(start));
     let cpu = cpu_percent(cpu, ms);
     assert!(search.pending.is_none());
-    // #1159 tracks the partial FFT. Keep every other onset mandatory.
-    let partial = probe == Probe::Early
-        && rate.to_bits() == 3_200_000_f64.to_bits()
-        && matches!(grid, Grid::Dense | Grid::Full);
     let expected = if matches!(probe, Probe::Edge | Probe::Early) {
         n
     } else {
         0
     };
+    let limit = allowed_misses(device, rate, grid, probe, n);
     assert!(
-        partial || search.heard == expected,
-        "{device:?} {rate} {grid:?} {direction:?} {probe:?}: {} of {expected}",
+        (expected - limit..=expected).contains(&search.heard),
+        "{device:?} {rate} {grid:?} {direction:?} {probe:?}: {} of {expected}, allowed misses {limit}",
         search.heard
     );
     search.check_restore();
@@ -306,4 +349,21 @@ fn range_sweep_matrix() {
             }
         }
     }
+}
+
+#[test]
+fn early_miss_allowance_does_not_expand_with_the_plan() {
+    let rtl = SourceType::RtlSdr;
+    let rate = PARTIAL_FFT_RATE;
+    let early = Probe::Early;
+    assert_eq!(allowed_misses(rtl, rate, Grid::Dense, early, 1), 1);
+    assert_eq!(allowed_misses(rtl, rate, Grid::Full, early, 4), 4);
+    assert_eq!(allowed_misses(rtl, rate, Grid::Dense, early, 2), 0);
+    assert_eq!(allowed_misses(rtl, rate, Grid::Full, early, 5), 0);
+    assert_eq!(allowed_misses(rtl, rate, Grid::Full, Probe::Edge, 4), 0);
+    assert_eq!(allowed_misses(rtl, RTL_RATE, Grid::Full, early, 4), 0);
+    assert_eq!(
+        allowed_misses(SourceType::Airspy, rate, Grid::Full, early, 4),
+        0
+    );
 }

@@ -5,6 +5,9 @@ use sdr_scanner::range::windows::RangePlan;
 use std::collections::BTreeSet;
 
 const SWEEPS: usize = 3;
+const QUIET_GATE_DB: f32 = -1.0;
+const STARTUP_ALLOWANCE_SECS: u64 = 30;
+const VISIT_ALLOWANCE_SECS: u64 = 2;
 
 fn idle(device: SourceType) -> bool {
     match device {
@@ -41,15 +44,44 @@ fn open(device: SourceType, rate: f64) -> Result<Receiver, SourceError> {
     let input = rig.state.source.as_mut().expect("installed source");
     input.start()?;
     input.set_bias_tee(false)?;
-    let actual = input.sample_rate();
+    Ok(receiver)
+}
+
+// The initial request selects the nearest firmware rate. Measure that
+// actual rate first and require an exact match on every subsequent open.
+fn measurement_rates(actual: f64, supported: &[f64]) -> Vec<f64> {
+    assert!(supported.contains(&actual));
+    let mut rates = vec![actual];
+    for &rate in supported {
+        assert!(rate.is_finite() && rate > 0.0);
+        if !rates.contains(&rate) {
+            rates.push(rate);
+        }
+    }
+    rates
+}
+
+#[test]
+fn airspy_rate_discovery_accepts_a_different_initial_rate() {
+    let table = [6_000_000.0, 3_000_000.0, 6_000_000.0];
+    let actual = sdr_source_airspy::nearest_supported_rate(&table, AIRSPY_RATE).unwrap();
+    assert_eq!(
+        measurement_rates(actual, &table),
+        [3_000_000.0, 6_000_000.0]
+    );
+    let standard = sdr_source_airspy::DEFAULT_SAMPLE_RATES;
+    assert_eq!(measurement_rates(AIRSPY_RATE, standard), standard);
+}
+
+fn prepare(rig: &mut Rig, device: SourceType, rate: f64) -> Result<(), SourceError> {
+    let actual = rig.state.source.as_ref().unwrap().sample_rate();
     assert_eq!(actual.to_bits(), rate.to_bits());
     configure(rig, actual, device);
     rig.command(UiToDsp::SetDecimation(1));
     assert_eq!(rig.state.frontend.decim_ratio(), 1);
     // Exercise the live detector and gates without parking on a local call.
-    rig.state.radio.set_squelch(-1.0);
-    warm_up(rig)?;
-    Ok(receiver)
+    rig.state.radio.set_squelch(QUIET_GATE_DB);
+    warm_up(rig)
 }
 
 struct Timing {
@@ -62,6 +94,17 @@ struct Timing {
 }
 
 impl Timing {
+    fn new(start: Instant) -> Self {
+        Self {
+            visits: 0,
+            settled: 0,
+            previous: start,
+            last_read: start,
+            gap_start: start,
+            pairs: 0,
+        }
+    }
+
     fn observe(&mut self, event: Event, plan: &RangePlan, now: Instant) {
         let n = plan.windows().len();
         match event {
@@ -117,17 +160,12 @@ fn observe_search(rig: &mut Rig) {
     );
     let cpu = cpu_time().expect("Linux scheduler counters");
     let start = Instant::now();
-    let mut timing = Timing {
-        visits: 0,
-        settled: 0,
-        previous: start,
-        last_read: start,
-        gap_start: start,
-        pairs: 0,
-    };
+    let mut timing = Timing::new(start);
     let events = range::start(rig, 1, settings, BTreeSet::new());
     // At 250 kS/s, just draining one RTL bulk read takes over 500 ms.
-    let limit = Duration::from_secs(30 + 2 * (SWEEPS * windows) as u64);
+    let limit = Duration::from_secs(
+        STARTUP_ALLOWANCE_SECS + VISIT_ALLOWANCE_SECS * (SWEEPS * windows) as u64,
+    );
     while timing.visits <= SWEEPS * windows {
         let now = Instant::now();
         assert!(now - start < limit, "sweep timed out");
@@ -188,15 +226,10 @@ fn hardware_sweeps() -> Result<(), SourceError> {
         let mut receiver = open(device, rate)?;
         let rig = &mut receiver.0;
         if index == 0 {
-            let supported = rig.state.source.as_ref().unwrap().sample_rates();
-            assert!(supported.contains(&first));
-            rates.extend(
-                supported
-                    .iter()
-                    .copied()
-                    .filter(|v| v.to_bits() != first.to_bits()),
-            );
+            let source = rig.state.source.as_ref().unwrap();
+            rates = measurement_rates(source.sample_rate(), source.sample_rates());
         }
+        prepare(rig, device, rates[index])?;
         observe_search(rig);
         let source = rig.state.source.as_mut().unwrap();
         source.set_bias_tee(false)?;
