@@ -20,20 +20,9 @@ pub use events::{ScannerEvent, SquelchState};
 pub use scanner::Scanner;
 pub use state::ScannerState;
 
-/// Default dwell time in ms when a channel doesn't override it.
-pub const DEFAULT_DWELL_MS: u32 = 100;
-
-/// Default hang time in ms when a channel doesn't override it.
-pub const DEFAULT_HANG_MS: u32 = 2000;
-
-/// Minimum dwell in the scanner settings.
-pub const DWELL_MIN_MS: u32 = 50;
-/// Maximum dwell in the scanner settings.
-pub const DWELL_MAX_MS: u32 = 500;
-/// Minimum reply delay in the scanner settings.
-pub const HANG_MIN_MS: u32 = 500;
-/// Maximum reply delay in the scanner settings.
-pub const HANG_MAX_MS: u32 = 5_000;
+pub use sdr_types::range::{
+    DEFAULT_DWELL_MS, DEFAULT_HANG_MS, DWELL_MAX_MS, DWELL_MIN_MS, HANG_MAX_MS, HANG_MIN_MS,
+};
 
 /// Settle window in ms after a retune before the scanner honors
 /// squelch edges on the new channel. Covers PLL lock + filter

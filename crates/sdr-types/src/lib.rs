@@ -4,6 +4,7 @@ mod complex;
 mod constants;
 mod enums;
 mod error;
+pub mod range;
 mod rtl_tcp_connection_state;
 mod satellite_overrides;
 mod stereo;
