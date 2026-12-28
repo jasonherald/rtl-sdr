@@ -60,6 +60,18 @@ pub struct ClusterDetector {
 }
 
 impl ClusterDetector {
+    /// Check trial window membership without allocating FFT engines and IQ
+    /// buffers for the different candidate centers of a Range Search.
+    pub(crate) fn check_bands(
+        channels: &[ScannerChannel],
+        indices: &[usize],
+        center_hz: u64,
+        rate: f64,
+        span_hz: u32,
+    ) -> Result<(), DetectorError> {
+        band::plan(channels, indices, center_hz, rate, Some(span_hz)).map(|_| ())
+    }
+
     /// Use the same snapshot as the planner, the actual tuned center and
     /// the effective complex rate **after** frontend decimation. Rebuild on
     /// changes to membership, geometry, sample rate or tuning.
@@ -74,6 +86,16 @@ impl ClusterDetector {
         center_hz: u64,
         sample_rate_hz: f64,
     ) -> Result<Self, DetectorError> {
+        Self::with_reference_span(channels, cluster, center_hz, sample_rate_hz, None)
+    }
+
+    pub(super) fn with_reference_span(
+        channels: &[ScannerChannel],
+        cluster: &ScanCluster,
+        center_hz: u64,
+        sample_rate_hz: f64,
+        span_hz: Option<u32>,
+    ) -> Result<Self, DetectorError> {
         if !cluster.center_range_hz.contains(&center_hz) {
             return Err(DetectorError::InvalidCenter);
         }
@@ -82,6 +104,7 @@ impl ClusterDetector {
             &cluster.channel_indices,
             center_hz,
             sample_rate_hz,
+            span_hz,
         )?;
         let activity = cluster
             .channel_indices
