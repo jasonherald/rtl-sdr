@@ -236,3 +236,26 @@ fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_i
         "unexpected scanner events {events:?}"
     );
 }
+
+#[test]
+fn a_center_hop_discards_only_the_partial_display_fft() {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx).unwrap();
+    let half = state.frontend.fft_size() / 2;
+    let iq = vec![Complex::default(); half];
+    let mut output = iq.clone();
+    let mut fft = vec![0.0; half * 2];
+    let mut feed = |state: &mut DspState| {
+        state
+            .frontend
+            .process(&iq, &mut output, &mut fft)
+            .unwrap()
+            .1
+    };
+    assert!(!feed(&mut state));
+    let next = state.center_freq + 50_000.0;
+    source::commit_center_tune(&mut state, next);
+    assert!(!feed(&mut state));
+    source::commit_center_tune(&mut state, next);
+    assert!(feed(&mut state));
+}

@@ -1444,7 +1444,8 @@ fn poll_receiver_display(ctx: &DspEventCtx, fft: &sdr_core::SharedFftBuffer) {
     if let Some(tick) = ctx.scanner_panel.range_tick.get() {
         tick();
     }
-    ctx.spectrum_handle.poll_receiver_frame(fft);
+    ctx.spectrum_handle
+        .poll_receiver_frame(fft, ctx.state.source_id.get());
 }
 
 // "Tune to satellite" closure used by the Satellites panel's

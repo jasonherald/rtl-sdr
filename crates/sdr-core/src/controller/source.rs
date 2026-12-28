@@ -1276,6 +1276,9 @@ pub(super) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
 /// report that transition separately from ordered UI command replies.
 fn commit_tune(state: &mut DspState, freq: f64) -> bool {
     on_tune_change(state);
+    if state.center_freq.to_bits() != freq.to_bits() {
+        state.frontend.reset_fft_accumulation();
+    }
     state.center_freq = freq;
     // No explicit Orbcomm invalidation needed here (issue #865, CR
     // round 1) — `orbcomm_decode_tap` self-checks its tracked

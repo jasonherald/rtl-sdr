@@ -403,3 +403,75 @@ fn a_cluster_window_projects_the_same_bins_before_and_after_confirmation() {
     renderer.push_line_locked(&fft, 250_000.0, &lock);
     assert_eq!(&renderer.linearized_pixel_buf()[..ROW_BYTES], first);
 }
+
+#[test]
+fn history_stays_at_original_rf_across_retunes_and_wrap() {
+    let mut r = WaterfallRenderer::new(8);
+    r.set_axis(100_000.0, 8_000.0);
+    let mut bins = [-60.0; 8];
+    bins[4] = 0.0;
+    for _ in 0..HISTORY_LINES {
+        r.push_line(&bins);
+    }
+    let original = r.linearized_pixel_buf();
+    let peak = linear_pixel(&original, 8, 0, 4);
+    r.set_axis(102_000.0, 8_000.0);
+    r.push_line(&bins);
+    let up = r.linearized_pixel_buf();
+    assert_eq!(linear_pixel(&up, 8, 0, 4), peak);
+    assert_eq!(linear_pixel(&up, 8, 1, 2), peak);
+    assert_eq!(linear_pixel(&up, 8, 1, 6), [0; 4]);
+    r.set_axis(98_000.0, 8_000.0);
+    let down = r.linearized_pixel_buf();
+    assert_eq!(
+        linear_pixel(&down, 8, 0, 7),
+        linear_pixel(&original, 8, 0, 3)
+    );
+    assert_eq!(linear_pixel(&down, 8, 1, 6), peak);
+    assert_eq!(linear_pixel(&down, 8, 1, 1), [0; 4]);
+    r.set_axis(110_000.0, 8_000.0);
+    assert!(r.linearized_pixel_buf().iter().all(|&b| b == 0));
+    r.set_axis(100_000.0, 8_000.0);
+    assert_eq!(r.linearized_pixel_buf()[32..], original[32..]);
+}
+
+#[test]
+fn cairo_retune_keeps_fractional_bin_shifts_under_zoom() {
+    use gtk4::cairo;
+    let mut r = WaterfallRenderer::new(8);
+    r.set_axis(100_000.0, 8_000.0);
+    r.push_line(&[-60.0, -60.0, -60.0, -60.0, 0.0, -60.0, -60.0, -60.0]);
+    let peak = physical_pixel(&r, r.top_row, 4);
+    r.set_axis(100_500.0, 8_000.0);
+    r.push_line(&[-60.0; 8]);
+    let height = i32::try_from(HISTORY_LINES).expect("height fits Cairo");
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 16, height)
+        .expect("create test surface");
+    {
+        let cr = cairo::Context::new(&surface).expect("create test context");
+        r.render(&cr, 16, height, -2_000.0, 2_000.0, 8_000.0);
+    }
+    let data = surface.data().expect("read rendered pixels");
+    // A half-bin retune is exactly two pixels at this zoom.
+    assert_ne!(linear_pixel(&data, 16, 0, 6), peak);
+    assert_ne!(linear_pixel(&data, 16, 1, 5), peak);
+    assert_eq!(linear_pixel(&data, 16, 1, 6), peak);
+    assert_eq!(linear_pixel(&data, 16, 1, 9), peak);
+    assert_ne!(linear_pixel(&data, 16, 1, 10), peak);
+}
+
+#[test]
+fn zero_width_locked_frame_advances_history_without_writing_pixels() {
+    let mut renderer = WaterfallRenderer::new(0);
+    let lock = ScannerAxisLock {
+        min_hz: 144_000_000.0,
+        max_hz: 148_000_000.0,
+        cluster_center_hz: None,
+        active_channel_hz: Some(146_000_000.0),
+        active_channel_bw_hz: Some(12_500.0),
+    };
+    renderer.push_line_locked(&[-15.0; 16], 250_000.0, &lock);
+    assert_eq!(renderer.top_row, HISTORY_LINES - 1);
+    assert_eq!(renderer.pixel_buf, [] as [u8; 0]);
+    assert_eq!(renderer.row_buffer, [] as [u8; 0]);
+}

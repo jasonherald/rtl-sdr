@@ -4,7 +4,7 @@
 //! the GTK main loop) primitive that lets the consumer pull the latest FFT
 //! frame without per-frame allocation.
 //!
-//! The DSP thread writes new frames into the buffer via [`SharedFftBuffer::write`]
+//! The DSP thread writes new frames into the buffer via [`SharedFftBuffer::write_frame`]
 //! (crate-private — only the controller calls it). The consumer drains via
 //! [`SharedFftBuffer::take_if_ready`], which is **lock-free on the fast path**
 //! when no new frame is available and acquires the mutex only for a short
@@ -26,9 +26,19 @@
 //! `src/main.rs` calls `mallopt(M_ARENA_MAX, 4)`). The shared buffer reuses
 //! one allocation forever.
 
+/// The raw, pre-decimation frequency axis captured with a display FFT.
+/// Center is in user-facing RF coordinates, before the upconverter offset.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct FftGeometry {
+    pub source_id: crate::messages::SourceSelectionId,
+    pub center_hz: f64,
+    pub span_hz: f64,
+    pub cluster_center_hz: Option<u64>,
+}
+
 struct Frame {
     bins: Vec<f32>,
-    cluster_center_hz: Option<u64>,
+    geometry: FftGeometry,
 }
 
 /// Shared FFT display buffer — written by the DSP thread, read by whatever
@@ -49,7 +59,7 @@ impl SharedFftBuffer {
         Self {
             buf: std::sync::Mutex::new(Frame {
                 bins: vec![0.0; size],
-                cluster_center_hz: None,
+                geometry: FftGeometry::default(),
             }),
             ready: std::sync::atomic::AtomicBool::new(false),
         }
@@ -58,31 +68,24 @@ impl SharedFftBuffer {
     /// Seed a single frame for downstream tests without opening a receiver.
     #[cfg(feature = "test-support")]
     #[must_use]
-    pub fn test_frame(data: &[f32], cluster_center_hz: Option<u64>) -> Self {
+    pub fn test_frame(data: &[f32], geometry: FftGeometry) -> Self {
         let buffer = Self::new(data.len());
-        buffer.write_frame(data, cluster_center_hz);
+        buffer.write_frame(data, geometry);
         buffer
     }
 
-    /// DSP thread: write FFT data and mark a new frame as ready.
-    ///
-    /// Crate-private: only the controller calls this. External consumers
-    /// produce data through the controller, never directly.
-    ///
-    /// Mutex poisoning is recovered via `into_inner()` rather than dropped
-    /// silently — a panic in a previous holder of the lock should not
-    /// silently lose every subsequent FFT frame.
-    pub(crate) fn write(&self, data: &[f32]) {
-        self.write_frame(data, None);
+    #[cfg(test)]
+    fn write(&self, data: &[f32]) {
+        self.write_frame(data, FftGeometry::default());
     }
 
-    /// Keep the RF center and bins together across UI scheduling delays.
-    pub(crate) fn write_frame(&self, data: &[f32], cluster_center_hz: Option<u64>) {
+    /// Publish bins and their capture geometry under the same lock.
+    pub(crate) fn write_frame(&self, data: &[f32], geometry: FftGeometry) {
         let mut buf = match self.buf.lock() {
             Ok(buf) => buf,
             Err(poisoned) => poisoned.into_inner(),
         };
-        buf.cluster_center_hz = cluster_center_hz;
+        buf.geometry = geometry;
         buf.bins.resize(data.len(), 0.0);
         buf.bins.copy_from_slice(data);
         self.ready.store(true, std::sync::atomic::Ordering::Release);
@@ -121,6 +124,11 @@ impl SharedFftBuffer {
     /// Like [`Self::take_if_ready`], including the verified receiver center
     /// for a Linux cluster visit. Ordinary frames have no cluster tag.
     pub fn take_frame_if_ready<F: FnOnce(&[f32], Option<u64>)>(&self, f: F) -> bool {
+        self.take_with_geometry(|data, geometry| f(data, geometry.cluster_center_hz))
+    }
+
+    /// Like [`Self::take_if_ready`], including the axis for these bins.
+    pub fn take_with_geometry(&self, f: impl FnOnce(&[f32], FftGeometry)) -> bool {
         // Lock-free fast path: skip the mutex if there's clearly nothing
         // to read. A spurious "ready=true" here is fine — we recheck
         // under the lock below.
@@ -140,7 +148,7 @@ impl SharedFftBuffer {
             return false;
         }
 
-        f(&buf.bins, buf.cluster_center_hz);
+        f(&buf.bins, buf.geometry);
         true
     }
 }
@@ -152,10 +160,16 @@ mod tests {
     #[test]
     fn overwriting_a_visit_replaces_both_center_and_bins() {
         let buf = SharedFftBuffer::new(1);
-        buf.write_frame(&[1.0], Some(100));
-        buf.write_frame(&[2.0], Some(200));
-        assert!(buf.take_frame_if_ready(|data, center| {
-            assert_eq!(center, Some(200));
+        let visit = FftGeometry {
+            source_id: crate::messages::SourceSelectionId(5),
+            center_hz: 200.0,
+            span_hz: 2_500_000.0,
+            cluster_center_hz: Some(200),
+        };
+        buf.write(&[1.0]);
+        buf.write_frame(&[2.0], visit);
+        assert!(buf.take_with_geometry(|data, geometry| {
+            assert_eq!(geometry, visit);
             assert_eq!(data, &[2.0]);
         }));
         buf.write(&[3.0]);
