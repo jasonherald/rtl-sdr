@@ -35,7 +35,7 @@ use sdr_types::{Complex, SourceError};
 
 /// Composite linearity-gain step count (`airspy_set_linearity_gain`
 /// accepts 0–21).
-pub const LINEARITY_GAIN_STEPS: u8 = 22;
+pub const LINEARITY_GAIN_STEPS: u8 = libairspy_rs::device::LINEARITY_GAIN_MAX + 1;
 
 /// The linearity gain ladder presented through [`Source::gains`].
 ///
@@ -240,6 +240,21 @@ impl AirspySource {
         )
     }
 
+    fn start_opened(&mut self, session: Session<Device>) -> Result<(), SourceError> {
+        let (session, stream) = self.gain.preference.start_session(
+            session,
+            self.bias_tee,
+            |device| self.configure(device),
+            Stream::start,
+        )?;
+        stream.resume(self.bias_tee);
+        self.losses = Arc::clone(&stream.losses);
+        self.stream = Some(stream);
+        self.gain.confirmed = Some(self.gain.preference);
+        self.device = Some(session);
+        Ok(())
+    }
+
     fn configure(&mut self, device: &mut Device) -> Result<u32, SourceError> {
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
@@ -379,19 +394,7 @@ impl Source for AirspySource {
             return Err(SourceError::AlreadyRunning);
         }
         let session = self.open_selected()?;
-
-        let (session, stream) = self.gain.preference.start_session(
-            session,
-            self.bias_tee,
-            |device| self.configure(device),
-            Stream::start,
-        )?;
-        stream.resume(self.bias_tee);
-        self.losses = Arc::clone(&stream.losses);
-        self.stream = Some(stream);
-        self.gain.confirmed = Some(self.gain.preference);
-        self.device = Some(session);
-        Ok(())
+        self.start_opened(session)
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
