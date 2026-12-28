@@ -15,7 +15,7 @@ use std::sync::Arc;
 mod onset;
 use onset::{Decision, PreRoll};
 
-const AUDIO_RATE: f64 = 48_000.0;
+const AUDIO_RATE: f64 = sdr_dsp::tone_detect::CTCSS_SAMPLE_RATE_HZ as f64;
 const RESAMPLER_MARGIN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,6 +82,9 @@ pub struct ClusterBlock<'a> {
     pub selection: Selection,
     pub audible: Option<usize>,
     pub audio: &'a [Stereo],
+    /// Continuous confirmed audio only, before the speaker high-pass filter.
+    /// Empty while probing, releasing pre-roll or when identification is off.
+    pub tone_audio: &'a [f32],
 }
 
 /// Consumes the same post-decimation, inversion-corrected samples as
@@ -100,6 +103,7 @@ pub struct ClusterReceiver {
     audio: Vec<Stereo>,
     clock: AudioClock,
     onset: PreRoll,
+    capture_tones: bool,
 }
 
 impl ClusterReceiver {
@@ -171,6 +175,7 @@ impl ClusterReceiver {
                 frames,
             },
             onset: PreRoll::new(frames),
+            capture_tones: false,
         })
     }
 
@@ -180,6 +185,15 @@ impl ClusterReceiver {
         pairs
             .div_ceil(ClusterDetector::nominal_stride(rate))
             .saturating_add(onset::HISTORY)
+    }
+
+    /// Request a pre-filter tap for passive identification. Only a
+    /// continuing audible owner can supply samples to the caller.
+    pub fn enable_ctcss_tap(&mut self) {
+        self.capture_tones = true;
+        if let Some(path) = &mut self.path {
+            path.radio.af_chain_mut().enable_ctcss_tap();
+        }
     }
 
     /// Upper bound for one output interval, including resampler headroom.
@@ -370,7 +384,15 @@ impl ClusterReceiver {
             selection: self.current,
             audible,
             audio: &self.audio[..count],
+            tone_audio: self.tone_audio(previous.audible, audible),
         }))
+    }
+
+    fn tone_audio(&self, previous: Option<usize>, audible: Option<usize>) -> &[f32] {
+        self.path
+            .as_ref()
+            .filter(|path| audible == Some(path.index) && previous == audible)
+            .map_or(&[], |path| path.radio.af_chain().ctcss_tap())
     }
 
     fn select_path(&mut self, selection: Selection) -> Result<(), ReceiveError> {
@@ -395,6 +417,9 @@ impl ClusterReceiver {
                     )
                 })
                 .transpose()?;
+            if self.capture_tones {
+                self.enable_ctcss_tap();
+            }
         }
         self.current = selection;
         Ok(())
