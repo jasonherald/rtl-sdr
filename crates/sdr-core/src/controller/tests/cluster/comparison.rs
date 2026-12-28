@@ -20,6 +20,9 @@ mod grid;
 mod live;
 mod range;
 mod replay;
+mod voice;
+
+const AWAY: i32 = 1_000_000;
 
 const STEP: i32 = 12_500;
 // For three contiguous allocations, park in the gap between passbands
@@ -129,6 +132,19 @@ fn channels_for(scene: Scene) -> Vec<ScannerChannel> {
         channels[1].ctcss = Some(sdr_radio::af_chain::CtcssMode::Tone(123.0));
     }
     channels
+}
+
+fn start_windows(rig: &mut Rig, mode: Mode, channel: ScannerChannel) {
+    start_scan(
+        rig,
+        mode,
+        vec![
+            channel,
+            bookmark(-OFFSET),
+            bookmark(AWAY - OFFSET),
+            bookmark(AWAY + OFFSET),
+        ],
+    );
 }
 
 fn start_scan(rig: &mut Rig, mode: Mode, channels: Vec<ScannerChannel>) {

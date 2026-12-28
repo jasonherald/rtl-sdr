@@ -95,6 +95,8 @@ With **automatic squelch**, Sequential measures the noise floor after each retun
 
 On a bookmark with **CTCSS** enabled, both modes wait for three matching 400 ms windows before opening audio and transcription. On a busy channel, Sequential allows up to 1.73 seconds for tone verification, including calibration. If a reply starts during the hang time, both modes let the tone check finish. Short calls can end before confirmation.
 
+With **voice squelch** enabled, Sequential waits for the SNR or Syllabic detector to open before playing or transcribing a call. It allows up to 350 ms for that check on a busy channel. If you also require a CTCSS tone, both checks must pass within the same 1.73-second limit. Quiet channels keep their configured dwell.
+
 Cluster groups nearby NFM bookmarks into receiver windows. The panel shows the tuned window and highlights the confirmed channel. The speaker and transcript follow one call at a time. **Priority interruption** is off by default. Turn it on to let a confirmed higher-priority channel in the same window interrupt a call. Calls in other windows can be missed.
 
 For short calls, use manual squelch. When a new NFM signal starts after a quiet period, Cluster can save about 30 ms of opening audio and play it once the call is confirmed. Automatic squelch, CTCSS, voice filtering and priority interruptions keep their usual checks.

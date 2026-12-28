@@ -13,7 +13,19 @@ pub enum SquelchState {
     Calibrating,
     /// IF squelch is open, but the requested CTCSS tone is unconfirmed.
     PendingTone,
+    /// The carrier and any required tone passed, but voice squelch is closed.
+    PendingVoice,
     Closed,
+}
+
+impl SquelchState {
+    /// The scanner is waiting for a carrier or audio decision.
+    pub(crate) fn is_pending(self) -> bool {
+        matches!(
+            self,
+            Self::Calibrating | Self::PendingTone | Self::PendingVoice
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

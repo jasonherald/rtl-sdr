@@ -12,6 +12,7 @@ use crate::events::{ScannerEvent, SquelchState};
 use crate::state::ScannerState;
 use crate::{PRIORITY_CHECK_INTERVAL, SETTLE_MS};
 use sdr_dsp::tone_detect::{CTCSS_MIN_HITS, CTCSS_WINDOW_MS};
+use sdr_dsp::voice_squelch::VOICE_SQUELCH_RMS_WINDOW_MS;
 
 /// Lowest `ScannerChannel::priority` value that counts as
 /// "priority" for the priority-sweep logic. Channels at or above
@@ -38,6 +39,50 @@ pub(crate) const PROVISIONAL_CONFIRM_MS: u32 = 100;
 )]
 pub(crate) const CTCSS_PROBE_MS: u32 =
     (CTCSS_MIN_HITS as u32 + 1) * CTCSS_WINDOW_MS as u32 + SETTLE_MS + PROVISIONAL_CONFIRM_MS;
+
+/// Allow three voice decisions plus half a window for block alignment.
+/// This covers a full 4 Hz syllable while keeping a busy, rejected
+/// channel much shorter than the CTCSS check.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+const VOICE_PROBE_MS: u32 = (3.5 * VOICE_SQUELCH_RMS_WINDOW_MS) as u32;
+
+struct GateBudget {
+    total_us: u64,
+    voice_us: u64,
+}
+
+impl GateBudget {
+    fn new() -> Self {
+        Self {
+            total_us: ms_to_us(CTCSS_PROBE_MS),
+            voice_us: ms_to_us(VOICE_PROBE_MS),
+        }
+    }
+
+    /// Calibration overlaps receiver settling. Tone and voice integrate
+    /// together, so waiting for a tone must not consume the voice-only
+    /// allowance. All three checks share the same overall deadline.
+    fn advance(&mut self, gate: SquelchState, elapsed_us: u64) -> u64 {
+        let dwell_elapsed = if gate == SquelchState::Calibrating {
+            elapsed_us.saturating_sub(self.total_us)
+        } else {
+            elapsed_us
+        };
+        if gate.is_pending() {
+            self.total_us = self.total_us.saturating_sub(elapsed_us);
+        }
+        if gate == SquelchState::PendingVoice {
+            self.voice_us = self.voice_us.saturating_sub(elapsed_us);
+        }
+        dwell_elapsed
+    }
+
+    fn verifying(&self, gate: SquelchState) -> bool {
+        self.total_us > 0
+            && (gate == SquelchState::PendingTone
+                || (gate == SquelchState::PendingVoice && self.voice_us > 0))
+    }
+}
 
 /// Internal phase carrying per-phase bookkeeping. The outer
 /// `ScannerState` surfaced to the UI is a flattened view of this.
@@ -66,6 +111,9 @@ enum Phase {
     },
     Hanging {
         idx: usize,
+        /// A voice or tone gate closing on a continuous carrier starts
+        /// the normal hang. Only a new carrier can need extra reply time.
+        carrier_ended: bool,
         /// `None` → seed on next `SampleTick`; `Some(n)` → n µs remaining.
         us_until_timeout: Option<u64>,
     },
@@ -154,9 +202,9 @@ pub struct Scanner {
     /// this at settle expiry to decide Dwelling vs direct
     /// Listening. Reset to Closed on every retune entry.
     squelch: SquelchState,
-    /// Time left for IF calibration and tone confirmation on a visit or reply.
+    /// Time left for calibration and audio checks on a visit or reply.
     /// Only a retune or a confirmed call can replenish this budget.
-    probe_us: u64,
+    budget: GateBudget,
     /// Sub-microsecond remainder of the last `SampleTick` conversion,
     /// in sample·µs units (`< tick_carry_rate`), carried into the next
     /// tick so many tiny ticks measure the same duration as one large
@@ -178,7 +226,7 @@ impl Default for Scanner {
             hops_since_priority_sweep: 0,
             priority_sweep_visited: None,
             squelch: SquelchState::Closed,
-            probe_us: 0,
+            budget: GateBudget::new(),
             tick_carry: 0,
             tick_carry_rate: 0,
         }
@@ -193,6 +241,17 @@ impl Scanner {
     /// Current public-facing phase. Cheap (no allocation).
     pub fn state(&self) -> ScannerState {
         self.phase.as_state()
+    }
+
+    /// Auto Break can consume post-close audio from the confirmed call
+    /// while hanging, but must not receive a new, unverified reply.
+    #[must_use]
+    pub fn is_transcript_tail(&self) -> bool {
+        let Phase::Hanging { carrier_ended, .. } = self.phase else {
+            return false;
+        };
+        self.squelch == SquelchState::Closed
+            || (!carrier_ended && self.squelch == SquelchState::PendingVoice)
     }
 
     /// Whether the scanner is user-enabled. Distinct from
@@ -372,7 +431,7 @@ impl Scanner {
         // update the latch so the settle-expiry decision has the
         // right information.
         self.squelch = SquelchState::Closed;
-        self.probe_us = ms_to_us(CTCSS_PROBE_MS);
+        self.budget = GateBudget::new();
         self.phase = Phase::Retuning {
             target_idx: idx,
             us_until_settled: None, // seeded on first SampleTick
@@ -529,13 +588,16 @@ impl Scanner {
                     idx,
                     provisional_us,
                 },
-                SquelchState::Closed | SquelchState::PendingTone | SquelchState::Calibrating,
+                SquelchState::Closed
+                | SquelchState::PendingTone
+                | SquelchState::PendingVoice
+                | SquelchState::Calibrating,
             ) => {
                 // A confirmed call earns one fresh check for either a
                 // recalibration or a reply. A provisional opening cannot
                 // renew the budget on a flickering carrier.
                 if provisional_us.is_none() {
-                    self.probe_us = ms_to_us(CTCSS_PROBE_MS);
+                    self.budget = GateBudget::new();
                 }
                 // Enabling automatic squelch mid-call invalidates the old
                 // measurement. Recheck the channel without starting a hang.
@@ -561,6 +623,7 @@ impl Scanner {
         } else {
             self.phase = Phase::Hanging {
                 idx,
+                carrier_ended: self.squelch == SquelchState::Closed,
                 us_until_timeout: None, // seed on first tick
             };
             vec![
@@ -584,21 +647,20 @@ impl Scanner {
         // sample-rate change neither drains a dwell in a few ms nor
         // stretches a hang to tens of seconds (#759).
         let elapsed_us = self.tick_elapsed_us(samples_consumed, sample_rate_hz);
-        // Settle and calibration overlap. Reserve the configured dwell for
-        // actual carrier decisions, but charge calibration to the same
-        // finite budget as CTCSS so invalid samples cannot stall a scan.
-        let calibrating = self.squelch == SquelchState::Calibrating;
-        let dwell_elapsed_us = if calibrating {
-            elapsed_us.saturating_sub(self.probe_us)
+        // Losing voice or tone while the transmitter stays keyed must
+        // neither extend the hang nor spend a future reply's budget.
+        let (dwell_elapsed_us, probing) = if matches!(
+            self.phase,
+            Phase::Hanging {
+                carrier_ended: false,
+                ..
+            }
+        ) {
+            (elapsed_us, false)
         } else {
-            elapsed_us
+            let dwell = self.budget.advance(self.squelch, elapsed_us);
+            (dwell, self.budget.verifying(self.squelch))
         };
-        let checking_tone = self.squelch == SquelchState::PendingTone;
-        if calibrating || checking_tone {
-            self.probe_us = self.probe_us.saturating_sub(elapsed_us);
-        }
-        // Only a pending tone may hold an expired dwell or reply timer.
-        let probing = checking_tone && self.probe_us > 0;
         let next_phase: Option<Phase> = match &mut self.phase {
             Phase::Idle
             | Phase::Listening {
@@ -670,8 +732,10 @@ impl Scanner {
             }
             Phase::Hanging {
                 idx,
+                carrier_ended,
                 us_until_timeout,
             } => {
+                *carrier_ended |= self.squelch == SquelchState::Closed;
                 let before =
                     us_until_timeout.unwrap_or_else(|| ms_to_us(self.channels[*idx].hang_ms));
                 let remaining = before.saturating_sub(elapsed_us);
