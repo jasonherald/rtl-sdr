@@ -221,22 +221,117 @@ fn automatic_resume_preserves_prior_calls_without_crediting_the_pass() {
     assert!(!h.incomplete);
 }
 
-#[test]
-fn limit_evicts_the_least_recent_frequency_and_releases_its_selection() {
+fn full_history() -> History {
     let mut h = open();
     for n in 0..LIMIT as u64 {
         burst(&mut h, LOW + n * 12_500, n);
     }
     assert!(!h.evicted);
+    h
+}
+
+#[test]
+fn limit_evicts_the_least_recent_frequency_and_releases_its_selection() {
+    let mut h = full_history();
     h.selected = Some(h.rows[&HIGH].station);
-    burst(&mut h, LOW, 500);
-    burst(&mut h, LOW + 500 * 12_500, 501);
+    burst(&mut h, LOW, LIMIT as u64);
+    burst(&mut h, LOW + LIMIT as u64 * 12_500, LIMIT as u64 + 1);
     assert!(h.evicted && h.selected.is_none());
     assert_eq!(h.rows.len(), LIMIT);
     assert!(!h.rows.contains_key(&HIGH));
     assert_eq!(h.rows[&LOW].calls, 2);
     h.clear();
     assert!(!h.evicted);
+}
+
+#[test]
+fn refreshing_a_selected_frequency_at_capacity_keeps_it_through_eviction() {
+    let mut h = full_history();
+    h.selected = Some(h.rows[&LOW].station);
+    burst(&mut h, LOW, LIMIT as u64);
+    assert!(!h.evicted && h.rows.contains_key(&HIGH));
+    let newest = LOW + LIMIT as u64 * 12_500;
+    burst(&mut h, newest, LIMIT as u64 + 1);
+    assert!(h.evicted && !h.rows.contains_key(&HIGH));
+    assert!(h.rows.contains_key(&newest));
+    assert_eq!(h.rows.len(), LIMIT);
+    assert_eq!(h.selected_row(), Some(h.rows[&LOW]));
+    assert_eq!(h.rows[&LOW].calls, 2);
+}
+
+#[test]
+fn invalid_rates_keep_earlier_rows_and_never_invent_measurements() {
+    for rate in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut h = open();
+        burst(&mut h, LOW, 1);
+        let prior = h.rows[&LOW];
+        let visit = Visit { serial: 1, ..V };
+        h.window(visit, rate, None);
+        assert!(h.incomplete, "rate {rate}");
+        let t = Target {
+            visit,
+            ..target(HIGH, 10)
+        };
+        begin(&mut h, t, 2);
+        end(&mut h, t, 100, 100, -40.0);
+        assert_eq!(h.rows[&LOW], prior);
+        let row = h.rows[&HIGH];
+        assert!(row.interrupted && h.incomplete);
+        assert_eq!(row.calls, 1);
+        assert_eq!(row.active, Duration::ZERO);
+        assert_eq!(row.peak_if_dbfs, None);
+        assert_eq!(row.last, time(2));
+    }
+}
+
+#[test]
+fn missing_initial_visit_marks_history_incomplete_but_keeps_confirmed_calls() {
+    let mut h = History::default();
+    let visit = Visit { serial: 3, ..V };
+    h.window(visit, 1000.0, None);
+    assert!(h.incomplete && h.rows.is_empty());
+    let t = Target {
+        visit,
+        ..target(LOW, 10)
+    };
+    begin(&mut h, t, 2);
+    end(&mut h, t, 100, 100, -40.0);
+    let row = h.rows[&LOW];
+    assert!(h.incomplete && !row.interrupted);
+    assert_eq!(row.calls, 1);
+    assert_eq!(row.active, Duration::from_millis(100));
+    assert_eq!(row.peak_if_dbfs, Some(-40.0));
+}
+
+#[test]
+fn regressing_cumulative_totals_cannot_overwrite_confirmed_measurements() {
+    let mut h = open();
+    let t = target(LOW, 10);
+    begin(&mut h, t, 1);
+    let progress = RangeProgress {
+        target: t,
+        active_samples: 125,
+        last_open_sample: 200,
+        peak_if_dbfs: Some(-40.0),
+    };
+    h.progress(progress);
+    let prior = h.rows[&LOW];
+    h.progress(RangeProgress {
+        active_samples: 150,
+        last_open_sample: 180,
+        peak_if_dbfs: Some(-20.0),
+        ..progress
+    });
+    assert_eq!(h.rows[&LOW], prior);
+    end(&mut h, t, 100, 250, -21.0);
+    assert!(h.incomplete);
+    assert_eq!(
+        h.rows[&LOW],
+        Summary {
+            interrupted: true,
+            ..prior
+        }
+    );
 }
 
 #[test]

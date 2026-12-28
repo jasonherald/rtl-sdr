@@ -237,6 +237,9 @@ impl Ui {
         let weak = Rc::downgrade(self);
         rows.clear.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade().filter(|ui| ui.selected()) {
+                // One batch covers the full queue. Apply pending starts to the
+                // live controls and remember their IDs before clearing rows.
+                ui.receive();
                 ui.state.range_search.history.borrow_mut().clear();
                 ui.render_history(true);
             }

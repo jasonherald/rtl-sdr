@@ -9,6 +9,8 @@ use sdr_scanner::{
 };
 use sdr_types::DemodMode;
 
+const PROGRESS_UPDATES_PER_SECOND: f64 = 4.0;
+
 struct Call {
     target: Target,
     active: u64,
@@ -84,7 +86,7 @@ impl Output {
     ) -> Result<(), &'static str> {
         self.last = None;
         self.end_sample = 0;
-        self.update_interval = (effective_rate_hz / 4.0).ceil() as u64;
+        self.update_interval = (effective_rate_hz / PROGRESS_UPDATES_PER_SECOND).ceil() as u64;
         let frequencies = window.channels_hz();
         self.send(
             visit,

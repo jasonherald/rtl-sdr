@@ -5,6 +5,12 @@ use sdr_transcription::TranscriptChannel;
 use std::{sync::Arc, time::SystemTime};
 
 const HIGH: u64 = LOW + 12_500;
+const BANDWIDTH_HZ: u32 = 12_500;
+const FIRST_BLOCK_SAMPLES: u64 = 100;
+const ACTIVE_SAMPLES: u64 = 31_250;
+const LAST_OPEN_OFFSET: u64 = 50_000;
+const END_OFFSET: u64 = 200_000;
+const PEAK_IF_DBFS: f32 = -34.75;
 
 fn search() -> (Rig, Box<RangeRequest>) {
     let rig = Rig::new(&json!({}));
@@ -15,16 +21,17 @@ fn search() -> (Rig, Box<RangeRequest>) {
 }
 
 fn begin(req: &RangeRequest, hz: u64, n: u64) -> Target {
+    let start_sample = n * u64::from(SAMPLE_RATE_HZ);
     let target = Target {
         frequency_hz: hz,
         visit: visit(req),
-        first_end_sample: n * 250_000 + 100,
+        first_end_sample: start_sample + FIRST_BLOCK_SAMPLES,
     };
     let hit = RangeHit {
         target,
         mode: DemodMode::Nfm,
-        bandwidth_hz: 12_500,
-        start_sample: n * 250_000,
+        bandwidth_hz: BANDWIDTH_HZ,
+        start_sample,
         transcript: Arc::new(TranscriptChannel {
             name: "Range".into(),
             frequency_hz: hz,
@@ -37,14 +44,15 @@ fn begin(req: &RangeRequest, hz: u64, n: u64) -> Target {
 }
 
 fn end(req: &RangeRequest, t: Target) {
+    let start_sample = t.first_end_sample - FIRST_BLOCK_SAMPLES;
     req.emit_for_test(
         t.visit,
         Event::HitEnded {
             target: t,
-            active_samples: 31_250,
-            peak_if_dbfs: Some(-34.75),
-            end_sample: t.first_end_sample + 199_900,
-            last_open_sample: t.first_end_sample + 49_900,
+            active_samples: ACTIVE_SAMPLES,
+            peak_if_dbfs: Some(PEAK_IF_DBFS),
+            end_sample: start_sample + END_OFFSET,
+            last_open_sample: start_sample + LAST_OPEN_OFFSET,
             interrupted: false,
         },
     )
@@ -240,4 +248,36 @@ fn missing_end_marks_incomplete_history_after_disconnect() {
     let text = row(panel, 0).subtitle().unwrap();
     assert!(text.contains("interrupted") && text.contains("unavailable"));
     assert!(!panel.master_switch.is_active());
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn clear_consumes_a_queued_opening_but_keeps_the_live_call() {
+    let (rig, req) = search();
+    let panel = rig.panel();
+    burst(&req, LOW, 1);
+    tick(panel);
+    assert!(panel.history.group.is_visible());
+
+    // An entire call and the next opening arrived between GTK polls.
+    burst(&req, LOW, 2);
+    let pending = begin(&req, HIGH, 3);
+    call(&req, pending, Phase::Listening, false);
+    panel.history.clear.emit_clicked();
+    tick(panel);
+    assert!(panel.history.list.row_at_index(0).is_none());
+    assert_eq!(
+        panel.active_channel_row.subtitle().as_deref(),
+        Some("150.012500 MHz")
+    );
+    assert!(action(panel, "Hold").is_sensitive());
+
+    end(&req, pending);
+    tick(panel);
+    assert!(!panel.history.group.is_visible());
+    burst(&req, HIGH, 4);
+    tick(panel);
+    assert_eq!(row(panel, 0).title(), "150.012500 MHz");
+    assert!(row(panel, 0).subtitle().unwrap().contains("1 call"));
+    assert!(rig.rx.try_recv().is_err());
 }
