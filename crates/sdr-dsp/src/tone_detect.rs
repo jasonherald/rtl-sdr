@@ -1,4 +1,4 @@
-//! CTCSS sub-audible tone detector (#269 PR 1 of 3).
+//! CTCSS sub-audible tone detection and passive identification.
 //!
 //! Implements three parallel Goertzel filters — one at the user-
 //! selected CTCSS (Continuous Tone-Coded Squelch System) target
@@ -12,18 +12,11 @@
 //!
 //! # Where this fits
 //!
-//! CTCSS tones are amplitude-modulated sub-audible (67–254 Hz) signals
-//! transmitted alongside voice on analog FM. They're used to give a
-//! shared frequency "private" groups — a receiver configured for CTCSS
-//! tone X only opens its squelch when it sees that specific tone, even
-//! if other users are transmitting voice on the same carrier. Every
-//! consumer scanner and every commercial NFM radio supports this.
-//!
-//! This module is the detector half only — it takes demodulated AF
-//! samples at 48 kHz and answers "is the target tone currently
-//! sustained?". The squelch wiring, high-pass filter, and UI live in
-//! follow-up PRs; this PR 1 is self-contained DSP that can be tested
-//! with synthetic signals.
+//! CTCSS tones travel alongside voice on analog FM. The radio feeds
+//! 48 kHz demodulated audio to [`CtcssDetector`] before high-pass
+//! filtering. A receiver sharing a frequency with other groups can
+//! keep its squelch closed until the configured tone is sustained.
+//! Range Search uses [`CtcssIdentifier`] to report tones passively.
 //!
 //! # Algorithm
 //!
@@ -50,9 +43,8 @@
 //!
 //! # Frequency resolution and neighbor-dominance gating
 //!
-//! The time-frequency uncertainty relation gives roughly `1/T` Hz of
-//! resolution for a window of length `T` seconds — no algorithm can
-//! beat that. The **finest** CTCSS spacing is 1.4 Hz
+//! A rectangular window of length `T` seconds has its first null
+//! at an offset of `1/T` Hz. The **finest** CTCSS spacing is 1.4 Hz
 //! (150.0 / 151.4 Hz), and the Goertzel sinc-leakage response of a
 //! neighbor at distance `Δf` through a rectangular window of length
 //! `T` is `sinc(π·Δf·T)`. At `T = 200 ms` the leakage is
@@ -80,37 +72,24 @@
 //! - neighbor as target: `target_mag = 0.56`, neighbor `= 1.0`,
 //!   ratio `0.56`, FAILS the 1.5× test ✓
 //!
-//! The combination (absolute threshold AND relative dominance) is
-//! what real scanners do. Latency rises from 200 ms per window to
-//! 400 ms per window, giving 1.2 s of confirmation time before the
-//! sustained gate opens (three 400 ms hits). Matches standard
-//! scanner behavior — a bit slower than consumer-grade scanners but
-//! much more specific.
+//! An off-table signal such as 120 Hz hum can still win at 118.8 Hz.
+//! Compare the target's phase in the two halves of each window, then
+//! sum the aligned projections for the full 400 ms magnitude. This
+//! checks frequency error without adding a window of latency or
+//! carrying phase across a dropout.
 //!
 //! # Sustained-detection gate
 //!
 //! The main false-trigger source is voice fundamental energy in
 //! 80–250 Hz — a male voice's F0 can sit right in the middle of the
 //! CTCSS band. To reject these transients we require [`CTCSS_MIN_HITS`]
-//! consecutive detection windows above threshold before the gate
-//! opens, and [`CTCSS_MIN_HITS`] consecutive below-threshold windows
+//! consecutive matching windows before the gate
+//! opens, and [`CTCSS_MIN_HITS`] consecutive misses
 //! before it closes (hysteresis). At 400 ms per window (see
 //! [`CTCSS_WINDOW_MS`]) and [`CTCSS_MIN_HITS`] = 3, that's ~1.2 s of
-//! confirmation latency — slightly slower than consumer-grade
-//! scanners but much more specific for adjacent-tone rejection.
-//!
-//! # What this PR is NOT
-//!
-//! - **No DCS (digital code squelch) detection.** DCS needs a PLL-
-//!   locked baseband plus a Golay decoder and is a much bigger lift;
-//!   tracked separately as a follow-up.
-//! - **No squelch wiring or UI.** PR 2 integrates this into
-//!   `sdr-radio::af_chain` with a high-pass filter on the speaker
-//!   path so users don't hear the sub-audible tone. PR 3 adds the
-//!   per-bookmark UI.
-//! - **No tone-encode / TX path.** Read-only SDR for now.
+//! confirmation latency.
 
-use sdr_types::DspError;
+use sdr_types::{Complex, DspError};
 
 mod identify;
 pub use identify::{CtcssIdentifier, CtcssReading, CtcssTone};
@@ -247,17 +226,15 @@ pub fn ctcss_tone_index(target_hz: f32) -> Option<usize> {
 
 /// Output of [`CtcssDetector::accept_samples`] — includes both the
 /// raw per-window decision and the sustained-gate state so callers
-/// can choose which one to act on. The squelch wiring in PR 2 will
-/// consume `sustained` only; tests and future analytics can use the
-/// raw `detected` for per-window diagnostics.
+/// can choose which one to act on. The squelch uses `sustained`.
+/// Tests can inspect `detected` for each window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CtcssDecision {
     /// Goertzel magnitude at the target frequency, normalized by the
     /// window's RMS. Always in `[0, 1]` in exact arithmetic (with a
     /// tiny f32 round-up possible at the boundary). Crossing the
-    /// detector's threshold is only the **absolute-floor** half of
-    /// the per-window decision — [`CtcssDecision::detected`] also
-    /// requires neighbor dominance. This field on its own does not
+    /// threshold alone is insufficient. [`CtcssDecision::detected`] also
+    /// requires neighbor dominance and coherent phase. This field does not
     /// tell you whether `detected` is true; it's exposed mainly for
     /// test diagnostics and future analytics (e.g. a UI level meter
     /// on the tone band).
@@ -265,20 +242,15 @@ pub struct CtcssDecision {
     /// Combined per-window hit decision produced by
     /// `process_window`: the target tone is present in THIS
     /// single [`CTCSS_WINDOW_MS`]-long window (400 ms by default).
-    /// True when BOTH the absolute-floor check
-    /// (`normalized_magnitude ≥ threshold`) AND the neighbor-
-    /// dominance check
-    /// (`target_mag ≥ max(neighbor_mags) × CTCSS_DOMINANCE_RATIO`)
-    /// pass — see the `above_floor` and `dominates_neighbors`
-    /// locals in `process_window` for the exact logic. May flap
+    /// Requires sufficient magnitude, dominance over the neighboring
+    /// tones and consistent phase within the window. May flap
     /// on transients over a single window, so squelch wiring
     /// should consume [`CtcssDecision::sustained`] for the
     /// debounced value.
     pub detected: bool,
     /// The sustained-detection gate: the target tone has been
     /// present for at least [`CTCSS_MIN_HITS`] consecutive windows
-    /// and the squelch should be open. This is the one the squelch
-    /// wiring in PR 2 will consume.
+    /// and the squelch should be open.
     pub sustained: bool,
 }
 
@@ -302,9 +274,9 @@ pub struct CtcssDetector {
     /// Target CTCSS frequency in Hz (one of the [`CTCSS_TONES_HZ`]
     /// entries).
     target_hz: f32,
-    /// Goertzel feedback coefficient at the target frequency:
-    /// `2·cos(2π·f_target/fs)`.
-    target_coeff: f32,
+    /// Unit phasors for one sample and half a window at the target.
+    target_step: Complex,
+    half_window_step: Complex,
     /// Goertzel coefficient for the CTCSS entry just below the
     /// target, or `None` if the target is the first entry in the
     /// table.
@@ -374,12 +346,7 @@ fn goertzel_coeff(target_hz: f32, sample_rate_hz: f32) -> f32 {
     2.0 * omega.cos()
 }
 
-/// Run one Goertzel recurrence over `samples` using the precomputed
-/// `coeff` and return the un-normalized magnitude (sqrt of the
-/// clamped `|DFT|²`). Factored out so `accept_samples` can call it
-/// three times — once for the target and once for each neighbor —
-/// without duplicating the inner loop.
-fn goertzel_magnitude(samples: &[f32], coeff: f32) -> f32 {
+fn goertzel_states(samples: &[f32], coeff: f32) -> (f32, f32) {
     let mut s1: f32 = 0.0;
     let mut s2: f32 = 0.0;
     for &x in samples {
@@ -387,10 +354,21 @@ fn goertzel_magnitude(samples: &[f32], coeff: f32) -> f32 {
         s2 = s1;
         s1 = s;
     }
-    // Magnitude squared is algebraically `|DFT[f_target]|²` which is
-    // non-negative, but f32 rounding at the recurrence boundary can
-    // produce tiny negative values — clamp before sqrt to avoid NaN.
+    (s1, s2)
+}
+
+fn goertzel_magnitude(samples: &[f32], coeff: f32) -> f32 {
+    let (s1, s2) = goertzel_states(samples, coeff);
     magnitude_from_states(s1, s2, coeff)
+}
+
+fn phasor(angle: f32) -> Complex {
+    let (sin, cos) = angle.sin_cos();
+    Complex::new(cos, sin)
+}
+
+fn projection(s1: f32, s2: f32, step: Complex) -> Complex {
+    Complex::new(s1 - s2 * step.re, s2 * step.im)
 }
 
 fn magnitude_from_states(s1: f32, s2: f32, coeff: f32) -> f32 {
@@ -480,9 +458,16 @@ impl CtcssDetector {
             Some(goertzel_coeff(CTCSS_TONES_HZ[index + 1], sample_rate_hz))
         };
 
+        let omega = core::f32::consts::TAU * canonical_target / sample_rate_hz;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "9,600 samples fit exactly in f32"
+        )]
+        let half_samples = (CTCSS_WINDOW_SAMPLES / 2) as f32;
         Ok(Self {
             target_hz: canonical_target,
-            target_coeff: goertzel_coeff(canonical_target, sample_rate_hz),
+            target_step: phasor(omega),
+            half_window_step: phasor(omega * half_samples),
             below_coeff,
             above_coeff,
             threshold: CTCSS_DEFAULT_THRESHOLD,
@@ -639,6 +624,23 @@ impl CtcssDetector {
         last_decision
     }
 
+    fn target_response(&self, samples: &[f32]) -> (f32, bool) {
+        let project = |half: &[f32]| {
+            let (s1, s2) = goertzel_states(half, 2.0 * self.target_step.re);
+            projection(s1, s2, self.target_step)
+        };
+        let (early, late) = samples.split_at(CTCSS_WINDOW_SAMPLES / 2);
+        // Advance the first projection to the end of the second so their
+        // sum equals the original full-window Goertzel response.
+        let first = project(early) * self.half_window_step;
+        let second = project(late);
+        let relative = second * first.conj();
+        // Within 45 degrees over 200 ms permits about ±0.625 Hz of drift.
+        // 120 Hz vs 118.8 Hz accumulates 86.4 degrees. A zero half fails.
+        let coherent = relative.re > relative.im.abs();
+        ((first + second).amplitude(), coherent)
+    }
+
     /// Internal: process one full [`CTCSS_WINDOW_SAMPLES`]-long
     /// window and update the sustained-hit gate. Called only from
     /// [`Self::accept_samples`], which is responsible for ensuring
@@ -649,17 +651,13 @@ impl CtcssDetector {
     ///
     /// Runs three Goertzel filters in parallel: one at the target
     /// frequency and one each at the two immediate CTCSS-table
-    /// neighbors (if they exist). A per-window hit requires BOTH:
+    /// neighbors (if they exist). A per-window hit requires:
     ///
     /// 1. The target's normalized magnitude exceeds the absolute
     ///    threshold ([`CTCSS_DEFAULT_THRESHOLD`] by default).
     /// 2. The target's raw magnitude exceeds the loudest neighbor's
     ///    raw magnitude by at least [`CTCSS_DOMINANCE_RATIO`].
-    ///
-    /// This combination rejects both silence-like noise (via #1)
-    /// and adjacent-tone interference (via #2). The sustained-hit
-    /// gate is driven by the combined decision, not the raw
-    /// magnitude.
+    /// 3. The phase progression matches the target across both halves.
     fn process_window(&mut self, samples: &[f32]) -> CtcssDecision {
         debug_assert_eq!(
             samples.len(),
@@ -676,7 +674,7 @@ impl CtcssDetector {
 
         // Target-frequency Goertzel — this is the one we're really
         // asking about.
-        let target_mag = goertzel_magnitude(samples, self.target_coeff);
+        let (target_mag, coherent) = self.target_response(samples);
 
         // Neighbor-frequency Goertzels for the dominance check.
         // First/last tones in the CTCSS table have only one neighbor
@@ -705,7 +703,7 @@ impl CtcssDetector {
             0.0
         };
 
-        // Two-part decision. Absolute threshold rejects silence and
+        // Absolute threshold rejects silence and
         // low-level noise; relative dominance rejects adjacent-tone
         // interference (see module docstring for the leakage math).
         //
@@ -715,7 +713,7 @@ impl CtcssDetector {
         // would cancel out and contribute nothing.
         let above_floor = normalized_magnitude >= self.threshold;
         let dominates_neighbors = target_mag >= max_neighbor_mag * self.dominance_ratio;
-        let detected = above_floor && dominates_neighbors;
+        let detected = above_floor && dominates_neighbors && coherent;
 
         // Sustained-gate state machine. `min_hits` controls both
         // the open and close debounce so a brief dropout doesn't
