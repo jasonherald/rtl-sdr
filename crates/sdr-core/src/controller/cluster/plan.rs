@@ -3,7 +3,7 @@ use super::{ClusterWindowRequest, DspState, SourceType, audio};
 use sdr_scanner::cluster::{ClusterConfig, ClusterLimits, ClusterRotation, ClusterSquelch};
 use std::ops::RangeInclusive;
 
-fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
+pub(super) fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
     let radio = &state.radio;
     let gate = radio.if_chain();
     let squelch = if gate.auto_squelch_enabled() {
@@ -31,7 +31,7 @@ fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
 // The source applies the converter offset before validating the device's
 // u32 range. Here both sides refer to exact integer Hz on the display axis.
 #[allow(clippy::cast_precision_loss, reason = "bounded to exact f64 integers")]
-fn same_display_center(current: f64, requested: u64) -> bool {
+pub(super) fn same_display_center(current: f64, requested: u64) -> bool {
     const MAX_EXACT_HZ: u64 = 1 << f64::MANTISSA_DIGITS;
     requested <= MAX_EXACT_HZ && current.to_bits() == (requested as f64).to_bits()
 }

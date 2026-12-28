@@ -11,9 +11,11 @@ mod comparison;
 mod onset;
 use bookmarks::bookmark;
 mod handoffs;
+mod range;
 mod rotation;
 mod rtl;
 
+const TUNER_BAND: std::ops::RangeInclusive<u32> = 24_000_000..=1_750_000_000;
 const CENTER: u32 = 146_000_000;
 const RATE: u32 = 200_000;
 const AUDIO_READ_FRAMES: usize = 480;
@@ -55,6 +57,8 @@ fn upper_iq() -> Vec<Complex> {
 
 struct LocalReceiver {
     deferred: Option<mpsc::Sender<f64>>,
+    confirm: Option<mpsc::Receiver<()>>,
+    bands: &'static [std::ops::RangeInclusive<u32>],
     signal: Vec<Complex>,
     rates: [f64; 1],
     input: mpsc::Receiver<Input>,
@@ -83,7 +87,18 @@ impl Source for LocalReceiver {
     }
     fn tune_now(&mut self, hz: f64) -> Result<(), SourceError> {
         self.tunes.send(hz).unwrap();
+        if let Some(reply) = self.confirm.take() {
+            reply.recv().unwrap();
+        }
         self.failures.try_recv().map_or(Ok(()), Err)
+    }
+    fn tune_fresh(&mut self, hz: f64) -> Result<(), SourceError> {
+        self.tune_now(hz)?;
+        self.input.try_iter().for_each(drop);
+        Ok(())
+    }
+    fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
+        self.bands
     }
     fn sample_rates(&self) -> &[f64] {
         &self.rates
@@ -186,6 +201,8 @@ impl Rig {
         let mut state = DspState::new(tx.clone()).unwrap();
         state.source = Some(wrap(LocalReceiver {
             deferred: None,
+            confirm: None,
+            bands: &[TUNER_BAND],
             signal: upper_iq(),
             rates: [f64::from(RATE)],
             input: rx,

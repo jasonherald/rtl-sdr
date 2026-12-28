@@ -9,9 +9,11 @@ use std::ops::RangeInclusive;
 
 mod bookmarks;
 mod plan;
+mod range;
 use bookmarks::Subscriber;
 pub(super) use bookmarks::start_bookmarks;
 use plan::{check_source, prepare};
+pub(super) use range::{range_command, range_lost, ready_to_read, start_range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Continuity {
@@ -20,26 +22,36 @@ enum Continuity {
 }
 
 pub(super) struct Session {
-    rotation: ClusterRotation,
+    scan: Scan,
     home: f64,
+    settle: usize,
+    continuity: Continuity,
+}
+
+enum Scan {
+    Bookmarks(Box<Bookmarks>),
+    Range(Box<range::Search>),
+}
+
+struct Bookmarks {
+    rotation: ClusterRotation,
     base: u64,
     events: Subscriber,
     speech: Option<mpsc::SyncSender<ClusterSpeech>>,
     owner: Option<usize>,
     end: u64,
-    settle: usize,
-    continuity: Continuity,
 }
 
 fn confirm_stream(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
     center: f64,
+    fresh: bool,
 ) -> Result<Continuity, String> {
     let source = state.source.as_mut().ok_or("Receiver unavailable")?;
     let rtl = state.source_type == SourceType::RtlSdr;
     let previous = source.read_segment();
-    let result = if rtl {
+    let result = if rtl || fresh {
         source.tune_fresh(center)
     } else {
         source.tune_now(center)
@@ -83,10 +95,10 @@ fn confirm_stream(
 /// Only the panel subscriber has a display that follows the visited windows.
 pub(super) fn panel_center(state: &DspState) -> Option<u64> {
     let session = state.cluster.as_ref()?;
-    session
-        .events
-        .is_panel()
-        .then(|| session.rotation.visit().2)
+    match &session.scan {
+        Scan::Bookmarks(b) => b.events.is_panel().then(|| b.rotation.visit().2),
+        Scan::Range(search) => Some(search.center()),
+    }
 }
 
 /// Consumers without a cluster axis stay on the parked manual center.
@@ -107,7 +119,7 @@ fn enter(
     rotation: &ClusterRotation,
 ) -> Result<(Continuity, ClusterEvent), String> {
     let (index, total, center_hz) = rotation.visit();
-    let marker = confirm_stream(state, tx, center_hz as f64)?;
+    let marker = confirm_stream(state, tx, center_hz as f64, false)?;
     Ok((
         marker,
         ClusterEvent::Window {
@@ -181,10 +193,7 @@ fn begin(
         }
     };
     if events.is_panel() {
-        // No IQ has been consumed on the new tune. Only a confirmed
-        // handoff can interrupt a manual recording or transcript.
-        super::scanner::handoff_recording(state, tx);
-        super::transcription::park_manual(state);
+        handoff(state, tx);
     }
     let rate = state.frontend.effective_sample_rate();
     let started = ClusterEvent::Started {
@@ -200,17 +209,25 @@ fn begin(
     state
         .audio_buf
         .reserve(rotation.max_frames_per_read(state.iq_buf.len()));
-    state.cluster = Some(Box::new(Session {
-        rotation,
+    state.cluster = Some(Session {
+        scan: Scan::Bookmarks(Box::new(Bookmarks {
+            rotation,
+            base: 0,
+            owner: None,
+            events,
+            speech,
+            end: 0,
+        })),
         home,
-        base: 0,
-        owner: None,
-        events,
-        speech,
-        end: 0,
         settle: settle_samples(rate),
         continuity,
-    }));
+    });
+}
+
+// Only a confirmed takeover may interrupt the manual writer or transcript.
+fn handoff(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
+    super::scanner::handoff_recording(state, tx);
+    super::transcription::park_manual(state);
 }
 
 // An outgoing source or a confirmed satellite takeover has no use for
@@ -235,7 +252,7 @@ fn restore(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, home: f64) -> Resul
         state.center_freq = home;
         return Ok(());
     }
-    let result = confirm_stream(state, tx, home);
+    let result = confirm_stream(state, tx, home, false);
     state.center_freq = home;
     if let Err(error) = result {
         let message = format!("Cluster scan could not restore the manual tune: {error}");
@@ -314,6 +331,35 @@ fn reset_manual_path(state: &mut DspState) {
     source::on_tune_change(state);
 }
 
+pub(super) fn range_active(state: &DspState) -> bool {
+    matches!(
+        state.cluster.as_ref().map(|s| &s.scan),
+        Some(Scan::Range(_))
+    )
+}
+
+pub(super) fn manual_tune(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) -> Result<(), String> {
+    // Keep cleanup during a fatal write from announcing a successful stop.
+    let session = state.cluster.take();
+    let result = confirm_stream(state, tx, freq, true);
+    state.cluster = session;
+    match result {
+        Ok(_) => {
+            retire(state);
+            source::commit_center_tune(state, freq);
+            Ok(())
+        }
+        Err(error) => {
+            finish(state, tx, ClusterEvent::Failed(error.clone()))?;
+            Err(error)
+        }
+    }
+}
+
 // Other geometry, gate, snapshot and source commands invalidate this
 // exact window. Never carry it across manual tuning or a quick restart.
 pub(super) fn before_command(
@@ -322,13 +368,41 @@ pub(super) fn before_command(
     cmd: &UiToDsp,
 ) -> Option<bool> {
     let session = state.cluster.as_mut()?;
-    if let Some(priority) = session.events.prepare_edit(cmd) {
-        return stop(state, tx).ok().map(|()| priority);
-    }
-    if session.events.is_panel() && matches!(cmd, UiToDsp::EnableTranscription(_)) {
+    let panel = match &mut session.scan {
+        // Bookmark edits never change the range snapshot. An explicit
+        // manual tune transfers ownership directly after acknowledgement.
+        Scan::Range(_)
+            if matches!(
+                cmd,
+                UiToDsp::Tune { .. }
+                    | UiToDsp::SetScannerEnabled(true)
+                    | UiToDsp::UpdateScannerChannels(_)
+                    | UiToDsp::LockoutScannerChannel(_)
+                    | UiToDsp::UnlockScannerChannel(_)
+            ) =>
+        {
+            return None;
+        }
+        Scan::Range(_) => true,
+        Scan::Bookmarks(b) => {
+            if let Some(priority) = b.events.prepare_edit(cmd) {
+                return stop(state, tx).ok().map(|()| priority);
+            }
+            b.events.is_panel()
+        }
+    };
+    if panel && matches!(cmd, UiToDsp::EnableTranscription(_)) {
         return None;
     }
-    match cmd {
+    if !preserves_scan(cmd) {
+        let _ = stop(state, tx);
+    }
+    None
+}
+
+fn preserves_scan(cmd: &UiToDsp) -> bool {
+    matches!(
+        cmd,
         UiToDsp::SetVolume(_)
         | UiToDsp::SetFftEnabled(_)
         | UiToDsp::SetFftRate(_)
@@ -338,6 +412,8 @@ pub(super) fn before_command(
         | UiToDsp::SetAudioSinkType(_)
         | UiToDsp::SetNetworkSinkConfig { .. }
         | UiToDsp::RefreshAirspyDevices
+        | UiToDsp::StartRangeSearch(_)
+        | UiToDsp::RangeSearch(_)
         | UiToDsp::StartBookmarkCluster { .. }
         | UiToDsp::StartClusterWindow(_)
         | UiToDsp::StartClusterScan { .. }
@@ -354,19 +430,22 @@ pub(super) fn before_command(
         | UiToDsp::TryWefaxTune { .. }
         | UiToDsp::SetOrbcommEnabled(_)
         | UiToDsp::SetAcarsEnabled(_)
-        | UiToDsp::TrySatelliteTune(_) => {}
-        _ => { let _ = stop(state, tx); }
-    }
-    None
+        | UiToDsp::TrySatelliteTune(_)
+    )
 }
 
 impl Session {
     fn finish(self, state: &mut DspState, event: ClusterEvent) {
-        self.events.route_owner(state, None);
-        if self.owner.is_some() {
-            let _ = self.events.send(ClusterEvent::Owner(None));
+        match self.scan {
+            Scan::Bookmarks(b) => {
+                b.events.route_owner(state, None);
+                if b.owner.is_some() {
+                    let _ = b.events.send(ClusterEvent::Owner(None));
+                }
+                let _ = b.events.send(event);
+            }
+            Scan::Range(search) => search.finish(state, event),
         }
-        let _ = self.events.send(event);
     }
 
     fn push(
@@ -379,8 +458,30 @@ impl Session {
         let skip = count.min(self.settle);
         self.settle -= skip;
         let input = &processed[skip..];
-        let mut status = Ok(());
         state.audio_buf.clear();
+        if self.settle > 0 {
+            return Ok(());
+        }
+        let next = match &mut self.scan {
+            Scan::Bookmarks(b) => b.push(state, tx, input)?,
+            Scan::Range(search) => search.push(state, tx, input)?,
+        };
+        if let Some(marker) = next {
+            self.continuity = marker;
+            self.settle = settle_samples(state.frontend.effective_sample_rate());
+        }
+        Ok(())
+    }
+}
+
+impl Bookmarks {
+    fn push(
+        &mut self,
+        state: &mut DspState,
+        tx: &mpsc::Sender<DspToUi>,
+        input: &[sdr_types::Complex],
+    ) -> Result<Option<Continuity>, String> {
+        let mut status = Ok(());
         let advance = self
             .rotation
             .push(input, |mut block| {
@@ -408,14 +509,13 @@ impl Session {
         }
         if advance {
             let (marker, visit) = enter(state, tx, &self.rotation)?;
-            self.continuity = marker;
-            self.settle = settle_samples(state.frontend.effective_sample_rate());
             self.base = self.end;
             self.events
                 .send(visit)
                 .map_err(|()| "Cluster subscriber disconnected")?;
+            return Ok(Some(marker));
         }
-        Ok(())
+        Ok(None)
     }
 }
 

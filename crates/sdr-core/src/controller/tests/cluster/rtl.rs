@@ -42,6 +42,9 @@ impl Source for RtlReceiver {
     fn read_segment(&self) -> Option<u64> {
         self.segment
     }
+    fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
+        self.inner.tuner_bands()
+    }
     fn sample_rates(&self) -> &[f64] {
         self.inner.sample_rates()
     }

@@ -12,6 +12,7 @@ pub(super) const HISTORY: usize = 3;
 
 struct Interval {
     end: u64,
+    power: f32,
     selection: Selection,
     audio: Vec<Stereo>,
 }
@@ -34,6 +35,7 @@ impl PreRoll {
             slot: None,
             history: std::array::from_fn(|_| Interval {
                 end: 0,
+                power: 0.0,
                 selection: Selection::default(),
                 audio: Vec::with_capacity(frames),
             }),
@@ -73,9 +75,10 @@ impl PreRoll {
         }
     }
 
-    pub(super) fn hold(&mut self, end: u64, selection: Selection, audio: &[Stereo]) {
+    pub(super) fn hold(&mut self, end: u64, selection: Selection, power: f32, audio: &[Stereo]) {
         let item = &mut self.history[self.len];
         item.end = end;
+        item.power = power;
         item.selection = selection;
         item.audio.clear();
         item.audio.extend_from_slice(audio);
@@ -99,6 +102,7 @@ impl PreRoll {
             // Neither a pending nor a confirmed probe can request rotation.
             emit(ClusterBlock {
                 end_sample: item.end,
+                if_power: confirmed.map(|_| item.power),
                 selection,
                 audible: selection.audible,
                 audio: &item.audio,

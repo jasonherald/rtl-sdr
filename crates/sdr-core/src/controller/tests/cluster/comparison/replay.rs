@@ -88,6 +88,9 @@ impl Source for Replay {
     fn stop(&mut self) -> Result<(), SourceError> {
         Ok(())
     }
+    fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
+        &[TUNER_BAND]
+    }
     fn sample_rates(&self) -> &[f64] {
         &self.rate
     }

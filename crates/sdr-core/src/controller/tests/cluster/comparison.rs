@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 mod grid;
 #[cfg(target_os = "linux")]
 mod live;
+mod range;
 mod replay;
 
 const STEP: i32 = 12_500;

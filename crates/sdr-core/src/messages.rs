@@ -37,6 +37,9 @@ impl IqRecordingSummary {
 }
 
 use crate::sink_slot::{AudioSinkType, NetworkSinkStatus};
+mod range;
+pub(crate) use range::RangeOutput;
+pub use range::{RangeEvent, RangeEventKind, RangeEvents, RangeHit, RangeRequest};
 mod cluster;
 pub use cluster::{ClusterEvent, ClusterSpeech, ClusterStatus, ClusterWindowRequest};
 
@@ -593,6 +596,10 @@ pub struct BiasTeeStatus {
 /// Messages sent from the UI thread to the DSP pipeline thread.
 #[derive(Debug)]
 pub enum UiToDsp {
+    /// One immutable, local NFM range. Use a new subscription on restart.
+    StartRangeSearch(Box<RangeRequest>),
+    /// A stale session or retired target cannot change the current search.
+    RangeSearch(sdr_scanner::range::sweep::Command),
     /// Start the DSP pipeline.
     Start,
     /// Stop the DSP pipeline.

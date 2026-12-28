@@ -513,7 +513,8 @@ struct DspState {
     /// Emitted commands are applied inline via
     /// `apply_scanner_commands`.
     scanner: sdr_scanner::Scanner,
-    cluster: Option<Box<cluster::Session>>,
+    cluster: Option<cluster::Session>,
+    last_range_session: Option<u64>,
     /// Cache of the last-pushed `ScannerChannel` list — read by
     /// `emit_scanner_active_channel` when building the
     /// `DspToUi::ScannerActiveChannelChanged` payload, since the
@@ -903,6 +904,7 @@ impl DspState {
             rtl_tcp_poll_at: std::time::Instant::now(),
             scanner: sdr_scanner::Scanner::new(),
             cluster: None,
+            last_range_session: None,
             scanner_channels: Vec::new(),
             scanner_muted: false,
             scanner_retune_failed: false,
@@ -955,6 +957,8 @@ impl DspState {
 fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     let restart = cluster::before_command(state, dsp_tx, &cmd);
     match cmd {
+        UiToDsp::StartRangeSearch(request) => cluster::start_range(state, dsp_tx, *request),
+        UiToDsp::RangeSearch(command) => cluster::range_command(state, dsp_tx, command),
         UiToDsp::StartBookmarkCluster {
             source_id,
             priority_interruption,
@@ -1442,6 +1446,11 @@ fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiT
             source::handle_retry_rtl_tcp_with_takeover(state, dsp_tx);
         }
         // --- Scanner (#317) ---
+        UiToDsp::SetScannerEnabled(true) if cluster::range_active(state) => {
+            let _ = dsp_tx.send(DspToUi::Error(
+                "Stop Range Search before scanning bookmarks".into(),
+            ));
+        }
         UiToDsp::SetScannerEnabled(enabled) => {
             scanner::handle_set_scanner_enabled(state, dsp_tx, enabled);
             if !enabled {
@@ -1791,6 +1800,9 @@ fn process_iq_block(
     dsp_tx: &mpsc::Sender<DspToUi>,
     fft_shared: &SharedFftBuffer,
 ) {
+    if !cluster::ready_to_read(state, dsp_tx) {
+        return;
+    }
     if state.source.is_none() {
         // Reachable after `rebuild_rtl_tcp_source` fails `start()`.
         // Tear the rest of the session down through `cleanup()` so the
@@ -1813,6 +1825,7 @@ fn process_iq_block(
         }
         Ok(ReadOutcome::EndOfStream) => {
             tracing::info!("source reached EOF");
+            cluster::range_lost(state);
             stop_source(state, dsp_tx);
             return;
         }
@@ -1867,6 +1880,7 @@ fn process_iq_block(
                 return;
             }
             tracing::error!("fatal source error: {e}");
+            cluster::range_lost(state);
             let message = format!("Source error: {e}");
             let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
                 DspToUi::ReceiverFailed(message)

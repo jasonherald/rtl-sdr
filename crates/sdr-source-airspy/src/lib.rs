@@ -407,6 +407,21 @@ impl Source for AirspySource {
         self.retune(frequency_hz, self.converter_offset_hz)
     }
 
+    fn tune_fresh(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
+        let previous = Setting::Frequency(self.hardware_freq_hz(self.frequency)?);
+        let next = Setting::Frequency(self.hardware_freq_hz(frequency_hz)?);
+        let session = self.device.as_mut().ok_or(SourceError::NotRunning)?;
+        Stream::change_fresh(&mut self.stream, &mut session.device, previous, next)?;
+        self.frequency = frequency_hz;
+        Ok(())
+    }
+
+    fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
+        // R2/Mini documented range. An open session is required for Search.
+        const BAND: std::ops::RangeInclusive<u32> = 24_000_000..=1_750_000_000;
+        if self.device.is_some() { &[BAND] } else { &[] }
+    }
+
     fn sample_rates(&self) -> &[f64] {
         &self.sample_rates
     }

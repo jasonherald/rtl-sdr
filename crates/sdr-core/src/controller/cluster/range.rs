@@ -1,0 +1,368 @@
+//! Receiver side of Range Search. Plan only against confirmed DSP state.
+//! The source applies converter correction exactly once, at tune time.
+use super::super::transcription;
+use super::{
+    ClusterEvent, Continuity, DspState, DspToUi, Scan, Session, SourceType, audio, mpsc, plan,
+};
+use crate::messages::{RangeEventKind as Event, RangeRequest};
+use sdr_scanner::{
+    cluster::{ClusterConfig, ClusterReceiver, ClusterSquelch},
+    range::{
+        FrequencyGrid,
+        sweep::{Command, Phase, RangeSweep, Visit},
+        windows::{RangePlan, ReceiverGeometry, SearchWindow},
+    },
+};
+
+mod routing;
+use routing::Output;
+
+pub(super) struct Search {
+    grid: FrequencyGrid,
+    geometry: ReceiverGeometry,
+    config: ClusterConfig,
+    plan: RangePlan,
+    sweep: RangeSweep,
+    settling: Option<ClusterReceiver>,
+    output: Output,
+}
+
+type Tx = mpsc::Sender<DspToUi>;
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn geometry(state: &DspState) -> Result<ReceiverGeometry, String> {
+    let rate = state.sample_rate;
+    let source = state.source.as_ref().ok_or("Receiver unavailable")?;
+    if !state.running
+        || !(1.0..=f64::from(u32::MAX)).contains(&rate)
+        || rate.fract() != 0.0
+        || rate.to_bits() != source.sample_rate().to_bits()
+        || rate.to_bits() != state.frontend.sample_rate().to_bits()
+    {
+        return Err("Range Search needs a confirmed receiver sample rate".into());
+    }
+    match state.source_type {
+        SourceType::Airspy if source.iq_loss().is_some() => (),
+        SourceType::RtlSdr if state.direct_sampling_mode != 0 => {
+            return Err("Turn off direct sampling to search the RTL-SDR tuner range".into());
+        }
+        SourceType::RtlSdr if source.read_segment().is_some() => (),
+        _ => return Err("Range Search needs a local Airspy or RTL-SDR with verified IQ".into()),
+    }
+    let bands = source.tuner_bands();
+    let (Some(first), Some(last)) = (bands.first(), bands.last()) else {
+        return Err("Cannot verify this tuner's frequency limits".into());
+    };
+    Ok(ReceiverGeometry {
+        source_id: state.source_id.0,
+        min_tuner_hz: *first.start(),
+        max_tuner_hz: *last.end(),
+        converter_offset_hz: state.converter_offset_hz,
+        capture_rate_hz: rate as u32,
+        decimation: state.frontend.decim_ratio(),
+    })
+}
+
+// The planner applies the exterior bounds and the panel guard. A
+// multi-band tuner also needs the holes checked before the first tune.
+fn validate_bands(state: &DspState, plan: &RangePlan) -> Result<(), String> {
+    let bands = state
+        .source
+        .as_ref()
+        .ok_or("Receiver unavailable")?
+        .tuner_bands();
+    if let Some(window) = plan
+        .windows()
+        .iter()
+        .find(|w| !bands.iter().any(|band| band.contains(&w.tuner_hz)))
+    {
+        return Err(format!(
+            "{} Hz requires a tune inside a gap in this receiver's coverage",
+            window.center_hz
+        ));
+    }
+    Ok(())
+}
+
+fn prepare(
+    state: &mut DspState,
+    request: &RangeRequest,
+) -> Result<(ReceiverGeometry, ClusterConfig, RangePlan), String> {
+    if state
+        .last_range_session
+        .is_some_and(|id| id >= request.session)
+    {
+        return Err("Range Search request expired. Start a new session".into());
+    }
+    state.last_range_session = Some(request.session);
+    let geometry = geometry(state)?;
+    plan::check_source(state, request.source_id, request.center_hz).map_err(|e| e.to_string())?;
+    let config = plan::profile(state, false);
+    if config.squelch == ClusterSquelch::Disabled {
+        return Err("Enable manual or automatic squelch before starting Range Search".into());
+    }
+    let plan = RangePlan::new(request.grid, geometry, &request.locked, request.center_hz)
+        .map_err(|e| e.to_string())?;
+    validate_bands(state, &plan)?;
+    Ok((geometry, config, plan))
+}
+
+pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, request: RangeRequest) {
+    let prepared = prepare(state, &request);
+    let visit = Visit {
+        session: request.session,
+        serial: 0,
+        window: 0,
+    };
+    let output = Output::new(
+        request.source_id,
+        request.events,
+        request.grid.settings().bandwidth_hz,
+    );
+    let (geometry, config, plan) = match prepared {
+        Ok(p) => p,
+        Err(reason) => {
+            let _ = output.send(visit, Event::Rejected(reason));
+            return;
+        }
+    };
+    if plan.windows().is_empty() {
+        let _ = output.send(visit, Event::Empty);
+        return;
+    }
+    let sweep = match RangeSweep::new(
+        request.session,
+        request.grid,
+        plan.windows().iter().map(SearchWindow::channels_hz),
+        &request.locked,
+    ) {
+        Ok(sweep) => sweep,
+        Err(error) => {
+            let _ = output.send(visit, Event::Rejected(error.to_string()));
+            return;
+        }
+    };
+    let search = Box::new(Search {
+        grid: request.grid,
+        geometry,
+        config,
+        plan,
+        sweep,
+        settling: None,
+        output,
+    });
+    begin(state, tx, search);
+}
+
+fn begin(state: &mut DspState, tx: &Tx, mut search: Box<Search>) {
+    let visit = search.sweep.status().visit;
+    let home = state.center_freq;
+    match search.enter(state, tx, None) {
+        Ok(continuity) => {
+            super::handoff(state, tx);
+            state.cluster = Some(Session {
+                home,
+                continuity,
+                scan: Scan::Range(search),
+                settle: super::settle_samples(state.frontend.effective_sample_rate()),
+            });
+        }
+        Err(error) => {
+            let reason = super::restore(state, tx, home).err().unwrap_or(error);
+            let _ = search.output.send(visit, Event::Rejected(reason));
+        }
+    }
+}
+
+impl Search {
+    pub(super) fn center(&self) -> u64 {
+        self.plan.windows()[self.sweep.status().visit.window].center_hz
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "panel centers fit in u32")]
+    fn enter(
+        &mut self,
+        state: &mut DspState,
+        tx: &Tx,
+        current: Option<Continuity>,
+    ) -> Result<Continuity, String> {
+        let visit = self.sweep.status().visit;
+        self.plan
+            .validate(self.grid, geometry(state)?, self.sweep.lockouts())
+            .map_err(|e| e.to_string())?;
+        let window = &self.plan.windows()[visit.window];
+        let receiver = self
+            .plan
+            .receiver(visit.window, self.config)
+            .map_err(|e| e.to_string())?;
+        state.audio_buf.clear();
+        state
+            .audio_buf
+            .reserve(receiver.max_frames_per_read(state.iq_buf.len()));
+        self.output.check()?;
+        let center = window.center_hz as f64;
+        let marker = match current {
+            Some(marker) if center.to_bits() == state.center_freq.to_bits() => marker,
+            _ => super::confirm_stream(state, tx, center, true)?,
+        };
+        if geometry(state)? != self.geometry {
+            return Err("Receiver changed during Range Search tune".into());
+        }
+        self.settling = Some(receiver);
+        self.output.window(
+            visit,
+            window,
+            self.plan.windows().len(),
+            state.frontend.effective_sample_rate(),
+        )?;
+        Ok(marker)
+    }
+
+    pub(super) fn push(
+        &mut self,
+        state: &mut DspState,
+        tx: &Tx,
+        input: &[sdr_types::Complex],
+    ) -> Result<Option<Continuity>, String> {
+        self.output.check()?;
+        let visit = self.sweep.status().visit;
+        if let Some(receiver) = self.settling.take() {
+            self.sweep
+                .settled(visit, receiver)
+                .map_err(|e| e.to_string())?;
+            self.output.status(self.sweep.status())?;
+        }
+        let mut result = Ok(());
+        let status = self
+            .sweep
+            .push(visit, input, |update, block| {
+                if result.is_ok() {
+                    result = self.output.route(state, update.status, &block);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        result?;
+        if !state.audio_buf.is_empty() {
+            audio::play(state, tx, state.audio_buf.len());
+        }
+        if status.phase == Phase::Tuning {
+            return self.enter(state, tx, None).map(Some);
+        }
+        Ok(None)
+    }
+
+    pub(super) fn finish(mut self, state: &mut DspState, event: ClusterEvent) {
+        let status = self.sweep.status();
+        let _ = self.output.end(state);
+        let terminal = match event {
+            ClusterEvent::Failed(reason) => Event::Failed(reason),
+            _ if status.phase == Phase::Empty => Event::Empty,
+            _ => Event::Stopped,
+        };
+        if let Err(error) = self.output.send(status.visit, terminal) {
+            tracing::warn!(error, "Range Search ended without a subscriber");
+        }
+    }
+
+    fn control(
+        &mut self,
+        state: &mut DspState,
+        tx: &Tx,
+        command: Command,
+        marker: &mut Continuity,
+        settle: &mut usize,
+    ) -> Result<(), String> {
+        let Some(update) = self.sweep.command(command) else {
+            return Ok(());
+        };
+        if update.retired.is_some() {
+            self.output.end(state)?;
+            state.audio_buf.clear();
+        }
+        let status = update.status;
+        if let Command::Lockout(target) = command {
+            self.output
+                .send(status.visit, Event::LockedOut(target.frequency_hz))?;
+        }
+        match status.phase {
+            Phase::NeedsPlan => {
+                let lockouts = self.sweep.lockouts().clone();
+                self.plan = RangePlan::new(self.grid, self.geometry, &lockouts, self.center())
+                    .map_err(|e| e.to_string())?;
+                validate_bands(state, &self.plan)?;
+                self.sweep
+                    .replan(
+                        status.visit,
+                        self.plan.windows().iter().map(SearchWindow::channels_hz),
+                        &lockouts,
+                    )
+                    .map_err(|e| e.to_string())?;
+                *marker = self.enter(state, tx, Some(*marker))?;
+                *settle = super::settle_samples(state.frontend.effective_sample_rate());
+            }
+            Phase::Empty | Phase::Stopped => (),
+            _ => self.output.status(status)?,
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, command: Command) {
+    let Some(mut session) = state.cluster.take() else {
+        return;
+    };
+    let Scan::Range(search) = &mut session.scan else {
+        state.cluster = Some(session);
+        return;
+    };
+    let result = search.control(
+        state,
+        tx,
+        command,
+        &mut session.continuity,
+        &mut session.settle,
+    );
+    let terminal = matches!(search.sweep.status().phase, Phase::Stopped | Phase::Empty);
+    state.cluster = Some(session);
+    if let Err(error) = result {
+        let _ = super::finish(state, tx, ClusterEvent::Failed(error));
+    } else if terminal {
+        let _ = super::stop(state, tx);
+    }
+}
+
+pub(in crate::controller) fn range_lost(state: &mut DspState) {
+    if super::range_active(state) {
+        super::abandon(
+            state,
+            ClusterEvent::Failed("Range Search lost the receiver".into()),
+        );
+    }
+}
+
+pub(in crate::controller) fn ready_to_read(state: &mut DspState, tx: &Tx) -> bool {
+    let Some(Session {
+        scan: Scan::Range(search),
+        ..
+    }) = &state.cluster
+    else {
+        return true;
+    };
+    let result = search.output.check().map_err(String::from).and_then(|()| {
+        if geometry(state)? != search.geometry
+            || !plan::same_display_center(state.center_freq, search.center())
+        {
+            Err("Range Search receiver changed".into())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(message) = result {
+        if search.output.check().is_err() {
+            let _ = tx.send(DspToUi::Error(message.clone()));
+        }
+        let _ = super::finish(state, tx, ClusterEvent::Failed(message));
+        return false;
+    }
+    true
+}

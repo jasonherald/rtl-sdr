@@ -17,6 +17,7 @@
 //! uint8 IQ samples from the USB device to f32 Complex samples for
 //! the signal processing pipeline.
 
+mod bands;
 mod bias;
 mod stream;
 pub use bias::{apply_bias_tee_idle, idle_bias_target};
@@ -716,6 +717,16 @@ impl Source for RtlSdrSource {
 
     fn read_segment(&self) -> Option<u64> {
         self.ring.as_ref().map(|_| self.read_segment)
+    }
+
+    fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
+        let Some(device) = self.device.as_ref() else {
+            return &[];
+        };
+        if self.direct_sampling_mode != DIRECT_SAMPLING_OFF {
+            return &[];
+        }
+        bands::for_tuner(device.tuner_type(), device.is_blog_v4())
     }
 
     fn sample_rates(&self) -> &[f64] {

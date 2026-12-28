@@ -1,0 +1,208 @@
+//! Live controller with simulated, acknowledged local sources.
+use super::*;
+use crate::messages::{RangeEventKind as Event, RangeEvents, RangeHit, RangeRequest};
+use sdr_scanner::range::{
+    Direction, RangeSettings,
+    sweep::{Command, Phase},
+};
+use sdr_transcription::TranscriptionInput::{ChannelChanged, Samples, SquelchOpened};
+
+mod audio;
+mod lifecycle;
+
+const HOME: u64 = CENTER as u64;
+const LOWER: u64 = HOME - 25_000;
+const UPPER: u64 = HOME + 25_000;
+
+fn pair() -> RangeSettings {
+    RangeSettings {
+        spacing_hz: 50_000,
+        hang_ms: 500,
+        dwell_ms: 100,
+        ..RangeSettings::new(LOWER, UPPER)
+    }
+}
+
+fn wide() -> RangeSettings {
+    RangeSettings {
+        upper_hz: LOWER + 1_000_000,
+        spacing_hz: 1_000_000,
+        ..pair()
+    }
+}
+
+fn receivers() -> impl Iterator<Item = Rig> {
+    std::iter::once_with(|| Rig::new(None)).chain(std::iter::once_with(|| rtl::rig(None, false)))
+}
+
+fn request(session: u64, settings: RangeSettings) -> (RangeRequest, RangeEvents) {
+    RangeRequest::new(
+        SourceSelectionId(7),
+        session,
+        HOME,
+        settings.grid().unwrap(),
+        std::collections::BTreeSet::new(),
+    )
+}
+
+fn begin(rig: &mut Rig, session: u64, settings: RangeSettings) -> RangeEvents {
+    let (req, events) = request(session, settings);
+    rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
+    events
+}
+
+fn start(rig: &mut Rig, settings: RangeSettings) -> RangeEvents {
+    let events = begin(rig, 1, settings);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.source_id, rig.state.source_id);
+    assert_eq!(event.visit.session, 1);
+    assert_eq!(event.visit.serial, 0);
+    assert!(matches!(event.kind, Event::Window { .. }), "{event:?}");
+    events
+}
+
+fn stop(rig: &mut Rig, session: u64) {
+    rig.command(UiToDsp::RangeSearch(Command::Stop { session }));
+}
+
+fn read(rig: &mut Rig, n: usize, input: Input) {
+    for _ in 0..n {
+        rig.read(input);
+    }
+}
+
+fn hits(events: &RangeEvents) -> Vec<RangeHit> {
+    events
+        .try_iter()
+        .filter_map(|e| match e.kind {
+            Event::HitStarted(h) => Some(h),
+            Event::Failed(reason) | Event::Rejected(reason) => unreachable!("{reason}"),
+            _ => None,
+        })
+        .collect()
+}
+
+fn acquire(rig: &mut Rig, events: &RangeEvents, input: Input) -> RangeHit {
+    read(rig, MAX_PROBE_READS, input);
+    let mut calls = hits(events);
+    assert_eq!(calls.len(), 1);
+    calls.pop().unwrap()
+}
+
+#[test]
+fn one_window_discards_old_iq_and_wraps_without_rewriting_the_tuner() {
+    for mut rig in receivers() {
+        assert!(rig.state.scanner_channels.is_empty());
+        for _ in 0..50 {
+            rig.input.send(Input::Upper).unwrap();
+        }
+        let events = start(&mut rig, pair());
+        read(&mut rig, 200, Input::Quiet);
+        assert!(hits(&events).is_empty());
+        assert_eq!(
+            acquire(&mut rig, &events, Input::Lower).target.frequency_hz,
+            LOWER
+        );
+        stop(&mut rig, 1);
+        assert_eq!(
+            rig.tunes.try_iter().collect::<Vec<_>>(),
+            [f64::from(CENTER)]
+        );
+        assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+        assert!(matches!(
+            events.try_recv().unwrap().kind,
+            Event::HitEnded { .. }
+        ));
+        assert!(matches!(events.try_recv().unwrap().kind, Event::Stopped));
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[test]
+fn only_confirmed_visits_are_advertised_and_failed_hops_return_home() {
+    for mut rig in receivers() {
+        let events = start(&mut rig, wide());
+        assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+        read(&mut rig, 15, Input::Quiet);
+        let second = rig.tunes.try_recv().expect("second window");
+        assert!(second > f64::from(CENTER));
+        assert!(events.try_iter().any(|e| e.visit.serial == 1
+            && e.visit.window == 1
+            && matches!(e.kind, Event::Window { total: 2, .. })));
+        rig.reject
+            .send(SourceError::TuneFailed("no lock".into()))
+            .unwrap();
+        read(&mut rig, 14, Input::Quiet);
+        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.running);
+        assert_eq!(
+            rig.tunes.try_iter().collect::<Vec<_>>(),
+            [f64::from(CENTER); 2]
+        );
+        let events: Vec<_> = events.try_iter().map(|e| e.kind).collect();
+        assert!(matches!(events.last(), Some(Event::Failed(_))));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Window { .. } | Event::HitStarted(_)))
+        );
+    }
+}
+
+#[test]
+fn delayed_commands_cannot_resume_a_retired_visit_or_stop_a_new_search() {
+    let mut rig = Rig::new(None);
+    let old = start(&mut rig, pair());
+    let call = acquire(&mut rig, &old, Input::Upper);
+    stop(&mut rig, 1);
+    let new = begin(&mut rig, 2, pair());
+    let next = acquire(&mut rig, &new, Input::Upper);
+    assert_ne!(next.target, call.target);
+    rig.command(UiToDsp::RangeSearch(Command::Lockout(call.target)));
+    stop(&mut rig, 1);
+    assert!(new.try_recv().is_err());
+    assert!(rig.state.scanner_active());
+    stop(&mut rig, 2);
+    assert!(matches!(
+        begin(&mut rig, 2, pair()).try_recv().unwrap().kind,
+        Event::Rejected(_)
+    ));
+    assert_eq!(rig.tunes.try_iter().count(), 2);
+}
+
+#[test]
+fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
+    let mut rig = Rig::new(None);
+    let events = start(&mut rig, pair());
+    let hit = acquire(&mut rig, &events, Input::Upper);
+    rig.command(UiToDsp::RangeSearch(Command::Hold(hit.target)));
+    read(&mut rig, 20, Input::Quiet);
+    read(&mut rig, 22, Input::Upper);
+    read(&mut rig, 130, Input::Quiet);
+    let changes: Vec<_> = events.try_iter().map(|e| e.kind).collect();
+    assert!(
+        changes
+            .iter()
+            .any(|e| matches!(e, Event::Status(s) if s.phase == Phase::HeldQuiet))
+    );
+    assert!(!changes.iter().any(|e| matches!(e, Event::HitStarted(_))));
+    let mut ends = changes.iter().filter_map(|e| match e {
+        Event::HitEnded {
+            target,
+            end_sample,
+            active_samples,
+            peak_if_dbfs,
+        } => Some((target, end_sample, active_samples, peak_if_dbfs)),
+        _ => None,
+    });
+    let (id, end, active, peak) = ends.next().unwrap();
+    assert!(ends.next().is_none());
+    assert_eq!(*id, hit.target);
+    assert!(*active > 30 * READ_LEN as u64 && *active < *end - hit.start_sample);
+    assert!(peak.is_some_and(|p| p.is_finite() && p < 0.0));
+    assert!(rig.state.transcript_owner.is_none());
+    let new = acquire(&mut rig, &events, Input::Upper);
+    assert_ne!(new.target, hit.target);
+    assert!(!std::sync::Arc::ptr_eq(&new.transcript, &hit.transcript));
+    assert_eq!(rig.tunes.try_iter().count(), 1);
+}
