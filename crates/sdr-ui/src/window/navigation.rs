@@ -157,7 +157,7 @@ fn wire_add_bookmark_button(panels: &SidebarPanels, state: &Rc<AppState>) {
             sidebar::navigation_panel::Bookmark::with_profile(&name, freq_u64, mode, bw, &profile);
         capture_receiver_gain(&mut bookmark, &state_bm);
         bm_for_add.bookmarks.borrow_mut().push(bookmark);
-        sidebar::navigation_panel::save_bookmarks(&bm_for_add.bookmarks.borrow());
+        bm_for_add.bookmarks.save_edits();
         bm_for_add.rebuild_after_mutation(&name_entry);
         name_entry.set_text("");
     });
@@ -202,25 +202,23 @@ fn wire_save_bookmark_button(panels: &SidebarPanels, state: &Rc<AppState>) {
         let profile = capture_tuning_profile(&save_radio, &save_source_gain, &save_source_agc);
         // Find and update the active bookmark in the list.
         let mut bms = save_bm.bookmarks.borrow_mut();
-        if let Some(bm) = bms
+        let Some(bm) = bms
             .iter_mut()
             .find(|b| b.name == active.name && b.frequency == active.frequency)
-        {
-            apply_profile_to_bookmark(bm, freq_u64, mode, bw, &profile);
-            capture_receiver_gain(bm, &save_state);
-            // Keep ActiveBookmark in sync with the updated frequency.
-            *save_bm.active_bookmark.borrow_mut() = sidebar::navigation_panel::ActiveBookmark {
-                name: active.name.clone(),
-                frequency: freq_u64,
-            };
-        }
-        sidebar::navigation_panel::save_bookmarks(&bms);
+        else {
+            return;
+        };
+        apply_profile_to_bookmark(bm, freq_u64, mode, bw, &profile);
+        capture_receiver_gain(bm, &save_state);
         drop(bms);
+        save_bm.active_bookmark.borrow_mut().frequency = freq_u64;
+        if save_bm.bookmarks.save_edits() {
+            tracing::info!("bookmark saved: {}", active.name);
+        }
         // Rebuild to update subtitle. Fires `on_mutated` so the
         // scanner re-projects — Save can change `scan_enabled` /
         // `priority` / override fields on the bookmark.
         save_bm.rebuild_after_mutation(&save_name_entry);
-        tracing::info!("bookmark saved: {}", active.name);
     });
 }
 
@@ -475,3 +473,6 @@ fn restore_bookmark_voice_squelch(
         radio.apply_voice_squelch_mode_ui(mode);
     }
 }
+
+#[cfg(test)]
+mod tests;

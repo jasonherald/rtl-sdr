@@ -1060,15 +1060,13 @@ pub fn build_window(
             let bookmarks_for_rr = Rc::clone(&bookmarks_for_rr);
             let name_entry_for_rr = name_entry_for_rr.clone();
 
-            crate::radioreference::show_browse_dialog(btn, move || {
-                // Reload bookmarks from disk and rebuild the flyout.
-                // `BookmarksPanel::rebuild` keeps this call site on
-                // the panel boundary rather than reaching through
-                // the panel's individual `Rc` fields.
-                *bookmarks_for_rr.bookmarks.borrow_mut() =
-                    sidebar::navigation_panel::load_bookmarks();
-                bookmarks_for_rr.rebuild_after_mutation(&name_entry_for_rr);
-            });
+            crate::radioreference::show_browse_dialog(
+                btn,
+                Rc::clone(&bookmarks_for_rr.bookmarks),
+                move || {
+                    bookmarks_for_rr.rebuild_after_mutation(&name_entry_for_rr);
+                },
+            );
         });
     }
 
@@ -1681,6 +1679,7 @@ fn connect_sidebar_panels(
     crate::sidebar::orbcomm_panel::connect_orbcomm_panel(panels, state, orbcomm_tle_cache);
     connect_wefax_panel(panels, state, tune_ctx, toast_overlay);
     // Transcript panel is wired separately (not in SidebarPanels).
+    panels.bookmarks.bookmarks.connect_overlay(toast_overlay);
     connect_navigation_panel(panels, tune_ctx, volume_button);
 
     wire_bookmark_mutation_refresh(panels, tune_ctx, config);

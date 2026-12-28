@@ -1,14 +1,13 @@
 //! `RadioReference` browse dialog — zip code search, frequency list, and import.
 
 mod frequency_list;
+mod import;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::preferences::accounts_page::load_rr_credentials;
-use crate::sidebar::navigation_panel::{
-    Bookmark, format_frequency, load_bookmarks, parse_demod_mode, save_bookmarks,
-};
+use crate::sidebar::navigation_panel::BookmarkStore;
 use frequency_list::FrequencyRow;
 use gtk4::gio;
 use gtk4::glib;
@@ -26,9 +25,11 @@ const DIALOG_HEIGHT: i32 = 600;
 /// `on_import` is called (on the GTK main thread) after bookmarks are saved,
 /// so the caller can rebuild the bookmark list in the sidebar.
 #[allow(clippy::too_many_lines)]
-pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on_import: F) {
-    let on_import = Rc::new(on_import);
-
+pub fn show_browse_dialog<F: Fn() + 'static>(
+    parent: &impl IsA<gtk4::Widget>,
+    bookmarks: Rc<BookmarkStore>,
+    on_import: F,
+) {
     // -----------------------------------------------------------------------
     // Top-level dialog shell
     // -----------------------------------------------------------------------
@@ -178,6 +179,7 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
         let agency_model = agency_model.clone();
         let rows = Rc::clone(&rows);
         let search_button_ref = search_button.clone();
+        let bookmarks = Rc::clone(&bookmarks);
 
         search_button.connect_clicked(move |_| {
             let zip = zip_entry.text().trim().to_string();
@@ -214,6 +216,7 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
             let agency_model = agency_model.clone();
             let rows = Rc::clone(&rows);
             let search_button_ref = search_button_ref.clone();
+            let bookmarks = Rc::clone(&bookmarks);
 
             glib::spawn_future_local(async move {
                 let result = gio::spawn_blocking(move || {
@@ -249,6 +252,7 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
                         let new_rows = frequency_list::populate_frequencies(
                             &freq_list,
                             &freqs,
+                            &bookmarks.borrow(),
                             &import_button,
                             &category_model,
                             &agency_model,
@@ -308,58 +312,10 @@ pub fn show_browse_dialog<F: Fn() + 'static>(parent: &impl IsA<gtk4::Widget>, on
     {
         let rows = Rc::clone(&rows);
         let dialog_weak = dialog.downgrade();
-        let on_import = Rc::clone(&on_import);
-
         import_button.connect_clicked(move |_| {
-            let rows = rows.borrow();
-            let selected: Vec<_> = rows
-                .iter()
-                .filter(|r| {
-                    let r = r.borrow();
-                    r.selected && !r.already_bookmarked
-                })
-                .collect();
-
-            if selected.is_empty() {
+            if !import::save_selection(&rows.borrow(), &bookmarks, &status_label) {
                 return;
             }
-
-            let mut bookmarks = load_bookmarks();
-
-            for row_rc in &selected {
-                let row = row_rc.borrow();
-                let freq = &row.freq;
-                let mapped = sdr_radioreference::mode_map::map_rr_mode(&freq.mode);
-                let demod = parse_demod_mode(mapped.demod_mode);
-
-                let name = if freq.alpha_tag.is_empty() {
-                    freq.description.clone()
-                } else {
-                    format!("{} - {}", freq.alpha_tag, freq.description)
-                };
-                // Use formatted frequency as fallback name if both are empty.
-                let name = if name.trim().is_empty() {
-                    format_frequency(freq.freq_hz)
-                } else {
-                    name
-                };
-
-                let mut bookmark = Bookmark::new(&name, freq.freq_hz, demod, mapped.bandwidth);
-                bookmark.rr_category = if row.category.is_empty() {
-                    None
-                } else {
-                    Some(row.category.clone())
-                };
-                bookmark.rr_import_id = Some(freq.id.clone());
-
-                bookmarks.push(bookmark);
-            }
-
-            save_bookmarks(&bookmarks);
-
-            let count = selected.len();
-            tracing::info!(count, "imported RadioReference frequencies as bookmarks");
-
             on_import();
 
             if let Some(d) = dialog_weak.upgrade() {
