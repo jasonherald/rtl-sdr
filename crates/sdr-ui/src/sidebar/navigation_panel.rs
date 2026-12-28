@@ -50,14 +50,15 @@ pub struct NavigationPanel {
 /// Callback type for save actions on the active bookmark.
 pub type SaveCallback = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>;
 
-/// Callback invoked whenever the in-memory bookmark list mutates in
-/// a way that affects scanner projection (scan checkbox toggled,
-/// priority star toggled, row deleted). Window-level wiring installs
-/// a closure that re-projects the bookmark list and dispatches
-/// `UiToDsp::UpdateScannerChannels`; the callback is `Option`-wrapped
-/// so panels can be built standalone (and in tests) without requiring
-/// a live `AppState` / `ConfigManager` pair to register it.
-pub type BookmarksMutatedCallback = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>;
+/// Whether the bookmark mutation can change the projected scanner channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarkChange {
+    ListOnly,
+    ReprojectScanner,
+}
+
+pub type BookmarksMutatedCallback =
+    std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn(BookmarkChange)>>>>;
 
 mod bookmarks;
 mod list;

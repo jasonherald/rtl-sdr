@@ -37,11 +37,7 @@ impl Browser {
             &panels.navigation.name_entry,
             BookmarkStore::open(path),
         ));
-        // A non-scanning bookmark must not even request a scanner projection.
-        let tx = tune.state.ui_tx.clone();
-        panels.bookmarks.connect_mutated(move || {
-            tx.send(UiToDsp::SetScannerEnabled(false)).unwrap();
-        });
+        crate::window::wire_bookmark_mutation_refresh(&panels, &tune, &tune.state.config);
         let overlay = adw::ToastOverlay::new();
         crate::window::scanner::connect_scanner_panel(
             &panels,
@@ -341,6 +337,11 @@ fn failed_discovery_bookmark_can_retry_after_the_call_ends() {
     let prior = Bookmark::new("Earlier", LOW, DemodMode::Am, 8_000.0);
     let original = serde_json::to_vec(&[prior]).unwrap();
     let app = Browser::new(Some(&original));
+    let notifications = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observer = Rc::clone(&notifications);
+    app.panels
+        .bookmarks
+        .connect_mutated(move |change| observer.borrow_mut().push(change));
     let req = app.start();
     let call_id = history::begin(&req, HIGH, 1);
     call(&req, call_id, Phase::Listening, false);
@@ -353,6 +354,7 @@ fn failed_discovery_bookmark_can_retry_after_the_call_ends() {
     let save = app.save("Save");
     save.emit_clicked();
     assert!(app.shows("Could not save bookmark"));
+    assert!(notifications.borrow().is_empty());
     assert_eq!(app.panels.bookmarks.bookmarks.borrow().len(), 1);
     assert_eq!(fs::read(offline.join("bookmarks.json")).unwrap(), original);
     history::end(&req, call_id);
@@ -361,6 +363,10 @@ fn failed_discovery_bookmark_can_retry_after_the_call_ends() {
     fs::rename(&offline, &folder).unwrap();
     save.emit_clicked();
     let saved = BookmarkStore::open(app.path());
+    assert_eq!(
+        notifications.borrow().as_slice(),
+        &[sidebar::navigation_panel::BookmarkChange::ListOnly]
+    );
     assert_eq!(saved.borrow().len(), 2);
     assert_eq!(saved.borrow()[1].frequency, HIGH);
     assert!(app.rig.rx.try_recv().is_err());

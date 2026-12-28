@@ -203,16 +203,13 @@ impl Ui {
         let Some(bookmark) = form.candidate(station, &panel.bookmarks.borrow(), save) else {
             return;
         };
-        if let Err(error) = panel.bookmarks.append_saved(vec![bookmark]) {
+        if let Err(error) = panel.append_saved(&entry, bookmark) {
             form.error
                 .set_text(&format!("Could not save bookmark. {error}"));
             form.error.set_visible(true);
             return;
         }
         save.set_sensitive(false);
-        // Scan membership defaults off. Do not re-project the scanner,
-        // recall the new row, change the current profile or touch the DSP.
-        panel.rebuild(&entry);
         dialog.close();
         if let Some(overlay) = dest.overlay.upgrade() {
             overlay.add_toast(plain_toast(&format!(

@@ -1543,7 +1543,10 @@ fn wire_bookmark_mutation_refresh(
     let scanner_panel_for_mutated = panels.scanner.clone();
     let spectrum_for_mutated = Rc::clone(spectrum_handle);
     let display_axis_row_for_mutated = panels.display.scanner_axis_row.clone();
-    panels.bookmarks.connect_mutated(move || {
+    panels.bookmarks.connect_mutated(move |change| {
+        if change == sidebar::navigation_panel::BookmarkChange::ListOnly {
+            return;
+        }
         let Some(bookmarks) = bookmarks_weak.upgrade() else {
             return;
         };
