@@ -34,6 +34,104 @@ fn window_samples() -> usize {
 }
 
 #[test]
+fn hum_cannot_open_or_keep_open_the_118_8_hz_gate() {
+    let mut gate = CtcssDetector::new(118.8, CTCSS_SAMPLE_RATE_HZ).expect("supported CTCSS tone");
+    let len = window_samples() * CTCSS_MIN_HITS;
+    let hum = tone(120.0, len * 2, 0.1);
+    for window in hum.chunks_exact(window_samples()) {
+        let decision = gate.accept_samples(window).expect("completed window");
+        assert!(!decision.sustained, "{decision:?}");
+    }
+
+    assert!(
+        gate.accept_samples(&tone(118.8, len, 0.1))
+            .expect("completed window")
+            .sustained
+    );
+    for (index, window) in hum.chunks_exact(window_samples()).enumerate() {
+        let decision = gate.accept_samples(window).expect("completed window");
+        assert!(!decision.detected);
+        assert_eq!(decision.sustained, index + 1 < CTCSS_MIN_HITS);
+    }
+}
+
+#[test]
+fn every_target_tolerates_modest_drift_but_rejects_its_neighbors() {
+    let len = window_samples() * CTCSS_MIN_HITS;
+    for (i, &hz) in CTCSS_TONES_HZ.iter().enumerate() {
+        let mut gate = CtcssDetector::new(hz, CTCSS_SAMPLE_RATE_HZ).expect("supported CTCSS tone");
+        for offset in [-0.1, 0.0, 0.1] {
+            gate.reset();
+            let signal = tone(hz + offset, len, 0.1);
+            for chunk in signal[..len - 1].chunks(473) {
+                gate.accept_samples(chunk);
+                assert!(!gate.is_sustained());
+            }
+            assert!(
+                gate.accept_samples(&signal[len - 1..])
+                    .expect("completed window")
+                    .sustained,
+                "{hz} Hz with {offset} Hz error"
+            );
+        }
+        for j in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {
+            if let Some(&neighbor) = CTCSS_TONES_HZ.get(j) {
+                gate.reset();
+                assert!(
+                    !gate
+                        .accept_samples(&tone(neighbor, len, 0.1))
+                        .expect("completed window")
+                        .sustained,
+                    "{hz} Hz opened on {neighbor} Hz"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn high_tones_accept_relative_error_while_hum_still_fails_at_118_8_hz() {
+    let len = window_samples() * CTCSS_MIN_HITS;
+    for hz in [218.1, 250.3, 254.1] {
+        for factor in [0.997, 1.003] {
+            let mut gate = CtcssDetector::new(hz, CTCSS_SAMPLE_RATE_HZ).expect("high tone");
+            gate.accept_samples(&tone(hz * factor, len, 0.1));
+            assert!(gate.is_sustained(), "{hz} Hz at {factor}x");
+        }
+    }
+    for hz in [119.8, 120.0, 120.2] {
+        let mut gate = CtcssDetector::new(118.8, CTCSS_SAMPLE_RATE_HZ).expect("supported tone");
+        gate.accept_samples(&tone(hz, len, 0.1));
+        assert!(!gate.is_sustained(), "admitted {hz} Hz");
+    }
+}
+
+#[test]
+fn drift_under_voice_survives_but_retuning_discards_partial_evidence() {
+    let len = window_samples() * CTCSS_MIN_HITS;
+    for hz in [118.3, 119.3] {
+        let mut gate =
+            CtcssDetector::new(118.8, CTCSS_SAMPLE_RATE_HZ).expect("supported CTCSS tone");
+        let mut audio = tone(hz, len, 0.12);
+        for (sample, voice) in audio.iter_mut().zip(tone(910.0, len, 0.5)) {
+            *sample += voice;
+        }
+        for _ in 0..2 {
+            gate.reset();
+            for chunk in audio[..len - 1].chunks(4096) {
+                gate.accept_samples(chunk);
+                assert!(!gate.is_sustained());
+            }
+        }
+        assert!(
+            gate.accept_samples(&audio[len - 1..])
+                .expect("completed window")
+                .sustained
+        );
+    }
+}
+
+#[test]
 fn tone_table_is_ascending_and_unique() {
     // Sanity: if the table ever grows / shrinks we want a test
     // failure rather than a silent ordering change in the UI

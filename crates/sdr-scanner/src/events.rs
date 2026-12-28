@@ -9,6 +9,8 @@ use crate::channel::{ChannelKey, ScannerChannel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SquelchState {
     Open,
+    /// IF squelch is open, but the requested CTCSS tone is unconfirmed.
+    PendingTone,
     Closed,
 }
 
@@ -29,8 +31,7 @@ pub enum ScannerEvent {
         sample_rate_hz: NonZeroU32,
     },
 
-    /// Edge-triggered squelch transition, identical to the stream
-    /// already fed to the transcription tap for Auto Break.
+    /// Scanner squelch transition. Only a confirmed opening unmutes audio.
     SquelchEdge(SquelchState),
 
     /// User added / removed / edited a scannable bookmark.

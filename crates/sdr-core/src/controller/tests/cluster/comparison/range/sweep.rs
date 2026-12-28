@@ -208,6 +208,7 @@ impl Search {
             self.signal
                 .send(replay::Burst {
                     hz: first_hz,
+                    tone_hz: None,
                     start,
                     end: start + samples(rate, length),
                 })
@@ -229,6 +230,7 @@ impl Search {
             self.signal
                 .send(replay::Burst {
                     hz: *away,
+                    tone_hz: None,
                     start: 0,
                     end: samples(rate, SHORT_MS),
                 })

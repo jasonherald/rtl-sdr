@@ -2,9 +2,12 @@
 //! the path, but only a verified channel can own audio or transcription.
 
 use super::{ChannelActivity, ClusterDetector};
-use crate::{SETTLE_MS, ScannerChannel, scanner::PROVISIONAL_CONFIRM_MS};
+use crate::{
+    SETTLE_MS, ScannerChannel,
+    scanner::{CTCSS_PROBE_MS, PROVISIONAL_CONFIRM_MS},
+};
 use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
-use sdr_dsp::tone_detect::{CTCSS_MIN_HITS, CTCSS_WINDOW_MS, ctcss_tone_index};
+use sdr_dsp::tone_detect::ctcss_tone_index;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::RadioModule;
 use sdr_radio::af_chain::CtcssMode;
@@ -65,6 +68,7 @@ pub struct GateReport {
     ctcss: CtcssMode,
     voice: VoiceSquelchMode,
     audio_open: bool,
+    tone_pending: bool,
 }
 
 impl GateReport {
@@ -81,13 +85,15 @@ impl GateReport {
         };
         let af = radio.af_chain();
         let ctcss = af.ctcss_mode();
+        let tone_pending = ctcss != CtcssMode::Off && !af.ctcss_sustained();
         Self {
             index,
             carrier,
             ctcss,
             voice: af.voice_squelch_mode(),
+            tone_pending,
             audio_open: radio.current_mode() == DemodMode::Nfm
-                && (ctcss == CtcssMode::Off || af.ctcss_sustained())
+                && !tone_pending
                 && af.voice_squelch_open(),
         }
     }
@@ -100,14 +106,16 @@ impl GateReport {
             ctcss: CtcssMode::Off,
             voice: VoiceSquelchMode::Off,
             audio_open: true,
+            tone_pending: false,
         }
     }
 
     fn confirms(&self, member: &Member) -> bool {
-        self.carrier == Carrier::Open
-            && self.audio_open
-            && self.ctcss == member.ctcss
-            && member.voice == self.voice
+        self.matches_carrier(member) && self.audio_open
+    }
+
+    fn matches_carrier(&self, member: &Member) -> bool {
+        self.carrier == Carrier::Open && self.ctcss == member.ctcss && member.voice == self.voice
     }
 }
 
@@ -145,12 +153,7 @@ impl Member {
         // A tone needs consecutive full windows and may start in a partial one.
         let budget = match ctcss {
             CtcssMode::Off => warmup_budget,
-            CtcssMode::Tone(_) => {
-                let windows = u32::try_from(CTCSS_MIN_HITS + 1).unwrap_or(u32::MAX);
-                let ms = f64::from(CTCSS_WINDOW_MS) * f64::from(windows)
-                    + f64::from(SETTLE_MS + PROVISIONAL_CONFIRM_MS);
-                warmup_budget.max(samples(rate, ms))
-            }
+            CtcssMode::Tone(_) => warmup_budget.max(samples(rate, f64::from(CTCSS_PROBE_MS))),
         };
         Ok(Self {
             index,
@@ -212,13 +215,41 @@ struct Probe {
 }
 
 #[derive(Clone, Copy)]
+struct Hang {
+    since: u64,
+    reply_since: Option<u64>,
+    pending_at_deadline: bool,
+}
+
+impl Hang {
+    fn expired(&mut self, clock: u64, member: &Member, gates: Option<&GateReport>) -> bool {
+        let pending = gates.is_some_and(|g| g.tone_pending && g.matches_carrier(member));
+        if clock - self.since < member.hang {
+            self.pending_at_deadline = pending;
+            if pending {
+                self.reply_since.get_or_insert(clock);
+            }
+            return false;
+        }
+        // Only a reply observed before expiry may finish proving its tone.
+        // Neither further pending reports nor a flicker extend this deadline.
+        let verifying = self.pending_at_deadline
+            && self
+                .reply_since
+                .is_some_and(|start| clock - start < member.budget)
+            && (pending || gates.is_some_and(|g| g.confirms(member)));
+        !verifying
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Phase {
     Idle,
     Probe(Probe),
     Listening(usize),
     // Held Range Search VFO after the call and reply delay have ended.
     Pinned(usize),
-    Hanging { slot: usize, since: u64 },
+    Hanging { slot: usize, timer: Hang },
 }
 
 impl Phase {
@@ -576,41 +607,46 @@ impl ClusterSelector {
         }
     }
 
+    fn finish_hang(&mut self, slot: usize, rejected: bool) {
+        if self.pinned {
+            self.phase = Phase::Pinned(slot);
+            return;
+        }
+        if let Some(first) = &mut self.sweep_from {
+            *first = slot + 1;
+        }
+        // A late reopening is a new call. Force a path boundary
+        // even if this is the only active bookmark in the window.
+        self.members[slot].attempted = true;
+        self.members[slot].rejected = rejected;
+        self.phase = Phase::Idle;
+        self.dwell_until = self.clock;
+    }
+
     fn follow(&mut self, slot: usize, activity: &[ChannelActivity], gates: Option<&GateReport>) {
         if gates.is_none() && matches!(self.phase, Phase::Listening(_)) {
             return;
         }
-        let open = gates.is_some_and(|g| g.confirms(&self.members[slot]));
-        let hanging_since = match self.phase {
-            Phase::Hanging { since, .. } => Some(since),
-            _ if !open => Some(self.clock),
-            _ => None,
+        let member = &self.members[slot];
+        let open = gates.is_some_and(|g| g.confirms(member));
+        let mut timer = match self.phase {
+            Phase::Hanging { timer, .. } => timer,
+            _ => Hang {
+                since: self.clock,
+                reply_since: None,
+                pending_at_deadline: false,
+            },
         };
-        if let Some(since) = hanging_since
-            && self.clock - since >= self.members[slot].hang
+        if (!open || matches!(self.phase, Phase::Hanging { .. }))
+            && timer.expired(self.clock, member, gates)
         {
-            if self.pinned {
-                self.phase = Phase::Pinned(slot);
-                return;
-            }
-            if let Some(first) = &mut self.sweep_from {
-                *first = slot + 1;
-            }
-            // A late reopening is a new call. Force a path boundary
-            // even if this is the only active bookmark in the window.
-            self.members[slot].attempted = true;
-            self.members[slot].rejected = !open && activity[slot].candidate;
-            self.phase = Phase::Idle;
-            self.dwell_until = self.clock;
+            self.finish_hang(slot, !open && activity[slot].candidate);
             return;
         }
         self.phase = if open {
             Phase::Listening(slot)
         } else {
-            Phase::Hanging {
-                slot,
-                since: hanging_since.unwrap_or(self.clock),
-            }
+            Phase::Hanging { slot, timer }
         };
         if open
             && self.interrupt

@@ -9,6 +9,7 @@ const OPEN: GateReport = GateReport {
     ctcss: CtcssMode::Off,
     voice: VoiceSquelchMode::Off,
     audio_open: true,
+    tone_pending: false,
 };
 const CLOSED: GateReport = GateReport {
     carrier: Carrier::Closed,
@@ -283,6 +284,47 @@ fn verifies_live_gate_configuration_including_inherited_voice() {
         assert_eq!(frame(&mut s, ms, [true], Some(gate)).owner, None);
     }
     assert_eq!(frame(&mut s, 1340, [true], Some(right)).audible, Some(0));
+}
+
+#[test]
+fn only_a_tone_reply_still_pending_at_hang_expiry_can_finish_confirming() {
+    let mut ch = channel(0);
+    ch.ctcss = Some(CtcssMode::Tone(118.8));
+    let mut s = for_window(&[ch], &window(&[0]), RATE, VoiceSquelchMode::Off).expect("tone");
+    let call = GateReport {
+        ctcss: CtcssMode::Tone(118.8),
+        ..OPEN
+    };
+    let pending = GateReport {
+        tone_pending: true,
+        audio_open: false,
+        ..call
+    };
+    let quiet = GateReport {
+        carrier: Carrier::Closed,
+        ..call
+    };
+    for active in [true, false] {
+        s.reset();
+        frame(&mut s, 10, [true], None);
+        assert_eq!(frame(&mut s, 1300, [true], Some(call)).audible, Some(0));
+        frame(&mut s, 1310, [false], Some(quiet));
+        frame(&mut s, 1320, [true], Some(pending));
+        frame(&mut s, 1330, [false], Some(quiet));
+        if active {
+            frame(&mut s, 1350, [true], Some(pending));
+        }
+        let at_deadline = frame(&mut s, 1360, [true], Some(pending));
+        assert_eq!(at_deadline.hanging, active);
+        assert_eq!(at_deadline.audible, None);
+        if active {
+            let deadline = 1320 + u64::from(CTCSS_PROBE_MS);
+            assert!(frame(&mut s, deadline - 1, [true], Some(pending)).hanging);
+            assert!(frame(&mut s, deadline, [true], Some(pending)).advance);
+        } else {
+            assert!(at_deadline.advance);
+        }
+    }
 }
 
 #[test]

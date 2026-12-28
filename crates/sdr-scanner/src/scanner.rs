@@ -11,6 +11,7 @@ use crate::commands::ScannerCommand;
 use crate::events::{ScannerEvent, SquelchState};
 use crate::state::ScannerState;
 use crate::{PRIORITY_CHECK_INTERVAL, SETTLE_MS};
+use sdr_dsp::tone_detect::{CTCSS_MIN_HITS, CTCSS_WINDOW_MS};
 
 /// Lowest `ScannerChannel::priority` value that counts as
 /// "priority" for the priority-sweep logic. Channels at or above
@@ -26,6 +27,16 @@ const MIN_PRIORITY_TIER: u8 = 1;
 /// staying far below any realistic hang time, so a real transmission
 /// that was already active at retune keeps its `hang_ms` (#759).
 pub(crate) const PROVISIONAL_CONFIRM_MS: u32 = 100;
+
+/// Both bookmark scanners allow for a partial first window, three full
+/// windows and receiver warm-up. Idle channels only use the normal dwell.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "fixed count of whole 400 ms windows"
+)]
+pub(crate) const CTCSS_PROBE_MS: u32 =
+    (CTCSS_MIN_HITS as u32 + 1) * CTCSS_WINDOW_MS as u32 + SETTLE_MS + PROVISIONAL_CONFIRM_MS;
 
 /// Internal phase carrying per-phase bookkeeping. The outer
 /// `ScannerState` surfaced to the UI is a flattened view of this.
@@ -140,8 +151,11 @@ pub struct Scanner {
     /// that triggered during the settle window (where phase
     /// transitions ignore edges) isn't forgotten — we consult
     /// this at settle expiry to decide Dwelling vs direct
-    /// Listening. Reset to `false` on every retune entry.
-    squelch_open: bool,
+    /// Listening. Reset to Closed on every retune entry.
+    squelch: SquelchState,
+    /// Time left to confirm a tone on the initial visit or a reply.
+    /// Only a retune or a confirmed call can replenish this budget.
+    tone_probe_us: u64,
     /// Sub-microsecond remainder of the last `SampleTick` conversion,
     /// in sample·µs units (`< tick_carry_rate`), carried into the next
     /// tick so many tiny ticks measure the same duration as one large
@@ -162,7 +176,8 @@ impl Default for Scanner {
             next_channel_idx: 0,
             hops_since_priority_sweep: 0,
             priority_sweep_visited: None,
-            squelch_open: false,
+            squelch: SquelchState::Closed,
+            tone_probe_us: 0,
             tick_carry: 0,
             tick_carry_rate: 0,
         }
@@ -355,7 +370,8 @@ impl Scanner {
         // arriving during the new channel's settle window will
         // update the latch so the settle-expiry decision has the
         // right information.
-        self.squelch_open = false;
+        self.squelch = SquelchState::Closed;
+        self.tone_probe_us = ms_to_us(CTCSS_PROBE_MS);
         self.phase = Phase::Retuning {
             target_idx: idx,
             us_until_settled: None, // seeded on first SampleTick
@@ -489,10 +505,10 @@ impl Scanner {
         // persistent-open channel would hop straight to
         // `Dwelling` and wait indefinitely for an edge that
         // already fired.
-        self.squelch_open = matches!(state, SquelchState::Open);
+        self.squelch = state;
         match (&self.phase, state) {
             (Phase::Retuning { .. }, _) => {
-                // Ignore edges during settle window — `squelch_open`
+                // Ignore edges during settle window — the squelch
                 // latch is consulted when settle expires.
                 Vec::new()
             }
@@ -512,7 +528,7 @@ impl Scanner {
                     idx,
                     provisional_us,
                 },
-                SquelchState::Closed,
+                SquelchState::Closed | SquelchState::PendingTone,
             ) => {
                 let (idx, provisional) = (*idx, provisional_us.is_some());
                 self.close_from_listening(idx, provisional)
@@ -537,6 +553,9 @@ impl Scanner {
                 ScannerCommand::StateChanged(ScannerState::Dwelling),
             ]
         } else {
+            // A reply starting just before hang expiry still needs three
+            // full tone windows. Grant one fresh budget per confirmed call.
+            self.tone_probe_us = ms_to_us(CTCSS_PROBE_MS);
             self.phase = Phase::Hanging {
                 idx,
                 us_until_timeout: None, // seed on first tick
@@ -562,6 +581,13 @@ impl Scanner {
         // sample-rate change neither drains a dwell in a few ms nor
         // stretches a hang to tens of seconds (#759).
         let elapsed_us = self.tick_elapsed_us(samples_consumed, sample_rate_hz);
+        // Dwell and hang keep counting underneath a muted tone check.
+        // A carrier drop immediately releases an expired timer.
+        let checking_tone = self.squelch == SquelchState::PendingTone;
+        if checking_tone {
+            self.tone_probe_us = self.tone_probe_us.saturating_sub(elapsed_us);
+        }
+        let probing = checking_tone && self.tone_probe_us > 0;
         let next_phase: Option<Phase> = match &mut self.phase {
             Phase::Idle
             | Phase::Listening {
@@ -593,7 +619,7 @@ impl Scanner {
                     let idx = *target_idx;
                     // Settle complete. If the channel's squelch was
                     // already open (persistent carrier, tracked via
-                    // the `squelch_open` latch through the ignored-
+                    // the squelch latch through the ignored-
                     // edges settle window), jump directly to
                     // Listening rather than Dwelling — otherwise
                     // we'd sit silent waiting for a second edge
@@ -602,7 +628,7 @@ impl Scanner {
                     // post-settle audio: dwell already spent, or
                     // confirmation of a latched carrier.
                     let overshoot_us = elapsed_us.saturating_sub(before);
-                    if self.squelch_open {
+                    if self.squelch == SquelchState::Open {
                         Some(Phase::Listening {
                             idx,
                             provisional_us: ms_to_us(PROVISIONAL_CONFIRM_MS)
@@ -624,7 +650,7 @@ impl Scanner {
                 us_until_timeout, ..
             } => {
                 *us_until_timeout = us_until_timeout.saturating_sub(elapsed_us);
-                if *us_until_timeout == 0 {
+                if *us_until_timeout == 0 && !probing {
                     Some(Phase::AdvanceFromDwell)
                 } else {
                     None
@@ -638,7 +664,7 @@ impl Scanner {
                     us_until_timeout.unwrap_or_else(|| ms_to_us(self.channels[*idx].hang_ms));
                 let remaining = before.saturating_sub(elapsed_us);
                 *us_until_timeout = Some(remaining);
-                if remaining == 0 {
+                if remaining == 0 && (!probing || self.channels[*idx].hang_ms == 0) {
                     Some(Phase::AdvanceFromHang)
                 } else {
                     None
@@ -661,7 +687,7 @@ impl Scanner {
             Some(Phase::Dwelling {
                 idx,
                 us_until_timeout: 0,
-            }) => {
+            }) if !probing => {
                 // The settle-expiry block overshot by a whole dwell
                 // with nothing opening: advance straight away.
                 self.phase = Phase::Dwelling {

@@ -13,6 +13,26 @@ enum HopFailure {
     LostTune,
 }
 
+/// Auto-squelch passes all 50 calibration blocks, even silence. At
+/// 250 kS/s a full 16,384-pair read lasts 65.5 ms, so the first real
+/// carrier decision would come well after a 1,730 ms CTCSS probe.
+/// Fit calibration into one second of IQ, then resume full reads.
+pub(super) fn iq_read_len(state: &DspState) -> usize {
+    let full = state.iq_buf.len();
+    if state.scanner.is_enabled()
+        && state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off
+        && state.radio.if_chain().auto_squelch_enabled()
+        && !state.radio.if_chain().squelch_ready()
+    {
+        let blocks = f64::from(sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let limit = (state.sample_rate / blocks) as usize;
+        full.min(limit.max(1))
+    } else {
+        full
+    }
+}
+
 /// Apply scanner-emitted commands to the DSP state.
 pub(super) fn apply_scanner_commands(
     state: &mut DspState,
@@ -283,18 +303,30 @@ pub(super) fn emit_scanner_active_channel(
 /// A rejected hop still receives samples at the previous tune. Keep
 /// the normal muted dwell and its timeout, ignoring those squelch edges.
 pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, open: bool) {
-    if state.scanner_retune_failed || open == state.squelch_was_open {
+    use sdr_scanner::SquelchState;
+    if state.scanner_retune_failed || !state.scanner.is_enabled() {
         return;
     }
-    let edge = if open {
-        sdr_scanner::SquelchState::Open
+    let gated = state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off;
+    let edge = if !open {
+        // As in Cluster, a new carrier must prove its own tone even if
+        // the previous one ended less than three windows ago.
+        if gated && state.radio.if_chain().squelch_ready() {
+            state.radio.af_chain_mut().reset_squelch_history();
+        }
+        SquelchState::Closed
+    } else if gated && (!state.radio.ctcss_sustained() || !state.radio.if_chain().squelch_ready()) {
+        SquelchState::PendingTone
     } else {
-        sdr_scanner::SquelchState::Closed
+        SquelchState::Open
     };
+    if edge == state.scanner_squelch {
+        return;
+    }
     let cmds = state
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::SquelchEdge(edge));
-    state.squelch_was_open = open;
+    state.scanner_squelch = edge;
     apply_scanner_commands(state, dsp_tx, cmds);
 }
 

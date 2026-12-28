@@ -149,7 +149,7 @@ pub(super) fn apply_acars_geometry(
 
     // Reset tune-dependent state. ACARS engage/disengage IS a
     // retune (forced to airband or restored to snapshot), so it
-    // must clear `squelch_was_open`, `transcription_squelch_was_open`,
+    // must clear `scanner_squelch`, `transcription_squelch_was_open`,
     // and the auto-squelch floor — same contract as
     // `UiToDsp::Tune` / `SetDemodMode` / `SetBandwidth` /
     // scanner retune. Without this, the first squelch-edge on

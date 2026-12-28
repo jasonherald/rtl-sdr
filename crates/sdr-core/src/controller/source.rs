@@ -59,7 +59,7 @@ pub(super) fn poll_rtl_tcp_connection_state(state: &mut DspState, dsp_tx: &mpsc:
 /// frequency / demod / bandwidth change:
 ///
 /// 1. The controller-side squelch-edge trackers
-///    (`state.squelch_was_open` for the scanner +
+///    (`state.scanner_squelch` for the scanner +
 ///    `state.transcription_squelch_was_open` for the offline
 ///    transcription tap) — so a fresh `SquelchEdge::Open` at
 ///    the new channel isn't suppressed by the previous
@@ -79,7 +79,7 @@ pub(super) fn poll_rtl_tcp_connection_state(state: &mut DspState, dsp_tx: &mpsc:
 /// `SetDemodMode`, `SetBandwidth`) and the scanner retune
 /// path. Cheap — three field writes plus an `if`-guarded reset.
 pub(super) fn on_tune_change(state: &mut DspState) {
-    state.squelch_was_open = false;
+    state.scanner_squelch = sdr_scanner::SquelchState::Closed;
     state.transcription_squelch_was_open = false;
     state.radio.rearm_auto_squelch();
 }
@@ -1277,7 +1277,13 @@ pub(super) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
 fn commit_tune(state: &mut DspState, freq: f64) -> bool {
     on_tune_change(state);
     if state.center_freq.to_bits() != freq.to_bits() {
-        state.frontend.reset_fft_accumulation();
+        if state.scanner.is_enabled() {
+            // After a long muted probe, the DC estimate from the previous
+            // carrier can open the next bookmark past its 30 ms settle.
+            state.frontend.reset_stream();
+        } else {
+            state.frontend.reset_fft_accumulation();
+        }
     }
     state.center_freq = freq;
     // No explicit Orbcomm invalidation needed here (issue #865, CR

@@ -1,5 +1,67 @@
 use super::*;
 
+fn tone_scan() -> Scanner {
+    let mut s = Scanner::new();
+    let mut first = ch("A", 146_520_000, 0);
+    first.ctcss = Some(sdr_radio::af_chain::CtcssMode::Tone(118.8));
+    s.handle_event(ScannerEvent::ChannelsChanged(vec![
+        first,
+        ch("B", 162_550_000, 0),
+    ]));
+    s.handle_event(ScannerEvent::SetEnabled(true));
+    s
+}
+
+#[test]
+fn pending_tone_has_one_bounded_check_even_through_carrier_flicker() {
+    let mut s = tone_scan();
+    let pending = ScannerEvent::SquelchEdge(SquelchState::PendingTone);
+    s.handle_event(pending.clone());
+    s.handle_event(tick(TICK_PAST_SETTLE));
+    s.handle_event(ScannerEvent::SquelchEdge(SquelchState::Closed));
+    s.handle_event(tick(48));
+    s.handle_event(pending);
+    let budget = CTCSS_PROBE_MS * RATE / 1000;
+    s.handle_event(tick(budget - TICK_PAST_SETTLE - 1));
+    assert_eq!(s.state(), ScannerState::Dwelling);
+    s.handle_event(tick(1));
+    assert_eq!(s.state(), ScannerState::Retuning);
+    assert_eq!(s.current_channel_key().expect("next bookmark").name, "B");
+    // The pending carrier on A must not lengthen B's ordinary dwell.
+    assert_eq!(hop_on_dwell_timeout(&mut s), Some(146_520_000));
+}
+
+#[test]
+fn a_probe_can_span_settle_and_dwell_but_only_a_confirmation_unmutes() {
+    for edge in [SquelchState::Closed, SquelchState::Open] {
+        let mut s = tone_scan();
+        s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingTone));
+        let commands = s.handle_event(tick(RATE));
+        assert_eq!(s.state(), ScannerState::Dwelling);
+        assert!(
+            !commands
+                .iter()
+                .any(|cmd| matches!(cmd, ScannerCommand::MuteAudio(false)))
+        );
+        s.handle_event(ScannerEvent::SquelchEdge(edge));
+        s.handle_event(tick(1));
+        if edge == SquelchState::Closed {
+            assert_eq!(s.state(), ScannerState::Retuning);
+        } else {
+            assert_eq!(s.state(), ScannerState::Listening);
+            s.handle_event(ScannerEvent::SquelchEdge(SquelchState::PendingTone));
+            assert_eq!(s.state(), ScannerState::Hanging);
+            s.handle_event(tick(TICK_PAST_HANG));
+            assert_eq!(s.state(), ScannerState::Retuning);
+        }
+    }
+}
+
+#[test]
+fn a_quiet_tone_bookmark_uses_the_configured_dwell() {
+    assert_eq!(hop_on_dwell_timeout(&mut tone_scan()), Some(162_550_000));
+}
+
 #[test]
 fn dwell_elapsed_without_squelch_advances_to_next() {
     let mut s = Scanner::new();

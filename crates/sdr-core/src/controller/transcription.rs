@@ -40,7 +40,7 @@ pub(super) fn handle_enable_transcription(
     // offline Auto Break state machine would stay in Idle and
     // drop the entire current transmission until the next
     // open/close cycle. The SCANNER tracker
-    // (`squelch_was_open`) is intentionally NOT reset here:
+    // (`scanner_squelch`) is intentionally NOT reset here:
     // doing so used to fire a spurious `ScannerEvent::SquelchEdge`
     // on the next block once the mutex was removed (the two
     // are now designed to coexist). Per CodeRabbit round 1 on
@@ -193,6 +193,8 @@ pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
     // Keep the real post-close tail for Auto Break on the same channel.
     // Never feed settle transients, idle dwell or a rejected tune to ASR.
     if state.scanner_retune_failed
+        || (state.scanner.is_enabled()
+            && state.scanner_squelch == sdr_scanner::SquelchState::PendingTone)
         || (state.scanner_muted && state.scanner.state() != sdr_scanner::ScannerState::Hanging)
     {
         return;

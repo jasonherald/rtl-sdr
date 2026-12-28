@@ -127,8 +127,7 @@ impl CtcssIdentifier {
         // phase offset. That offset cancels between equal-length blocks.
         let i = tone.0;
         let omega = std::f32::consts::TAU * tone.hz() / CTCSS_SAMPLE_RATE_HZ;
-        let (sin, cos) = omega.sin_cos();
-        let phase = (self.second[i] * sin).atan2(self.first[i] - self.second[i] * cos);
+        let phase = super::projection(self.first[i], self.second[i], super::phasor(omega)).phase();
         let coherent = (phase - self.expected_phase).cos() >= MIN_PHASE_COSINE;
         if self.candidate != Some(tone) || !coherent {
             self.hits = 0;

@@ -269,7 +269,7 @@ enum WefaxHandoff {
 /// This is a god-struct that holds every piece of DSP-thread state by
 /// design — the DSP thread owns everything exclusively. The
 /// `struct_excessive_bools` lint triggers at 4 bools (`running`,
-/// `dc_blocking`, `invert_iq`, `squelch_was_open`); splitting them
+/// `dc_blocking`, `invert_iq`, `scanner_muted`); splitting them
 /// into an enum state machine would be a significant refactor for
 /// zero runtime benefit, so suppress locally.
 #[allow(clippy::struct_excessive_bools)]
@@ -434,7 +434,7 @@ struct DspState {
 
     /// Last known squelch gate state, used by the SCANNER edge detector
     /// to emit one `ScannerEvent::SquelchEdge` per transition instead
-    /// of one per audio chunk. Initialized to `false` (matches
+    /// of one per audio chunk. Initialized to `Closed` (matches
     /// `IfChain`'s initial closed state). Reset on tune / mode /
     /// bandwidth boundaries so a fresh open at the new channel always
     /// emits an Open edge. Per `CodeRabbit` round 1 on PR #558 — the
@@ -443,12 +443,12 @@ struct DspState {
     /// `DisableTranscription`, which now perturbs the scanner's edge
     /// detection. The transcription tap has its own
     /// `transcription_squelch_was_open` tracker below.
-    squelch_was_open: bool,
+    scanner_squelch: sdr_scanner::SquelchState,
 
     /// Last known squelch gate state, used by the TRANSCRIPTION audio
     /// tap to decide when to emit `TranscriptionInput::SquelchOpened`
     /// / `SquelchClosed` edge messages. Independent of
-    /// `squelch_was_open` so toggling the transcription tap (which
+    /// `scanner_squelch` so toggling the transcription tap (which
     /// resets this tracker) doesn't fire a spurious scanner edge on
     /// the next block. Per `CodeRabbit` round 1 on PR #558.
     transcription_squelch_was_open: bool,
@@ -891,7 +891,7 @@ impl DspState {
             transcript_pcm_sent: false,
             audio_tap_tx: None,
             audio_tap_phase: 0,
-            squelch_was_open: false,
+            scanner_squelch: sdr_scanner::SquelchState::Closed,
             transcription_squelch_was_open: false,
             ctcss_was_sustained: false,
             voice_squelch_was_open: true,
@@ -1814,12 +1814,13 @@ fn process_iq_block(
         stop_source(state, dsp_tx);
         return;
     }
+    let read_len = scanner::iq_read_len(state);
     let Some(source) = &mut state.source else {
         return;
     };
 
     let loss;
-    let iq_count = match source.read_samples(&mut state.iq_buf, SOURCE_READ_WAIT) {
+    let iq_count = match source.read_samples(&mut state.iq_buf[..read_len], SOURCE_READ_WAIT) {
         Ok(ReadOutcome::Idle) => {
             if state.iq_loss.status_due() {
                 state.iq_loss.observe(source.iq_loss(), dsp_tx, false);
@@ -2138,6 +2139,17 @@ fn process_iq_block(
                             wefax_decode_tap(state, dsp_tx, audio_count);
                         }
 
+                        // Deliver scanner edges before publishing AF status. Losing
+                        // a carrier resets tone evidence for the next transmission.
+                        // Transcription tracks raw IF separately, including ungated
+                        // manual audio, and cannot suppress scanner edges (#558).
+                        let now_open = state.radio.if_chain().squelch_open();
+                        let scanner_open = scanner_carrier_present(
+                            state.radio.if_chain().squelch_active(),
+                            now_open,
+                        );
+                        scanner::deliver_carrier(state, dsp_tx, scanner_open);
+
                         // Emit CTCSS sustained-gate edges for the UI
                         // status indicator. Edge-triggered (not per
                         // block) so the channel isn't flooded at
@@ -2159,33 +2171,6 @@ fn process_iq_block(
                             let _ = dsp_tx.send(DspToUi::VoiceSquelchOpenChanged(now_voice));
                             state.voice_squelch_was_open = now_voice;
                         }
-
-                        // Feed the scanner the squelch edge regardless of demod
-                        // mode — the scanner's rotation state transitions
-                        // (Dwelling→Listening, Listening→Hanging) apply to any
-                        // mode. This runs outside the transcription gate below so
-                        // the scanner sees every transition even when the
-                        // transcription tap is inactive. The scanner tracker
-                        // is advanced IMMEDIATELY on emit so it stays
-                        // independent of the transcription tap's retry-on-Full
-                        // logic below — toggling transcription must not perturb
-                        // scanner edge detection. Per CodeRabbit round 1 on PR
-                        // #558.
-                        // Raw gate state: `true` whenever nothing is muting,
-                        // including "no squelch configured". The
-                        // transcription edge tracker below consumes this
-                        // as-is (an ungated open squelch must still emit
-                        // `SquelchOpened` after `EnableTranscription`).
-                        let now_open = state.radio.if_chain().squelch_open();
-                        // Scanner view: only a *gating* squelch can signal a
-                        // carrier (#755). Kept separate from `now_open` so
-                        // the two consumers don't share one meaning. Per
-                        // CodeRabbit round 1 on PR #783.
-                        let scanner_open = scanner_carrier_present(
-                            state.radio.if_chain().squelch_active(),
-                            now_open,
-                        );
-                        scanner::deliver_carrier(state, dsp_tx, scanner_open);
 
                         // Keep ownership, squelch edges and pre-volume PCM ordered.
                         transcription::send_block(state, now_open, audio_count);
