@@ -8,18 +8,15 @@ use sdr_types::SourceError;
 use std::ops::RangeInclusive;
 
 mod bookmarks;
+mod continuity;
 mod plan;
 mod range;
 use bookmarks::Subscriber;
 pub(super) use bookmarks::start_bookmarks;
+pub(super) use continuity::accept_read;
+use continuity::{Continuity, confirm_stream};
 use plan::{check_source, prepare};
 pub(super) use range::{inspect_range, range_command, range_lost, ready_to_read, start_range};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Continuity {
-    Airspy(IqLoss),
-    Rtl(u64),
-}
 
 pub(super) struct Session {
     scan: Scan,
@@ -40,56 +37,6 @@ struct Bookmarks {
     speech: Option<mpsc::SyncSender<ClusterSpeech>>,
     owner: Option<usize>,
     end: u64,
-}
-
-fn confirm_stream(
-    state: &mut DspState,
-    tx: &mpsc::Sender<DspToUi>,
-    center: f64,
-    fresh: bool,
-) -> Result<Continuity, String> {
-    let source = state.source.as_mut().ok_or("Receiver unavailable")?;
-    let rtl = state.source_type == SourceType::RtlSdr;
-    let previous = source.read_segment();
-    let result = if rtl || fresh {
-        source.tune_fresh(center)
-    } else {
-        source.tune_now(center)
-    };
-    // Even a rolled-back tune can have restarted the hardware stream.
-    state.frontend.reset_stream();
-    if let Err(e) = result {
-        if matches!(
-            e,
-            SourceError::TuneRestoreFailed { .. }
-                | SourceError::NotRunning
-                | SourceError::ReadFailed(_)
-        ) {
-            stop_source(state, tx);
-        }
-        return Err(e.to_string());
-    }
-    let marker = if rtl {
-        source
-            .read_segment()
-            .filter(|id| Some(*id) != previous)
-            .map(Continuity::Rtl)
-            .ok_or("RTL-SDR did not start a fresh IQ stream")
-    } else {
-        source
-            .iq_loss()
-            .map(|loss| Continuity::Airspy(loss.read))
-            .ok_or("No IQ continuity marker")
-    };
-    let marker = marker.inspect_err(|_| {
-        // A successful write to a different center invalidates the previous
-        // tune. Without a fresh boundary neither center is safe to play.
-        if center.to_bits() != state.center_freq.to_bits() {
-            stop_source(state, tx);
-        }
-    })?;
-    state.center_freq = center;
-    Ok(marker)
 }
 
 /// Only the panel subscriber has a display that follows the visited windows.
@@ -540,27 +487,6 @@ fn send_speech(
         }
     }
     Ok(())
-}
-
-/// Reject discontinuous input before either FFT publication or demodulation.
-pub(super) fn accept_read(
-    state: &mut DspState,
-    tx: &mpsc::Sender<DspToUi>,
-    loss: Option<IqLoss>,
-) -> bool {
-    let Some(session) = &state.cluster else {
-        return true;
-    };
-    let continuous = match session.continuity {
-        Continuity::Airspy(previous) => loss == Some(previous),
-        Continuity::Rtl(segment) => {
-            state.source.as_ref().and_then(|s| s.read_segment()) == Some(segment)
-        }
-    };
-    if !continuous {
-        let _ = finish(state, tx, ClusterEvent::Failed(IQ_GAP.into()));
-    }
-    continuous
 }
 
 pub(super) fn process(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, count: usize) {
