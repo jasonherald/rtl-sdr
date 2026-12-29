@@ -24,7 +24,7 @@ This plan is the first of three pull requests for #1112:
   - function ≤ 50 NLOC. Codacy counts a few lines more than the local tool, so the local target is **≤ 44**.
   - file ≤ 500 NLOC.
   - function parameters ≤ 8.
-  - Each task checks its changed files with `uvx lizard -l rust -L 44 -a 8 --warnings_only <files>` and the file sizes with `uvx lizard -l rust <files>`.
+  - Each task checks its changed files with `uvx lizard -l rust -T nloc=44 -a 8 --warnings_only <files>` and the file sizes with `uvx lizard -l rust <files>`.
 - A moved function that is over 44 NLOC in a **new** file is carved in the same task, because Codacy reports it as new code. Functions that stay in their file are not touched.
 - No `unwrap()`, `panic!()` or `println!()` in library code. No new `#[allow]` without `reason = "…"`.
 - Names that the tests reach through `use super::*` from `controller` stay available there, through `use` lines in `controller.rs`.
@@ -238,6 +238,6 @@ If no existing helper can make the VFO fail without changing production code, pi
 
 ### Task 8: Whole-branch verification and hand-over
 
-- [ ] **Step 1:** `uvx lizard -l rust -L 50 -a 8 --warnings_only crates/sdr-core/src/controller.rs crates/sdr-core/src/controller crates/sdr-source-airspy/src`. Expected: only `DspState::new` (handled in the second pull request).
+- [ ] **Step 1:** `uvx lizard -l rust -T nloc=50 -a 8 --warnings_only crates/sdr-core/src/controller.rs crates/sdr-core/src/controller crates/sdr-source-airspy/src`. Expected: only `DspState::new` (handled in the second pull request).
 - [ ] **Step 2:** `cargo test --workspace`; `cargo clippy --all-targets --workspace -- -D warnings`; the same clippy with the installed feature flavour; `cargo fmt --all -- --check`.
 - [ ] **Step 3:** `make install` with the maintainer's daily flavour and `--release`. Hand over the smoke checklist. Push only after the maintainer confirms.
