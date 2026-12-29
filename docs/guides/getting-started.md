@@ -55,7 +55,9 @@ different rates on your receiver. Check **Sample Rate** after the first
 **Play** and select your preferred rate if needed.
 
 **Gain** uses whole linearity steps from 0 to 21 on Airspy.
-The first setting is 14. Choose **Off** for AGC to adjust it. SDR-RS
+The first setting is 14. You can change it with AGC set to **Off** or
+**Software**. With **Hardware** the tuner sets its own gain, and SDR-RS
+disables **Gain** and the squelch controls in the Radio panel. SDR-RS
 remembers an explicit zero and keeps RTL-SDR gain in dB separately.
 On upgrade, both receivers start with your previous AGC choice. After
 that, changing AGC on one leaves the other alone. Older bookmarks still

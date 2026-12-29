@@ -14,11 +14,36 @@ use sidebar::source_panel as panel;
 /// state so the reason for the lock is inline — without it, an
 /// insensitive row is easy to mistake for a bug rather than
 /// intentional behavior.
-pub(super) const AGC_MUTEX_SUBTITLE: &str = "Disabled while AGC is on";
+pub(super) const AGC_MUTEX_SUBTITLE: &str = "Disabled while hardware AGC is on";
 
-fn apply_agc_gain_mutex(gain: &adw::SpinRow, active: bool) {
-    gain.set_sensitive(!active);
-    let caption = if active {
+/// The rows an AGC type takes away from the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AgcLocks {
+    /// The gain row. An RTL-SDR gain set while it is locked is saved, not sent.
+    gain: bool,
+    /// Squelch, squelch level and auto squelch.
+    squelch: bool,
+}
+
+/// The one rule behind every lock in this file.
+///
+/// Tuner AGC sets the RF gain itself and levels the amplitude that the
+/// squelch measures (#332). Software AGC does neither. It scales IQ after
+/// the ADC and, in `IfChain`, after the squelch, so both stay with the user.
+///
+/// Whether Airspy hardware AGC upsets the squelch as RTL-SDR tuner AGC does
+/// has not been measured. It keeps the lock until it has (#1100).
+fn agc_locks(mode: AgcType) -> AgcLocks {
+    let hardware = mode == AgcType::Hardware;
+    AgcLocks {
+        gain: hardware,
+        squelch: hardware,
+    }
+}
+
+fn apply_agc_gain_mutex(gain: &adw::SpinRow, locked: bool) {
+    gain.set_sensitive(!locked);
+    let caption = if locked {
         AGC_MUTEX_SUBTITLE
     } else if gain.digits() == 0 {
         "Linearity step"
@@ -29,8 +54,8 @@ fn apply_agc_gain_mutex(gain: &adw::SpinRow, active: bool) {
 }
 
 /// Enforce the tuner AGC ↔ squelch mutual exclusion on the UI
-/// side: when AGC is on, the squelch controls (manual enable,
-/// manual level, auto-squelch enable) become insensitive.
+/// side: when hardware AGC is on, the squelch controls (manual
+/// enable, manual level, auto-squelch enable) become insensitive.
 ///
 /// The mutex exists because RTL-SDR's hardware tuner AGC auto-
 /// normalizes the IF signal amplitude — the tuner's internal
@@ -43,24 +68,24 @@ fn apply_agc_gain_mutex(gain: &adw::SpinRow, active: bool) {
 ///
 /// Same UX pattern as `apply_agc_gain_mutex`: gray the rows,
 /// set a subtitle on the first row explaining why, restore
-/// sensitivity when AGC turns off. Both mutexes share the
+/// sensitivity when hardware AGC turns off. Both mutexes share the
 /// `AGC_MUTEX_SUBTITLE` string so the explanation reads
 /// identically across the panel.
 pub(super) fn apply_agc_squelch_mutex(
     squelch_enabled_row: &adw::SwitchRow,
     squelch_level_row: &adw::SpinRow,
     auto_squelch_row: &adw::SwitchRow,
-    agc_active: bool,
+    locked: bool,
 ) {
-    squelch_enabled_row.set_sensitive(!agc_active);
-    squelch_level_row.set_sensitive(!agc_active);
-    auto_squelch_row.set_sensitive(!agc_active);
+    squelch_enabled_row.set_sensitive(!locked);
+    squelch_level_row.set_sensitive(!locked);
+    auto_squelch_row.set_sensitive(!locked);
     // Only one subtitle — the squelch-enabled row is the
     // "header" of this group in the Radio panel, so that's
     // where the explanation lands. The other two rows stay
     // grayed without extra text to avoid repeating the
     // message three times in a row.
-    squelch_enabled_row.set_subtitle(if agc_active { AGC_MUTEX_SUBTITLE } else { "" });
+    squelch_enabled_row.set_subtitle(if locked { AGC_MUTEX_SUBTITLE } else { "" });
 }
 
 const AGC_SUBTITLE: &str = "Automatic gain control";
@@ -85,13 +110,15 @@ pub(in crate::window::source) fn wire_gain_and_agc_rows(
         &source.agc_row,
         source.device_row.selected(),
     );
-    apply_agc_mutexes(
-        &source.gain_row,
-        &radio.squelch_enabled_row,
-        &radio.squelch_level_row,
-        &radio.auto_squelch_row,
-        source.agc_row.selected() != panel::AGC_TYPE_OFF_IDX,
-    );
+    if let Some(mode) = panel::agc_type_from_selected(source.agc_row.selected()) {
+        apply_agc_mutexes(
+            &source.gain_row,
+            &radio.squelch_enabled_row,
+            &radio.squelch_level_row,
+            &radio.auto_squelch_row,
+            agc_locks(mode),
+        );
+    }
 
     connect_gain_edits(panels, state);
 }
@@ -118,7 +145,7 @@ fn connect_gain_edits(panels: &SidebarPanels, state: &Rc<AppState>) {
         let Some(mode) = panel::agc_type_from_selected(row.selected()) else {
             return;
         };
-        apply_agc_mutexes(&gain, &enabled, &level, &auto, mode != AgcType::Off);
+        apply_agc_mutexes(&gain, &enabled, &level, &auto, agc_locks(mode));
         if state.gain.refreshing.get() {
             return;
         }
@@ -156,7 +183,7 @@ pub(super) fn select_source(
     panel::apply_device_gain_row(gain, device);
     gain.set_value(value);
     agc.set_selected(panel::selected_from_agc_type(mode));
-    apply_agc_gain_mutex(gain, mode != AgcType::Off);
+    apply_agc_gain_mutex(gain, agc_locks(mode).gain);
     show_status(state, agc);
     state.gain.refreshing.set(false);
 }
@@ -165,7 +192,9 @@ fn change_gain(state: &AppState, gain: &adw::SpinRow, agc: &adw::ComboRow) {
     let value = gain.value();
     if !state.gain.airspy.get() {
         panel::save_source_rtl_gain_db(&state.config, value);
-        if agc.selected() == panel::AGC_TYPE_OFF_IDX {
+        let editable =
+            panel::agc_type_from_selected(agc.selected()).is_some_and(|mode| !agc_locks(mode).gain);
+        if editable {
             state.send_dsp(UiToDsp::SetGain(value));
         }
         return;
@@ -288,28 +317,47 @@ fn agc_flags(agc_type: sidebar::source_panel::AgcType) -> (bool, bool) {
     }
 }
 
-/// Apply both AGC mutexes (gain row + the three squelch rows) for
-/// the given active state on initial selection and subsequent updates.
+/// Apply both AGC mutexes (gain row + the three squelch rows) on
+/// initial selection and subsequent updates.
 fn apply_agc_mutexes(
     gain_row: &adw::SpinRow,
     squelch_enabled_row: &adw::SwitchRow,
     squelch_level_row: &adw::SpinRow,
     auto_squelch_row: &adw::SwitchRow,
-    agc_active: bool,
+    locks: AgcLocks,
 ) {
-    apply_agc_gain_mutex(gain_row, agc_active);
+    apply_agc_gain_mutex(gain_row, locks.gain);
     apply_agc_squelch_mutex(
         squelch_enabled_row,
         squelch_level_row,
         auto_squelch_row,
-        agc_active,
+        locks.squelch,
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::agc_flags;
+    use super::{AgcLocks, agc_flags, agc_locks};
     use crate::sidebar::source_panel::AgcType;
+
+    #[test]
+    fn only_hardware_agc_locks_the_gain_and_squelch_rows() {
+        let free = AgcLocks {
+            gain: false,
+            squelch: false,
+        };
+        let locked = AgcLocks {
+            gain: true,
+            squelch: true,
+        };
+        for (mode, expected) in [
+            (AgcType::Off, free),
+            (AgcType::Hardware, locked),
+            (AgcType::Software, free),
+        ] {
+            assert_eq!(agc_locks(mode), expected, "{mode:?}");
+        }
+    }
 
     #[test]
     fn off_disables_both_flags() {
