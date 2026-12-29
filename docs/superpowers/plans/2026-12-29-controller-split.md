@@ -40,7 +40,7 @@ The moves keep every test, but these orderings are easy to break and worth a tes
 2. **VFO failure skips the scanner tick; radio failure does not.** Today a VFO error returns from `process_iq_block` before the sample tick, while a demodulator error falls through to it. Test in Task 5.
 3. **Cluster replan runs after the command.** `cluster::before_command` runs before the router and `cluster::start_bookmarks` after it. Covered by existing `tests/cluster/bookmarks.rs` (`edits_replan_after_retiring_the_previous_owner_…`); Task 3 confirms it still passes unchanged.
 4. **Sequential scanning is refused while Range Search runs.** The guarded arm becomes an `if` inside a handler. Test in Task 3.
-5. **Cleanup order.** Recordings stop before ACARS is disengaged, and ACARS before the source is dropped. Covered by existing `tests/recording_acars.rs`; Task 4 confirms it passes unchanged after the carve.
+5. **Cleanup order.** Recordings stop before ACARS is disengaged, and ACARS before the source is dropped. The first half is covered by existing `tests/recording_acars.rs`, which Task 4 confirms passes unchanged after the carve. Those tests run without a source, so the second half is pinned by `cleanup_restores_the_pre_acars_tune_before_dropping_the_source` in `tests/command_handlers/teardown.rs`, added after the final review.
 
 ---
 
@@ -78,7 +78,7 @@ Every `UiToDsp` variant belongs to exactly one group. Each group is a `macro_rul
 | `scan_commands!` | `route_scan` | `SetScannerEnabled`, `UpdateScannerChannels`, `LockoutScannerChannel`, `UnlockScannerChannel`, `InspectRange`, `StartRangeSearch`, `RangeSearch`, `StartBookmarkCluster`, `StartClusterWindow`, `StartClusterScan` |
 | `decoder_commands!` | `route_decoder` | `SetAcarsEnabled`, `SetAcarsRegion`, `SetAcarsJsonlEnabled`, `SetAcarsJsonlPath`, `SetAcarsNetworkEnabled`, `SetAcarsNetworkAddr`, `SetAcarsStationId`, `SetOrbcommEnabled` |
 
-**How exhaustiveness is kept.** `handle_command` matches on the eight group macros and has no wildcard, so a new variant fails to compile until it is in a group. Each router matches its own commands by name and ends with `commands_outside!(<group>) => misrouted("<group>")`, where `commands_outside!` expands to the other seven group macros. A router therefore has no wildcard either: a variant that is in its group but has no arm fails to compile. `misrouted` logs an error and is unreachable while `handle_command` routes each group to its own router.
+**How exhaustiveness is kept.** `handle_command` matches on the eight group macros and has no wildcard, so a new variant fails to compile until it is in a group. Each router matches its own commands by name and ends with `commands_outside!(<group>) => misrouted("<group>")`, where `commands_outside!` expands to the other seven group macros. A router therefore has no wildcard either: a variant that is in its group but has no arm fails to compile. `misrouted` logs an error and is unreachable while `handle_command` routes each group to its own router. A variant listed in two groups is rejected as well: `commands.rs` denies `unreachable_patterns`, which is what the second listing becomes (added after the final review).
 
 `commands_outside!` joins macros with `|`, which `clippy::unnested_or_patterns` reports. `commands.rs` allows that one lint for the module, with the reason.
 

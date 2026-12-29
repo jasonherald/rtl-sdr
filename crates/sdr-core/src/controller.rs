@@ -812,7 +812,7 @@ impl DspState {
 
     // One flat struct literal initializing every controller field —
     // splitting it would need Default impls the DSP members can't
-    // provide. Same allowance as handle_command / process_iq_block.
+    // provide.
     #[allow(clippy::too_many_lines)]
     fn new(dsp_tx: mpsc::Sender<DspToUi>) -> Result<Self, String> {
         let frontend = IqFrontend::new(

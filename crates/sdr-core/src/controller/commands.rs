@@ -4,11 +4,16 @@
 //! sort its variants into groups, and each group has one router here.
 //! Neither [`handle_command`] nor any router has a wildcard arm, so a new
 //! variant does not compile until it is listed in a group and handled by
-//! that group's router.
+//! that group's router. A variant listed in two groups does not compile
+//! either, because the second listing is an unreachable pattern.
 
 #![allow(
     clippy::unnested_or_patterns,
     reason = "each group macro expands to `A | B`, and the groups are joined with `|`"
+)]
+#![deny(
+    unreachable_patterns,
+    reason = "a variant in two groups would build with a warning and be dropped by `misrouted`"
 )]
 
 use super::{

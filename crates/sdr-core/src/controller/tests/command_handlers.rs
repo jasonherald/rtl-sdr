@@ -10,6 +10,7 @@ mod read_wait;
 mod routing;
 mod scanner_offset;
 mod sink_swap;
+mod teardown;
 mod wefax_handoff;
 mod wefax_tune;
 
