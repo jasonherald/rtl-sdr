@@ -21,15 +21,6 @@ const WEFAX_LINES_BUF_CAP: usize = 8;
 /// logs without flooding at the per-line rate.
 const WEFAX_PROGRESS_LOG_INTERVAL_LINES: u32 = 100;
 
-/// A chart's phasing and line clock belong to the signal that produced
-/// them. Compare the applied frequencies so a repeated tune, including
-/// a VFO recenter on the same station, keeps the chart intact.
-pub(super) fn reset_if_retuned(state: &mut DspState, previous_hz: f64, applied_hz: f64) {
-    if state.wefax_decoder.is_some() && (applied_hz - previous_hz).abs() > f64::EPSILON {
-        super::reset_wefax_decoder(state);
-    }
-}
-
 /// HF radiofax decode tap. Lazy-inits the [`WefaxDecoder`] at the
 /// `RadioModule`'s current audio sample rate, downmixes the post-
 /// `radio.process` stereo audio block to mono, feeds the decoder,
@@ -408,7 +399,10 @@ mod tests {
         assert!(state.wefax_decoder.as_mut().unwrap().take_chart_complete());
         assert_carrier_recovers(&mut state);
 
-        super::reset_if_retuned(&mut state, 6_340_500.0, 9_110_000.0);
+        state.center_freq = 6_340_500.0;
+        super::super::source::commit_center_tune(&mut state, 9_110_000.0);
+        assert!(state.wefax_decoder.is_none());
+        assert!(state.wefax_presence.is_none());
         assert!(super::init_wefax_decoder(&mut state));
         state.wefax_mono_buf = tone_block(1900.0);
         for _ in 0..15 {

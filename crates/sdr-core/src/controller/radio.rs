@@ -6,6 +6,21 @@ use super::{
 };
 use sdr_types::DemodMode;
 
+/// Publish detector edges after processing audio or changing station.
+/// A retune can close a gate before the next IQ block arrives.
+pub(super) fn publish_squelch_status(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    let tone = state.radio.ctcss_sustained();
+    if tone != state.ctcss_was_sustained {
+        let _ = dsp_tx.send(DspToUi::CtcssSustainedChanged(tone));
+        state.ctcss_was_sustained = tone;
+    }
+    let voice = state.radio.voice_squelch_open();
+    if voice != state.voice_squelch_was_open {
+        let _ = dsp_tx.send(DspToUi::VoiceSquelchOpenChanged(voice));
+        state.voice_squelch_was_open = voice;
+    }
+}
+
 /// Handler for `UiToDsp::SetDemodMode`, extracted from `handle_command`
 /// (#816 PR B).
 pub(super) fn handle_set_demod_mode(

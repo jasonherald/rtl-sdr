@@ -176,8 +176,14 @@ fn doppler_engage_after_manual_tune_starts_from_zero() {
         let state = &ctx.state;
         state.doppler_tracker.replace(DopplerTracker::new(true));
         state.is_running.set(true);
-        if let Some(request) = state.airspy_request.get() {
-            dsp_events::handle_dsp_message(DspToUi::AirspyTuneAccepted { id: request.id }, &ctx);
+        if let Some(request) = state.pending_tune.get() {
+            dsp_events::handle_dsp_message(
+                DspToUi::TuneResult {
+                    id: request.id,
+                    result: Ok(()),
+                },
+                &ctx,
+            );
         }
         // Never seed a pass from the old offset while waiting for the VFO reply.
         let _ = doppler_trigger_tick(&panel, &cache, state, &ctx.status_bar, now);

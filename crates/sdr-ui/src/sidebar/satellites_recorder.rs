@@ -210,7 +210,7 @@ pub enum State {
 #[derive(Debug, Clone, Copy)]
 pub struct SavedTune {
     /// Identifies an optimistic manual tune inherited at acquisition.
-    pub airspy_request: Option<crate::state::AirspyRequest>,
+    pub pending_tune: Option<crate::state::PendingTune>,
     pub freq_hz: f64,
     pub vfo_offset_hz: f64,
     pub mode: DemodMode,
@@ -465,7 +465,7 @@ impl AutoRecorder {
     }
 
     /// A pass may already own the return tune when the DSP rejects it.
-    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+    pub(crate) fn reject_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
         let saved = match &mut self.state {
             State::Idle | State::Interrupted { .. } => return,
             State::BeforePass { saved_tune, .. }
@@ -473,10 +473,10 @@ impl AutoRecorder {
             | State::Finalizing { saved_tune, .. } => saved_tune,
         };
         if let Some(offset_hz) = saved
-            .airspy_request
+            .pending_tune
             .and_then(|r| r.restored_offset(id, offset_hz))
         {
-            saved.airspy_request = None;
+            saved.pending_tune = None;
             saved.freq_hz = center_hz;
             saved.vfo_offset_hz = offset_hz;
         }

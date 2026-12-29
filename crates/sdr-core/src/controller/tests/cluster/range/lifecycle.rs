@@ -110,6 +110,7 @@ fn manual_tune_supersedes_parked_center_and_scheduled_recording_stays_protected(
         let events = away(&mut rig);
         let manual = 144_050_000.0;
         rig.command(tune_request(manual));
+        assert_tune_reply(&drain(&rig.ui), Ok(()));
         assert_eq!(rig.tunes.try_iter().collect::<Vec<_>>(), [manual]);
         assert_eq!(rig.state.center_freq.to_bits(), manual.to_bits());
         assert_eq!(rig.state.vfo_offset.to_bits(), 0.0_f64.to_bits());
@@ -141,6 +142,14 @@ fn a_failed_manual_takeover_returns_home_and_failed_restore_stops_playback() {
             .send(SourceError::TuneFailed("manual".into()))
             .unwrap();
         rig.command(tune_request(144_050_000.0));
+        assert_tune_reply(
+            &drain(&rig.ui),
+            Err(crate::messages::TuneRejection {
+                requested_hz: 144_050_000.0,
+                center_hz: f64::from(CENTER),
+                vfo_hz: MANUAL_OFFSET,
+            }),
+        );
         assert_eq!(
             rig.tunes.try_iter().collect::<Vec<_>>(),
             [144_050_000.0, f64::from(CENTER)]

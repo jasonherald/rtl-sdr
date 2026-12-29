@@ -208,7 +208,7 @@ fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_i
                 m,
                 DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
                     | DspToUi::ScannerStopped(_)
-                    | DspToUi::AirspyTuneAccepted { .. }
+                    | DspToUi::TuneResult { result: Ok(()), .. }
             )
         })
         .collect();
@@ -230,7 +230,7 @@ fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_i
         matches!(events.as_slice(), [
             DspToUi::ScannerActiveChannelChanged { .. },
             DspToUi::ScannerStopped(first),
-            DspToUi::AirspyTuneAccepted { id: 42 },
+            DspToUi::TuneResult { id: 42, result: Ok(()) },
             DspToUi::ScannerStopped(second),
         ] if *first == before && *second == after),
         "unexpected scanner events {events:?}"

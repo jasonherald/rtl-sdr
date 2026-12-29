@@ -128,11 +128,11 @@ fn late_scanner_hop_does_not_overwrite_a_newer_manual_tune() {
     );
     assert_eq!(ctx.radio_panel.voice_squelch_threshold_row.value(), 8.0);
     assert!(rx.try_recv().is_err(), "mirrors must not issue commands");
-    handle_dsp_message(DspToUi::AirspyTuneAccepted { id }, &ctx);
+    handle_dsp_message(DspToUi::TuneResult { id, result: Ok(()) }, &ctx);
     handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
     assert!(!ctx.state.vfo_pending());
     assert_center(&ctx, MANUAL);
-    assert!(ctx.state.airspy_request.get().is_none());
+    assert!(ctx.state.pending_tune.get().is_none());
 }
 
 fn assert_mode(ctx: &DspEventCtx, mode: DemodMode, bandwidth: f64) {
@@ -159,11 +159,13 @@ fn late_scanner_hop_leaves_the_airspy_rejection_path_intact() {
     handle_dsp_message(stopped(), &ctx);
     assert_center(&ctx, MANUAL);
     handle_dsp_message(
-        DspToUi::AirspyTuneRejected {
+        DspToUi::TuneResult {
             id,
-            requested_hz: f64::from(MANUAL),
-            center_hz: f64::from(HOP),
-            vfo_hz: 0.0,
+            result: Err(crate::messages::TuneRejection {
+                requested_hz: f64::from(MANUAL),
+                center_hz: f64::from(HOP),
+                vfo_hz: 0.0,
+            }),
         },
         &ctx,
     );
@@ -171,7 +173,7 @@ fn late_scanner_hop_leaves_the_airspy_rejection_path_intact() {
     assert!(!ctx.state.vfo_pending());
     assert_center(&ctx, HOP);
     assert_mode(&ctx, DemodMode::Nfm, 12_500.0);
-    assert!(ctx.state.airspy_request.get().is_none());
+    assert!(ctx.state.pending_tune.get().is_none());
 }
 
 #[gtk4::test]

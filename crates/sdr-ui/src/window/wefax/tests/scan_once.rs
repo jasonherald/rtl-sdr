@@ -202,7 +202,7 @@ fn gtk_airspy_cancel_keeps_the_restore_ahead_of_a_source_switch() {
         !rx.try_iter()
             .any(|cmd| matches!(cmd, UiToDsp::SetSourceType { .. }))
     );
-    state.airspy_request.set(None);
+    state.pending_tune.set(None);
     finish_tune(&deps.tune, scan, Ok(())).expect("first scan channel");
     row.set_selected(settings::DEVICE_RTLSDR);
     assert_restore_before_source_switch(&rx);
@@ -253,7 +253,7 @@ fn gtk_rejected_satellite_handoff_finishes_a_pending_airspy_cancel_once() {
         .satellite_handoff
         .replace(SatelliteHandoff::Waiting(Vec::new()));
     // Manual acceptance, scan success and a failed takeover arrive in order.
-    state.airspy_request.set(None);
+    state.pending_tune.set(None);
     finish_tune(&deps.tune, scan, Ok(())).expect("first channel accepted");
     tick_once(&state, &deps);
     assert!(rx.try_recv().is_err());

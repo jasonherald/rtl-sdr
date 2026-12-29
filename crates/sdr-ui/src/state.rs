@@ -103,12 +103,12 @@ impl ScannerTarget {
 /// including an explicit reset to zero, takes precedence over the offset
 /// the DSP held when it processed the earlier center request.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AirspyRequest {
+pub struct PendingTune {
     pub(crate) id: u64,
     pub(crate) later_vfo_hz: Option<f64>,
 }
 
-impl AirspyRequest {
+impl PendingTune {
     pub(crate) fn restored_offset(self, id: u64, previous: f64) -> Option<f64> {
         (self.id == id).then_some(self.later_vfo_hz.unwrap_or(previous))
     }
@@ -148,9 +148,9 @@ pub struct AppState {
     pub center_frequency: Cell<f64>,
     /// Identify the most recent optimistic tune even across same-Hz retries.
     tune_id: Cell<u64>,
-    /// The DSP carries the center across receiver switches. Remember the
-    /// source at dispatch so switching cannot hide an earlier refusal.
-    pub(crate) airspy_request: Cell<Option<AirspyRequest>>,
+    /// The DSP carries the center across receiver switches. Match the
+    /// reply by request ID even if GTK has since switched sources.
+    pub(crate) pending_tune: Cell<Option<PendingTune>>,
     /// VFO baseline for Doppler and WEFAX. Requests update it immediately
     /// and receiver replies reconcile resets, clamps and refused tunes.
     pub last_dispatched_vfo_offset_hz: Cell<f64>,
@@ -693,7 +693,7 @@ impl AppState {
             suppress_airspy_unit_notify: Cell::new(false),
             center_frequency: Cell::new(DEFAULT_CENTER_FREQUENCY_HZ),
             tune_id: Cell::new(0),
-            airspy_request: Cell::new(None),
+            pending_tune: Cell::new(None),
             last_dispatched_vfo_offset_hz: Cell::new(0.0),
             vfo_replies_pending: Cell::new(0),
             last_doppler_target_hz: Cell::new(None),
@@ -787,11 +787,9 @@ impl AppState {
     }
 
     pub(crate) fn dispatch_tune(&self, freq_hz: f64) {
-        use crate::sidebar::source_panel::{DEVICE_AIRSPY, load_source_device_index};
         let id = self.tune_id.get().wrapping_add(1);
         self.tune_id.set(id);
-        let airspy = load_source_device_index(&self.config) == DEVICE_AIRSPY;
-        self.airspy_request.set(airspy.then_some(AirspyRequest {
+        self.pending_tune.set(Some(PendingTune {
             id,
             later_vfo_hz: None,
         }));
@@ -906,9 +904,9 @@ impl AppState {
         self.expect_vfo_reply();
         self.scanner_handoff.note_offset();
         self.last_dispatched_vfo_offset_hz.set(hz);
-        if let Some(mut request) = self.airspy_request.get() {
+        if let Some(mut request) = self.pending_tune.get() {
             request.later_vfo_hz = Some(hz);
-            self.airspy_request.set(Some(request));
+            self.pending_tune.set(Some(request));
         }
         // A gesture after Cancel targets the displayed center. Don't apply
         // an offset from a different manual target to the fallback channel.

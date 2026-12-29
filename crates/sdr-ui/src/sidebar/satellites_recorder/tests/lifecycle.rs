@@ -53,7 +53,7 @@ fn recording_advances_to_finalizing_at_los() {
 
 fn pinned_saved_tune() -> SavedTune {
     SavedTune {
-        airspy_request: None,
+        pending_tune: None,
         freq_hz: SAVED_FREQ_HZ,
         vfo_offset_hz: SAVED_VFO_OFFSET_HZ, // pin a non-zero offset for the round trip
         mode: DemodMode::Wfm,

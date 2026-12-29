@@ -122,6 +122,14 @@ impl SatelliteTuneError {
     }
 }
 
+/// The last accepted geometry when a manual center request was refused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TuneRejection {
+    pub requested_hz: f64,
+    pub center_hz: f64,
+    pub vfo_hz: f64,
+}
+
 /// Messages sent from the DSP pipeline thread to the UI main loop.
 #[derive(Debug)]
 pub enum DspToUi {
@@ -149,15 +157,12 @@ pub enum DspToUi {
     LrptPassFinalized(Option<sdr_radio::lrpt_image::LrptImage>),
     /// Result of the single outstanding WEFAX-to-satellite retune.
     SatelliteTuneResult(Result<(), SatelliteTuneError>),
-    /// The controller committed this Airspy center. GTK can now use it
-    /// as a return frequency even if a scan request is still in flight.
-    AirspyTuneAccepted { id: u64 },
-    /// Roll back an optimistic manual tune only if it is still displayed.
-    AirspyTuneRejected {
+    /// One reply per manual center request, before its VFO echo. Success
+    /// means the source accepted the request. For `rtl_tcp` this includes a
+    /// queued command. File and raw network inputs only change their label.
+    TuneResult {
         id: u64,
-        requested_hz: f64,
-        center_hz: f64,
-        vfo_hz: f64,
+        result: Result<(), TuneRejection>,
     },
     /// The live source accepted the frequency saved before the pass.
     SatelliteTuneRestored,

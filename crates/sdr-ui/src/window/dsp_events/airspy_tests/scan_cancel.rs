@@ -39,7 +39,7 @@ fn override_tune(ctx: &TuneCtx, hz: f64) -> u64 {
         &ctx.spectrum_handle,
         &ctx.radio_panel,
     ));
-    ctx.state.airspy_request.get().unwrap().id
+    ctx.state.pending_tune.get().unwrap().id
 }
 
 #[gtk4::test]
@@ -53,14 +53,14 @@ fn airspy_acceptance_clears_only_the_matching_request() {
     let state = &ctx.state;
     save_source_device_index(&state.config, DEVICE_AIRSPY);
     state.dispatch_tune(107_000_000.0);
-    let first = state.airspy_request.get().unwrap();
+    let first = state.pending_tune.get().unwrap();
     state.dispatch_tune(107_000_000.0);
     state.note_vfo_request(-250.0);
-    let retry = state.airspy_request.get().unwrap();
-    on_airspy_tune_accepted(&ctx, first.id);
-    assert_eq!(state.airspy_request.get(), Some(retry));
-    on_airspy_tune_accepted(&ctx, retry.id);
-    assert_eq!(state.airspy_request.get(), None);
+    let retry = state.pending_tune.get().unwrap();
+    on_tune_accepted(&ctx, first.id);
+    assert_eq!(state.pending_tune.get(), Some(retry));
+    on_tune_accepted(&ctx, retry.id);
+    assert_eq!(state.pending_tune.get(), None);
 }
 
 #[gtk4::test]
@@ -72,11 +72,11 @@ fn cancel_scan_before_airspy_rejection_restores_only_the_confirmed_tune() {
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
-    on_airspy_tune_accepted(&ctx, manual - 1);
+    on_tune_accepted(&ctx, manual - 1);
     button.emit_clicked();
     assert!(!button.is_sensitive());
     assert!(rx.try_recv().is_err());
-    on_airspy_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
+    on_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
     // The successful scan zeroed the previous VFO before its reply.
     on_vfo_offset_changed(&ctx, 0.0);
     wefax::finish_tune(&ctx, scan, Ok(())).expect("first channel accepted");
@@ -111,7 +111,7 @@ fn cancelled_airspy_scan_never_retunes_if_the_first_channel_was_refused() {
     let (ctx, rx) = receiver();
     let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
     button.emit_clicked();
-    on_airspy_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
+    on_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
     assert!(wefax::finish_tune(&ctx, scan, Err("busy".into())).is_err());
     assert!(rx.try_recv().is_err());
     assert!(!ctx.state.wefax_enabled.get());
@@ -130,13 +130,13 @@ fn cancel_scan_restores_an_accepted_airspy_tune_once_and_immediately_if_confirme
         let (ctx, rx) = receiver();
         let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
         if confirmed {
-            on_airspy_tune_accepted(&ctx, manual);
+            on_tune_accepted(&ctx, manual);
         }
         button.emit_clicked();
         assert_eq!(ctx.state.wefax_enabled.get(), !confirmed);
         if !confirmed {
             assert!(rx.try_recv().is_err());
-            on_airspy_tune_accepted(&ctx, manual);
+            on_tune_accepted(&ctx, manual);
             wefax::finish_tune(&ctx, scan - 1, Ok(())).unwrap();
             assert!(rx.try_recv().is_err(), "stale scan reply");
             wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
@@ -160,12 +160,12 @@ fn pending_airspy_cancellation_yields_to_a_confirmed_manual_tune() {
     let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
     button.emit_clicked();
     let replacement = override_tune(&ctx, 108_000_000.0);
-    on_airspy_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
+    on_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
     wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
     let latest = override_tune(&ctx, 109_000_000.0);
-    on_airspy_tune_accepted(&ctx, replacement);
-    assert_eq!(ctx.state.airspy_request.get().unwrap().id, latest);
-    on_airspy_tune_rejected(&ctx, latest, 109_000_000.0, 108_000_000.0, 0.0);
+    on_tune_accepted(&ctx, replacement);
+    assert_eq!(ctx.state.pending_tune.get().unwrap().id, latest);
+    on_tune_rejected(&ctx, latest, 109_000_000.0, 108_000_000.0, 0.0);
     assert_eq!(take_tunes(&rx), [108_000_000.0, 109_000_000.0]);
     assert_eq!(ctx.state.center_frequency.get(), 108_000_000.0);
     assert!(!ctx.state.wefax_enabled.get());
@@ -183,11 +183,11 @@ fn failed_manual_override_cannot_strand_the_receiver_on_a_scan_channel() {
     button.emit_clicked();
     let replacement = override_tune(&ctx, 108_000_000.0);
     ctx.state.note_vfo_request(-250.0);
-    on_airspy_tune_accepted(&ctx, manual);
+    on_tune_accepted(&ctx, manual);
     wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
     assert_eq!(take_tunes(&rx), [108_000_000.0]);
-    on_airspy_tune_accepted(&ctx, manual);
-    on_airspy_tune_rejected(&ctx, replacement, 108_000_000.0, 4_235_000.0, 0.0);
+    on_tune_accepted(&ctx, manual);
+    on_tune_rejected(&ctx, replacement, 108_000_000.0, 4_235_000.0, 0.0);
     assert_eq!(take_tunes(&rx), [107_000_000.0]);
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
     assert!(!ctx.state.recorder_waiting());
@@ -204,7 +204,7 @@ fn request_pass_at_last_tick(ctx: &TuneCtx, rx: &mpsc::Receiver<UiToDsp>) {
     let saved = crate::sidebar::satellites_recorder::SavedTune {
         freq_hz: original.center_hz,
         vfo_offset_hz: original.vfo_offset_hz,
-        airspy_request: original.airspy_request,
+        pending_tune: original.pending_tune,
         ..default_tune()
     };
     let actions = ctx
@@ -235,20 +235,20 @@ fn satellite_takes_over_on_time_and_keeps_only_an_accepted_airspy_override() {
         assert_eq!(take_tunes(&rx), [108_000_000.0]);
 
         if scan_ok {
-            on_airspy_tune_accepted(&ctx, manual);
+            on_tune_accepted(&ctx, manual);
             wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
             request_pass_at_last_tick(&ctx, &rx);
         } else {
             // The pass already owns a snapshot when both replies arrive.
             request_pass_at_last_tick(&ctx, &rx);
-            on_airspy_tune_accepted(&ctx, manual);
+            on_tune_accepted(&ctx, manual);
             assert!(wefax::finish_tune(&ctx, scan, Err("busy".into())).is_err());
         }
         if accepted {
-            on_airspy_tune_accepted(&ctx, replacement);
+            on_tune_accepted(&ctx, replacement);
         } else {
             let held = if scan_ok { 4_235_000.0 } else { 107_000_000.0 };
-            on_airspy_tune_rejected(&ctx, replacement, 108_000_000.0, held, 0.0);
+            on_tune_rejected(&ctx, replacement, 108_000_000.0, held, 0.0);
             assert_eq!(ctx.state.wefax_enabled.get(), scan_ok);
         }
         assert!(rx.try_recv().is_err(), "no competing restore");
@@ -276,7 +276,7 @@ fn spectrum_gesture_after_cancel_follows_the_confirmed_airspy_center() {
     let (button, manual, scan) = scan_before_manual_reply(&ctx, &rx);
     button.emit_clicked();
     ctx.state.note_vfo_request(750.0);
-    on_airspy_tune_accepted(&ctx, manual);
+    on_tune_accepted(&ctx, manual);
     wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
     assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 750.0);
     assert!(
@@ -299,7 +299,7 @@ fn pending_airspy_cancellation_yields_to_a_satellite_handoff() {
     ctx.state
         .satellite_handoff
         .replace(SatelliteHandoff::Waiting(Vec::new()));
-    on_airspy_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
+    on_tune_rejected(&ctx, manual, 107_000_000.0, 100_000_000.0, 500.0);
     wefax::finish_tune(&ctx, scan, Ok(())).unwrap();
     assert!(rx.try_recv().is_err(), "no competing restore");
     ctx.state
