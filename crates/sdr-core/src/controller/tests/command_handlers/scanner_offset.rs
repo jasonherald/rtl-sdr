@@ -259,3 +259,34 @@ fn a_center_hop_discards_only_the_partial_display_fft() {
     source::commit_center_tune(&mut state, next);
     assert!(feed(&mut state));
 }
+
+#[test]
+fn lrpt_scanner_stops_on_lost_rtl_tune_without_publishing_the_failed_hop() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.running = true;
+    state.source_type = SourceType::RtlSdr;
+    state.source = Some(Box::new(RecordingSource {
+        fail_restore: true,
+        ..Default::default()
+    }));
+    let before = state.center_freq;
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::UpdateScannerChannels(lrpt_scanner_channels(500).to_vec()),
+    );
+    handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
+    let events = drain(&rx);
+    assert!(!state.running && state.source.is_none());
+    assert!(!state.scanner.is_enabled());
+    assert!((state.center_freq - before).abs() < f64::EPSILON);
+    assert!(events.iter().any(|msg| matches!(msg,
+        DspToUi::ScannerTuneLost(text) if text.contains("PLL unlocked") && text.contains("device lost")
+    )));
+    assert!(matches!(events.last(), Some(DspToUi::SourceStopped(_))));
+    assert!(!events.iter().any(|msg| matches!(
+        msg,
+        DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
+    )));
+}
