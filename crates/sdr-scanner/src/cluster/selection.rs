@@ -251,6 +251,9 @@ impl Hang {
     fn expired(&mut self, clock: u64, member: &Member, gates: Option<&GateReport>) -> bool {
         self.carrier_ended |= gates.is_some_and(|g| g.carrier == Carrier::Closed);
         let pending = gates.is_some_and(|g| g.pending_reply(member, self.carrier_ended));
+        // As in Sequential, the configured hang is always available for
+        // a confirmed reply. The probe limit only bounds an extension,
+        // but its clock starts at first detection, never at hang expiry.
         if clock - self.since < member.hang {
             self.pending_at_deadline = pending;
             if pending {

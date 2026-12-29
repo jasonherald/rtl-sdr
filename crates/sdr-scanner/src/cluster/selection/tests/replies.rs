@@ -60,6 +60,19 @@ fn flicker_cannot_restart_the_first_voice_budget() {
 }
 
 #[test]
+fn a_reply_that_used_its_budget_does_not_buy_extra_time_on_a_long_hang() {
+    let mut s = listening(2_000, false);
+    let hanging = frame(&mut s, 200, [false], Some(QUIET));
+    frame(&mut s, 450, [true], Some(VERIFYING));
+    // The voice allowance ran out at 800 ms. This carrier cannot
+    // extend the 2,000 ms hang or claim a fresh budget at expiry.
+    assert_eq!(frame(&mut s, 2_199, [true], Some(VERIFYING)), hanging);
+    let late = frame(&mut s, 2_200, [true], Some(CALL));
+    assert!(late.advance);
+    assert_eq!(late.audible, None);
+}
+
+#[test]
 fn missing_closed_or_mismatched_gates_end_verification_after_expiry() {
     for gate in [
         None,

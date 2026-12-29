@@ -97,7 +97,7 @@ On a bookmark with **CTCSS** enabled, both modes wait for three matching 400 ms 
 
 With **voice squelch** enabled, both modes wait for the SNR or Syllabic detector to open before playing or transcribing a call. On a busy channel, Sequential allows up to 350 ms for that check. If you also require a CTCSS tone, both checks must pass within its 1.73-second limit. Quiet channels keep their configured dwell.
 
-In Cluster, if the carrier drops and returns before hang time runs out, the scanner stays on the bookmark while it checks the reply. It allows up to 350 ms from detection for voice alone. With CTCSS enabled, both checks share the tone deadline. A transmitter that stays keyed after speech ends gets only the configured hang time once the voice gate closes.
+Cluster listens for replies throughout the configured hang time. If the carrier drops and returns just before hang expires, Cluster can stay on the bookmark to finish checking the reply. For voice alone, that extra wait ends 350 ms after the returning carrier was detected. With CTCSS enabled, both checks share the tone deadline. A transmitter that stays keyed after speech ends gets only the configured hang time once the voice gate closes.
 
 Cluster groups nearby NFM bookmarks into receiver windows. The panel shows the tuned window and highlights the confirmed channel. The speaker and transcript follow one call at a time. **Priority interruption** is off by default. Turn it on to let a confirmed higher-priority channel in the same window interrupt a call. Calls in other windows can be missed.
 

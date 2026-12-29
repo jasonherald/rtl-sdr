@@ -103,6 +103,32 @@ fn a_reply_keeps_the_bookmark_until_its_own_voice_opens() {
 }
 
 #[test]
+fn a_pause_before_speaking_does_not_shorten_a_two_second_hang() {
+    for (mode, first) in [(Mode::Sequential, 10), (Mode::Cluster, 11)] {
+        let mut scan = Visit::with_hang(mode, SNR, None, false, 2_000);
+        scan.send(IN_BAND, None, START, 50);
+        for _ in 0..75 {
+            read_block(&mut scan.rig);
+        }
+        let mut events = scan.transcript.try_iter();
+        assert!(events.any(|e| matches!(e, SquelchOpened)));
+        assert!(events.any(|e| matches!(e, SquelchClosed)));
+        // Sequential sends the previous call's Auto Break tail until
+        // the new carrier arrives. Neither path can send the reply yet.
+        for tail in events {
+            assert_eq!(mode, Mode::Sequential);
+            assert!(matches!(tail, Samples(_)));
+        }
+        // The reply carrier is present for 500 ms before voice begins.
+        // Its 350 ms allowance has elapsed but the normal hang has not.
+        scan.send(OUTSIDE, None, 75, 125);
+        wait_muted(&mut scan, 50);
+        scan.send(IN_BAND, None, 125, 200);
+        assert_eq!(scan.first_audio(15), first, "{mode:?}");
+    }
+}
+
+#[test]
 fn rejected_and_interrupted_replies_do_not_reopen_the_transcript() {
     // First IF report at 10 ms plus one 350 ms voice check.
     expect_departure(reply(SNR, OUTSIDE, None, 115), 36);
