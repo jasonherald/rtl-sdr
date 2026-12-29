@@ -269,6 +269,17 @@ in dB increments. **Auto often picks too low a gain in low-signal
 environments** — manual at ~30 dB gain is a sane starting point
 for general listening.
 
+The **AGC** row next to it has three choices:
+
+- **Off**: you set the gain.
+- **Software**: SDR-RS levels the signal after the tuner. You still
+  set the tuner gain, and squelch works as usual. This is the first
+  setting.
+- **Hardware**: the tuner sets its own gain. That can hide the
+  difference in level that power squelch relies on, so SDR-RS
+  disables **Gain**, **Squelch**, **Squelch Level** and
+  **Auto Squelch** while it is on.
+
 ---
 
 ## SNR and the noise floor

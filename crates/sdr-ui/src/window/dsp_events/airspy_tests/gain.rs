@@ -2,6 +2,8 @@ use super::*;
 use crate::messages::{AgcType, AirspyGain, GainEdit, GainEditId, GainOutcome};
 use sidebar::source_panel as panel;
 
+mod locks;
+
 fn setup(mode: Option<AgcType>) -> (DspEventCtx, sidebar::SidebarPanels, mpsc::Receiver<UiToDsp>) {
     adw::init().unwrap();
     let (tune, rx) = receiver();
@@ -67,7 +69,12 @@ fn no_gain_writes(rx: &mpsc::Receiver<UiToDsp>) {
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
 fn airspy_gain_rollback_restores_the_agc_and_squelch_controls_without_echo() {
-    let (ctx, panels, rx) = setup(None);
+    // Hardware is the type that locks the rows, so the rollback starts there.
+    let (ctx, panels, rx) = setup(Some(AgcType::Hardware));
+    let saved = AirspyGain {
+        step: 14,
+        agc: AgcType::Hardware,
+    };
     let squelch = &panels.radio.squelch_enabled_row;
     assert!(!squelch.is_sensitive());
     ctx.agc_row.set_selected(panel::AGC_TYPE_OFF_IDX);
@@ -79,24 +86,24 @@ fn airspy_gain_rollback_restores_the_agc_and_squelch_controls_without_echo() {
         })
     ));
     assert!(squelch.is_sensitive());
-    assert_eq!(panel::load_airspy_gain(&ctx.config), AirspyGain::default());
-    reply(&ctx, 1, 14, AgcType::Software, GainOutcome::Rejected);
-    assert_eq!(ctx.agc_row.selected(), panel::AGC_TYPE_SOFTWARE_IDX);
+    assert_eq!(panel::load_airspy_gain(&ctx.config), saved);
+    reply(&ctx, 1, 14, AgcType::Hardware, GainOutcome::Rejected);
+    assert_eq!(ctx.agc_row.selected(), panel::AGC_TYPE_HARDWARE_IDX);
     assert!(!ctx.gain_row.is_sensitive());
     assert!(!squelch.is_sensitive());
     assert!(!panels.radio.squelch_level_row.is_sensitive());
     assert!(!panels.radio.auto_squelch_row.is_sensitive());
     no_gain_writes(&rx);
 
-    ctx.agc_row.set_selected(panel::AGC_TYPE_HARDWARE_IDX);
+    ctx.agc_row.set_selected(panel::AGC_TYPE_SOFTWARE_IDX);
     let _ = rx.try_iter().count();
-    reply(&ctx, 2, 14, AgcType::Software, GainOutcome::ReopenRequired);
+    reply(&ctx, 2, 14, AgcType::Hardware, GainOutcome::ReopenRequired);
     assert!(ctx.agc_row.subtitle().unwrap().contains("Press Play"));
     panels.source.device_row.set_selected(DEVICE_RTLSDR);
     assert_eq!(ctx.agc_row.subtitle().unwrap(), "Automatic gain control");
     panels.source.device_row.set_selected(DEVICE_AIRSPY);
     assert!(ctx.agc_row.subtitle().unwrap().contains("Press Play"));
-    assert_eq!(panel::load_airspy_gain(&ctx.config), AirspyGain::default());
+    assert_eq!(panel::load_airspy_gain(&ctx.config), saved);
     handle_dsp_message(
         DspToUi::GainList {
             source_id: ctx.state.source_id.get(),
