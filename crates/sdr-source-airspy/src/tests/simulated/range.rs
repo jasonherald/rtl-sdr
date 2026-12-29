@@ -97,7 +97,27 @@ fn fractional_hertz_round_to_nearest() -> Result<(), SourceError> {
     let mut source = playing(&radio, 100_000_000.0)?;
     source.tune(100_000_000.6)?;
     source.tune(23_999_999.5)?;
-    assert_eq!(tunes(&radio), [100_000_001, 24_000_000]);
+    source.tune(1_899_999_999.4)?;
+    assert_eq!(tunes(&radio), [100_000_001, 24_000_000, 1_899_999_999]);
+    source.stop()
+}
+
+#[test]
+fn a_fraction_that_rounds_out_of_the_range_is_refused_with_the_limit_it_crosses()
+-> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio, 100_000_000.0)?;
+    let text = refused(&radio, source.tune(1_899_999_999.6));
+    assert!(
+        text.contains("1900.000 MHz is at or above this Airspy's 1900 MHz limit"),
+        "{text}"
+    );
+    let text = refused(&radio, source.tune(23_999_999.4));
+    assert!(
+        text.contains("23.999999 MHz is below this Airspy's 24 MHz limit"),
+        "{text}"
+    );
+    assert_same_stream(&mut source)?;
     source.stop()
 }
 
