@@ -4,7 +4,7 @@
 use super::{ChannelActivity, ClusterDetector};
 use crate::{
     SETTLE_MS, ScannerChannel,
-    scanner::{CTCSS_PROBE_MS, PROVISIONAL_CONFIRM_MS},
+    scanner::{CTCSS_PROBE_MS, PROVISIONAL_CONFIRM_MS, VOICE_PROBE_MS},
 };
 use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
 use sdr_dsp::tone_detect::ctcss_tone_index;
@@ -55,6 +55,7 @@ pub struct Selection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Carrier {
     Disabled,
+    Calibrating,
     Closed,
     Open,
 }
@@ -78,7 +79,9 @@ impl GateReport {
         let if_chain = radio.if_chain();
         let carrier = if !if_chain.squelch_active() {
             Carrier::Disabled
-        } else if if_chain.squelch_ready() && if_chain.squelch_open() {
+        } else if !if_chain.squelch_ready() {
+            Carrier::Calibrating
+        } else if if_chain.squelch_open() {
             Carrier::Open
         } else {
             Carrier::Closed
@@ -117,6 +120,19 @@ impl GateReport {
     fn matches_carrier(&self, member: &Member) -> bool {
         self.carrier == Carrier::Open && self.ctcss == member.ctcss && member.voice == self.voice
     }
+
+    fn pending_reply(&self, member: &Member, carrier_ended: bool) -> bool {
+        if !self.matches_carrier(member) {
+            return false;
+        }
+        // Losing voice while the transmitter stays keyed starts a normal
+        // hang. Only a measured IF closure resets the voice detector.
+        if self.voice.is_active() {
+            carrier_ended && !self.audio_open
+        } else {
+            self.tone_pending
+        }
+    }
 }
 
 struct Member {
@@ -124,6 +140,7 @@ struct Member {
     priority: bool,
     hang: u64,
     budget: u64,
+    reply_budget: u64,
     ctcss: CtcssMode,
     voice: VoiceSquelchMode,
     // One attempt per idle rotation. A rejected carrier also has to
@@ -155,11 +172,19 @@ impl Member {
             CtcssMode::Off => warmup_budget,
             CtcssMode::Tone(_) => warmup_budget.max(samples(rate, f64::from(CTCSS_PROBE_MS))),
         };
+        // A reply uses the settled path. Voice and CTCSS integrate in
+        // parallel, so a combined check shares one tone deadline.
+        let reply_budget = match ctcss {
+            CtcssMode::Tone(_) => budget,
+            CtcssMode::Off if voice.is_active() => samples(rate, f64::from(VOICE_PROBE_MS)),
+            CtcssMode::Off => 0,
+        };
         Ok(Self {
             index,
             priority: channel.priority > 0,
             hang: samples(rate, f64::from(channel.hang_ms)),
             budget,
+            reply_budget,
             ctcss,
             voice,
             attempted: false,
@@ -217,13 +242,18 @@ struct Probe {
 #[derive(Clone, Copy)]
 struct Hang {
     since: u64,
+    carrier_ended: bool,
     reply_since: Option<u64>,
     pending_at_deadline: bool,
 }
 
 impl Hang {
     fn expired(&mut self, clock: u64, member: &Member, gates: Option<&GateReport>) -> bool {
-        let pending = gates.is_some_and(|g| g.tone_pending && g.matches_carrier(member));
+        self.carrier_ended |= gates.is_some_and(|g| g.carrier == Carrier::Closed);
+        let pending = gates.is_some_and(|g| g.pending_reply(member, self.carrier_ended));
+        // As in Sequential, the configured hang is always available for
+        // a confirmed reply. The probe limit only bounds an extension,
+        // but its clock starts at first detection, never at hang expiry.
         if clock - self.since < member.hang {
             self.pending_at_deadline = pending;
             if pending {
@@ -231,12 +261,12 @@ impl Hang {
             }
             return false;
         }
-        // Only a reply observed before expiry may finish proving its tone.
+        // Only a reply observed before expiry may finish verification.
         // Neither further pending reports nor a flicker extend this deadline.
         let verifying = self.pending_at_deadline
             && self
                 .reply_since
-                .is_some_and(|start| clock - start < member.budget)
+                .is_some_and(|start| clock - start < member.reply_budget)
             && (pending || gates.is_some_and(|g| g.confirms(member)));
         !verifying
     }
@@ -360,6 +390,9 @@ impl ClusterSelector {
     pub(super) fn start_sweep(&mut self, first: usize, skipped: impl Fn(usize) -> bool) {
         for (slot, member) in self.members.iter_mut().enumerate() {
             member.attempted = skipped(slot);
+            // Range Search advances at its configured hang deadline even
+            // when the receiver has a device-wide voice filter enabled.
+            member.reply_budget = 0;
         }
         self.sweep_from = Some(first);
         self.pinned = false;
@@ -633,6 +666,7 @@ impl ClusterSelector {
             Phase::Hanging { timer, .. } => timer,
             _ => Hang {
                 since: self.clock,
+                carrier_ended: false,
                 reply_since: None,
                 pending_at_deadline: false,
             },

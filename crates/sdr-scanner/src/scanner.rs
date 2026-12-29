@@ -44,7 +44,7 @@ pub(crate) const CTCSS_PROBE_MS: u32 =
 /// This covers a full 4 Hz syllable while keeping a busy, rejected
 /// channel much shorter than the CTCSS check.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-const VOICE_PROBE_MS: u32 = (3.5 * VOICE_SQUELCH_RMS_WINDOW_MS) as u32;
+pub(crate) const VOICE_PROBE_MS: u32 = (3.5 * VOICE_SQUELCH_RMS_WINDOW_MS) as u32;
 
 struct GateBudget {
     total_us: u64,

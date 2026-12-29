@@ -6,6 +6,8 @@ use sdr_radio::af_chain::CtcssMode;
 use sdr_scanner::ScannerState;
 use sdr_transcription::TranscriptionInput;
 
+mod replies;
+
 const SNR: VoiceSquelchMode = Snr { threshold_db: 6.0 };
 const SYLLABIC: VoiceSquelchMode = Syllabic { threshold: 0.15 };
 const OUTSIDE: Modulation = Steady(4000.0);
@@ -24,12 +26,23 @@ impl Visit {
         setting: Option<VoiceSquelchMode>,
         tone: bool,
     ) -> Self {
+        Self::with_hang(mode, device, setting, tone, HANG_MS)
+    }
+
+    fn with_hang(
+        mode: Mode,
+        device: VoiceSquelchMode,
+        setting: Option<VoiceSquelchMode>,
+        tone: bool,
+        hang_ms: u32,
+    ) -> Self {
         let (mut rig, _, signal) = receiver_at(f64::from(RATE));
         rig.state.iq_buf.truncate(READ_LEN);
         rig.command(UiToDsp::SetVoiceSquelchMode(device));
         let (tx, transcript) = mpsc::sync_channel(512);
         rig.command(UiToDsp::EnableTranscription(tx));
         let mut channel = bookmark(OFFSET);
+        channel.hang_ms = hang_ms;
         channel.voice_squelch = setting;
         channel.ctcss = tone.then_some(CtcssMode::Tone(118.8));
         start_windows(&mut rig, mode, channel);
