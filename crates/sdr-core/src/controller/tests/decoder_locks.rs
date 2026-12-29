@@ -72,9 +72,9 @@ fn r2_playing() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     playing(|_| Box::new(r2()))
 }
 
-/// The receiver `factory` makes, playing WFM at the R2's full rate with the
-/// user's decimation.
-fn playing(
+/// The receiver `factory` makes, selected in WFM with the R2's full rate
+/// saved, but not started.
+fn stopped(
     factory: fn(SourceType) -> Box<dyn Source>,
 ) -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     let (tx, rx) = mpsc::channel();
@@ -89,11 +89,20 @@ fn playing(
         },
         select_source(1, SourceType::Airspy),
         UiToDsp::SetDemodMode(sdr_types::DemodMode::Wfm),
-        UiToDsp::Start,
-        UiToDsp::SetDecimation(USER_DECIMATION),
     ] {
         handle_command(&mut state, &tx, command);
     }
+    (state, tx, rx)
+}
+
+/// The receiver `factory` makes, playing WFM at the R2's full rate with the
+/// user's decimation.
+fn playing(
+    factory: fn(SourceType) -> Box<dyn Source>,
+) -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (mut state, tx, rx) = stopped(factory);
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(USER_DECIMATION));
     let events = drain(&rx);
     assert_eq!(geometry(&state), user_geometry(), "{events:?}");
     (state, tx, rx)
@@ -300,4 +309,59 @@ fn orbcomm_engage_and_release_echo_the_effective_rate() {
     handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(false));
 
     assert_eq!(report_before_reply(&drain(&rx)), Some(user_report()));
+}
+
+/// The lock can be engaged before Play. Start then opens the receiver and
+/// puts the lock back on it, and a later release has to widen the spectrum
+/// again.
+#[test]
+fn play_under_the_acars_lock_and_the_release_after_it_report_rate_and_span() {
+    let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
+    let user_decimation = state.frontend.decim_ratio();
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    let events = drain(&rx);
+    assert!(state.acars_pre_lock.is_some(), "{events:?}");
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    assert_eq!(
+        last_report(&drain(&rx)),
+        Some((ACARS_SOURCE_RATE_HZ, ACARS_SOURCE_RATE_HZ))
+    );
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    assert_eq!(
+        report_before_reply(&drain(&rx)),
+        Some((
+            R2_FULL_RATE_HZ / f64::from(user_decimation),
+            R2_FULL_RATE_HZ
+        ))
+    );
+}
+
+/// Restoring the decimation is not atomic: the ratio is committed before
+/// the frontend and VFO are rebuilt for it. When a rebuild then fails,
+/// Orbcomm still switches off, so the UI has to be told the rate the
+/// frontend was left at.
+#[test]
+fn an_orbcomm_release_whose_rebuild_fails_still_reports_the_committed_rate() {
+    let (mut state, tx, rx) = r2_playing();
+    handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(true));
+    let _ = drain(&rx);
+    // Only the VFO rebuild reads the bandwidth, and it cannot build a
+    // channel filter with no width, so the ratio commits first.
+    state.bandwidth = 0.0;
+
+    handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(false));
+
+    let events = drain(&rx);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DspToUi::Error(message) if message.contains("could not restore"))),
+        "{events:?}"
+    );
+    assert_eq!(geometry(&state), user_geometry(), "the ratio was committed");
+    assert_eq!(report_before_reply(&events), Some(user_report()));
 }
