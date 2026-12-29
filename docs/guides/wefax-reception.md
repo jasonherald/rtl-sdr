@@ -18,6 +18,8 @@ with WEFAX. You can browse the timetable while the scanner runs.
    [SpyVerter R2](https://airspy.com/spyverter-r2/), enter **+120 MHz**.
    SDR-RS adds this value at the tuner. For Boston on 4.235 MHz, the
    display stays at 4.235 MHz and the Airspy tunes to 124.235 MHz.
+   Without the offset, an Airspy refuses every fax frequency as below
+   its 24 MHz limit.
    The offset is shared across Airspy, RTL-SDR and `rtl_tcp`. For a remote
    receiver, enter the offset for the converter at that receiver. Use
    **0 MHz** if the server already applies the correction. In Listen

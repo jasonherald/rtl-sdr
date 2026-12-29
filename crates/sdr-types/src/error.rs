@@ -27,6 +27,89 @@ pub enum PipelineError {
     Sink(#[from] SinkError),
 }
 
+/// A tune that a receiver refused because it cannot reach the frequency.
+///
+/// The receiver tunes to the display frequency plus the converter offset,
+/// rounded to the nearest hertz, and `range` limits that sum.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutOfTunerRange {
+    /// The receiver's name, as `Source::name` gives it.
+    pub receiver: &'static str,
+    /// The frequency that was asked for, in Hz.
+    pub display_hz: f64,
+    /// The converter offset that is added to it, in Hz.
+    pub converter_offset_hz: f64,
+    /// The frequencies the receiver can tune, in Hz. The end is not one of them.
+    pub range: std::ops::Range<u32>,
+}
+
+const HZ_PER_KHZ: f64 = 1_000.0;
+const HZ_PER_MHZ: f64 = 1_000_000.0;
+/// Decimals of a megahertz that show a whole number of kilohertz.
+const KHZ_DECIMALS: usize = 3;
+/// Decimals of a megahertz that show every hertz.
+const HZ_DECIMALS: usize = 6;
+
+/// A whole number of hertz, written in megahertz.
+///
+/// It is written to the kilohertz, and to the hertz where it is not a
+/// whole number of kilohertz: at three decimals, 23.999999 MHz would read
+/// as "24.000 MHz is below the 24 MHz limit". `{:+}` writes the sign.
+struct Megahertz(f64);
+
+impl std::fmt::Display for Megahertz {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let decimals = if self.0 % HZ_PER_KHZ == 0.0 {
+            KHZ_DECIMALS
+        } else {
+            HZ_DECIMALS
+        };
+        let mhz = self.0 / HZ_PER_MHZ;
+        if f.sign_plus() {
+            write!(f, "{mhz:+.decimals$}")
+        } else {
+            write!(f, "{mhz:.decimals$}")
+        }
+    }
+}
+
+impl std::fmt::Display for OutOfTunerRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let receiver = self.receiver;
+        // Whole hertz, as the receiver would get them.
+        let display = Megahertz(self.display_hz.round());
+        let offset = Megahertz(self.converter_offset_hz.round());
+        let hardware = Megahertz((self.display_hz + self.converter_offset_hz).round());
+        let below = hardware.0 < f64::from(self.range.start);
+        let (side, limit) = if below {
+            ("below", self.range.start)
+        } else {
+            ("at or above", self.range.end)
+        };
+        let limit = f64::from(limit) / HZ_PER_MHZ;
+        if offset.0 != 0.0 {
+            return write!(
+                f,
+                "{display} MHz with converter offset {offset:+} MHz is \
+                 {hardware} MHz at the {receiver}, {side} its {limit} MHz limit."
+            );
+        }
+        // An offset that rounds to no hertz is not shown, but it can still
+        // move the sum by a hertz, so the sum is the frequency to show.
+        write!(
+            f,
+            "{hardware} MHz is {side} this {receiver}'s {limit} MHz limit."
+        )?;
+        if below {
+            write!(
+                f,
+                " Enter the Upconverter Offset if an upconverter is fitted."
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Errors from source modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -42,6 +125,11 @@ pub enum SourceError {
     StartCleanupFailed { start: String, cleanup: String },
     #[error("tune failed: {0}")]
     TuneFailed(String),
+    /// The frequency is outside the receiver's tuning range. Nothing was
+    /// sent to the receiver. A running receiver keeps its tune and its
+    /// stream, and a receiver that was starting stays closed.
+    #[error("{0}")]
+    OutOfTunerRange(OutOfTunerRange),
     /// The hardware may no longer be receiving the displayed frequency.
     #[error("{tune}. Restoring the previous frequency also failed ({restore})")]
     TuneRestoreFailed { tune: String, restore: String },
@@ -175,4 +263,100 @@ pub enum RtlsdrError {
     DeviceBusy,
     #[error("timeout")]
     Timeout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AIRSPY: std::ops::Range<u32> = 24_000_000..1_900_000_000;
+
+    fn refusal(display_hz: f64, converter_offset_hz: f64) -> String {
+        SourceError::OutOfTunerRange(OutOfTunerRange {
+            receiver: "Airspy",
+            display_hz,
+            converter_offset_hz,
+            range: AIRSPY,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_frequency_below_the_range_names_the_limit_and_the_remedy() {
+        assert_eq!(
+            refusal(8_080_000.0, 0.0),
+            "8.080 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+    }
+
+    #[test]
+    fn a_frequency_at_the_end_of_the_range_names_the_upper_limit() {
+        assert_eq!(
+            refusal(1_900_000_000.0, 0.0),
+            "1900.000 MHz is at or above this Airspy's 1900 MHz limit."
+        );
+    }
+
+    #[test]
+    fn a_converter_offset_is_shown_with_the_frequency_it_gives_the_receiver() {
+        assert_eq!(
+            refusal(100_000_000.0, -90_000_000.0),
+            "100.000 MHz with converter offset -90.000 MHz is 10.000 MHz at the Airspy, \
+             below its 24 MHz limit."
+        );
+        assert_eq!(
+            refusal(1_850_000_000.0, 120_000_000.0),
+            "1850.000 MHz with converter offset +120.000 MHz is 1970.000 MHz at the Airspy, \
+             at or above its 1900 MHz limit."
+        );
+    }
+
+    #[test]
+    fn a_frequency_that_is_not_whole_kilohertz_is_shown_to_the_hertz() {
+        assert_eq!(
+            refusal(23_999_999.0, 0.0),
+            "23.999999 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+        assert_eq!(
+            refusal(143_999_999.0, -120_000_000.0),
+            "143.999999 MHz with converter offset -120.000 MHz is 23.999999 MHz at the Airspy, \
+             below its 24 MHz limit."
+        );
+    }
+
+    #[test]
+    fn a_fraction_of_a_hertz_is_shown_as_the_hertz_the_receiver_would_get() {
+        assert_eq!(
+            refusal(1_899_999_999.6, 0.0),
+            "1900.000 MHz is at or above this Airspy's 1900 MHz limit."
+        );
+        assert_eq!(
+            refusal(23_999_999.4, 0.0),
+            "23.999999 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+        assert_eq!(
+            refusal(1_779_999_999.6, 120_000_000.0),
+            "1780.000 MHz with converter offset +120.000 MHz is 1900.000 MHz at the Airspy, \
+             at or above its 1900 MHz limit."
+        );
+        // An offset of under half a hertz is no offset.
+        assert_eq!(
+            refusal(8_080_000.0, 0.4),
+            "8.080 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+    }
+
+    #[test]
+    fn an_offset_too_small_to_show_still_counts_in_the_frequency_shown() {
+        // 23,999,999.6 Hz alone would round up to the limit and be tuned.
+        assert_eq!(
+            refusal(23_999_999.6, -0.2),
+            "23.999999 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+    }
 }

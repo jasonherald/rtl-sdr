@@ -29,9 +29,9 @@ use rx::{Setting, Stream};
 use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
-use libairspy_rs::device::Device;
+use libairspy_rs::device::{AIRSPY_RX_FREQ_RANGE_HZ, Device};
 use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, ReadOutcome, Source};
-use sdr_types::{Complex, SourceError};
+use sdr_types::{Complex, OutOfTunerRange, SourceError};
 
 /// Composite linearity-gain step count (`airspy_set_linearity_gain`
 /// accepts 0–21).
@@ -71,6 +71,9 @@ const RATE_MATCH_TOLERANCE_HZ: f64 = 0.5;
 
 /// Hz → MHz divisor for user-facing frequency text.
 const HERTZ_PER_MHZ: f64 = 1_000_000.0;
+
+/// What [`Source::name`] and a refused tune call this receiver.
+const RECEIVER_NAME: &str = "Airspy";
 
 /// Airspy `Float32Iq` fullscale reciprocal. The driver's float
 /// output is `int12 / 4096` (C `SAMPLE_SCALE = 1/(1 << (15 -
@@ -248,7 +251,7 @@ impl AirspySource {
         )
     }
 
-    fn configure(&mut self, device: &mut Device) -> Result<u32, SourceError> {
+    fn configure(&mut self, device: &mut Device, hardware_hz: u32) -> Result<u32, SourceError> {
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device
@@ -281,7 +284,6 @@ impl AirspySource {
             .map_err(|e| SourceError::OpenFailed(format!("select_samplerate: {e}")))?;
         self.sample_rate = f64::from(applied);
 
-        let hardware_hz = self.hardware_freq_hz(self.frequency)?;
         device.set_freq(hardware_hz).map_err(|e| {
             SourceError::TuneFailed(format!("{:.3} MHz: {e}", self.frequency / HERTZ_PER_MHZ))
         })?;
@@ -289,29 +291,76 @@ impl AirspySource {
         Ok(applied)
     }
 
-    /// Translate a display frequency to the hardware tune target by
-    /// adding the upconverter offset. Errors (rather than wrapping)
-    /// when the sum leaves the u32 Hz domain — a misconfigured offset
-    /// must not silently tune 4 GHz away. Per issue #848 phase 4.
+    /// The hardware frequency of a display frequency under the stored
+    /// converter offset. See [`Self::translated_hz`].
     fn hardware_freq_hz(&self, display_hz: f64) -> Result<u32, SourceError> {
         Self::translated_hz(display_hz, self.converter_offset_hz)
     }
 
+    fn out_of_range(display_hz: f64, offset_hz: f64) -> SourceError {
+        SourceError::OutOfTunerRange(OutOfTunerRange {
+            receiver: RECEIVER_NAME,
+            display_hz,
+            converter_offset_hz: offset_hz,
+            range: AIRSPY_RX_FREQ_RANGE_HZ,
+        })
+    }
+
+    /// The display frequency plus the converter offset, to the nearest
+    /// hertz. Refuses only a sum that is not a `u32` hertz value.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidParameter` for a sum that is not a number, and
+    /// `OutOfTunerRange` for one below zero or above `u32::MAX`.
+    ///
+    /// This is all a closed source checks. Play stages the frequency before
+    /// the offset, so a shortwave frequency arrives before the offset that
+    /// makes it tunable. [`Self::tunable_hz`] checks the pair that reaches
+    /// the tuner.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "hardware Hz is range checked before conversion"
     )]
     fn translated_hz(display_hz: f64, offset_hz: f64) -> Result<u32, SourceError> {
-        let hw = display_hz + offset_hz;
-        if !(0.0..=f64::from(u32::MAX)).contains(&hw) {
-            return Err(SourceError::TuneFailed(format!(
-                "{:.3} MHz with converter offset {:.3} MHz is outside the tunable range",
-                display_hz / HERTZ_PER_MHZ,
-                offset_hz / HERTZ_PER_MHZ
+        let hw = (display_hz + offset_hz).round();
+        if !hw.is_finite() {
+            return Err(SourceError::InvalidParameter(format!(
+                "{display_hz} Hz with converter offset {offset_hz} Hz is not a frequency"
             )));
         }
+        if !(0.0..=f64::from(u32::MAX)).contains(&hw) {
+            return Err(Self::out_of_range(display_hz, offset_hz));
+        }
         Ok(hw as u32)
+    }
+
+    /// The hardware frequency, refused unless the tuner can reach it.
+    ///
+    /// Every frequency sent to the receiver passes through here. The driver
+    /// does not check the range and the firmware accepts the request, so a
+    /// frequency outside it would be reported as tuned (#1098).
+    ///
+    /// The range is the one `airspy_rx` accepts: 24 MHz up to, but not
+    /// including, 1.9 GHz. Range Search plans inside the documented part of
+    /// it, which ends at 1.75 GHz (`tuner_bands`).
+    fn tunable_hz(display_hz: f64, offset_hz: f64) -> Result<u32, SourceError> {
+        let hw = Self::translated_hz(display_hz, offset_hz)?;
+        if AIRSPY_RX_FREQ_RANGE_HZ.contains(&hw) {
+            Ok(hw)
+        } else {
+            Err(Self::out_of_range(display_hz, offset_hz))
+        }
+    }
+
+    /// Whether a tune reaches a receiver now, not at the next start.
+    fn is_open(&self) -> bool {
+        #[cfg(test)]
+        if self.test_receiver.is_some() {
+            return true;
+        }
+        self.device.is_some()
     }
 
     /// Apply a hardware change only to a live session. An unopened source
@@ -334,8 +383,13 @@ impl AirspySource {
     }
 
     /// Validate both halves of the request before touching the running receiver.
+    /// A closed source stores the pair, and `start` checks what it commits.
     fn retune(&mut self, display_hz: f64, offset_hz: f64) -> Result<(), SourceError> {
-        let target = Self::translated_hz(display_hz, offset_hz)?;
+        let target = if self.is_open() {
+            Self::tunable_hz(display_hz, offset_hz)?
+        } else {
+            Self::translated_hz(display_hz, offset_hz)?
+        };
         let previous = self.hardware_freq_hz(self.frequency)?;
         self.change_if_open(Setting::Frequency(previous), Setting::Frequency(target))?;
         self.frequency = display_hz;
@@ -372,7 +426,7 @@ pub fn parse_device_serial(text: &str) -> Option<u64> {
 
 impl Source for AirspySource {
     fn name(&self) -> &'static str {
-        "Airspy"
+        RECEIVER_NAME
     }
 
     fn start(&mut self) -> Result<(), SourceError> {
@@ -386,12 +440,14 @@ impl Source for AirspySource {
         if self.device.is_some() {
             return Err(SourceError::AlreadyRunning);
         }
+        // Refuse a frequency the tuner cannot reach before the open.
+        let hardware_hz = Self::tunable_hz(self.frequency, self.converter_offset_hz)?;
         let session = self.open_selected()?;
 
         let (session, stream) = self.gain.preference.start_session(
             session,
             self.bias_tee,
-            |device| self.configure(device),
+            |device| self.configure(device, hardware_hz),
             Stream::start,
         )?;
         stream.resume(self.bias_tee);
@@ -417,7 +473,7 @@ impl Source for AirspySource {
 
     fn tune_fresh(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
         let previous = Setting::Frequency(self.hardware_freq_hz(self.frequency)?);
-        let next = Setting::Frequency(self.hardware_freq_hz(frequency_hz)?);
+        let next = Setting::Frequency(Self::tunable_hz(frequency_hz, self.converter_offset_hz)?);
         let session = self.device.as_mut().ok_or(SourceError::NotRunning)?;
         Stream::change_fresh(&mut self.stream, &mut session.device, previous, next)?;
         self.frequency = frequency_hz;

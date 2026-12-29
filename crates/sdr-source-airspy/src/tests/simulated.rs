@@ -4,6 +4,8 @@ use super::*;
 use libairspy_rs::{TransferError, commands::Command, test_util::SimulatedRadio};
 use std::time::Duration;
 
+mod range;
+
 fn tunes(radio: &SimulatedRadio) -> Vec<u32> {
     radio
         .requests()
