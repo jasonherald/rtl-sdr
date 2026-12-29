@@ -326,6 +326,13 @@ pub enum AcarsEnableError {
     /// The auto-recorder has an outstanding WEFAX tune to restore.
     #[error("ACARS cannot engage until the satellite pass returns the receiver")]
     SatelliteActive,
+
+    /// Orbcomm decoding holds the frontend at decimation 1. ACARS
+    /// forces the same decimation and would save Orbcomm's forced value
+    /// as the user's setting, so whichever lock was released first would
+    /// pull the decimation out from under the other (#1063).
+    #[error("ACARS cannot engage while Orbcomm decoding is on")]
+    OrbcommActive,
 }
 
 /// Current source-side configuration the airband-lock state
