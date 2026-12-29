@@ -54,7 +54,7 @@ All paths are under `crates/sdr-core/src/`.
 | `controller/commands.rs` (new) | Command groups, `handle_command`, one router per group, and the few handlers that combine several modules. |
 | `controller/iq_block.rs` (new) | `process_iq_block` and the stages that are not owned by a feature: read, record IQ, front end and FFT, VFO and demodulation. |
 | `controller/iq_block/taps.rs` (new) | Wideband decode taps and their statistics (ACARS, Orbcomm). |
-| `controller/iq_block/audio.rs` (new) | Everything done with a demodulated audio block. |
+| `controller/iq_block/post_demod.rs` (new) | Everything done with a demodulated audio block. Not named `audio.rs`: `controller/audio.rs` already exists. |
 | `controller/teardown.rs` (new) | `stop_source`, `cleanup`, `finish_lrpt_image`, the decoder resets. |
 | `controller/source.rs` | Module list and re-exports only. |
 | `controller/source/{rtl_tcp,open,signal_path,start,tune,rate,settings,switch}.rs` (new) | The former `source.rs`, by concern. |
@@ -181,9 +181,9 @@ fn one_command_from_each_group_reaches_its_handler() {
 ### Task 5: IQ block stages
 
 **Files:**
-- Create: `controller/iq_block.rs`, `controller/iq_block/taps.rs`, `controller/iq_block/audio.rs`
+- Create: `controller/iq_block.rs`, `controller/iq_block/taps.rs`, `controller/iq_block/post_demod.rs`
 - Modify: `controller.rs`, `controller/scanner.rs`
-- Test: `controller/tests/frontend_vfo.rs`
+- Test: `controller/tests/command_handlers/block_flow.rs` (it needs `RecordingSource`, which is private to `command_handlers.rs`)
 
 **Interfaces:**
 - Produces: `pub(super) fn process_iq_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, fft_shared: &SharedFftBuffer)` — same signature.
@@ -193,11 +193,11 @@ fn one_command_from_each_group_reaches_its_handler() {
   - `record_iq(state, dsp_tx, &block)`.
   - `run_frontend(state, dsp_tx, fft_shared, block.count) -> Option<usize>`; `None` on a front-end error. Calls `publish_fft(state, fft_shared)`.
   - `cluster::process` when a cluster session owns the receiver (unchanged, then return).
-  - `demodulate(state, dsp_tx, processed_count) -> ControlFlow<()>`; `Break` only when the VFO fails. Calls `taps::acars`, `taps::orbcomm`, `run_vfo(state, processed_count) -> Result<Option<usize>, _>`, the LRPT tap, `radio.process`, then `audio::audio_block(state, dsp_tx, audio_count)`.
+  - `demodulate(state, dsp_tx, processed_count) -> ControlFlow<()>`; `Break` only when the VFO fails. Calls `taps::acars`, `taps::orbcomm`, `run_vfo(state, processed_count) -> Result<Option<usize>, _>`, the LRPT tap, `radio.process`, then `post_demod::audio_block(state, dsp_tx, audio_count)`.
   - `scanner::sample_tick(state, dsp_tx, block.count)`.
-- `iq_block/audio.rs`: `audio_block` calls, in today's order, `publish_signal_level`, the APT, SSTV and WEFAX taps, `scanner::deliver_carrier`, `radio::publish_squelch_status`, `transcription::send_block`, `feed_audio_tap`, `record_audio`, `audio::play`.
+- `iq_block/post_demod.rs`: `audio_block` calls, in today's order, `publish_signal_level`, the APT, SSTV and WEFAX taps, `scanner::deliver_carrier`, `radio::publish_squelch_status`, `transcription::send_block`, `feed_audio_tap`, `record_audio`, `audio::play`.
 
-- [ ] **Step 1: Write the failing test** in `tests/frontend_vfo.rs`:
+- [ ] **Step 1: Write the tests** in `tests/command_handlers/block_flow.rs`, one per case: `a_vfo_failure_skips_the_scanner_tick` and `a_demodulated_block_feeds_the_scanner_tick`. A demodulator failure cannot be produced without a fake radio, so that half of the rule is kept by the comment in `process_iq_block` and by review:
 
 ```rust
 #[test]
