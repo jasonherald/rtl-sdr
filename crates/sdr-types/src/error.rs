@@ -94,9 +94,11 @@ impl std::fmt::Display for OutOfTunerRange {
                  {hardware} MHz at the {receiver}, {side} its {limit} MHz limit."
             );
         }
+        // An offset that rounds to no hertz is not shown, but it can still
+        // move the sum by a hertz, so the sum is the frequency to show.
         write!(
             f,
-            "{display} MHz is {side} this {receiver}'s {limit} MHz limit."
+            "{hardware} MHz is {side} this {receiver}'s {limit} MHz limit."
         )?;
         if below {
             write!(
@@ -344,6 +346,16 @@ mod tests {
         assert_eq!(
             refusal(8_080_000.0, 0.4),
             "8.080 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+    }
+
+    #[test]
+    fn an_offset_too_small_to_show_still_counts_in_the_frequency_shown() {
+        // 23,999,999.6 Hz alone would round up to the limit and be tuned.
+        assert_eq!(
+            refusal(23_999_999.6, -0.2),
+            "23.999999 MHz is below this Airspy's 24 MHz limit. \
              Enter the Upconverter Offset if an upconverter is fitted."
         );
     }
