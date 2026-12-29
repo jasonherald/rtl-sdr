@@ -1,6 +1,6 @@
 //! Orbcomm decode tap and the `SetOrbcomm*` command helper.
 
-use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing};
+use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span};
 
 /// Orbcomm channel-bank stats emission throttle. Same cadence as
 /// `crate::acars_airband_lock::ACARS_STATS_EMIT_INTERVAL_MS` — kept
@@ -405,5 +405,7 @@ fn force_orbcomm_decim(
         .map_err(|e| format!("frontend decim={decim}: {e}"))?;
     rebuild_frontend(state)?;
     rebuild_vfo_echoing(state, dsp_tx)?;
+    // The span stays, but the effective rate just changed (#1060).
+    report_rate_and_span(state, dsp_tx);
     Ok(())
 }

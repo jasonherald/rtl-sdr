@@ -57,6 +57,22 @@ fn drain(rx: &mpsc::Receiver<DspToUi>) -> Vec<DspToUi> {
     out
 }
 
+/// The last `(effective rate, spectrum span)` the UI was told in `events`,
+/// or `None` when either report is missing. The UI has no other way to learn
+/// them, and drops every spectrum frame whose span differs from the last one
+/// reported (#1060).
+fn last_report(events: &[DspToUi]) -> Option<(f64, f64)> {
+    let rate = events.iter().rev().find_map(|event| match event {
+        DspToUi::SampleRateChanged(hz) => Some(*hz),
+        _ => None,
+    })?;
+    let span = events.iter().rev().find_map(|event| match event {
+        DspToUi::DisplayBandwidth(hz) => Some(*hz),
+        _ => None,
+    })?;
+    Some((rate, span))
+}
+
 fn test_pre_lock_snapshot() -> crate::acars_airband_lock::PreLockSnapshot {
     crate::acars_airband_lock::PreLockSnapshot {
         source_rate_hz: 2_400_000.0,

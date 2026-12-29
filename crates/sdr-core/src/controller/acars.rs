@@ -3,7 +3,7 @@
 
 use super::{
     ACARS_NETWORK_DEFAULT_ADDR, AcarsOutputs, DspState, DspToUi, mpsc, on_tune_change,
-    rebuild_frontend, rebuild_vfo_echoing,
+    rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
 };
 
 /// ACARS decode tap. Mirrors `lrpt_decode_tap`'s shape: takes
@@ -156,6 +156,9 @@ pub(super) fn apply_acars_geometry(
     // the new channel can be suppressed and the restored
     // channel inherits the wrong floor. CR round 6 on PR #584.
     on_tune_change(state);
+    // Engage, release, rollback, re-lock and the post-start reassert
+    // all end here, and each one can change the source rate (#1060).
+    report_rate_and_span(state, dsp_tx);
     Ok(())
 }
 

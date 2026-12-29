@@ -123,6 +123,26 @@ pub(in crate::controller) fn rebuild_vfo_echoing(
     Ok(())
 }
 
+/// Tell the UI the effective rate (the source rate after the frontend's
+/// decimation) and the span the spectrum now covers. Call it after every
+/// change to the source rate or the frontend decimation, once the frontend
+/// is rebuilt.
+///
+/// The FFT covers the raw source rate, and each frame is stamped with it.
+/// The UI drops every frame whose span differs from the last
+/// `DisplayBandwidth` it was sent (#1164), so a rate change that is not
+/// reported stops the spectrum and waterfall until the next one that is
+/// (#1060).
+pub(in crate::controller) fn report_rate_and_span(
+    state: &DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) {
+    let _ = dsp_tx.send(DspToUi::SampleRateChanged(
+        state.frontend.effective_sample_rate(),
+    ));
+    let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
+}
+
 /// Compute the optimal power-of-2 decimation ratio to bring the sample rate
 /// close to the demod IF rate. The effective rate will be >= `if_rate` (never
 /// below, since undersampling causes aliasing).

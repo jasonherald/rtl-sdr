@@ -244,7 +244,7 @@ use orbcomm::{
 use scanner::{apply_scanner_commands, scanner_carrier_present};
 use source::{
     auto_decimation_ratio, on_tune_change, poll_rtl_tcp_connection_state, rebuild_frontend,
-    rebuild_vfo_echoing,
+    rebuild_vfo_echoing, report_rate_and_span,
 };
 use sstv::{SstvPassStats, sstv_decode_tap};
 use teardown::{
