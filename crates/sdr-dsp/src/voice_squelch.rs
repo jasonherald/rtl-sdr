@@ -398,56 +398,74 @@ const SYLLABIC_SLICES: usize = 10;
 const SYLLABIC_SLICE_SAMPLES: usize = VOICE_SQUELCH_RMS_WINDOW_SAMPLES / SYLLABIC_SLICES;
 const _: () = assert!(SYLLABIC_SLICE_SAMPLES * SYLLABIC_SLICES == VOICE_SQUELCH_RMS_WINDOW_SAMPLES);
 
-/// Ignore peak jitter below 1% from sampling between tone crests.
+/// Fractions of the whole window RMS. Ignore small changes caused
+/// by receiver noise and by sampling between the crests of a tone.
+const MIN_LEVEL_CHANGE: f32 = 0.02;
 const MIN_PEAK_CHANGE: f32 = 0.01;
+
+/// Weight the middle of each slice to reduce RMS ripple from partial
+/// tone cycles at the ends. The periodic Hann has mean 0.5, so double
+/// its weights to keep steady-state power on the original scale.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+static SLICE_WEIGHTS: std::sync::LazyLock<[f32; SYLLABIC_SLICE_SAMPLES]> =
+    std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            2.0 * crate::window::hann(i as f64, SYLLABIC_SLICE_SAMPLES as f64) as f32
+        })
+    });
 
 /// Accumulate exactly one verdict window. Starting fresh avoids residual
 /// energy from a previous word keeping the gate open in digital silence.
 #[derive(Default)]
 struct SyllabicWindow {
     peaks: [f32; SYLLABIC_SLICES],
-    energies: [f32; SYLLABIC_SLICES],
+    signal_energy: f32,
+    slice_energies: [f32; SYLLABIC_SLICES],
     envelope_energy: f32,
 }
 
 impl SyllabicWindow {
     #[allow(clippy::cast_precision_loss)]
-    fn modulated(&self, minimum_level_range: f32) -> bool {
+    fn has_level_changes(&self, signal_rms: f32, minimum_range: f32) -> bool {
         // Noise can have varying peaks even with steady power. Require
         // a corresponding change in the short-term RMS levels.
         let levels = self
-            .energies
+            .slice_energies
             .map(|s| (s / SYLLABIC_SLICE_SAMPLES as f32).sqrt());
         let loudest = levels.into_iter().fold(0.0, f32::max);
         let quietest = levels.into_iter().fold(f32::INFINITY, f32::min);
-        if loudest - quietest < minimum_level_range {
-            return false;
-        }
+        // A single edge can change two adjacent pairs. Require at
+        // least one more change, even if the onset spans a large range.
+        loudest - quietest >= minimum_range
+            && levels
+                .windows(2)
+                .filter(|w| (w[1] - w[0]).abs() > MIN_LEVEL_CHANGE * signal_rms)
+                .count()
+                >= 3
+    }
 
-        // A single step only changes two adjacent pairs. Require
-        // repeated changes across this window, relative to the level
-        // of each pair so quiet speech works too.
+    fn has_sustained_modulation(&self, signal_rms: f32) -> bool {
+        // Check the shape of the attack only after the RMS test.
+        // Use absolute steps in amplitude. Dividing by the previous
+        // level makes a rising syllable look like a decaying ramp.
         let mut changes = [0.0; SYLLABIC_SLICES - 1];
-        for (change, pair) in changes.iter_mut().zip(self.peaks.windows(2)) {
-            let scale = pair[0].max(pair[1]).max(SNR_OUT_OF_BAND_FLOOR);
-            *change = (pair[1] - pair[0]) / scale;
+        let mut count = 0;
+        for pair in self.peaks.windows(2) {
+            let delta = pair[1] - pair[0];
+            if delta.abs() > MIN_PEAK_CHANGE * signal_rms {
+                changes[count] = delta;
+                count += 1;
+            }
         }
-        if changes
-            .iter()
-            .filter(|delta| delta.abs() > MIN_PEAK_CHANGE)
-            .count()
-            <= changes.len() / 2
-        {
+        if count <= changes.len() / 2 {
             return false;
         }
-        // The receiver can settle gradually on a steady carrier. Skip
-        // the initial attack and reject a one-way ramp whose relative
-        // changes shrink every slice and fall by more than half.
-        let tail = &changes[1..];
-        let settling = tail
+        // The first two significant changes can straddle the onset,
+        // regardless of how many quiet slices came before. Reject
+        // a steady carrier if the rest settle in one direction.
+        let settling = changes[2..count]
             .windows(2)
-            .all(|w| w[0] * w[1] > 0.0 && w[1].abs() < w[0].abs())
-            && tail[tail.len() - 1].abs() < 0.5 * tail[0].abs();
+            .all(|w| w[0] * w[1] > 0.0 && w[1].abs() < w[0].abs());
         !settling
     }
 }
@@ -483,6 +501,7 @@ impl SyllabicDetector {
     /// The caller splits input at verdict boundaries. Index the slices
     /// by sample position, independent of how the source divides reads.
     fn push(&mut self, samples: &[f32], offset: usize) {
+        let weights = &*SLICE_WEIGHTS;
         for (i, &x) in samples.iter().enumerate() {
             let rectified = x.abs();
             let slice = (offset + i) / SYLLABIC_SLICE_SAMPLES;
@@ -490,7 +509,10 @@ impl SyllabicDetector {
             *peak = peak.max(rectified);
             let envelope = self.envelope_bpf.process_sample(rectified);
             self.window.envelope_energy += envelope * envelope;
-            self.window.energies[slice] += x * x;
+            let energy = x * x;
+            self.window.slice_energies[slice] +=
+                energy * weights[(offset + i) % SYLLABIC_SLICE_SAMPLES];
+            self.window.signal_energy += energy;
         }
     }
 
@@ -498,7 +520,7 @@ impl SyllabicDetector {
     fn verdict(&mut self) -> bool {
         let window = std::mem::take(&mut self.window);
         let n = VOICE_SQUELCH_RMS_WINDOW_SAMPLES as f32;
-        let signal_rms = (window.energies.iter().sum::<f32>() / n).sqrt();
+        let signal_rms = (window.signal_energy / n).sqrt();
         let envelope_rms = (window.envelope_energy / n).sqrt();
         // Look for at least the peak excursion of a sinusoid at the
         // reference RMS level. Relax this guard for sensitive settings,
@@ -507,7 +529,11 @@ impl SyllabicDetector {
         let reference = self.threshold.min(VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD);
         signal_rms >= SNR_OUT_OF_BAND_FLOOR
             && envelope_rms > self.threshold * signal_rms
-            && window.modulated(core::f32::consts::SQRT_2 * reference * signal_rms)
+            && window.has_level_changes(
+                signal_rms,
+                core::f32::consts::SQRT_2 * reference * signal_rms,
+            )
+            && window.has_sustained_modulation(signal_rms)
     }
 }
 

@@ -174,6 +174,20 @@ fn accepted_voice_opens_audio_and_transcription_together() {
 }
 
 #[test]
+fn sequential_off_and_snr_preserve_in_band_call_and_dwell_timing() {
+    // A steady tone is intentional here. Only Syllabic checks cadence.
+    for (voice, delay) in [(Off, 1), (SNR, 10)] {
+        let mut scan = Visit::new(Mode::Sequential, voice, None, false);
+        scan.send(Steady(VOICE_HZ), None, START, 150);
+        assert_eq!(scan.first_audio(30), START + delay, "{voice:?}");
+
+        let mut quiet = Visit::new(Mode::Sequential, voice, None, false);
+        // 30 ms settling and 100 ms dwell on a quiet bookmark.
+        assert_eq!(quiet.rejected(20), 13, "{voice:?}");
+    }
+}
+
+#[test]
 fn a_bookmark_can_disable_device_voice_filtering_without_extra_dwell() {
     let mut scan = Visit::new(Mode::Sequential, SNR, Some(Off), false);
     scan.send(OUTSIDE, None, START, 200);
