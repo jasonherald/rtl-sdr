@@ -1,6 +1,8 @@
 use super::*;
 use crate::cluster::{ScanCluster, tests::nfm};
 
+mod replies;
+
 const RATE: f64 = 200_000.0;
 const SNR: VoiceSquelchMode = VoiceSquelchMode::Snr { threshold_db: 6.0 };
 const OPEN: GateReport = GateReport {
