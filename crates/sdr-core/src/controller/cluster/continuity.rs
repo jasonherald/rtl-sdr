@@ -65,6 +65,8 @@ fn stream_marker(
             .map(Continuity::Rtl)
             .ok_or("RTL-SDR did not start a fresh IQ stream")
     } else {
+        // Taken after the tune: a restarted stream begins its read marker at
+        // the loss already counted, which the first clean block repeats.
         source
             .iq_loss()
             .map(|loss| Continuity::Airspy(loss.read))

@@ -8,6 +8,7 @@ use sdr_scanner::range::{
 use sdr_transcription::TranscriptionInput::{ChannelChanged, Samples, SquelchOpened};
 
 mod audio;
+mod continuity;
 mod lifecycle;
 mod tones;
 

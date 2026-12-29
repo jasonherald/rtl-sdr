@@ -65,7 +65,10 @@ pub struct IqLossSnapshot {
     pub unplaced_driver: u64,
     /// Loss preceding the most recently enqueued block.
     pub queued: IqLoss,
-    /// Loss preceding the samples in the last nonempty read.
+    /// Loss preceding the samples in the last nonempty read. When the
+    /// source drops what it had queued, as for a tune that restarts the
+    /// stream, this moves to the loss counted so far. From there it changes
+    /// only for loss inside the samples the reader receives.
     pub read: IqLoss,
 }
 
