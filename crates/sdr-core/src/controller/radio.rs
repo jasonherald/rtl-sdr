@@ -210,3 +210,137 @@ pub(super) fn bandwidth_for_mode(config: &sdr_radio::demod::DemodConfig, request
         requested
     }
 }
+
+/// Handle `UiToDsp::SetSquelch`.
+pub(super) fn handle_set_squelch(state: &mut DspState, level: f32) {
+    tracing::debug!(squelch_db = level, "set squelch level");
+    state.radio.set_squelch(level);
+}
+
+/// Handle `UiToDsp::SetSquelchEnabled`.
+pub(super) fn handle_set_squelch_enabled(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set squelch enabled");
+    state.radio.set_squelch_enabled(enabled);
+}
+
+/// Handle `UiToDsp::SetAutoSquelch`.
+pub(super) fn handle_set_auto_squelch(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set auto-squelch");
+    state.radio.set_auto_squelch_enabled(enabled);
+}
+
+/// Handle `UiToDsp::SetDeemphasis`.
+pub(super) fn handle_set_deemphasis(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    mode: sdr_radio::DeemphasisMode,
+) {
+    tracing::debug!(?mode, "set deemphasis");
+    if let Err(e) = state.radio.set_deemp_mode(mode) {
+        tracing::warn!("set deemphasis failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Deemphasis failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetNbEnabled`.
+pub(super) fn handle_set_nb_enabled(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set noise blanker");
+    state.radio.if_chain_mut().set_nb_enabled(enabled);
+}
+
+/// Handle `UiToDsp::SetFmIfNrEnabled`.
+pub(super) fn handle_set_fm_if_nr_enabled(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set FM IF NR");
+    state.radio.if_chain_mut().set_fm_if_nr_enabled(enabled);
+}
+
+/// Handle `UiToDsp::SetNbLevel`.
+pub(super) fn handle_set_nb_level(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    level: f32,
+) {
+    tracing::debug!(level, "set noise blanker level");
+    if let Err(e) = state.radio.if_chain_mut().set_nb_level(level) {
+        tracing::warn!("set NB level failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("NB level failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetWfmStereo`.
+pub(super) fn handle_set_wfm_stereo(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set WFM stereo");
+    state.radio.set_wfm_stereo(enabled);
+}
+
+/// Handle `UiToDsp::SetHighPass`.
+pub(super) fn handle_set_high_pass(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set high-pass filter");
+    state.radio.set_high_pass_enabled(enabled);
+}
+
+/// Handle `UiToDsp::SetNotchEnabled`.
+pub(super) fn handle_set_notch_enabled(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set notch filter");
+    state.radio.set_notch_enabled(enabled);
+}
+
+/// Handle `UiToDsp::SetNotchFrequency`.
+pub(super) fn handle_set_notch_frequency(state: &mut DspState, freq: f32) {
+    tracing::debug!(freq, "set notch frequency");
+    state.radio.set_notch_frequency(freq);
+}
+
+/// Handle `UiToDsp::SetCtcssMode`.
+pub(super) fn handle_set_ctcss_mode(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    mode: sdr_radio::af_chain::CtcssMode,
+) {
+    tracing::debug!(?mode, "set CTCSS mode");
+    if let Err(e) = state.radio.set_ctcss_mode(mode) {
+        tracing::warn!("CTCSS mode set failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("CTCSS mode failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetCtcssThreshold`.
+pub(super) fn handle_set_ctcss_threshold(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    threshold: f32,
+) {
+    tracing::debug!(threshold, "set CTCSS threshold");
+    if let Err(e) = state.radio.set_ctcss_threshold(threshold) {
+        tracing::warn!("CTCSS threshold set failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("CTCSS threshold failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetVoiceSquelchMode`.
+pub(super) fn handle_set_voice_squelch_mode(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    mode: sdr_dsp::voice_squelch::VoiceSquelchMode,
+) {
+    tracing::debug!(?mode, "set voice squelch mode");
+    if let Err(e) = state.radio.set_voice_squelch_mode(mode) {
+        tracing::warn!("voice squelch mode set failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Voice squelch failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetVoiceSquelchThreshold`.
+pub(super) fn handle_set_voice_squelch_threshold(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    threshold: f32,
+) {
+    tracing::debug!(threshold, "set voice squelch threshold");
+    if let Err(e) = state.radio.set_voice_squelch_threshold(threshold) {
+        tracing::warn!("voice squelch threshold set failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!(
+            "Voice squelch threshold failed: {e}"
+        )));
+    }
+}

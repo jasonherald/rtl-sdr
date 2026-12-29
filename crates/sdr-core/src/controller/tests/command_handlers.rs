@@ -4,6 +4,7 @@ mod airspy_gain;
 mod manual_tune;
 mod power;
 mod read_wait;
+mod routing;
 mod scanner_offset;
 
 // Coverage for the #816 PR B command handlers CodeRabbit flagged as

@@ -395,3 +395,25 @@ pub(super) fn sstv_mode_label(mode: slowrx::SstvMode) -> &'static str {
         _ => "SSTV",
     }
 }
+
+/// Handle `UiToDsp::SetSstvImage`.
+pub(super) fn handle_set_sstv_image(
+    state: &mut DspState,
+    handle: sdr_radio::sstv_image::SstvImageHandle,
+) {
+    tracing::info!("SSTV image handle attached — decoder tap will push lines");
+    state.sstv_image = Some(handle);
+    // Decoder state intentionally NOT dropped here —
+    // same contract as `SetLrptImage`. The handle is
+    // a long-lived singleton; re-attaching is a no-op
+    // for the decoder. Lifecycle stays owned by the
+    // source-stop cleanup path. Per epic #472.
+}
+
+/// Handle `UiToDsp::ClearSstvImage`.
+pub(super) fn handle_clear_sstv_image(state: &mut DspState) {
+    tracing::info!("SSTV image handle cleared — line writes silently discarded");
+    state.sstv_image = None;
+    // Decoder stays alive — mirrors `ClearLrptImage`.
+    // Per epic #472.
+}

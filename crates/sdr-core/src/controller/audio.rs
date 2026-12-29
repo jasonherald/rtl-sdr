@@ -2,8 +2,8 @@
 
 use super::{
     AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AudioSinkSlot, AudioSinkType, DspState, DspToUi,
-    IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, apply_scanner_commands, mpsc,
-    stop_transcription,
+    IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, apply_scanner_commands, iq_loss,
+    mpsc, stop_transcription,
 };
 use sdr_types::{Protocol, SinkError};
 
@@ -471,6 +471,57 @@ fn handle_sink_error(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &S
     } else {
         tracing::debug!("audio write: {e}");
     }
+}
+
+/// Handle `UiToDsp::SetVolume`.
+pub(super) fn handle_set_volume(state: &mut DspState, vol: f32) {
+    tracing::debug!(volume = vol, "set volume");
+    state.volume = vol;
+}
+
+/// Handle `UiToDsp::SetAudioDevice`.
+pub(super) fn handle_set_audio_device(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    node_name: &str,
+) {
+    tracing::info!(target_node = %node_name, "set audio device");
+    // Persist the UID so a future Network → Local
+    // sink-type swap can re-apply the user's pick
+    // instead of falling back to the system default.
+    // Per issue #247.
+    node_name.clone_into(&mut state.audio_device_uid);
+    if let Err(e) = state.audio_sink.set_target(node_name) {
+        tracing::warn!("audio device switch failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Audio device switch failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::StartSatelliteAudioRecording`.
+pub(super) fn handle_start_satellite_audio_recording(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    path: std::path::PathBuf,
+) {
+    // A fatal read can queue SourceStopped behind the tune ack.
+    // Check ownership before opening a file or touching other taps.
+    if state.wefax_handoff.is_some() && state.running && state.source.is_some() {
+        handle_start_audio_recording(state, dsp_tx, path);
+    }
+}
+
+/// Handle `UiToDsp::StopAudioRecording`.
+pub(super) fn handle_stop_audio_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    tracing::info!("stop audio recording");
+    // Drop the writer — `Drop` finalizes the WAV header.
+    state.audio_writer = None;
+    let _ = dsp_tx.send(DspToUi::AudioRecordingStopped);
+}
+
+/// Handle `UiToDsp::StopIqRecording`.
+pub(super) fn handle_stop_iq_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    tracing::info!("stop IQ recording");
+    iq_loss::stop_recording(state, dsp_tx, None);
 }
 
 #[cfg(test)]

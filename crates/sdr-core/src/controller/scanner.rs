@@ -2,7 +2,8 @@
 //! DSP state and reports the active channel to the UI.
 
 use super::{
-    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, mpsc, stop_any_recording,
+    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, cluster, mpsc,
+    stop_any_recording,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -433,4 +434,60 @@ pub(super) fn handoff_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspT
             ScannerMutexReason::RecordingStoppedForScanner,
         ));
     }
+}
+
+/// Handle `UiToDsp::SetScannerEnabled`. Sequential scanning cannot start
+/// while Range Search owns the receiver.
+pub(super) fn handle_scanner_switch(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    enabled: bool,
+) {
+    if enabled && cluster::range_active(state) {
+        let _ = dsp_tx.send(DspToUi::Error(
+            "Stop Range Search before scanning bookmarks".into(),
+        ));
+        return;
+    }
+    handle_set_scanner_enabled(state, dsp_tx, enabled);
+    if !enabled {
+        acknowledge_stop(state, dsp_tx);
+    }
+}
+
+/// Handle `UiToDsp::UpdateScannerChannels`.
+pub(super) fn handle_update_scanner_channels(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    channels: Vec<sdr_scanner::ScannerChannel>,
+) {
+    state.scanner_channels.clone_from(&channels);
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::ChannelsChanged(channels));
+    apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Handle `UiToDsp::LockoutScannerChannel`.
+pub(super) fn handle_lockout_scanner_channel(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    key: sdr_scanner::ChannelKey,
+) {
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::LockoutChannel(key));
+    apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Handle `UiToDsp::UnlockScannerChannel`.
+pub(super) fn handle_unlock_scanner_channel(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    key: sdr_scanner::ChannelKey,
+) {
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::UnlockChannel(key));
+    apply_scanner_commands(state, dsp_tx, cmds);
 }

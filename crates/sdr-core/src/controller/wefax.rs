@@ -246,6 +246,21 @@ fn presence_edge(last: &mut Option<bool>, current: bool) -> Option<bool> {
     }
 }
 
+/// Handle `UiToDsp::SetWefaxImage`.
+pub(super) fn handle_set_wefax_image(state: &mut DspState, handle: WefaxImageHandle) {
+    tracing::info!("WEFAX image handle attached — decoder tap will push lines");
+    state.wefax_image = Some(handle);
+    // Decoder state intentionally NOT dropped here — same
+    // contract as `SetSstvImage`. Issue #877.
+}
+
+/// Handle `UiToDsp::ClearWefaxImage`.
+pub(super) fn handle_clear_wefax_image(state: &mut DspState) {
+    tracing::info!("WEFAX image handle cleared — line writes silently discarded");
+    state.wefax_image = None;
+    // Decoder stays alive — mirrors `ClearSstvImage`. Issue #877.
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

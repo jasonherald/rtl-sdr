@@ -146,3 +146,15 @@ pub(in crate::controller) fn handle_set_decimation(
         let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
     }
 }
+
+/// Handle `UiToDsp::RestoreSampleRates`.
+pub(in crate::controller) fn handle_restore_sample_rates(
+    state: &mut DspState,
+    rtl_hz: f64,
+    airspy_hz: u32,
+) {
+    if !state.running && rtl_hz.is_finite() && rtl_hz > 0.0 && airspy_hz > 0 {
+        state.rtl_rate_hz = rtl_hz;
+        state.airspy_rate_hz = Some(f64::from(airspy_hz));
+    }
+}

@@ -1,6 +1,8 @@
 //! Per-receiver settings: gain, direct sampling, device list, file looping.
 
-use super::{DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN, DspState, DspToUi, SourceType, mpsc};
+use super::{
+    AirspyUnit, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN, DspState, DspToUi, SourceType, bias, mpsc,
+};
 
 /// Handler for `UiToDsp::SetGain`, extracted from `handle_command`
 /// (#816 PR B).
@@ -156,5 +158,90 @@ pub(in crate::controller) fn handle_set_gain_by_index(
             tracing::warn!("set gain by index failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Set gain failed: {e}")));
         }
+    }
+}
+
+/// Handle `UiToDsp::SetNetworkConfig`.
+pub(in crate::controller) fn handle_set_network_config(
+    state: &mut DspState,
+    hostname: String,
+    port: u16,
+    protocol: sdr_types::Protocol,
+) {
+    tracing::debug!(%hostname, port, ?protocol, "set network config");
+    state.network_host = hostname;
+    state.network_port = port;
+    state.network_protocol = protocol;
+}
+
+/// Handle `UiToDsp::SetFilePath`.
+pub(in crate::controller) fn handle_set_file_path(state: &mut DspState, path: std::path::PathBuf) {
+    tracing::debug!(?path, "set file path");
+    state.file_path = path;
+}
+
+/// Handle `UiToDsp::SetAirspyUnit`.
+pub(in crate::controller) fn handle_set_airspy_unit(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    unit: AirspyUnit,
+) {
+    state.airspy_unit = unit;
+    if state.source_type == SourceType::Airspy {
+        bias::selection_changed(state, dsp_tx);
+    }
+}
+
+/// Handle `UiToDsp::SetOffsetTuning`.
+pub(in crate::controller) fn handle_set_offset_tuning(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    enabled: bool,
+) {
+    tracing::debug!(enabled, "set offset tuning");
+    // Persist FIRST so a dispatch with no live source
+    // survives until `open_source` runs. Per #551.
+    state.offset_tuning_enabled = enabled;
+    if let Some(source) = &mut state.source
+        && let Err(e) = source.set_offset_tuning(enabled)
+    {
+        tracing::warn!("set offset tuning failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Offset tuning failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetRtlAgc`.
+pub(in crate::controller) fn handle_set_rtl_agc(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    enabled: bool,
+) {
+    tracing::debug!(enabled, "set RTL AGC");
+    // Persist FIRST so a dispatch with no live source
+    // survives until `open_source` runs. Per #551.
+    state.rtl_agc_enabled = enabled;
+    if let Some(source) = &mut state.source
+        && let Err(e) = source.set_rtl_agc(enabled)
+    {
+        tracing::warn!("set RTL AGC failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("RTL AGC failed: {e}")));
+    }
+}
+
+/// Handle `UiToDsp::SetPpmCorrection`.
+pub(in crate::controller) fn handle_set_ppm_correction(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    ppm: i32,
+) {
+    tracing::debug!(ppm, "set PPM correction");
+    // Persist FIRST so a dispatch with no live source
+    // survives until `open_source` runs. Per #551.
+    state.ppm_correction = ppm;
+    if let Some(source) = &mut state.source
+        && let Err(e) = source.set_ppm_correction(ppm)
+    {
+        tracing::warn!("set PPM correction failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("PPM correction failed: {e}")));
     }
 }

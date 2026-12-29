@@ -4,7 +4,7 @@
 
 **Goal:** Bring `handle_command`, `process_iq_block` and every `sdr-core` controller file except the `DspState` constructor under the size limits, by moving code only.
 
-**Architecture:** `handle_command` becomes a seven-line router over named command groups; one router function per group calls one handler per command. `process_iq_block` becomes a sequence of stage functions. `controller/source.rs` becomes a directory of files split by concern. No statement changes order and no behaviour changes.
+**Architecture:** `handle_command` becomes a short router over eight named command groups; one router function per group calls one handler per command. `process_iq_block` becomes a sequence of stage functions. `controller/source.rs` becomes a directory of files split by concern. No statement changes order and no behaviour changes.
 
 **Tech Stack:** Rust 2024, `sdr-core` crate, `lizard` 1.26 for size checks.
 
@@ -65,19 +65,20 @@ All paths are under `crates/sdr-core/src/`.
 
 ## Command groups
 
-Every `UiToDsp` variant belongs to exactly one group. Each group is a `macro_rules!` pattern in `commands.rs`.
+Every `UiToDsp` variant belongs to exactly one group. Each group is a `macro_rules!` pattern in `commands/groups.rs` (the table is its own file so `commands.rs` stays well under 500 lines). Device settings are two groups, `device` and `tuner`: one router for all 22 measured over the function limit.
 
 | Group macro | Router | Commands |
 |---|---|---|
 | `source_commands!` | `route_source` | `Start`, `Stop`, `Shutdown`, `Tune`, `TryWefaxTune`, `TrySatelliteTune`, `RestoreSatelliteTune`, `RestoreSampleRates`, `SetSampleRate`, `SetDecimation`, `SetVfoOffset`, `SetConverterOffset` |
-| `device_commands!` | `route_device` | `SetSourceType`, `SetNetworkConfig`, `SetRtlTcpClientConfig`, `SetFilePath`, `SetFileLooping`, `SetAirspyUnit`, `RefreshAirspyDevices`, `DisconnectRtlTcp`, `RetryRtlTcpNow`, `RetryRtlTcpWithTakeover`, `SetDirectSampling`, `SetOffsetTuning`, `SetRtlAgc`, `SetPpmCorrection`, `RestoreTunerGains`, `SetAirspyGain`, `SetGain`, `SetAgc`, `SetSoftwareAgc`, `SetGainByIndex`, `RestoreBiasPreferences`, `SetBiasTee` |
+| `device_commands!` | `route_device` | `SetSourceType`, `SetNetworkConfig`, `SetRtlTcpClientConfig`, `SetFilePath`, `SetFileLooping`, `SetAirspyUnit`, `RefreshAirspyDevices`, `DisconnectRtlTcp`, `RetryRtlTcpNow`, `RetryRtlTcpWithTakeover` |
+| `tuner_commands!` | `route_tuner` | `SetDirectSampling`, `SetOffsetTuning`, `SetRtlAgc`, `SetPpmCorrection`, `RestoreTunerGains`, `SetAirspyGain`, `SetGain`, `SetAgc`, `SetSoftwareAgc`, `SetGainByIndex`, `RestoreBiasPreferences`, `SetBiasTee` |
 | `signal_commands!` | `route_signal` | `SetDemodMode`, `SetBandwidth`, `SetSquelch`, `SetSquelchEnabled`, `SetAutoSquelch`, `SetDeemphasis`, `SetNbEnabled`, `SetNbLevel`, `SetFmIfNrEnabled`, `SetWfmStereo`, `SetHighPass`, `SetNotchEnabled`, `SetNotchFrequency`, `SetCtcssMode`, `SetCtcssThreshold`, `SetVoiceSquelchMode`, `SetVoiceSquelchThreshold`, `SetDcBlocking`, `SetIqInversion`, `SetIqCorrection`, `SetFftSize`, `SetWindowFunction`, `SetFftRate`, `SetFftEnabled` |
 | `output_commands!` | `route_output` | `SetVolume`, `SetAudioDevice`, `SetAudioSinkType`, `SetNetworkSinkConfig`, `StartAudioRecording`, `StartSatelliteAudioRecording`, `StopAudioRecording`, `StartIqRecording`, `StopIqRecording`, `EnableAudioTap`, `DisableAudioTap`, `EnableTranscription`, `DisableTranscription` |
 | `imaging_commands!` | `route_imaging` | `SetLrptImage`, `SetLrptDownlink`, `BeginLrptPass`, `FinalizeLrptPass`, `ClearLrptImage`, `SetSstvImage`, `ClearSstvImage`, `SetWefaxImage`, `ClearWefaxImage`, `ResetWefaxDecoder`, `ResetImagingDecoders` |
 | `scan_commands!` | `route_scan` | `SetScannerEnabled`, `UpdateScannerChannels`, `LockoutScannerChannel`, `UnlockScannerChannel`, `InspectRange`, `StartRangeSearch`, `RangeSearch`, `StartBookmarkCluster`, `StartClusterWindow`, `StartClusterScan` |
 | `decoder_commands!` | `route_decoder` | `SetAcarsEnabled`, `SetAcarsRegion`, `SetAcarsJsonlEnabled`, `SetAcarsJsonlPath`, `SetAcarsNetworkEnabled`, `SetAcarsNetworkAddr`, `SetAcarsStationId`, `SetOrbcommEnabled` |
 
-**How exhaustiveness is kept.** `handle_command` matches on the seven group macros and has no wildcard, so a new variant fails to compile until it is in a group. Each router matches its own commands by name and ends with `commands_outside!(<group>) => misrouted("<group>")`, where `commands_outside!` expands to the other six group macros. A router therefore has no wildcard either: a variant that is in its group but has no arm fails to compile. `misrouted` logs an error and is unreachable while `handle_command` routes each group to its own router.
+**How exhaustiveness is kept.** `handle_command` matches on the eight group macros and has no wildcard, so a new variant fails to compile until it is in a group. Each router matches its own commands by name and ends with `commands_outside!(<group>) => misrouted("<group>")`, where `commands_outside!` expands to the other seven group macros. A router therefore has no wildcard either: a variant that is in its group but has no arm fails to compile. `misrouted` logs an error and is unreachable while `handle_command` routes each group to its own router.
 
 `commands_outside!` joins macros with `|`, which `clippy::unnested_or_patterns` reports. `commands.rs` allows that one lint for the module, with the reason.
 
@@ -148,8 +149,9 @@ fn sequential_scanning_is_refused_while_range_search_runs() {
 
 #[test]
 fn one_command_from_each_group_reaches_its_handler() {
-    // Seven commands, one per group, each with an effect visible in state:
-    // Shutdown (shutdown_reply), SetPpmCorrection (ppm_correction),
+    // Eight commands, one per group, each with an effect visible in state:
+    // Shutdown (shutdown_reply), SetFilePath (file_path),
+    // SetPpmCorrection (ppm_correction),
     // SetSquelchEnabled (radio), SetVolume (volume), ClearSstvImage
     // (sstv_image), UpdateScannerChannels (scanner_channels),
     // SetAcarsStationId (acars_outputs or its ack).
@@ -157,9 +159,9 @@ fn one_command_from_each_group_reaches_its_handler() {
 ```
 
 - [ ] **Step 2:** Run them on the unchanged `handle_command`. Expected: both PASS. They pin today's behaviour; they must still pass after the move.
-- [ ] **Step 3:** Create `commands.rs` with the seven group macros, `commands_outside!`, `handle_command`, the seven routers, `misrouted` and the five combined handlers. Move each inline arm body into its handler without changing it.
+- [ ] **Step 3:** Create `commands/groups.rs` with the eight group macros and `commands_outside!`, and `commands.rs` with `handle_command`, the eight routers, `misrouted` and the five combined handlers. Move each inline arm body into its handler without changing it.
 - [ ] **Step 4: Check exhaustiveness by breaking it.** Temporarily remove one variant from a group macro: expected compile error at `handle_command` naming the variant. Restore it. Temporarily remove one arm from a router: expected compile error at that router naming the variant. Restore it.
-- [ ] **Step 5:** Gates. Expected: baseline test counts plus two; `handle_command` and every router ≤ 44 NLOC; `commands.rs` ≤ 500 NLOC.
+- [ ] **Step 5:** Gates. Expected: baseline test counts plus six (the two routing tests and four tests of extracted setters no existing test sends); `handle_command` and every router ≤ 44 NLOC; `commands.rs` ≤ 500 NLOC.
 - [ ] **Step 6:** Commit: `Route controller commands through per-group routers`.
 
 ### Task 4: Teardown module

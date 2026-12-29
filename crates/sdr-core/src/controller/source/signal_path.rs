@@ -183,3 +183,45 @@ pub(in crate::controller) fn handle_set_window_function(
         }
     }
 }
+
+/// Handle `UiToDsp::SetDcBlocking`.
+pub(in crate::controller) fn handle_set_dc_blocking(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set DC blocking");
+    state.dc_blocking = enabled;
+    if let Err(e) = state.frontend.set_dc_blocking(enabled) {
+        tracing::warn!("set DC blocking failed: {e}");
+    }
+}
+
+/// Handle `UiToDsp::SetIqInversion`.
+pub(in crate::controller) fn handle_set_iq_inversion(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set IQ inversion");
+    state.invert_iq = enabled;
+    state.frontend.set_invert_iq(enabled);
+}
+
+/// Handle `UiToDsp::SetIqCorrection`.
+pub(in crate::controller) fn handle_set_iq_correction(state: &mut DspState, enabled: bool) {
+    // Adaptive I/Q-imbalance (image) correction — its own
+    // pipeline stage, NOT the DC blocker. The two used to share
+    // `state.dc_blocking`, so the startup replay of this switch
+    // (default off) silently disabled DC blocking (default on)
+    // on every launch. Per #692.
+    tracing::debug!(enabled, "set IQ correction");
+    state.iq_correction = enabled;
+    state.frontend.set_iq_correction(enabled);
+}
+
+/// Handle `UiToDsp::SetFftRate`.
+pub(in crate::controller) fn handle_set_fft_rate(state: &mut DspState, fps: f64) {
+    tracing::debug!(fps, "set FFT rate");
+    state.fft_rate = fps;
+    state.frontend.set_fft_rate(fps);
+}
+
+/// Handle `UiToDsp::SetFftEnabled`.
+pub(in crate::controller) fn handle_set_fft_enabled(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set FFT enabled");
+    state.fft_enabled = enabled;
+    state.frontend.set_fft_enabled(enabled);
+}

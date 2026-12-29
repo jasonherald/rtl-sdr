@@ -1,7 +1,9 @@
 //! Meteor-M LRPT decode tap — bridges the post-VFO IQ buffer into the
 //! QPSK demod / FEC pipeline and the shared `LrptImage` assembler.
 
-use super::{Complex, DspState, LrptDecoder, LrptDownlink};
+use super::{
+    Complex, DspState, DspToUi, LrptDecoder, LrptDownlink, WefaxHandoff, finish_lrpt_image, mpsc,
+};
 
 /// Meteor-M LRPT decode tap — IQ counterpart of [`apt_decode_tap`].
 /// Lazy-initialises the decoder against the shared
@@ -121,4 +123,35 @@ pub(super) fn handle_clear_lrpt_image(state: &mut DspState) {
     // contract; an earlier draft contradicted it by
     // dropping the decoder here. Per CodeRabbit
     // round 1 on PR #543.
+}
+
+/// Handle `UiToDsp::BeginLrptPass`.
+pub(super) fn handle_begin_lrpt_pass(
+    state: &mut DspState,
+    image: &sdr_radio::lrpt_image::LrptImage,
+    from_wefax: bool,
+) {
+    // Ordered after `SetLrptDownlink` on this queue, so any
+    // held-back rows of the previous profile's decoder have
+    // already been flushed into `image` (CR on PR #806).
+    if from_wefax && !matches!(state.wefax_handoff, Some(WefaxHandoff::Tuned)) {
+        // The tune may have been lost before this queued reset.
+        // Discard live rows without revoking a stopped manual pass.
+        image.reset_decoder();
+    } else {
+        image.begin_scheduled_pass();
+        // Even an unchanged downlink can have pending rows
+        // from an earlier pass. Start its assembler afresh.
+        state.lrpt_decoder = None;
+        state.lrpt_init_failed = false;
+        if from_wefax {
+            state.wefax_handoff = Some(WefaxHandoff::Lrpt);
+        }
+    }
+}
+
+/// Handle `UiToDsp::FinalizeLrptPass`.
+pub(super) fn handle_finalize_lrpt_pass(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    let image = finish_lrpt_image(state);
+    let _ = dsp_tx.send(DspToUi::LrptPassFinalized(image));
 }
