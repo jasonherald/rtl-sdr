@@ -401,6 +401,8 @@ mod tests {
 
         state.center_freq = 6_340_500.0;
         super::super::source::commit_center_tune(&mut state, 9_110_000.0);
+        assert!(state.wefax_decoder.is_none());
+        assert!(state.wefax_presence.is_none());
         assert!(super::init_wefax_decoder(&mut state));
         state.wefax_mono_buf = tone_block(1900.0);
         for _ in 0..15 {
