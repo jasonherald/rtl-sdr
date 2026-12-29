@@ -143,25 +143,111 @@ fn syllabic_detects_syllable_rate_modulation() {
     );
 }
 
-#[test]
-fn syllabic_rejects_continuous_tone() {
-    let mut vs = VoiceSquelch::new(
-        VoiceSquelchMode::Syllabic {
-            threshold: VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD,
-        },
+fn syllabic(threshold: f32) -> VoiceSquelch {
+    VoiceSquelch::new(
+        VoiceSquelchMode::Syllabic { threshold },
         VOICE_SQUELCH_SAMPLE_RATE_HZ,
     )
-    .unwrap();
+    .unwrap()
+}
 
-    // Pure 1 kHz tone with constant amplitude — no syllabic
-    // modulation. Envelope is flat after the rectifier so
-    // the 4 Hz BPF sees ~0 energy.
+#[test]
+fn syllabic_rejects_continuous_tone() {
     let signal = tone(1_000.0, 0.5, 2_000);
-    vs.accept_samples(&signal);
-    assert!(
-        !vs.is_open(),
-        "syllabic detector should reject a continuous unmodulated tone"
-    );
+    for threshold in [VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD, 0.5, 0.05] {
+        let mut gate = syllabic(threshold);
+        for read in [480, 137] {
+            for (i, block) in signal.chunks(read).enumerate() {
+                assert!(
+                    !gate.accept_samples(block),
+                    "{threshold}, read {read}, block {i}"
+                );
+            }
+            assert!(gate.accept_samples(&syllable_modulated(1_000.0, 4.0, 500)));
+            gate.reset();
+            assert!(!gate.is_open());
+        }
+    }
+}
+
+#[test]
+fn syllabic_ignores_isolated_edges_including_mid_window_level_changes() {
+    for hz in [317.0, 1_000.0, 2_537.0] {
+        let mut signal = tone(hz, 0.5, 2_000);
+        signal[..1_237].fill(0.0);
+        for sample in &mut signal[17_331..36_057] {
+            *sample *= 0.1;
+        }
+        signal[53_011..66_666].fill(0.0);
+        signal[83_123..].fill(0.0);
+        assert!(
+            gate_trajectory(&signal, 173).iter().all(|&(_, open)| !open),
+            "{hz} Hz"
+        );
+    }
+}
+
+#[test]
+fn syllabic_rejects_a_tone_with_a_settling_gain_and_accepts_shallow_modulation() {
+    let mut ramp = tone(1_000.0, 0.5, 500);
+    let mut shallow = ramp.clone();
+    for (i, (a, b)) in ramp.iter_mut().zip(&mut shallow).enumerate() {
+        let t = i as f32 / VOICE_SQUELCH_SAMPLE_RATE_HZ;
+        *a *= 1.0 - (-40.0 * t).exp();
+        *b *= 1.0 + 0.2 * (core::f32::consts::TAU * 4.0 * t).cos();
+    }
+    assert!(gate_trajectory(&ramp, 480).iter().all(|&(_, open)| !open));
+    assert!(gate_trajectory(&shallow, 480).iter().all(|&(_, open)| open));
+}
+
+#[test]
+fn strict_syllabic_accepts_a_short_modulated_signal_without_a_second_threshold() {
+    let mut gate = syllabic(0.5);
+    let mut signal = tone(1_000.0, 0.5, 300);
+    for (i, sample) in signal.iter_mut().enumerate() {
+        let t = i as f32 / VOICE_SQUELCH_SAMPLE_RATE_HZ;
+        *sample *= 1.0 - 0.5 * (core::f32::consts::TAU * 4.0 * t).sin();
+    }
+    for window in signal.chunks(VOICE_SQUELCH_RMS_WINDOW_SAMPLES) {
+        assert!(gate.accept_samples(window));
+    }
+}
+
+#[test]
+fn syllabic_reset_discards_a_partial_word_and_its_hold() {
+    let mut gate = syllabic(VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD);
+    assert!(gate.accept_samples(&syllable_modulated(1_000.0, 4.0, 173)));
+    gate.reset();
+    for chunk in tone(1_000.0, 0.5, 800).chunks(113) {
+        assert!(!gate.accept_samples(chunk));
+    }
+}
+
+#[test]
+fn a_steady_tone_cannot_renew_the_hold_after_speech() {
+    let mut gate = syllabic(VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD);
+    assert!(gate.accept_samples(&syllable_modulated(1_000.0, 4.0, 300)));
+    let signal = tone(1_000.0, 0.5, 1_000);
+    for (i, block) in signal.chunks(480).enumerate() {
+        let in_hold = (i + 1) * 480 < VOICE_SQUELCH_HANG_TIME_SAMPLES;
+        assert_eq!(gate.accept_samples(block), in_hold, "block {i}");
+    }
+}
+
+#[test]
+fn syllabic_opens_on_the_first_modulated_window_and_holds_for_exactly_500_ms() {
+    for level in [1.0, 0.01] {
+        let mut word = syllable_modulated(1_000.0, 4.0, 100);
+        for sample in &mut word {
+            *sample *= level;
+        }
+        let mut gate = syllabic(VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD);
+        let (last, prefix) = word.split_last().unwrap();
+        assert!(!gate.accept_samples(prefix));
+        assert!(gate.accept_samples(&[*last]));
+        assert!(gate.accept_samples(&vec![0.0; VOICE_SQUELCH_HANG_TIME_SAMPLES - 1]));
+        assert!(!gate.accept_samples(&[0.0]));
+    }
 }
 
 #[test]

@@ -122,20 +122,51 @@ fn an_out_of_band_carrier_cannot_hold_a_bookmark_or_open_transcription() {
 }
 
 #[test]
-fn accepted_voice_opens_audio_and_transcription_together() {
+fn steady_tones_never_open_syllabic_audio_or_transcription() {
     for mode in [Mode::Sequential, Mode::Cluster] {
-        for (device, setting, audio) in [
-            (SNR, None, Steady(VOICE_HZ)),
-            (Off, Some(SYLLABIC), Syllables),
+        for (device, setting, start, hz) in [
+            (SYLLABIC, None, START, VOICE_HZ),
+            (Off, Some(SYLLABIC), 0, 317.0),
+            (Off, Some(SYLLABIC), START, 1_433.0),
+            (SYLLABIC, None, 0, 2_537.0),
+            (SYLLABIC, None, START, 4_000.0),
         ] {
             let mut scan = Visit::new(mode, device, setting, false);
-            scan.send(audio, None, START, 150);
+            scan.send(Steady(hz), None, start, 220);
+            let departure = scan.rejected(100);
+            assert!(
+                (start + 10..=100).contains(&departure),
+                "{mode:?} {hz} Hz left at read {departure}"
+            );
+            if mode == Mode::Sequential {
+                assert_eq!(departure, start + 35);
+            }
+            if start == START && setting.is_none() {
+                // Exercise fresh detector state when the scan comes back.
+                for _ in departure..200 {
+                    scan.read_muted();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn accepted_voice_opens_audio_and_transcription_together() {
+    for mode in [Mode::Sequential, Mode::Cluster] {
+        for (device, setting, audio, start) in [
+            (SNR, None, Steady(VOICE_HZ), START),
+            (Off, Some(SYLLABIC), Syllables, START),
+            (SYLLABIC, None, Syllables, 0),
+        ] {
+            let mut scan = Visit::new(mode, device, setting, false);
+            scan.send(audio, None, start, 150);
             let first = scan.first_audio(45);
             if mode == Mode::Sequential {
-                assert_eq!(first, START + 10, "first voice decision");
+                assert_eq!(first, start + 10, "first voice decision");
             }
             assert!(
-                (START + 10..=45).contains(&first),
+                (start + 10..=45).contains(&first),
                 "{mode:?} {audio:?} first at {first}"
             );
         }
