@@ -66,6 +66,17 @@ struct LocalReceiver {
     tunes: mpsc::Sender<f64>,
     failures: mpsc::Receiver<SourceError>,
     loss: IqLossSnapshot,
+    /// Hardware center of the current RX run.
+    tuned: f64,
+}
+
+impl LocalReceiver {
+    /// A new RX run. The Airspy adapter starts one for a tune to another
+    /// frequency and for every fresh tune, with its read marker at the loss
+    /// the session has already counted.
+    fn restart(&mut self) {
+        self.loss.read = self.loss.live;
+    }
 }
 
 impl Source for LocalReceiver {
@@ -91,11 +102,22 @@ impl Source for LocalReceiver {
         if let Some(reply) = self.confirm.take() {
             reply.recv().unwrap();
         }
-        self.failures.try_recv().map_or(Ok(()), Err)
+        self.failures.try_recv().map_or(Ok(()), Err)?;
+        if hz.to_bits() != self.tuned.to_bits() {
+            self.tuned = hz;
+            self.restart();
+        }
+        Ok(())
     }
     fn tune_fresh(&mut self, hz: f64) -> Result<(), SourceError> {
         self.tune_now(hz)?;
-        self.input.try_iter().for_each(drop);
+        // Blocks dropped unread keep what they lost in the session's total.
+        let dropped = self
+            .input
+            .try_iter()
+            .filter(|input| matches!(input, Input::Gap));
+        self.loss.live.bridge += dropped.count() as u64;
+        self.restart();
         Ok(())
     }
     fn tuner_bands(&self) -> &[std::ops::RangeInclusive<u32>] {
@@ -118,16 +140,17 @@ impl Source for LocalReceiver {
         output: &mut [Complex],
         _max_wait: std::time::Duration,
     ) -> Result<ReadOutcome, SourceError> {
+        let input = self.input.try_recv().unwrap();
+        if !matches!(input, Input::Disconnected) {
+            // A nonempty read shows the loss counted before its samples.
+            self.loss.live.bridge += u64::from(matches!(input, Input::Gap));
+            self.loss.read = self.loss.live;
+        }
         let block = &mut output[..READ_LEN];
-        match self.input.try_recv().unwrap() {
+        match input {
             Input::Disconnected => return Err(SourceError::NotRunning),
-            Input::Gap => {
-                self.loss.read.bridge += 1;
-                self.loss.live = self.loss.read;
-                block.copy_from_slice(&self.signal);
-            }
             Input::Quiet => block.fill(Complex::default()),
-            Input::Upper => block.copy_from_slice(&self.signal),
+            Input::Upper | Input::Gap => block.copy_from_slice(&self.signal),
             Input::Burst => {
                 let (chunks, _) = output.as_chunks_mut::<READ_LEN>();
                 let written = chunks.len() * READ_LEN;
@@ -210,6 +233,7 @@ impl Rig {
             tunes: log,
             failures,
             loss: IqLossSnapshot::default(),
+            tuned: f64::from(CENTER),
         }));
         state.source_id = SourceSelectionId(7);
         state.source_type = SourceType::Airspy;

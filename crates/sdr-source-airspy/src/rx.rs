@@ -79,6 +79,9 @@ impl Settling {
 pub(super) struct Stream {
     rate: u32,
     blocks: mpsc::Receiver<PendingBlock>,
+    /// Loss counted before the samples of the last nonempty read. A new run
+    /// and a bias edit drop unread blocks, and move this to the loss counted
+    /// so far.
     pub read_loss: super::IqLoss,
     current: Option<PendingBlock>,
     gate: Arc<Mutex<Option<Settling>>>,
@@ -121,11 +124,16 @@ impl Stream {
             }
             keep
         })?;
+        // The first block of this run is stamped with the session's total,
+        // not with zero. Start there, so that only loss after this point
+        // moves the marker. The gate is still closed: no block is stamped
+        // before the caller opens it.
+        let read_loss = losses.snapshot().live;
         Ok(Self {
             rate,
             blocks,
             current: None,
-            read_loss: super::IqLoss::default(),
+            read_loss,
             gate,
             dead,
             losses,
@@ -141,6 +149,9 @@ impl Stream {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.current = None;
         self.blocks.try_iter().for_each(drop);
+        // What the dropped blocks lost stays counted. Move the marker past
+        // it, as a new run does. The closed gate keeps the total still.
+        self.read_loss = self.losses.snapshot().live;
     }
 
     pub fn resume(&self, bias_changed: bool) {

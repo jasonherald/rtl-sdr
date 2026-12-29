@@ -142,3 +142,119 @@ fn airspy_stop_during_settling_excludes_terminal_overruns() {
     assert_eq!(end.total().driver, 23);
     assert_eq!(end.live.driver, 0);
 }
+
+/// One delivered block that reports `driver` pairs lost before it.
+fn report_loss(source: &mut AirspySource, driver: u64) {
+    let receiver = source.test_receiver.as_mut().expect("mock");
+    let callback = receiver.callbacks.last_mut().expect("started");
+    assert!(callback(&Samples::Float32(&[0.5; 4]), driver));
+}
+
+fn read_everything_queued(source: &mut AirspySource) {
+    let mut out = vec![Complex::default(); 65_536];
+    while source
+        .read_samples(&mut out, Duration::ZERO)
+        .expect("read")
+        .sample_count()
+        != 0
+    {}
+}
+
+/// The first block of a settled run, read by the app.
+fn read_first_block(source: &mut AirspySource, driver: u64) {
+    let receiver = source.test_receiver.as_mut().expect("mock");
+    settle(receiver, source.stream.as_mut().expect("new run"), false);
+    report_loss(source, driver);
+    let read = source
+        .read_samples(&mut [Complex::default()], Duration::ZERO)
+        .expect("read");
+    assert_eq!(read.sample_count(), 1);
+}
+
+/// Loses pairs somewhere along the stream of a running adapter.
+type Lose = fn(&mut AirspySource);
+
+// A scan takes `read` right after its retune and requires every later read
+// to show the same value (#1184).
+#[test]
+fn airspy_retune_starts_the_read_marker_at_the_loss_already_counted() {
+    let earlier: [(&str, Lose); 4] = [
+        ("read before the retune", |source| {
+            report_loss(source, 13);
+            read_everything_queued(source);
+        }),
+        ("still queued at the retune", |source| {
+            report_loss(source, 13);
+        }),
+        ("dropped at a full queue", |source| {
+            let receiver = source.test_receiver.as_mut().expect("mock");
+            for _ in 1..BLOCK_CHANNEL_BOUND {
+                deliver(receiver, 1, 0.25);
+            }
+            deliver(receiver, 3, 0.5);
+        }),
+        // No block carries a total the driver reports only at the join.
+        ("partly reported when the old run ended", |source| {
+            report_loss(source, 13);
+            let receiver = source.test_receiver.as_mut().expect("mock");
+            receiver.after_join = Some(finished(13 + 19));
+        }),
+    ];
+    for (case, lose) in earlier {
+        let mut source = live_adapter();
+        lose(&mut source);
+        source.tune(107_000_000.0).expect("retune");
+        let restarted = source.iq_loss().expect("new run");
+        assert_ne!(restarted.live, crate::IqLoss::default(), "{case}");
+        assert_eq!(restarted.read, restarted.live, "{case}");
+        read_first_block(&mut source, 0);
+        let first = source.iq_loss().expect("first read");
+        assert_eq!(first.read, restarted.read, "{case}");
+    }
+}
+
+#[test]
+fn airspy_loss_with_the_first_block_of_a_run_moves_the_read_marker_by_that_loss() {
+    let mut source = live_adapter();
+    report_loss(&mut source, 13);
+    source.tune(107_000_000.0).expect("retune");
+    let restarted = source.iq_loss().expect("new run").read;
+    read_first_block(&mut source, 6);
+    let first = source.iq_loss().expect("first read").read;
+    assert_eq!(
+        first.since(restarted),
+        crate::IqLoss {
+            driver: 6,
+            bridge: 0
+        }
+    );
+}
+
+// A bias edit keeps the run but drops what is queued, like a retune.
+#[test]
+fn airspy_bias_edit_moves_the_read_marker_past_the_blocks_it_drops() {
+    let (mut device, slot) = pending();
+    let mut stream = slot.expect("live");
+    let callback = device.callbacks.last_mut().expect("started");
+    assert!(callback(&Samples::Float32(&[0.5; 4]), 13));
+    // Fill the queue, then lose three pairs that never reach it.
+    for _ in 2..BLOCK_CHANNEL_BOUND {
+        deliver(&mut device, 1, 0.25);
+    }
+    deliver(&mut device, 3, 0.5);
+    stream.pause();
+    let counted = stream.losses.snapshot().live;
+    assert_eq!(
+        counted,
+        crate::IqLoss {
+            driver: 13,
+            bridge: 3
+        }
+    );
+    assert_eq!(stream.read_loss, counted);
+    stream.resume(true);
+    settle(&mut device, &mut stream, true);
+    deliver(&mut device, 1, 0.25);
+    assert!(read(&mut stream).is_some());
+    assert_eq!(stream.read_loss, counted);
+}

@@ -278,6 +278,19 @@ fn gap_or_bookmark_change_ends_the_visit_and_restores_manual_tuning() {
     }
 }
 
+// #1184: the Airspy starts a new run for the second window.
+#[test]
+fn a_loss_before_the_scan_does_not_end_it_in_a_window_at_another_center() {
+    let mut rig = Rig::new(None);
+    rig.read(Input::Gap);
+    let out = away(&mut rig);
+    for _ in 0..SECOND_DWELL_READS {
+        rig.read(Input::Quiet);
+    }
+    assert_eq!(out.events.try_recv(), Ok(visit(0)));
+    assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
+}
+
 #[test]
 fn satellite_takeover_or_source_stop_never_issues_an_extra_tune() {
     for satellite in [true, false] {
