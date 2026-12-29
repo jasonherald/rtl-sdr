@@ -35,7 +35,7 @@ mod scan_cancel;
     not(feature = "gtk-tests"),
     ignore = "requires a GTK display and sdr-ui/gtk-tests"
 )]
-fn airspy_rejection_follows_the_latest_tune_across_a_source_switch() {
+fn rejection_follows_the_latest_tune_across_a_source_switch() {
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
     save_source_device_index(&ctx.state.config, DEVICE_AIRSPY);
@@ -44,7 +44,7 @@ fn airspy_rejection_follows_the_latest_tune_across_a_source_switch() {
     request(108_000_000);
     let retry = request(107_000_000);
     assert_ne!(first, retry);
-    let reject = |id| on_airspy_tune_rejected(&ctx, id, 107_000_000.0, 100_000_000.0, 500.0);
+    let reject = |id| on_tune_rejected(&ctx, id, 107_000_000.0, 100_000_000.0, 500.0);
     reject(first);
     assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 0.0);
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
@@ -59,8 +59,42 @@ fn airspy_rejection_follows_the_latest_tune_across_a_source_switch() {
     assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
     let rtl = request(107_000_000);
     reject(retry);
-    reject(rtl);
     assert_display(&ctx, 107_000_000.0, 0.0, 107_000_000);
+    reject(rtl);
+    assert_display(&ctx, 100_000_000.0, 500.0, 100_000_500);
+}
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn rtl_rejection_restores_the_dial_spectrum_and_status_without_another_tune() {
+    use crate::sidebar::source_panel::DEVICE_RTLTCP;
+    use crate::spectrum::frequency_axis::format_frequency;
+
+    adw::init().unwrap();
+    for device in [DEVICE_RTLSDR, DEVICE_RTLTCP] {
+        let (ctx, rx) = test_support::manual_tune_from_offset(7_000_000, device);
+        let id = ctx.state.pending_tune.get().unwrap().id;
+        handle_dsp_message(
+            DspToUi::TuneResult {
+                id,
+                result: Err(crate::messages::TuneRejection {
+                    requested_hz: 7_000_000.0,
+                    center_hz: 100_000_000.0,
+                    vfo_hz: 500.0,
+                }),
+            },
+            &ctx,
+        );
+        handle_dsp_message(DspToUi::VfoOffsetChanged(500.0), &ctx);
+        assert_display(&ctx.tune_ctx, 100_000_000.0, 500.0, 100_000_500);
+        assert_eq!(
+            ctx.status_bar.frequency_label.text(),
+            format_frequency(100_000_500.0)
+        );
+        assert!(ctx.state.pending_tune.get().is_none());
+        assert!(!ctx.state.vfo_pending());
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 fn request_scan(state: &AppState) -> u64 {
@@ -102,7 +136,7 @@ fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
     let state = &ctx.state;
     save_source_device_index(&state.config, DEVICE_AIRSPY);
     state.is_running.set(true);
-    let reject = |id| on_airspy_tune_rejected(&ctx, id, 107_000_000.0, 100_000_000.0, 500.0);
+    let reject = |id| on_tune_rejected(&ctx, id, 107_000_000.0, 100_000_000.0, 500.0);
 
     let first = manual_request(&ctx, &rx, 107_000_000);
     state.wefax_enabled.set(true);
@@ -145,7 +179,7 @@ fn confirmed_scan_restores_the_corrected_pre_scan_tune() {
     state.wefax_enabled.set(true);
     let scan = request_scan(state);
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::TryWefaxTune { .. })));
-    on_airspy_tune_rejected(&ctx, request, 107_000_000.0, 100_000_000.0, 500.0);
+    on_tune_rejected(&ctx, request, 107_000_000.0, 100_000_000.0, 500.0);
     let original = wefax::original_tune(state, 0.0, 0.0);
     assert_eq!(original.center_hz, 100_000_000.0);
     assert_eq!(original.vfo_offset_hz, 500.0);
@@ -172,7 +206,7 @@ fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
     let now = test_time();
     let pass = synthetic_meteor_m2_3(now, 0, 600, 75.0);
     let saved = SavedTune {
-        airspy_request: Some(crate::state::AirspyRequest {
+        pending_tune: Some(crate::state::PendingTune {
             id: 3,
             later_vfo_hz: Some(-250.0),
         }),
@@ -180,7 +214,7 @@ fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
         ..default_tune()
     };
     recorder.tick(now, &[pass], true, false, 25.0, saved);
-    recorder.reject_airspy_tune(1, 97_000_000.0, -100.0);
+    recorder.reject_tune(1, 97_000_000.0, -100.0);
     assert!(matches!(
         recorder.state(),
         State::BeforePass {
@@ -191,7 +225,7 @@ fn recorder_corrects_its_return_tune_only_for_the_snapshotted_request() {
             ..
         }
     ));
-    recorder.reject_airspy_tune(3, 100_000_000.0, 500.0);
+    recorder.reject_tune(3, 100_000_000.0, 500.0);
     assert!(matches!(
         recorder.state(),
         State::BeforePass {
@@ -218,7 +252,7 @@ fn later_vfo_edits_belong_to_the_display_and_the_snapshot_that_observed_them() {
     let request = manual_request(&ctx, &rx, 107_000_000);
     // An earlier VFO echo must not become an edit on this request.
     on_vfo_offset_changed(&ctx, 200.0);
-    assert_eq!(state.airspy_request.get().unwrap().later_vfo_hz, None);
+    assert_eq!(state.pending_tune.get().unwrap().later_vfo_hz, None);
     // The click happened after the center request but before Scan Now.
     state.note_vfo_request(-250.0);
     *state.wefax_saved_tune.borrow_mut() = wefax::original_tune(state, 3_100.0, -250.0);
@@ -226,7 +260,7 @@ fn later_vfo_edits_belong_to_the_display_and_the_snapshot_that_observed_them() {
     request_scan(state);
     // An explicit reset after acquisition changes only the live overlay.
     state.dispatch_vfo_offset(0.0);
-    on_airspy_tune_rejected(&ctx, request, 107_000_000.0, 100_000_000.0, 500.0);
+    on_tune_rejected(&ctx, request, 107_000_000.0, 100_000_000.0, 500.0);
     assert_display(&ctx, 100_000_000.0, 0.0, 100_000_000);
     let saved = state.wefax_catcher.borrow_mut().release_tune().unwrap();
     assert_eq!(saved.center_hz, 100_000_000.0);
@@ -339,10 +373,10 @@ fn airspy_loss_belongs_to_the_active_selection_and_completion_clears_the_switch(
 fn airspy_tune_reset_echo_cannot_erase_a_later_vfo_gesture() {
     adw::init().unwrap();
     let (ctx, rx) = test_support::manual_tune_from_offset(146_520_000, DEVICE_AIRSPY);
-    let id = ctx.state.airspy_request.get().unwrap().id;
+    let id = ctx.state.pending_tune.get().unwrap().id;
     ctx.state.note_vfo_request(1_250.0);
     ctx.spectrum_handle.set_vfo_offset(1_250.0);
-    handle_dsp_message(DspToUi::AirspyTuneAccepted { id }, &ctx);
+    handle_dsp_message(DspToUi::TuneResult { id, result: Ok(()) }, &ctx);
     handle_dsp_message(DspToUi::VfoOffsetChanged(0.0), &ctx);
     assert_eq!(ctx.state.last_dispatched_vfo_offset_hz.get(), 1_250.0);
     assert_eq!(ctx.spectrum_handle.vfo_offset_hz(), 1_250.0);

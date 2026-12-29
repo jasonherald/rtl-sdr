@@ -64,9 +64,7 @@ fn airspy_manual_confirmation_precedes_the_scan_reply() {
         .filter(|event| {
             matches!(
                 event,
-                DspToUi::AirspyTuneAccepted { .. }
-                    | DspToUi::AirspyTuneRejected { .. }
-                    | DspToUi::WefaxTuneResult { .. }
+                DspToUi::TuneResult { .. } | DspToUi::WefaxTuneResult { .. }
             )
         })
         .collect();
@@ -74,7 +72,10 @@ fn airspy_manual_confirmation_precedes_the_scan_reply() {
         matches!(
             replies.as_slice(),
             [
-                DspToUi::AirspyTuneAccepted { id: 42 },
+                DspToUi::TuneResult {
+                    id: 42,
+                    result: Ok(())
+                },
                 DspToUi::WefaxTuneResult {
                     id: 1,
                     result: Ok(())
@@ -97,17 +98,19 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
     let replies = drain(&rx);
     assert!(replies.iter().any(|event| matches!(
         event,
-        DspToUi::AirspyTuneRejected {
+        DspToUi::TuneResult {
             id: 42,
-            requested_hz: 107_000_000.0,
-            center_hz: 130_000_000.0,
-            vfo_hz: -750.0,
+            result: Err(crate::messages::TuneRejection {
+                requested_hz: 107_000_000.0,
+                center_hz: 130_000_000.0,
+                vfo_hz: -750.0,
+            }),
         }
     )));
     assert!(
         !replies
             .iter()
-            .any(|event| matches!(event, DspToUi::AirspyTuneAccepted { .. }))
+            .any(|event| matches!(event, DspToUi::TuneResult { result: Ok(()), .. }))
     );
     assert_eq!(state.center_freq, 130_000_000.0);
     assert_eq!(state.vfo_offset, -750.0);
@@ -131,11 +134,13 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
     assert_eq!(state.vfo_offset, 500.0);
     assert!(rx.try_iter().any(|msg| matches!(
         msg,
-        DspToUi::AirspyTuneRejected {
+        DspToUi::TuneResult {
             id: 42,
-            requested_hz: 107_000_000.0,
-            center_hz: 100_000_000.0,
-            vfo_hz: 500.0
+            result: Err(crate::messages::TuneRejection {
+                requested_hz: 107_000_000.0,
+                center_hz: 100_000_000.0,
+                vfo_hz: 500.0,
+            }),
         }
     )));
 }

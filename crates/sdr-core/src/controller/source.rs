@@ -1048,17 +1048,36 @@ fn stop_if_airspy_lost(
     }
 }
 
-fn reject_airspy_tune(state: &DspState, tx: &mpsc::Sender<DspToUi>, id: u64, freq: f64) {
-    let _ = tx.send(DspToUi::AirspyTuneRejected {
+fn reject_tune(state: &DspState, tx: &mpsc::Sender<DspToUi>, id: u64, freq: f64) {
+    let _ = tx.send(DspToUi::TuneResult {
         id,
-        requested_hz: freq,
-        center_hz: state.center_freq,
-        vfo_hz: state.vfo_offset,
+        result: Err(crate::messages::TuneRejection {
+            requested_hz: freq,
+            center_hz: state.center_freq,
+            vfo_hz: state.vfo_offset,
+        }),
     });
 }
 
-/// Handler for `UiToDsp::Tune`, extracted from `handle_command`
-/// (#816 PR B).
+/// The local RTL driver can lose its center on a failed write. Its live
+/// tune restores the old center before returning a recoverable error.
+/// Keep the queued tune path for `rtl_tcp`, even during reconnection.
+fn apply_manual_center(state: &mut DspState, freq: f64) -> Result<(), sdr_types::SourceError> {
+    tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
+    if let Some(source) = &mut state.source {
+        if state.running && state.source_type == SourceType::RtlSdr {
+            source.tune_now(freq)?;
+        } else {
+            source.tune(freq)?;
+        }
+    }
+    commit_center_tune(state, freq);
+    tracing::info!(target: "tune", applied_hz = state.center_freq, "DSP_APPLIED");
+    Ok(())
+}
+
+/// Keep the last accepted center and VFO on refusal. Otherwise retrying
+/// the same frequency can carry the old station's tone into the new one.
 pub(super) fn handle_tune(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
@@ -1066,51 +1085,31 @@ pub(super) fn handle_tune(
     freq: f64,
 ) {
     if acars_lock_rejects_geometry_change(state, dsp_tx, "Tune") {
-        if state.source_type == SourceType::Airspy {
-            reject_airspy_tune(state, dsp_tx, id, freq);
-        }
+        reject_tune(state, dsp_tx, id, freq);
         return;
     }
     if super::cluster::range_active(state) {
         // Take the new frequency directly. Restoring the parked center first
         // would add a redundant write that could itself lose the receiver.
         if let Err(error) = super::cluster::manual_tune(state, dsp_tx, freq) {
-            if state.source_type == SourceType::Airspy {
-                reject_airspy_tune(state, dsp_tx, id, freq);
-            }
+            reject_tune(state, dsp_tx, id, freq);
             let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {error}")));
-        } else if state.source_type == SourceType::Airspy {
-            let _ = dsp_tx.send(DspToUi::AirspyTuneAccepted { id });
+            return;
         }
-        return;
-    }
-    // INFO-level so silent-fail demod regressions can be diagnosed
-    // by grepping the log alone. Pairs with `tune_to_target`'s
-    // TUNE_REQUEST line on the UI side.
-    tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
-    if let Some(source) = &mut state.source
-        && let Err(e) = source.tune(freq)
-    {
-        // Keep the last accepted center and VFO for every source. Recording
-        // the rejected frequency would make a retry look like a no-op and
-        // carry the old station's tone into the new one.
-        if state.source_type == SourceType::Airspy {
-            reject_airspy_tune(state, dsp_tx, id, freq);
+    } else if let Err(e) = apply_manual_center(state, freq) {
+        reject_tune(state, dsp_tx, id, freq);
+        if state.source_type == SourceType::RtlSdr
+            && matches!(e, sdr_types::SourceError::TuneRestoreFailed { .. })
+        {
+            stop_source(state, dsp_tx);
+        } else {
             stop_if_airspy_lost(state, dsp_tx, &e);
         }
         tracing::warn!("tune failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
-    } else {
-        commit_center_tune(state, freq);
-        if state.source_type == SourceType::Airspy {
-            let _ = dsp_tx.send(DspToUi::AirspyTuneAccepted { id });
-        }
-        tracing::info!(
-            target: "tune",
-            applied_hz = state.center_freq,
-            "DSP_APPLIED"
-        );
+        return;
     }
+    let _ = dsp_tx.send(DspToUi::TuneResult { id, result: Ok(()) });
 }
 
 /// A single pass must not count a queued tune, an untunable input, or

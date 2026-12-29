@@ -27,11 +27,11 @@ pub(in crate::window) fn finish_tune(
     let Some(tune) = state.wefax_catcher.borrow_mut().finish_live_tune(id) else {
         return Ok(());
     };
-    // The pre-scan Airspy reply was delivered before this one. Any
+    // The pre-scan tune reply was delivered before this one. Any
     // outstanding manual request now belongs to the user's next tune.
     if let Some(original_id) = tune.cancelled_from
         && state
-            .airspy_request
+            .pending_tune
             .get()
             .is_some_and(|r| r.id != original_id)
     {

@@ -244,7 +244,7 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
         return;
     }
     if state.wefax_catcher.borrow().is_single_pass() {
-        if let Some(request) = state.airspy_request.get()
+        if let Some(request) = state.pending_tune.get()
             && state.wefax_catcher.borrow_mut().defer_cancel(request.id)
         {
             refresh_status_label(state);
@@ -285,9 +285,9 @@ fn on_scan_now(deps: &Rc<WefaxDeps>, scanner_running: bool) {
 }
 
 /// Called just after dispatch. A cancelled scan may still have moved the
-/// receiver, so keep its fallback until the replacement Airspy tune commits.
+/// receiver, so keep its fallback until the replacement manual tune commits.
 pub(super) fn supersede_single_pass(state: &AppState) {
-    if state.airspy_request.get().is_some() && state.wefax_catcher.borrow().is_cancelling() {
+    if state.pending_tune.get().is_some() && state.wefax_catcher.borrow().is_cancelling() {
         return;
     }
     if state.wefax_catcher.borrow().is_single_pass() {
@@ -295,7 +295,7 @@ pub(super) fn supersede_single_pass(state: &AppState) {
     }
 }
 
-pub(super) fn manual_tune_accepted(ctx: &TuneCtx, id: u64, latest: crate::state::AirspyRequest) {
+pub(super) fn manual_tune_accepted(ctx: &TuneCtx, id: u64, latest: crate::state::PendingTune) {
     let state = &ctx.state;
     if !state.wefax_catcher.borrow().accepts_override(id, latest.id) {
         return;
@@ -305,7 +305,7 @@ pub(super) fn manual_tune_accepted(ctx: &TuneCtx, id: u64, latest: crate::state:
     // request. Keep the pass on schedule and change only its return channel.
     // A still newer request carries its own ID for a possible rejection.
     if let Some(saved) = state.auto_recorder.borrow_mut().pending_return_tune_mut() {
-        saved.airspy_request = state.airspy_request.get();
+        saved.pending_tune = state.pending_tune.get();
         saved.freq_hz = state.center_frequency.get();
         saved.vfo_offset_hz = latest.later_vfo_hz.unwrap_or(0.0);
         saved.mode = state.demod_mode.get();

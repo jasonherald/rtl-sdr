@@ -62,8 +62,8 @@ pub enum StationChoice {
 /// A snapshot of the user's tune, restored when the catcher stops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedTune {
-    /// A manual Airspy tune can still be awaiting its DSP reply at enable.
-    pub airspy_request: Option<crate::state::AirspyRequest>,
+    /// A manual tune can still be awaiting its DSP reply at enable.
+    pub pending_tune: Option<crate::state::PendingTune>,
     /// The RF center frequency the user was tuned to before auto-catch.
     pub center_hz: f64,
     /// The user's demod mode, stored as the domain enum directly so the
@@ -78,12 +78,12 @@ pub struct SavedTune {
 }
 
 impl SavedTune {
-    pub(crate) fn reject_airspy_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
+    pub(crate) fn reject_tune(&mut self, id: u64, center_hz: f64, offset_hz: f64) {
         if let Some(offset_hz) = self
-            .airspy_request
+            .pending_tune
             .and_then(|r| r.restored_offset(id, offset_hz))
         {
-            self.airspy_request = None;
+            self.pending_tune = None;
             self.center_hz = center_hz;
             self.vfo_offset_hz = offset_hz;
         }
@@ -93,7 +93,7 @@ impl SavedTune {
 impl Default for SavedTune {
     fn default() -> Self {
         Self {
-            airspy_request: None,
+            pending_tune: None,
             center_hz: 0.0,
             demod_mode: DemodMode::Wfm,
             bandwidth_hz: 0.0,
@@ -309,11 +309,11 @@ impl WefaxCatcher {
     }
 
     /// The DSP replies in order. By the time it answers the scan request,
-    /// GTK will have received any correction to the saved Airspy tune.
+    /// GTK will have received any correction to the saved manual tune.
     pub(crate) fn defer_cancel(&mut self, request_id: u64) -> bool {
         if self.mode == ScanMode::Tuning
             && let CatcherState::Scanning { saved, .. } = &self.state
-            && saved.airspy_request.is_some_and(|r| r.id == request_id)
+            && saved.pending_tune.is_some_and(|r| r.id == request_id)
         {
             self.mode = ScanMode::Cancelling {
                 original_id: request_id,

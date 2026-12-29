@@ -85,7 +85,7 @@ pub(in crate::window) fn original_tune(
         return state.wefax_saved_tune.borrow().clone();
     }
     SavedTune {
-        airspy_request: state.airspy_request.get(),
+        pending_tune: state.pending_tune.get(),
         center_hz: state.center_frequency.get(),
         demod_mode: state.demod_mode.get(),
         bandwidth_hz,

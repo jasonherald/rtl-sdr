@@ -20,6 +20,25 @@ fn tune_request(freq_hz: f64) -> UiToDsp {
     UiToDsp::Tune { id: 42, freq_hz }
 }
 
+fn assert_tune_reply(events: &[DspToUi], expected: Result<(), crate::messages::TuneRejection>) {
+    let mut replies = events.iter().filter(|event| {
+        matches!(
+            event,
+            DspToUi::TuneResult { .. } | DspToUi::VfoOffsetChanged(_)
+        )
+    });
+    assert!(
+        matches!(replies.next(), Some(DspToUi::TuneResult { id: 42, result }) if *result == expected),
+        "missing or unexpected tune result: {events:?}"
+    );
+    let offset = expected.as_ref().err().map_or(0.0, |held| held.vfo_hz);
+    assert!(
+        matches!(replies.next(), Some(DspToUi::VfoOffsetChanged(hz)) if hz.to_bits() == offset.to_bits()),
+        "{events:?}"
+    );
+    assert!(replies.next().is_none(), "duplicate tune reply: {events:?}");
+}
+
 /// Compile-time validation that DSP buffer constants are consistent.
 const _: () = {
     assert!(DEFAULT_FFT_SIZE > 0);

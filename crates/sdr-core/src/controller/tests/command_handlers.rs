@@ -1,6 +1,7 @@
 use super::*;
 mod airspy;
 mod airspy_gain;
+mod manual_tune;
 mod power;
 mod read_wait;
 mod scanner_offset;
@@ -244,6 +245,7 @@ struct RecordingSource {
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     offsets: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
     tunes: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
+    live_tunes: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
 }
 
 impl RecordingSource {
@@ -269,6 +271,7 @@ impl Source for RecordingSource {
         self.rtl_tcp_status.clone()
     }
     fn tune_now(&mut self, freq: f64) -> Result<(), sdr_types::SourceError> {
+        self.live_tunes.lock().unwrap().push(freq);
         if self
             .rtl_tcp_status
             .as_ref()
@@ -692,7 +695,18 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
     handle_command(&mut state, &tx, tune_request(6_340_500.0));
     assert!(matches!(
         drain(&rx).as_slice(),
-        [DspToUi::Error(_), DspToUi::VfoOffsetChanged(-850.0)]
+        [
+            DspToUi::TuneResult {
+                id: 42,
+                result: Err(crate::messages::TuneRejection {
+                    requested_hz: 6_340_500.0,
+                    center_hz: 4_235_000.0,
+                    vfo_hz: -850.0,
+                }),
+            },
+            DspToUi::Error(_),
+            DspToUi::VfoOffsetChanged(-850.0),
+        ]
     ));
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
     assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
@@ -703,7 +717,13 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
     assert!((state.center_freq - 6_340_500.0).abs() < f64::EPSILON);
     assert!(matches!(
         drain(&rx).as_slice(),
-        [DspToUi::VfoOffsetChanged(0.0)]
+        [
+            DspToUi::TuneResult {
+                id: 42,
+                result: Ok(())
+            },
+            DspToUi::VfoOffsetChanged(0.0),
+        ]
     ));
     assert_wefax_chart(&state, false);
 }
