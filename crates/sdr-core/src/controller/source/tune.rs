@@ -1,0 +1,369 @@
+//! Tuning: manual, WEFAX and satellite tunes, the VFO offset and the
+//! converter offset.
+
+use super::{
+    DspState, DspToUi, RtlTcpConnectionState, SatelliteTuneError, SourceType, WefaxHandoff,
+    acars_lock_rejects_geometry_change, mpsc, on_tune_change, stop_source, vfo_reachable_offset_hz,
+};
+
+/// A failed rollback or worker exit leaves no usable stream. Stop before
+/// queued commands can act on a source with an unknown tune or rate.
+pub(super) fn stop_if_airspy_lost(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    error: &sdr_types::SourceError,
+) {
+    if state.source_type == SourceType::Airspy
+        && matches!(
+            error,
+            sdr_types::SourceError::TuneRestoreFailed { .. } | sdr_types::SourceError::NotRunning
+        )
+    {
+        stop_source(state, tx);
+    }
+}
+
+fn reject_tune(state: &DspState, tx: &mpsc::Sender<DspToUi>, id: u64, freq: f64) {
+    let _ = tx.send(DspToUi::TuneResult {
+        id,
+        result: Err(crate::messages::TuneRejection {
+            requested_hz: freq,
+            center_hz: state.center_freq,
+            vfo_hz: state.vfo_offset,
+        }),
+    });
+}
+
+/// The local RTL driver can lose its center on a failed write. Its live
+/// tune restores the old center before returning a recoverable error.
+/// Keep the queued tune path for `rtl_tcp`, even during reconnection.
+fn apply_manual_center(state: &mut DspState, freq: f64) -> Result<(), sdr_types::SourceError> {
+    tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
+    if let Some(source) = &mut state.source {
+        if state.running && state.source_type == SourceType::RtlSdr {
+            source.tune_now(freq)?;
+        } else {
+            source.tune(freq)?;
+        }
+    }
+    commit_center_tune(state, freq);
+    tracing::info!(target: "tune", applied_hz = state.center_freq, "DSP_APPLIED");
+    Ok(())
+}
+
+/// Keep the last accepted center and VFO on refusal. Otherwise retrying
+/// the same frequency can carry the old station's tone into the new one.
+pub(in crate::controller) fn handle_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
+    freq: f64,
+) {
+    if acars_lock_rejects_geometry_change(state, dsp_tx, "Tune") {
+        reject_tune(state, dsp_tx, id, freq);
+        return;
+    }
+    if super::cluster::range_active(state) {
+        // Take the new frequency directly. Restoring the parked center first
+        // would add a redundant write that could itself lose the receiver.
+        if let Err(error) = super::cluster::manual_tune(state, dsp_tx, freq) {
+            reject_tune(state, dsp_tx, id, freq);
+            let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {error}")));
+            return;
+        }
+    } else if let Err(e) = apply_manual_center(state, freq) {
+        reject_tune(state, dsp_tx, id, freq);
+        if state.source_type == SourceType::RtlSdr
+            && matches!(e, sdr_types::SourceError::TuneRestoreFailed { .. })
+        {
+            stop_source(state, dsp_tx);
+        } else {
+            stop_if_airspy_lost(state, dsp_tx, &e);
+        }
+        tracing::warn!("tune failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
+        return;
+    }
+    let _ = dsp_tx.send(DspToUi::TuneResult { id, result: Ok(()) });
+}
+
+/// A single pass must not count a queued tune, an untunable input, or
+/// a listen-only session as a channel visit. Leave other owners alone.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "WEFAX station frequencies are below 2^53 Hz"
+)]
+pub(in crate::controller) fn handle_wefax_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    id: u64,
+    freq_hz: u64,
+) {
+    let mut lost_tune = false;
+    let result = if state.scanner_active() || state.wefax_handoff.is_some() {
+        Err("Receiver in use".into())
+    } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
+        Err("Choose a tunable source".into())
+    } else {
+        try_live_tune(state, dsp_tx, freq_hz as f64).map_err(|error| {
+            lost_tune = error.stops_playback();
+            match error {
+                SatelliteTuneError::Source(e) => e.to_string(),
+                SatelliteTuneError::Stopped => "Playback stopped".into(),
+                other => other.to_string(),
+            }
+        })
+    };
+    let _ = dsp_tx.send(DspToUi::WefaxTuneResult { id, result });
+    if lost_tune {
+        stop_source(state, dsp_tx);
+    }
+}
+
+/// A failed rollback leaves the receiver on an unknown frequency. Report
+/// both errors, then stop before more samples can corrupt the chart.
+pub(in crate::controller) fn handle_satellite_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) {
+    let result = try_live_tune(state, dsp_tx, freq);
+    if result.is_ok() {
+        state.wefax_handoff = Some(WefaxHandoff::Tuned);
+    }
+    let lost_tune = result
+        .as_ref()
+        .is_err_and(SatelliteTuneError::stops_playback);
+    let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
+    if lost_tune && state.running {
+        stop_source(state, dsp_tx);
+    }
+}
+
+/// A rejected return tune would leave the receiver on the satellite
+/// channel. Stop before WEFAX can resume and let `SourceStopped` restore
+/// the saved settings for the next start.
+pub(in crate::controller) fn handle_satellite_restore(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) {
+    if state.wefax_handoff.is_none() {
+        // Source cleanup already retired this pass.
+        return;
+    }
+    match try_live_tune(state, dsp_tx, freq) {
+        Ok(()) => {
+            state.wefax_handoff = None;
+            let _ = dsp_tx.send(DspToUi::SatelliteTuneRestored);
+        }
+        Err(SatelliteTuneError::Source(
+            sdr_types::SourceError::NotRunning | sdr_types::SourceError::Io(_),
+        )) if queue_reconnect_restore(state, freq) => {}
+        Err(error) => {
+            let _ = dsp_tx.send(DspToUi::Error(format!(
+                "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
+            )));
+            stop_source(state, dsp_tx);
+        }
+    }
+}
+
+/// Preserve the original frequency in the `rtl_tcp` replay cache during
+/// backoff or a broken live write. The manager stays running, and the
+/// next connected poll requires a successful live write before release.
+fn queue_reconnect_restore(state: &mut DspState, freq: f64) -> bool {
+    let Some(source) = state.source.as_mut() else {
+        return false;
+    };
+    let retryable = source.rtl_tcp_connection_state().is_some_and(|connection| {
+        connection.is_in_progress()
+            || connection.needs_user_action()
+            || matches!(
+                connection,
+                RtlTcpConnectionState::Connected {
+                    granted_role: None | Some(true),
+                    ..
+                }
+            )
+    });
+    if !retryable || source.tune(freq).is_err() {
+        return false;
+    }
+    state.wefax_handoff = Some(WefaxHandoff::Reconnecting(freq));
+    true
+}
+
+/// Commit either direction of the handoff only after the source accepts
+/// it. A failed takeover leaves the current chart, VFO and tune intact.
+fn try_live_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) -> Result<(), SatelliteTuneError> {
+    if !state.running {
+        return Err(SatelliteTuneError::Stopped);
+    }
+    if state.acars_pre_lock.is_some() || state.orbcomm_pre_decim.is_some() {
+        return Err(SatelliteTuneError::Locked);
+    }
+    let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
+    if state.cluster.is_some() && state.source_type == SourceType::RtlSdr {
+        // A rejected hardware write may restore the old frequency with a
+        // new stream. A previously confirmed call cannot cross that gap.
+        let before = source.read_segment();
+        if let Err(error) = source.tune_fresh(freq) {
+            if before != source.read_segment() {
+                super::cluster::interrupted(state, dsp_tx, &error)?;
+            }
+            return Err(error.into());
+        }
+    } else if let Err(error) = source.tune_now(freq) {
+        // A rejected Airspy handoff may have restarted the stream
+        // at the previous center. Its loss counters can be unchanged.
+        if state.cluster.is_some() {
+            super::cluster::interrupted(state, dsp_tx, &error)?;
+        }
+        return Err(error.into());
+    }
+    super::cluster::retire(state);
+    // Manual WEFAX can coexist with an already active scanner. Stop
+    // its dwell timer before another hop can supersede the pass tune.
+    if state.scanner.is_enabled() {
+        super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
+    }
+    // A handoff starts a new chart even if the station did not change.
+    super::reset_wefax_decoder(state);
+    if commit_center_tune(state, freq) {
+        let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(0.0));
+    }
+    Ok(())
+}
+
+/// Tone windows, voice holds and fax phasing belong to the received
+/// station. Compare applied values so repeated commands, clamped offsets
+/// and recentering on the same carrier preserve that history.
+pub(super) fn reset_if_retuned(state: &mut DspState, previous_hz: f64, applied_hz: f64) {
+    if (applied_hz - previous_hz).abs() > f64::EPSILON {
+        state.radio.af_chain_mut().reset_squelch_history();
+        if state.wefax_decoder.is_some() {
+            super::reset_wefax_decoder(state);
+        }
+    }
+}
+
+/// A center tune clears the old VFO. Return whether a nonzero offset
+/// changed so automatic callers can report it separately from UI replies.
+pub(in crate::controller) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
+    reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
+    on_tune_change(state);
+    if state.center_freq.to_bits() != freq.to_bits() {
+        if state.scanner.is_enabled() {
+            // After a long muted probe, the DC estimate from the previous
+            // carrier can open the next bookmark past its 30 ms settle.
+            state.frontend.reset_stream();
+        } else {
+            state.frontend.reset_fft_accumulation();
+        }
+    }
+    state.center_freq = freq;
+    // No explicit Orbcomm invalidation needed here (issue #865, CR
+    // round 1) — `orbcomm_decode_tap` self-checks its tracked
+    // geometry against the live `state.center_freq` every call and
+    // rebuilds on a mismatch.
+    if state.vfo_offset == 0.0 {
+        return false;
+    }
+    state.vfo_offset = 0.0;
+    if let Some(vfo) = &mut state.vfo {
+        vfo.set_offset(0.0);
+    }
+    true
+}
+
+/// Handler for `UiToDsp::SetVfoOffset`, extracted from `handle_command`
+/// (#816 PR B).
+pub(in crate::controller) fn handle_set_vfo_offset(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    offset: f64,
+) {
+    if acars_lock_rejects_geometry_change(state, dsp_tx, "SetVfoOffset") {
+        return;
+    }
+    // Expanded tracing for the #337 click-to-tune-no-audio
+    // investigation: the #337 hypotheses point at a
+    // display-span vs. VFO-input-sample-rate mismatch
+    // (decim > 1) and/or clicks landing outside the AA-
+    // filter-safe subset, so surface BOTH rates + whether
+    // the VFO chain exists so the next smoke-test trace
+    // shows the offset's relationship to the filterable
+    // range at a glance.
+    let raw_rate = state.frontend.sample_rate();
+    let effective_rate = state.frontend.effective_sample_rate();
+    let vfo_exists = state.vfo.is_some();
+    // The spectrum spans the RAW rate but the VFO mixes at the
+    // post-decimation rate: an offset beyond ±effective/2
+    // wraps (`hz_to_rads` aliases it) and the user hears a
+    // different station than the readout claims — the #337
+    // symptom. Clamp to the reachable span and echo the
+    // clamped value so every readout agrees (#699).
+    let reachable = vfo_reachable_offset_hz(effective_rate);
+    let clamped = offset.clamp(-reachable, reachable);
+    if (clamped - offset).abs() > f64::EPSILON {
+        tracing::warn!(
+            requested_hz = offset,
+            clamped_hz = clamped,
+            effective_sample_rate_hz = effective_rate,
+            "VFO offset outside ±effective/2; clamped"
+        );
+    }
+    let offset = clamped;
+    tracing::debug!(
+        offset_hz = offset,
+        raw_sample_rate_hz = raw_rate,
+        effective_sample_rate_hz = effective_rate,
+        vfo_exists,
+        "set VFO offset"
+    );
+    reset_if_retuned(state, state.vfo_offset, offset);
+    state.vfo_offset = offset;
+    if let Some(vfo) = &mut state.vfo {
+        vfo.set_offset(offset);
+    }
+}
+
+/// Handler for `UiToDsp::SetConverterOffset` (#848 phase 4). Persist
+/// to state first (so a dispatch with no live source is replayed on
+/// the next open via the pre-start settings), then forward to the
+/// live source, which retunes at the unchanged display frequency.
+pub(in crate::controller) fn handle_set_converter_offset(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    offset_hz: f64,
+) {
+    tracing::info!(offset_hz, "set converter offset");
+    let previous_offset_hz = state.converter_offset_hz;
+    state.converter_offset_hz = offset_hz;
+    if let Some(source) = &mut state.source
+        && let Err(e) = source.set_converter_offset(offset_hz)
+    {
+        // The source rolled back to its previous offset — mirror
+        // that here, or the pre-start replay would retry the
+        // rejected configuration on every later open. Per CR
+        // round 4 on PR #851.
+        state.converter_offset_hz = previous_offset_hz;
+        stop_if_airspy_lost(state, dsp_tx, &e);
+        tracing::warn!("set converter offset failed: {e}");
+        let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
+    } else {
+        reset_if_retuned(state, previous_offset_hz, offset_hz);
+        if previous_offset_hz.to_bits() != offset_hz.to_bits() {
+            state.frontend.reset_fft_accumulation();
+        }
+    }
+    let _ = dsp_tx.send(DspToUi::ConverterOffsetApplied {
+        requested_hz: offset_hz,
+        active_hz: state.converter_offset_hz,
+    });
+}

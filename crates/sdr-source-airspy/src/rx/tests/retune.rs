@@ -1,0 +1,104 @@
+use super::*;
+
+#[test]
+fn successful_changes_exclude_the_partial_block_queue_and_late_callbacks() {
+    for (previous, target) in TARGETS {
+        let (mut device, mut slot) = pending();
+        let rate = Stream::change(&mut slot, &mut device, previous, target).expect("change");
+        assert_eq!(
+            rate,
+            if target == Setting::RateIndex(0) {
+                10_000_000
+            } else {
+                2_500_000
+            }
+        );
+        assert_eq!(device.changes, [target]);
+        let mut stream = slot.expect("restarted");
+        assert!(!device.callbacks[0](&Samples::Float32(&[-1.0; 2]), 0));
+        assert_eq!(read(&mut stream), None);
+        settle(&mut device, &mut stream, false);
+        deliver(&mut device, 3, -0.125);
+        assert_eq!(read(&mut stream), Some(Complex::new(-0.25, -0.25)));
+    }
+}
+
+#[test]
+fn fresh_tune_at_the_same_center_retires_the_partial_block_and_callbacks() {
+    let (mut device, mut slot) = pending();
+    let previous = Setting::Frequency(100_000_000);
+    Stream::change_fresh(&mut slot, &mut device, previous, previous).expect("new generation");
+    let mut stream = slot.expect("restarted");
+    assert_eq!(device.changes, [previous]);
+    assert!(!device.callbacks[0](&Samples::Float32(&[-1.0; 2]), 0));
+    assert_eq!(read(&mut stream), None);
+    settle(&mut device, &mut stream, false);
+    deliver(&mut device, 3, -0.125);
+    assert_eq!(read(&mut stream), Some(Complex::new(-0.25, -0.25)));
+}
+
+#[test]
+fn same_hardware_target_preserves_the_partial_block_and_queue() {
+    for (previous, _) in TARGETS {
+        let (mut device, mut slot) = pending();
+        Stream::change(&mut slot, &mut device, previous, previous).expect("unchanged");
+        let mut stream = slot.expect("stream kept");
+        assert_eq!(
+            stream
+                .read(&mut vec![Complex::default(); 65_536], Duration::ZERO)
+                .expect("remainder"),
+            65_528
+        );
+        assert_eq!(read(&mut stream), Some(Complex::new(1.0, 1.0)));
+        assert_eq!(device.changes, Vec::<Setting>::new());
+        assert_eq!(device.callbacks.len(), 1);
+    }
+}
+
+#[test]
+fn failed_control_or_restart_reapplies_the_previous_setting_with_fresh_iq() {
+    for (previous, target) in TARGETS {
+        for write in [true, false] {
+            let (mut device, mut slot) = pending();
+            device.fail_write.push_back(write);
+            device.fail_start.push_back(!write);
+            let err = Stream::change(&mut slot, &mut device, previous, target)
+                .expect_err("failed change");
+            assert!(!matches!(err, SourceError::TuneRestoreFailed { .. }));
+            assert_eq!(device.changes, [target, previous]);
+            let mut stream = slot.expect("recovered");
+            assert_eq!(stream.rate, 2_500_000);
+            settle(&mut device, &mut stream, false);
+            deliver(&mut device, 1, -0.25);
+            assert_eq!(read(&mut stream), Some(Complex::new(-0.5, -0.5)));
+        }
+    }
+}
+
+#[test]
+fn failed_stop_or_failed_restoration_cannot_deliver_more_samples() {
+    for (previous, target) in TARGETS {
+        for failed_stop in [true, false] {
+            let (mut device, mut slot) = pending();
+            device.failed_stop = failed_stop;
+            device.fail_write.extend([true, true]);
+            assert!(matches!(
+                Stream::change(&mut slot, &mut device, previous, target),
+                Err(SourceError::TuneRestoreFailed { .. })
+            ));
+            assert!(slot.is_none());
+        }
+    }
+}
+
+#[test]
+fn live_bias_edit_drops_partial_queued_and_in_flight_samples() {
+    let (mut device, slot) = pending();
+    let mut stream = slot.expect("live");
+    stream.pause();
+    deliver(&mut device, 1, -1.0);
+    stream.resume(true);
+    settle(&mut device, &mut stream, true);
+    deliver(&mut device, 1, 0.25);
+    assert_eq!(read(&mut stream), Some(Complex::new(0.5, 0.5)));
+}

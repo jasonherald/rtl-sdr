@@ -2,7 +2,8 @@
 //! DSP state and reports the active channel to the UI.
 
 use super::{
-    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, mpsc, stop_any_recording,
+    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, cluster, mpsc,
+    stop_any_recording,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -432,5 +433,90 @@ pub(super) fn handoff_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspT
         let _ = dsp_tx.send(DspToUi::ScannerMutexStopped(
             ScannerMutexReason::RecordingStoppedForScanner,
         ));
+    }
+}
+
+/// Handle `UiToDsp::SetScannerEnabled`. Sequential scanning cannot start
+/// while Range Search owns the receiver.
+pub(super) fn handle_scanner_switch(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    enabled: bool,
+) {
+    if enabled && cluster::range_active(state) {
+        let _ = dsp_tx.send(DspToUi::Error(
+            "Stop Range Search before scanning bookmarks".into(),
+        ));
+        return;
+    }
+    handle_set_scanner_enabled(state, dsp_tx, enabled);
+    if !enabled {
+        acknowledge_stop(state, dsp_tx);
+    }
+}
+
+/// Handle `UiToDsp::UpdateScannerChannels`.
+pub(super) fn handle_update_scanner_channels(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    channels: Vec<sdr_scanner::ScannerChannel>,
+) {
+    state.scanner_channels.clone_from(&channels);
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::ChannelsChanged(channels));
+    apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Handle `UiToDsp::LockoutScannerChannel`.
+pub(super) fn handle_lockout_scanner_channel(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    key: sdr_scanner::ChannelKey,
+) {
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::LockoutChannel(key));
+    apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Handle `UiToDsp::UnlockScannerChannel`.
+pub(super) fn handle_unlock_scanner_channel(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    key: sdr_scanner::ChannelKey,
+) {
+    let cmds = state
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::UnlockChannel(key));
+    apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Advance the scanner's timers by one block of source samples.
+pub(super) fn sample_tick(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, iq_count: usize) {
+    // Feed the sample tick into the scanner. Scanner uses this to
+    // drive settle/dwell/hang countdowns — decoupled from radio
+    // output. `NonZeroU32` enforces the rate invariant at the
+    // event type level; if `state.sample_rate` ever truncates
+    // to 0 we skip the tick and warn rather than panicking the
+    // DSP thread. Any live source has a non-zero rate; this is
+    // defense against future state-init bugs, not a hot-path
+    // concern.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let sample_rate_u32 = state.sample_rate as u32;
+    if let Some(sample_rate_hz) = std::num::NonZeroU32::new(sample_rate_u32) {
+        #[allow(clippy::cast_possible_truncation)]
+        let tick_cmds = state
+            .scanner
+            .handle_event(sdr_scanner::ScannerEvent::SampleTick {
+                samples_consumed: iq_count as u32,
+                sample_rate_hz,
+            });
+        apply_scanner_commands(state, dsp_tx, tick_cmds);
+    } else {
+        tracing::warn!(
+            sample_rate = state.sample_rate,
+            "scanner sample tick skipped: source sample rate is 0 after u32 cast"
+        );
     }
 }

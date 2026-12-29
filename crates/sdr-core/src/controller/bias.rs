@@ -314,3 +314,15 @@ pub(super) fn stop(
         Err(error) => power.report_release_failure(tx, receiver, &error.to_string()),
     }
 }
+
+/// Handle `UiToDsp::RestoreBiasPreferences`.
+pub(super) fn restore_preferences(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    preferences: BiasPreferences,
+) {
+    if state.source.is_none() {
+        state.bias.preferences = preferences;
+        source_selected(state, dsp_tx);
+    }
+}

@@ -277,3 +277,27 @@ fn stress_restarts(rig: &mut Rig) {
         ));
     }
 }
+
+/// Sequential scanning cannot take the receiver from a running search.
+#[test]
+fn sequential_scanning_is_refused_while_range_search_runs() {
+    let mut rig = Rig::new(None);
+    let _events = start(&mut rig, pair());
+    while rig.ui.try_recv().is_ok() {}
+
+    rig.command(UiToDsp::SetScannerEnabled(true));
+
+    let replies: Vec<DspToUi> = rig.ui.try_iter().collect();
+    assert!(
+        replies.iter().any(|event| matches!(
+            event,
+            DspToUi::Error(message) if message == "Stop Range Search before scanning bookmarks"
+        )),
+        "{replies:?}"
+    );
+    assert!(!rig.state.scanner.is_enabled());
+    assert!(
+        crate::controller::cluster::range_active(&rig.state),
+        "the search keeps the receiver"
+    );
+}

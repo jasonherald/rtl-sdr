@@ -1,0 +1,227 @@
+//! Front end and VFO: rebuild after a rate or mode change, decimation choice,
+//! FFT size and window.
+
+use super::{DspState, DspToUi, IqFrontend, RxVfo, mpsc, reset_if_retuned};
+
+/// Reset the per-tune engine state that MUST NOT carry over a
+/// frequency / demod / bandwidth change:
+///
+/// 1. The controller-side squelch-edge trackers
+///    (`state.scanner_squelch` for the scanner +
+///    `state.transcription_squelch_was_open` for the offline
+///    transcription tap) — so a fresh `SquelchEdge::Open` at
+///    the new channel isn't suppressed by the previous
+///    channel's trailing open state. Originally added for the
+///    scanner retune path (PR #372 round 3); the same risk
+///    applies to every manual tune / mode / bandwidth change.
+///
+/// 2. Auto-squelch noise-floor tracking
+///    (`state.radio.rearm_auto_squelch`) — the floor estimate
+///    settles over seconds; carrying it from one band to
+///    another leaves the threshold pinned to the wrong value,
+///    so the new channel hard-opens (old floor was louder) or
+///    stays hard-closed (old floor was quieter). No-op when
+///    auto-squelch is disabled. Per issue #374.
+///
+/// Call from every UI-origin retune site (`UiToDsp::Tune`,
+/// `SetDemodMode`, `SetBandwidth`) and the scanner retune
+/// path. Cheap — three field writes plus an `if`-guarded reset.
+pub(in crate::controller) fn on_tune_change(state: &mut DspState) {
+    state.scanner_squelch = sdr_scanner::SquelchState::Closed;
+    state.transcription_squelch_was_open = false;
+    state.radio.rearm_auto_squelch();
+}
+
+/// Rebuild the IQ frontend with the current sample rate, preserving user settings.
+pub(in crate::controller) fn rebuild_frontend(state: &mut DspState) -> Result<(), String> {
+    let mut new_frontend = IqFrontend::new(
+        state.sample_rate,
+        state.frontend.decim_ratio(),
+        state.frontend.fft_size(),
+        state.window_fn,
+        state.dc_blocking,
+    )
+    .map_err(|e| format!("frontend rebuild: {e}"))?;
+
+    apply_persisted_frontend_settings(state, &mut new_frontend);
+    state.frontend = new_frontend;
+    Ok(())
+}
+
+/// Restore user settings after rebuilding the receive path. Display-only
+/// changes update the FFT in place and leave the signal path untouched.
+fn apply_persisted_frontend_settings(state: &DspState, frontend: &mut IqFrontend) {
+    frontend.set_invert_iq(state.invert_iq);
+    frontend.set_iq_correction(state.iq_correction);
+    frontend.set_fft_rate(state.fft_rate);
+    frontend.set_fft_enabled(state.fft_enabled);
+}
+
+/// Build or rebuild the `RxVfo` from the current frontend and demod configuration.
+///
+/// Also tells `RadioModule` that its input is now at the demod IF rate (since the
+/// VFO handles resampling from the frontend effective rate to the IF rate).
+/// Rebuild the VFO for the current frontend rate, demod IF rate,
+/// bandwidth and offset. Transactional: the new VFO is built and the
+/// radio input rate applied before `state.vfo_offset` / `state.vfo`
+/// are committed, so a failure leaves the previous VFO and offset in
+/// place. Returns `Ok(true)` when the retained offset had to be clamped
+/// to the new reachable span (#699) — callers with a UI channel should
+/// echo `VfoOffsetChanged` in that case; see [`rebuild_vfo_echoing`].
+pub(in crate::controller) fn rebuild_vfo(state: &mut DspState) -> Result<bool, String> {
+    let effective_rate = state.frontend.effective_sample_rate();
+    let reachable = vfo_reachable_offset_hz(effective_rate);
+    let applied_offset = state.vfo_offset.clamp(-reachable, reachable);
+    let offset_clamped = (applied_offset - state.vfo_offset).abs() > f64::EPSILON;
+    let demod_cfg = state.radio.demod_config();
+    let if_rate = demod_cfg.if_sample_rate;
+
+    let vfo = RxVfo::new(effective_rate, if_rate, state.bandwidth, applied_offset)
+        .map_err(|e| format!("RxVfo build: {e}"))?;
+
+    // Tell RadioModule it receives samples at the demod IF rate — no internal
+    // resampling needed since the VFO already handled it.
+    state
+        .radio
+        .set_input_sample_rate(if_rate)
+        .map_err(|e| format!("radio input rate: {e}"))?;
+
+    // Both succeeded — commit.
+    if offset_clamped {
+        tracing::warn!(
+            previous_hz = state.vfo_offset,
+            clamped_hz = applied_offset,
+            reachable_hz = reachable,
+            "VFO offset outside the new ±effective/2 span; clamped"
+        );
+        reset_if_retuned(state, state.vfo_offset, applied_offset);
+    }
+    state.vfo_offset = applied_offset;
+    state.vfo = Some(vfo);
+
+    tracing::debug!(
+        frontend_rate = effective_rate,
+        if_rate,
+        bandwidth = state.bandwidth,
+        offset = state.vfo_offset,
+        "RxVfo rebuilt"
+    );
+    Ok(offset_clamped)
+}
+
+/// [`rebuild_vfo`] plus the `VfoOffsetAdjusted` echo when the retained
+/// offset was clamped, so the UI overlay / frequency readout follow the
+/// engine after a decimation, sample-rate or demod-mode transition.
+pub(in crate::controller) fn rebuild_vfo_echoing(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) -> Result<(), String> {
+    if rebuild_vfo(state)? {
+        super::radio::publish_squelch_status(state, dsp_tx);
+        let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(state.vfo_offset));
+    }
+    Ok(())
+}
+
+/// Compute the optimal power-of-2 decimation ratio to bring the sample rate
+/// close to the demod IF rate. The effective rate will be >= `if_rate` (never
+/// below, since undersampling causes aliasing).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(in crate::controller) fn auto_decimation_ratio(sample_rate: f64, if_rate: f64) -> u32 {
+    if sample_rate <= if_rate {
+        return 1;
+    }
+    // Largest power-of-2 that keeps effective rate >= if_rate
+    let ratio = (sample_rate / if_rate).floor() as u32;
+    if ratio < 2 {
+        return 1;
+    }
+    // Round down to nearest power of 2
+    let pow2 = 1_u32 << ratio.ilog2();
+    pow2.clamp(1, sdr_dsp::decim_taps::MAX_RATIO)
+}
+
+/// Largest VFO offset the post-decimation chain can reach without
+/// aliasing: half the effective sample rate (#699).
+pub(in crate::controller) fn vfo_reachable_offset_hz(effective_sample_rate_hz: f64) -> f64 {
+    effective_sample_rate_hz / 2.0
+}
+
+/// Handler for `UiToDsp::SetFftSize`, extracted from `handle_command`
+/// (#816 PR B).
+pub(in crate::controller) fn handle_set_fft_size(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    size: usize,
+) {
+    tracing::debug!(fft_size = size, "set FFT size");
+    match state.frontend.set_display_fft(size, state.window_fn) {
+        Ok(()) => state.fft_buf.resize(size, 0.0),
+        Err(e) => {
+            tracing::warn!("set FFT size failed: {e}");
+            let _ = dsp_tx.send(DspToUi::Error(format!("FFT size failed: {e}")));
+        }
+    }
+}
+
+/// Handler for `UiToDsp::SetWindowFunction`, extracted from `handle_command`
+/// (#816 PR B).
+pub(in crate::controller) fn handle_set_window_function(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    window: sdr_pipeline::iq_frontend::FftWindow,
+) {
+    tracing::debug!(?window, "set window function");
+    match state
+        .frontend
+        .set_display_fft(state.frontend.fft_size(), window)
+    {
+        Ok(()) => state.window_fn = window,
+        Err(e) => {
+            tracing::warn!("set window function failed: {e}");
+            let _ = dsp_tx.send(DspToUi::Error(format!("Window function failed: {e}")));
+        }
+    }
+}
+
+/// Handle `UiToDsp::SetDcBlocking`.
+pub(in crate::controller) fn handle_set_dc_blocking(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set DC blocking");
+    state.dc_blocking = enabled;
+    if let Err(e) = state.frontend.set_dc_blocking(enabled) {
+        tracing::warn!("set DC blocking failed: {e}");
+    }
+}
+
+/// Handle `UiToDsp::SetIqInversion`.
+pub(in crate::controller) fn handle_set_iq_inversion(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set IQ inversion");
+    state.invert_iq = enabled;
+    state.frontend.set_invert_iq(enabled);
+}
+
+/// Handle `UiToDsp::SetIqCorrection`.
+pub(in crate::controller) fn handle_set_iq_correction(state: &mut DspState, enabled: bool) {
+    // Adaptive I/Q-imbalance (image) correction — its own
+    // pipeline stage, NOT the DC blocker. The two used to share
+    // `state.dc_blocking`, so the startup replay of this switch
+    // (default off) silently disabled DC blocking (default on)
+    // on every launch. Per #692.
+    tracing::debug!(enabled, "set IQ correction");
+    state.iq_correction = enabled;
+    state.frontend.set_iq_correction(enabled);
+}
+
+/// Handle `UiToDsp::SetFftRate`.
+pub(in crate::controller) fn handle_set_fft_rate(state: &mut DspState, fps: f64) {
+    tracing::debug!(fps, "set FFT rate");
+    state.fft_rate = fps;
+    state.frontend.set_fft_rate(fps);
+}
+
+/// Handle `UiToDsp::SetFftEnabled`.
+pub(in crate::controller) fn handle_set_fft_enabled(state: &mut DspState, enabled: bool) {
+    tracing::debug!(enabled, "set FFT enabled");
+    state.fft_enabled = enabled;
+    state.frontend.set_fft_enabled(enabled);
+}
