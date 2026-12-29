@@ -141,3 +141,41 @@ fn calls_present_at_startup_or_arriving_later_open_and_release_in_one_block() {
 fn a_burst_during_calibration_does_not_leave_the_gate_open() {
     check_call(40, 50);
 }
+
+#[test]
+fn am_carrier_survives_calibration_at_startup_and_after_retuning() {
+    use std::f32::consts::TAU;
+
+    let mut gate = automatic();
+    let mut noise = Background::new();
+    let mut input = [Complex::default(); 480];
+    let mut output = input;
+    // A 1 kHz tone at 50% modulation on a centered carrier, then
+    // deeper modulation with a small tuning error and arbitrary phase.
+    for (depth, offset) in [(0.5, 0.0), (0.85, 137.0)] {
+        if offset != 0.0 {
+            gate.rearm_auto_squelch();
+        }
+        for block in 0..100_u16 {
+            noise.fill(&mut input, -50.0);
+            let active = block < 90;
+            if active {
+                let mut phase = f32::from(block) * TAU / 100.0;
+                for sample in &mut input {
+                    let envelope = 0.05 * (1.0 + depth * (1_000.0 * phase).sin());
+                    let (q, i) = (offset * phase + 0.7).sin_cos();
+                    *sample += Complex::new(i, q) * envelope;
+                    phase += TAU / 48_000.0;
+                }
+            }
+            gate.process(&input, &mut output).unwrap();
+            if gate.is_ready() {
+                assert_eq!(gate.is_open(), active, "depth {depth}, block {block}");
+                if active {
+                    assert_eq!(output, input);
+                }
+            }
+        }
+        assert!(gate.is_ready());
+    }
+}

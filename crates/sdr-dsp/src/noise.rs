@@ -250,15 +250,16 @@ impl SquelchAudioEnvelope {
     }
 }
 
+/// Even if each valid read contains only one sample, warmup supplies
+/// enough samples to measure at least one full window.
+const MIN_CALIBRATION_SAMPLES: usize = NOISE_FLOOR_SETTLE_BLOCKS as usize;
+
 /// A typical background level observed during the existing warmup.
-/// Keep one estimate per block at most, pooling very short reads so
-/// even a one-sample block contributes to a meaningful envelope.
 struct NoiseCalibration {
     levels: [f32; NOISE_FLOOR_SETTLE_BLOCKS as usize],
     len: usize,
-    samples: usize,
-    sum: f64,
-    sum_squares: f64,
+    pending: [Complex; MIN_CALIBRATION_SAMPLES],
+    pending_len: usize,
 }
 
 impl NoiseCalibration {
@@ -266,50 +267,29 @@ impl NoiseCalibration {
         Self {
             levels: [0.0; NOISE_FLOOR_SETTLE_BLOCKS as usize],
             len: 0,
-            samples: 0,
-            sum: 0.0,
-            sum_squares: 0.0,
+            pending: [Complex::default(); MIN_CALIBRATION_SAMPLES],
+            pending_len: 0,
         }
     }
 
-    /// Compute the block mean for the gate and gather the first two
-    /// moments of the envelope in the same pass. A non-finite block
-    /// must leave even a partially collected window unchanged.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    fn measure(&mut self, input: &[Complex]) -> f32 {
-        let mut sum = 0.0;
-        let mut squares = 0.0;
-        for s in input {
-            let amplitude = f64::from(s.amplitude());
-            sum += amplitude;
-            squares += amplitude * amplitude;
+    /// Take at most one estimate per valid read. Pool tiny reads into
+    /// contiguous windows to measure phase as well as amplitude.
+    fn observe(&mut self, input: &[Complex]) {
+        if input.len() >= MIN_CALIBRATION_SAMPLES {
+            self.pending_len = 0;
+            self.levels[self.len] = background_amplitude(input);
+        } else {
+            let take = (MIN_CALIBRATION_SAMPLES - self.pending_len).min(input.len());
+            self.pending[self.pending_len..self.pending_len + take].copy_from_slice(&input[..take]);
+            self.pending_len += take;
+            if self.pending_len < MIN_CALIBRATION_SAMPLES {
+                return;
+            }
+            self.levels[self.len] = background_amplitude(&self.pending);
+            self.pending_len = input.len() - take;
+            self.pending[..self.pending_len].copy_from_slice(&input[take..]);
         }
-        let mean = (sum / input.len() as f64) as f32;
-        if !mean.is_finite() {
-            return mean;
-        }
-        self.samples += input.len();
-        self.sum += sum;
-        self.sum_squares += squares;
-        // The longest minimum window guaranteed by 50 nonempty blocks.
-        if self.samples >= NOISE_FLOOR_SETTLE_BLOCKS as usize {
-            let average = self.sum / self.samples as f64;
-            let variance = (self.sum_squares / self.samples as f64 - average * average).max(0.0);
-            // Noise has a broad envelope. For an already keyed FM carrier
-            // above the opening margin, use only the envelope's variation
-            // as evidence of background, not the carrier amplitude.
-            let ratio = 10_f64.powf(f64::from(AUTO_SQUELCH_OPEN_MARGIN_DB) / 10.0);
-            self.levels[self.len] = if average * average > ratio * variance {
-                variance.sqrt() as f32
-            } else {
-                average as f32
-            };
-            self.len += 1;
-            self.samples = 0;
-            self.sum = 0.0;
-            self.sum_squares = 0.0;
-        }
-        mean
+        self.len += 1;
     }
 
     /// The median rejects short bursts and filter startup transients.
@@ -317,6 +297,49 @@ impl NoiseCalibration {
         let (_, median, _) =
             self.levels[..self.len].select_nth_unstable_by(self.len / 2, f32::total_cmp);
         20.0 * median.max(f32::MIN_POSITIVE).log10()
+    }
+}
+
+/// A steady FM envelope or a coherent AM carrier can be present for
+/// the entire warmup. In either case only the residual variation is
+/// evidence of background. For noise, use the mean amplitude as usual.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn background_amplitude(input: &[Complex]) -> f32 {
+    let (first, second) = input.split_at(input.len() / 2);
+    let mut sum = 0.0;
+    let mut squares = 0.0;
+    let mut products = 0.0;
+    let mut correlation = RustFftComplex::<f64>::default();
+    // A fixed lag gives an AM carrier the same phase advance across
+    // every pair, even off center. Use half a window to avoid mistaking
+    // correlation between adjacent filtered noise samples for a carrier.
+    for (&a, &b) in first.iter().zip(second) {
+        let x = f64::from(a.amplitude());
+        let y = f64::from(b.amplitude());
+        sum += x + y;
+        squares += x * x + y * y;
+        products += x * y;
+        let pair = a.conj() * b;
+        correlation.re += f64::from(pair.re);
+        correlation.im += f64::from(pair.im);
+    }
+    let n = (2 * first.len()) as f64;
+    let mean = sum / n;
+    let power = mean * mean;
+    let variance = (squares / n - power).max(0.0);
+    // Normalize by the sum of pair magnitudes so the modulation
+    // itself doesn't count as noise. Coherent pairs add in phase.
+    let coherence = if products > 0.0 {
+        (correlation.norm() / products).min(1.0)
+    } else {
+        0.0
+    };
+    let residual = variance.min(power * (1.0 - coherence));
+    let ratio = 10_f64.powf(f64::from(AUTO_SQUELCH_OPEN_MARGIN_DB) / 10.0);
+    if power > ratio * residual {
+        residual.sqrt() as f32
+    } else {
+        mean as f32
     }
 }
 
@@ -431,7 +454,7 @@ impl PowerSquelch {
         }
     }
 
-    fn settle(&mut self, measured_db: f32) {
+    fn settle(&mut self, input: &[Complex], measured_db: f32) {
         let capped_db = if measured_db > self.noise_floor_db + AUTO_SQUELCH_OPEN_MARGIN_DB * 2.0 {
             self.noise_floor_db + NOISE_FLOOR_MAX_RISE_DB_PER_BLOCK
         } else {
@@ -442,6 +465,7 @@ impl PowerSquelch {
             (1.0 - NOISE_FLOOR_FAST_ALPHA) * self.noise_floor_db,
         );
 
+        self.calibration.observe(input);
         // The capped tracker alone can still be tens of dB below a loud
         // background on the first measured block (#1172).
         if self.settle_count == NOISE_FLOOR_SETTLE_BLOCKS {
@@ -497,12 +521,8 @@ impl PowerSquelch {
         // sets matches the spectrum display. The default level and the
         // panel range are calibrated to this scale (−100 dB default
         // versus SDR++'s −50), so the two are not interchangeable (#775).
-        let settling = self.auto_squelch && self.settle_count < NOISE_FLOOR_SETTLE_BLOCKS;
-        let mean_amplitude = if settling {
-            self.calibration.measure(input)
-        } else {
-            input.iter().map(|s| s.amplitude()).sum::<f32>() / input.len() as f32
-        };
+        let sum: f32 = input.iter().map(|s| s.amplitude()).sum();
+        let mean_amplitude = sum / input.len() as f32;
 
         // A non-finite sample (an overloaded or broken source) must not
         // reach the noise-floor tracker: +inf would pin the floor at
@@ -523,9 +543,10 @@ impl PowerSquelch {
             // After settling, use the slow alpha and only update when the
             // squelch is closed or the level is below the close margin,
             // preventing active signals from corrupting the estimate.
+            let settling = self.settle_count < NOISE_FLOOR_SETTLE_BLOCKS;
             self.settle_count = self.settle_count.saturating_add(1);
             if settling {
-                self.settle(measured_db);
+                self.settle(input, measured_db);
             } else if !self.open || measured_db < self.noise_floor_db + AUTO_SQUELCH_CLOSE_MARGIN_DB
             {
                 // Near-noise regime: gate is closed or the
