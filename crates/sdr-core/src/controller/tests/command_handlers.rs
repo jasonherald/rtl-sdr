@@ -2,17 +2,21 @@ use super::*;
 mod airspy;
 mod airspy_gain;
 mod airspy_settings;
+mod audio_outputs;
 mod block_flow;
 mod gain_index;
 mod manual_tune;
 mod power;
+mod radio_settings;
 mod read_wait;
 mod routing;
 mod scanner_offset;
 mod sink_swap;
+mod start;
 mod teardown;
 mod wefax_handoff;
 mod wefax_tune;
+mod wideband_taps;
 
 fn error_messages(rx: &mpsc::Receiver<DspToUi>) -> Vec<String> {
     let mut out = Vec::new();
@@ -145,6 +149,25 @@ impl Source for RecordingSource {
 
 /// Source whose `set_converter_offset` always rejects — positive
 /// proof the handler's state rollback runs on a live refusal.
+/// A receiver that is playing, with nothing else set up.
+fn playing() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    state.source = Some(Box::new(RecordingSource::default()));
+    state.running = true;
+    (state, tx, rx)
+}
+
+/// Run one full block of silence through the controller.
+fn read_block(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
+    let fft = SharedFftBuffer::new(state.frontend.fft_size());
+    state.source = Some(Box::new(RecordingSource {
+        next_read: Some(Ok(ReadOutcome::from_count(state.iq_buf.len()))),
+        ..Default::default()
+    }));
+    process_iq_block(state, tx, &fft);
+}
+
 struct OffsetRejectingSource;
 
 impl Source for OffsetRejectingSource {
