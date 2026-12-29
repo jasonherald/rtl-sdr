@@ -240,10 +240,26 @@ pub(super) fn handle_set_orbcomm_enabled(
     }
 }
 
+/// Why Orbcomm cannot engage right now, as the message the user is
+/// shown, or `None` when nothing else holds the receiver. The reasons
+/// are in the docs of [`engage_orbcomm`].
+fn engage_refusal(state: &DspState) -> Option<&'static str> {
+    if state.wefax_handoff.is_some() {
+        return Some("Orbcomm cannot engage until the satellite pass returns the receiver");
+    }
+    if state.scanner_active() {
+        return Some("Orbcomm enable ignored: the scanner is running. Disable the scanner first.");
+    }
+    if state.acars_pre_lock.is_some() {
+        return Some("Orbcomm enable ignored: ACARS is on. Turn ACARS off first.");
+    }
+    None
+}
+
 /// Engage half of [`handle_set_orbcomm_enabled`] (issue #865, CR
 /// round 3 — smoke-test fix). Mirrors the ACARS-engage subset that
 /// actually applies to Orbcomm: force frontend decimation to 1 while
-/// enabled, refuse while the scanner is running.
+/// enabled, refuse while the scanner is running or ACARS is engaged.
 ///
 /// # Why decimation must be forced
 ///
@@ -270,6 +286,15 @@ pub(super) fn handle_set_orbcomm_enabled(
 /// contract as ACARS's own scanner gate. The symmetric refusal lives
 /// beside the ACARS check in
 /// `controller/scanner.rs::handle_set_scanner_enabled`.
+///
+/// # Why ACARS is refused
+///
+/// ACARS forces decimation 1 as well, and each lock puts back "the
+/// decimation before me" when it lets go. Engaged on top of ACARS,
+/// this function would save ACARS's forced 1 as the user's ratio, and
+/// whichever lock was released first would pull the decimation out
+/// from under the other (#1063). The symmetric refusal is
+/// `AcarsEnableError::OrbcommActive`.
 fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // Idempotent: already engaged. Re-ack with current state — mirrors
     // ACARS's `engage_refusal` idempotent-reack path.
@@ -278,20 +303,9 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    if state.wefax_handoff.is_some() {
-        let _ = dsp_tx.send(DspToUi::Error(
-            "Orbcomm cannot engage until the satellite pass returns the receiver".into(),
-        ));
-        let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(false));
-        return;
-    }
-
-    if state.scanner_active() {
-        tracing::warn!("Orbcomm engage rejected: scanner is running");
-        let _ = dsp_tx.send(DspToUi::Error(
-            "Orbcomm enable ignored: the scanner is running. Disable the scanner first."
-                .to_string(),
-        ));
+    if let Some(reason) = engage_refusal(state) {
+        tracing::warn!("Orbcomm engage rejected: {reason}");
+        let _ = dsp_tx.send(DspToUi::Error(reason.to_string()));
         let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(false));
         return;
     }

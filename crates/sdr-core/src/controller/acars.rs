@@ -486,7 +486,7 @@ pub(super) fn handle_set_acars_enabled(
 }
 
 /// Engage-refusal guards for [`engage_acars`]: idempotent re-ack,
-/// satellite, scanner and IQ-recording rejections. Returns
+/// satellite, scanner, Orbcomm and IQ-recording rejections. Returns
 /// `Some(outcome)` when the engage must stop here. Split out per CR
 /// on PR #841.
 fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<AcarsHandlerOutcome> {
@@ -526,6 +526,19 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
         tracing::warn!("ACARS engage rejected: scanner is running");
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::ScannerActive,
+        )));
+        return Some(AcarsHandlerOutcome::Normal);
+    }
+
+    // Refuse while Orbcomm holds the frontend at decimation 1. Each
+    // lock saves the decimation it found and puts it back on release,
+    // so engaging here would save Orbcomm's forced 1 as the user's
+    // ratio, and whichever lock was released first would pull the
+    // decimation out from under the other (#1063).
+    if state.orbcomm_pre_decim.is_some() {
+        tracing::warn!("ACARS engage rejected: Orbcomm decoding is on");
+        let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
+            AcarsEnableError::OrbcommActive,
         )));
         return Some(AcarsHandlerOutcome::Normal);
     }
