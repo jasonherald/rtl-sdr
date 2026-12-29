@@ -16,7 +16,11 @@ struct Visit {
 }
 
 fn visit(rate: f64, read_len: usize, onset: Option<usize>) -> Visit {
-    let (mut rig, cursor, signal) = receiver_at(rate);
+    start_visit(rate, read_len, onset, Mode::Sequential, 0.0)
+}
+
+fn start_visit(rate: f64, read_len: usize, onset: Option<usize>, mode: Mode, noise: f32) -> Visit {
+    let (mut rig, cursor, signal) = receiver_with_noise(rate, noise);
     let device = if rate.to_bits() == AIRSPY_RATE.to_bits() {
         SourceType::Airspy
     } else {
@@ -40,11 +44,110 @@ fn visit(rate: f64, read_len: usize, onset: Option<usize>) -> Visit {
             })
             .expect("connected replay");
     }
-    start_scan(&mut rig, Mode::Sequential, vec![channel, bookmark(-OFFSET)]);
+    start_scan(&mut rig, mode, vec![channel, bookmark(-OFFSET)]);
     Visit {
         rig,
         cursor,
         transcript,
+    }
+}
+
+// A 12.5 kHz channel in a 250 kS/s window receives about -50 dBFS
+// from this steady background. Each read covers 10 ms.
+fn noisy_visit(mode: Mode, onset_ms: Option<usize>) -> Visit {
+    let rate = 250_000.0;
+    start_visit(
+        rate,
+        2500,
+        onset_ms.map(|ms| samples(rate, ms)),
+        mode,
+        0.018,
+    )
+}
+
+#[test]
+fn manual_reception_closes_on_noise_after_startup_and_retune() {
+    let rate = 250_000.0;
+    let (mut rig, _, _signal) = receiver_with_noise(rate, 0.018);
+    configure(&mut rig, rate, SourceType::RtlSdr);
+    rig.state.iq_buf.truncate(2500);
+    rig.command(UiToDsp::SetAutoSquelch(true));
+    for hz in [CENTER, CENTER.strict_add_signed(AWAY)] {
+        rig.command(tune_request(f64::from(hz)));
+        for block in 1..=100 {
+            read_block(&mut rig);
+            let chain = rig.state.radio.if_chain();
+            let warming_up = block <= sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
+            assert_eq!(chain.squelch_ready(), !warming_up);
+            assert_eq!(chain.squelch_open(), warming_up, "block {block} at {hz} Hz");
+        }
+        assert_silence(&rig.state);
+    }
+}
+
+#[test]
+fn sequential_rotates_through_stationary_noise_without_audio_or_transcription() {
+    let mut scan = noisy_visit(Mode::Sequential, None);
+    let mut center = scan.rig.state.center_freq.to_bits();
+    let mut hops = 0;
+    for _ in 0..300 {
+        scan.quiet_block();
+        let next = scan.rig.state.center_freq.to_bits();
+        if next != center {
+            hops += 1;
+            center = next;
+        }
+    }
+    assert!(hops >= 4, "only {hops} hops in 3 seconds");
+}
+
+#[test]
+fn cluster_does_not_select_stationary_noise() {
+    let mut scan = noisy_visit(Mode::Cluster, None);
+    for _ in 0..300 {
+        read_block(&mut scan.rig);
+        assert!(scan.rig.state.cluster.is_some());
+        assert_silence(&scan.rig.state);
+        assert!(scan.rig.state.transcript_owner.is_none());
+    }
+    assert!(
+        scan.transcript
+            .try_iter()
+            .all(|event| matches!(event, TranscriptionInput::ChannelChanged(_)))
+    );
+}
+
+#[test]
+fn both_scanners_pass_a_call_above_noise_at_start_or_after_warmup() {
+    for mode in [Mode::Sequential, Mode::Cluster] {
+        for onset in [0, 530] {
+            let mut scan = noisy_visit(mode, Some(onset));
+            let mut opened = 0;
+            let mut pcm = false;
+            for read in 1..=150 {
+                read_block(&mut scan.rig);
+                for event in scan.transcript.try_iter() {
+                    match event {
+                        TranscriptionInput::SquelchOpened => opened += 1,
+                        TranscriptionInput::Samples(_) => pcm = true,
+                        _ => (),
+                    }
+                }
+                if read * 10 <= onset {
+                    assert_silence(&scan.rig.state);
+                    assert!(opened == 0 && !pcm);
+                }
+                if audible_owner(&scan.rig.state).is_some() {
+                    break;
+                }
+            }
+            assert_eq!(opened, 1, "{mode:?} onset {onset}");
+            assert!(pcm);
+            assert_eq!(
+                audible_owner(&scan.rig.state),
+                Some(bookmark(OFFSET).key.frequency_hz)
+            );
+        }
     }
 }
 
@@ -74,8 +177,12 @@ impl Visit {
 
 #[test]
 fn manual_and_disabled_squelch_keep_their_normal_silent_dwell() {
-    for manual in [false, true] {
-        let mut scan = visit(f64::from(RATE), READ_LEN, None);
+    for (manual, noise) in [(false, false), (true, false), (true, true)] {
+        let mut scan = if noise {
+            noisy_visit(Mode::Sequential, None)
+        } else {
+            visit(f64::from(RATE), READ_LEN, None)
+        };
         scan.rig.command(UiToDsp::SetAutoSquelch(false));
         scan.rig.command(UiToDsp::SetSquelchEnabled(manual));
         let center = scan.rig.state.center_freq.to_bits();

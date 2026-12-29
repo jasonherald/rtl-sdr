@@ -56,6 +56,7 @@ impl Modulation {
 struct Sweep {
     center: f64,
     failures: mpsc::Receiver<SourceError>,
+    background: Background,
     bursts: mpsc::Receiver<Burst>,
     current: Option<Burst>,
 }
@@ -65,7 +66,11 @@ impl Sweep {
         if let Ok(burst) = self.bursts.try_recv() {
             self.current = Some(burst);
         }
-        block.fill(Complex::default());
+        if self.background.scale > 0.0 {
+            block.fill_with(|| self.background.sample());
+        } else {
+            block.fill(Complex::default());
+        }
         let Some(call) = self.current else { return };
         let offset = call.hz as f64 - self.center;
         if offset.abs() >= rate * 0.5 {
@@ -82,18 +87,40 @@ impl Sweep {
                 phase -= 450.0 / hz * (hz * t).cos();
             }
             let (q, i) = phase.sin_cos();
-            block[n - start] = Complex::new(i as f32, q as f32) * AMPLITUDE;
+            block[n - start] += Complex::new(i as f32, q as f32) * AMPLITUDE;
         }
     }
 }
 
+struct Background {
+    seed: u32,
+    scale: f32,
+}
+
+impl Background {
+    fn new(peak: f32) -> Self {
+        Self {
+            seed: 0x452f_3d90,
+            scale: peak / 32_768.0,
+        }
+    }
+
+    fn component(&mut self) -> f32 {
+        self.seed = self
+            .seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let [a, b, ..] = self.seed.to_be_bytes();
+        f32::from(i16::from_be_bytes([a, b])) * self.scale
+    }
+
+    fn sample(&mut self) -> Complex {
+        Complex::new(self.component(), self.component())
+    }
+}
+
 fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
-    let mut seed = 0x452f_3d90_u32;
-    let mut noise = || {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let [a, b, ..] = seed.to_be_bytes();
-        f32::from(i16::from_be_bytes([a, b])) * (NOISE / 32_768.0)
-    };
+    let mut noise = Background::new(NOISE);
     // Integer cycles of the carrier, voice and sub-tone in one period.
     // Build outside the timing interval so high rates do not benchmark sin().
     (0..samples(rate, PERIOD_MS))
@@ -106,7 +133,7 @@ fn waveform(rate: f64, center: i32, scene: Scene) -> Vec<Complex> {
                 let (q, i) = phase.sin_cos();
                 Complex::new(i as f32, q as f32)
             };
-            let background = Complex::new(noise(), noise());
+            let background = noise.sample();
             match scene {
                 Scene::Noise => background,
                 Scene::Dc => background + Complex::new(DC_AMPLITUDE, 0.0),
@@ -127,6 +154,7 @@ impl Replay {
         cursor: Arc<AtomicUsize>,
         source: LocalReceiver,
         bursts: mpsc::Receiver<Burst>,
+        noise: f32,
     ) -> Self {
         Self {
             rate: [rate],
@@ -140,6 +168,7 @@ impl Replay {
             sweep: Some(Sweep {
                 center: f64::from(CENTER),
                 failures: source.failures,
+                background: Background::new(noise),
                 bursts,
                 current: None,
             }),
