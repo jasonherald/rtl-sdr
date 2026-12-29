@@ -91,8 +91,14 @@ separate operations.
 
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
-offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal. If the
-combination is invalid at startup, SDR-RS leaves the receiver unopened.
+offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal.
+
+SDR-RS tunes an Airspy from 24 MHz up to, but not including, 1900 MHz.
+Only the part up to 1750 MHz is documented for the receiver. The limits
+apply to the hardware tune, which is the dial frequency plus the offset.
+SDR-RS refuses a frequency outside them and names the limit. During
+playback the receiver stays on the frequency it had. If the combination
+is invalid at startup, SDR-RS leaves the receiver unopened.
 Any existing antenna power can remain on, even with OFF selected.
 To apply OFF, correct the frequency or offset, confirm the selected
 receiver and press **Play** again.
@@ -342,6 +348,8 @@ common knob a beginner gets wrong.
 If X is below ~24 MHz: most RTL-SDRs can't go below that without
 a special "direct sampling" mod or a separate upconverter.
 Shortwave is unfortunately not in scope for stock hardware.
+An Airspy has the same lower limit. SDR-RS refuses the tune and
+says so, unless **Upconverter Offset** is set for an upconverter.
 
 If X is above ~1.7 GHz: same story, hardware limit. Anything
 satellite-related higher than that (Inmarsat / Iridium at

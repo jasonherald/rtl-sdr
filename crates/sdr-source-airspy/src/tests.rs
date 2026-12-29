@@ -271,7 +271,7 @@ fn converter_offset_out_of_range_is_rejected() {
     // -80 MHz — rejected, not wrapped.
     assert!(matches!(
         source.hardware_freq_hz(10_000_000.0),
-        Err(SourceError::TuneFailed(_))
+        Err(SourceError::OutOfTunerRange(_))
     ));
 }
 
@@ -284,7 +284,7 @@ fn rejected_converter_offset_is_not_retained() {
     source.tune(10_000_000.0).expect("display tune");
     assert!(matches!(
         source.set_converter_offset(-200_000_000.0),
-        Err(SourceError::TuneFailed(_))
+        Err(SourceError::OutOfTunerRange(_))
     ));
     assert_eq!(
         source

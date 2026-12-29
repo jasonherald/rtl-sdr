@@ -27,6 +27,57 @@ pub enum PipelineError {
     Sink(#[from] SinkError),
 }
 
+/// A tune that a receiver refused because it cannot reach the frequency.
+///
+/// The receiver tunes to the display frequency plus the converter offset,
+/// and `range` limits that sum.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutOfTunerRange {
+    /// The receiver's name, as `Source::name` gives it.
+    pub receiver: &'static str,
+    /// The frequency that was asked for, in Hz.
+    pub display_hz: f64,
+    /// The converter offset that is added to it, in Hz.
+    pub converter_offset_hz: f64,
+    /// The frequencies the receiver can tune, in Hz. The end is not one of them.
+    pub range: std::ops::Range<u32>,
+}
+
+impl std::fmt::Display for OutOfTunerRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const HZ_PER_MHZ: f64 = 1_000_000.0;
+        let receiver = self.receiver;
+        let display = self.display_hz / HZ_PER_MHZ;
+        let offset = self.converter_offset_hz / HZ_PER_MHZ;
+        let hardware = display + offset;
+        let below = hardware < f64::from(self.range.start) / HZ_PER_MHZ;
+        let (side, limit) = if below {
+            ("below", self.range.start)
+        } else {
+            ("at or above", self.range.end)
+        };
+        let limit = f64::from(limit) / HZ_PER_MHZ;
+        if offset != 0.0 {
+            return write!(
+                f,
+                "{display:.3} MHz with converter offset {offset:+.3} MHz is \
+                 {hardware:.3} MHz at the {receiver}, {side} its {limit} MHz limit."
+            );
+        }
+        write!(
+            f,
+            "{display:.3} MHz is {side} this {receiver}'s {limit} MHz limit."
+        )?;
+        if below {
+            write!(
+                f,
+                " Enter the Upconverter Offset if an upconverter is fitted."
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Errors from source modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -42,6 +93,11 @@ pub enum SourceError {
     StartCleanupFailed { start: String, cleanup: String },
     #[error("tune failed: {0}")]
     TuneFailed(String),
+    /// The frequency is outside the receiver's tuning range. Nothing was
+    /// sent to the receiver. A running receiver keeps its tune and its
+    /// stream, and a receiver that was starting stays closed.
+    #[error("{0}")]
+    OutOfTunerRange(OutOfTunerRange),
     /// The hardware may no longer be receiving the displayed frequency.
     #[error("{tune}. Restoring the previous frequency also failed ({restore})")]
     TuneRestoreFailed { tune: String, restore: String },
@@ -175,4 +231,52 @@ pub enum RtlsdrError {
     DeviceBusy,
     #[error("timeout")]
     Timeout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AIRSPY: std::ops::Range<u32> = 24_000_000..1_900_000_000;
+
+    fn refusal(display_hz: f64, converter_offset_hz: f64) -> String {
+        SourceError::OutOfTunerRange(OutOfTunerRange {
+            receiver: "Airspy",
+            display_hz,
+            converter_offset_hz,
+            range: AIRSPY,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_frequency_below_the_range_names_the_limit_and_the_remedy() {
+        assert_eq!(
+            refusal(8_080_000.0, 0.0),
+            "8.080 MHz is below this Airspy's 24 MHz limit. \
+             Enter the Upconverter Offset if an upconverter is fitted."
+        );
+    }
+
+    #[test]
+    fn a_frequency_at_the_end_of_the_range_names_the_upper_limit() {
+        assert_eq!(
+            refusal(1_900_000_000.0, 0.0),
+            "1900.000 MHz is at or above this Airspy's 1900 MHz limit."
+        );
+    }
+
+    #[test]
+    fn a_converter_offset_is_shown_with_the_frequency_it_gives_the_receiver() {
+        assert_eq!(
+            refusal(100_000_000.0, -90_000_000.0),
+            "100.000 MHz with converter offset -90.000 MHz is 10.000 MHz at the Airspy, \
+             below its 24 MHz limit."
+        );
+        assert_eq!(
+            refusal(1_850_000_000.0, 120_000_000.0),
+            "1850.000 MHz with converter offset +120.000 MHz is 1970.000 MHz at the Airspy, \
+             at or above its 1900 MHz limit."
+        );
+    }
 }

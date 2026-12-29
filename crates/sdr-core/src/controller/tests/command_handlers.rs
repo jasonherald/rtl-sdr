@@ -15,6 +15,7 @@ mod sink_swap;
 mod software_agc_gain;
 mod start;
 mod teardown;
+mod tuner_range;
 mod wefax_handoff;
 mod wefax_tune;
 mod wideband_taps;
@@ -39,6 +40,8 @@ struct RecordingSource {
     bias_error: Option<&'static str>,
     stop_error: Option<&'static str>,
     reject_tune: bool,
+    /// Refuse every tune as outside the tuner's range.
+    tune_refusal: Option<sdr_types::OutOfTunerRange>,
     fail_restore: bool,
     offset_error: Option<&'static str>,
     rate_error: Option<&'static str>,
@@ -99,6 +102,9 @@ impl Source for RecordingSource {
         self.check_restore()?;
         if self.reject_tune {
             return Err(sdr_types::SourceError::TuneFailed("rejected".into()));
+        }
+        if let Some(refusal) = &self.tune_refusal {
+            return Err(sdr_types::SourceError::OutOfTunerRange(refusal.clone()));
         }
         Ok(())
     }

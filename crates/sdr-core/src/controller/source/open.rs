@@ -68,16 +68,24 @@ pub(in crate::controller) fn rtl_sdr_pre_start_settings(state: &DspState, source
     }
 }
 
+/// A frequency or offset was refused while the Airspy was still closed.
+/// Nothing was switched, so antenna power that was on stays on.
+const AIRSPY_STAYED_CLOSED: &str = "Airspy stayed closed. Bias-T unchanged.";
+
 /// Stage the Airspy mode and step together, before antenna power or RX.
 pub(in crate::controller) fn airspy_pre_start_settings(
     state: &DspState,
     source: &mut dyn Source,
 ) -> Result<(), String> {
-    // The display tune is staged by configure_initial_tune. Validate the
-    // combination on the unopened source before gain, antenna power or RX.
+    // The display tune is staged by configure_initial_tune. The unopened
+    // source refuses a sum that is not a frequency here, before gain or
+    // antenna power. It checks the tuner's range in `start`, still closed.
     // Keep the requested offset visible for correction on a rejected open.
-    source.set_converter_offset(state.converter_offset_hz)
-        .map_err(|e| format!("Airspy stayed closed. Bias-T unchanged. Check frequency and Upconverter Offset. {e}"))?;
+    source
+        .set_converter_offset(state.converter_offset_hz)
+        .map_err(|e| {
+            format!("{AIRSPY_STAYED_CLOSED} Check frequency and Upconverter Offset. {e}")
+        })?;
     super::gain::apply(source, state.gain.airspy)
         .map_err(|e| format!("Airspy gain setup failed: {e}"))
 }
@@ -334,6 +342,12 @@ pub(in crate::controller) fn start_configured_source(
                 .bias
                 .report_release_failure(dsp_tx, &receiver, &cleanup);
             return Err(start);
+        }
+        // The Airspy checks the tuner's range before it opens the receiver.
+        Err(error @ sdr_types::SourceError::OutOfTunerRange(_))
+            if state.source_type == SourceType::Airspy =>
+        {
+            return Err(format!("{AIRSPY_STAYED_CLOSED} {error}"));
         }
         Err(error) => return Err(error.to_string()),
     }

@@ -15,7 +15,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     let mut closed = sdr_source_airspy::AirspySource::new();
     closed.tune(state.center_freq).unwrap();
     let err = source::airspy_pre_start_settings(&state, &mut closed).unwrap_err();
-    assert!(err.contains("outside the tunable range"));
+    assert!(err.contains("is -20.000 MHz at the Airspy, below its 24 MHz limit"));
     let mut recorder = RecordingSource {
         offset_error: Some("invalid offset"),
         start_error: Some(sdr_types::SourceError::NotRunning),
