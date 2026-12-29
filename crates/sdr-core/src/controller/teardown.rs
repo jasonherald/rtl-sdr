@@ -107,7 +107,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // source back to the user's pre-lock rate/center via
     // `apply_acars_geometry`. Without this, `Stop → Start` would
     // re-open at the airband-locked `configured_sample_rate`
-    // (2.5 MSps) but with `acars_bank == None`, which makes
+    // but with `acars_bank == None`, which makes
     // `process_iq_block`'s tap a permanent no-op until the user
     // toggles ACARS off and on again — the half-enabled state
     // CodeRabbit flagged on PR #584.
@@ -144,8 +144,8 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // airband geometry (since apply_acars_geometry's restore
         // failed and the best-effort re-apply re-engages
         // airband). Without this restore, the next Start would
-        // reopen at `configured_sample_rate = 2.5 MSps` even
-        // though ACARS is now off. CR round 8 on PR #584.
+        // reopen at the airband-locked `configured_sample_rate`
+        // even though ACARS is now off. CR round 8 on PR #584.
         if let Some(snapshot) = state.acars_pre_lock.as_ref() {
             acars_forced_off = true;
             tracing::warn!(
@@ -159,7 +159,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
             state.center_freq = snapshot.center_freq_hz;
             state.vfo_offset = snapshot.vfo_offset_hz;
             // sample_rate stays at whatever apply_acars_geometry
-            // last wrote (likely airband 2.5 MSps from the
+            // last wrote (likely the airband rate from the
             // best-effort re-engage). It'll be overwritten on
             // the next Start when open_source picks up
             // configured_sample_rate. No live source means we

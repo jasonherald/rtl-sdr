@@ -9,8 +9,8 @@ use super::{
 pub(super) fn acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, processed_count: usize) {
     // ACARS decode tap (#474). Runs at source rate
     // (ACARS forces frontend decim=1). Tapped BEFORE
-    // the VFO so we read the full 2.5 MHz airband
-    // window unchanged. Mirror of `lrpt_decode_tap`
+    // the VFO so we read the full airband window
+    // unchanged. Mirror of `lrpt_decode_tap`
     // but at source rate vs post-VFO 144 ksps.
     //
     // Outer guard is `acars_pre_lock.is_some()` (the

@@ -148,7 +148,7 @@ pub fn build_aviation_panel(channel_count: usize) -> AviationPanel {
         .title("ACARS")
         .description(
             "Decode aircraft text-message broadcasts on ACARS airband channels. \
-             Forces 2.5 MSps source rate and disables the VFO while on.",
+             Takes over the source rate and tuning and disables the VFO while on.",
         )
         .build();
 

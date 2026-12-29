@@ -2,7 +2,7 @@
 //! command helpers.
 
 use super::{
-    ACARS_NETWORK_DEFAULT_ADDR, AcarsOutputs, DspState, DspToUi, mpsc, on_tune_change,
+    ACARS_NETWORK_DEFAULT_ADDR, AcarsOutputs, DspState, DspToUi, Source, mpsc, on_tune_change,
     rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
 };
 
@@ -571,7 +571,26 @@ fn current_source_state(state: &DspState) -> crate::acars_airband_lock::CurrentS
         vfo_offset_hz: state.vfo_offset,
         source_type: state.source_type,
         frontend_decim: state.frontend.decim_ratio(),
+        sample_rates_hz: open_source_rates(state).to_vec(),
     }
+}
+
+/// The rates the open receiver offers. Empty while it is closed: its
+/// table is read from the device when it opens.
+fn open_source_rates(state: &DspState) -> &[f64] {
+    state.source.as_deref().map_or(&[], Source::sample_rates)
+}
+
+/// The source rate the lock holds the receiver at, chosen from what the
+/// open receiver offers. Putting the lock back after Play and locking again
+/// after a failed release both ask here, so they land on the rate the
+/// engage chose (#1066).
+pub(super) fn acars_lock_rate_hz(state: &DspState) -> f64 {
+    crate::acars_airband_lock::lock_rate_hz(
+        state.source_type,
+        open_source_rates(state),
+        &state.acars_region,
+    )
 }
 
 /// Engage half of [`handle_set_acars_enabled`]: guard checks,
@@ -740,10 +759,11 @@ fn disengage_restore_failed(
     // would otherwise pull the source back to the wrong
     // band. Issue #581 / CR round 1 on PR #593.
     let acars_center = state.acars_region.center_hz();
+    let acars_rate = acars_lock_rate_hz(state);
     let relock = apply_acars_geometry(
         state,
         dsp_tx,
-        crate::acars_airband_lock::ACARS_SOURCE_RATE_HZ,
+        acars_rate,
         acars_center,
         crate::acars_airband_lock::ACARS_FRONTEND_DECIM,
     );

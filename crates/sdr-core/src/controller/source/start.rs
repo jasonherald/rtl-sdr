@@ -1,8 +1,8 @@
 //! Play and Stop.
 
 use super::{
-    AudioSinkType, DspState, DspToUi, NetworkSinkStatus, Source, apply_acars_geometry, mpsc,
-    open_source, stop_source,
+    AudioSinkType, DspState, DspToUi, NetworkSinkStatus, Source, acars_lock_rate_hz,
+    apply_acars_geometry, mpsc, open_source, stop_source,
 };
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
@@ -128,10 +128,13 @@ fn reassert_acars_geometry_post_start(
         // desynchronize channel geometry. Issue
         // #581 / CR round 1 on PR #593.
         let acars_center = state.acars_region.center_hz();
+        // The receiver is open now, so its rate table is known. A lock
+        // armed before Play could not see it and held the fixed rate.
+        let acars_rate = acars_lock_rate_hz(state);
         match apply_acars_geometry(
             state,
             dsp_tx,
-            crate::acars_airband_lock::ACARS_SOURCE_RATE_HZ,
+            acars_rate,
             acars_center,
             crate::acars_airband_lock::ACARS_FRONTEND_DECIM,
         ) {

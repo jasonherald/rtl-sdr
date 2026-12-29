@@ -6,13 +6,19 @@
 //! frontend's decimation), and ACARS changes the span the spectrum covers.
 //! The UI learns both only from the controller's reports, and drops every
 //! spectrum frame whose span differs from the last one reported (#1060).
+//!
+//! ACARS picks the receiver's rate from what the receiver offers: the
+//! lowest one whose clean band holds every channel of the region (#1066).
 use super::recording_acars::MiniLikeSource;
 use super::*;
-use crate::acars_airband_lock::AcarsEnableError;
+use crate::acars_airband_lock::{AcarsEnableError, AcarsRegion};
 
 /// The two sample rates an Airspy R2 offers.
 const R2_RATES_HZ: [f64; 2] = [2_500_000.0, 10_000_000.0];
 const R2_FULL_RATE_HZ: f64 = 10_000_000.0;
+const R2_LOW_RATE_HZ: f64 = 2_500_000.0;
+/// The aeronautical VHF band. Every ACARS region is centred inside it.
+const AIRBAND_HZ: std::ops::Range<f64> = 118_000_000.0..137_000_000.0;
 /// The decimation the user chose before switching either decoder on.
 const USER_DECIMATION: u32 = 32;
 /// Both locks run the frontend undecimated.
@@ -28,8 +34,8 @@ fn r2() -> MiniLikeSource {
     }
 }
 
-/// An R2 that cannot tune to the airband. Engaging ACARS changes its rate,
-/// fails at the retune, and has to roll back.
+/// An R2 that cannot tune to the airband. Engaging ACARS fails at the
+/// retune and has to roll back.
 struct AirbandDeaf(MiniLikeSource);
 
 impl Source for AirbandDeaf {
@@ -59,7 +65,7 @@ impl Source for AirbandDeaf {
         self.0.set_sample_rate(rate)
     }
     fn tune(&mut self, frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
-        if frequency_hz.to_bits() == ACARS_CENTER_HZ.to_bits() {
+        if AIRBAND_HZ.contains(&frequency_hz) {
             return Err(sdr_types::SourceError::TuneFailed("no airband".into()));
         }
         self.0.tune(frequency_hz)
@@ -106,6 +112,13 @@ fn playing(
     let events = drain(&rx);
     assert_eq!(geometry(&state), user_geometry(), "{events:?}");
     (state, tx, rx)
+}
+
+/// Select Europe's channels. They sit within 0.2125 MHz of their centre,
+/// clean at the R2's low rate, so there the lock changes the receiver's
+/// rate and with it the span of the spectrum.
+fn european(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
+    handle_command(state, tx, UiToDsp::SetAcarsRegion(AcarsRegion::Europe));
 }
 
 /// Source rate and frontend decimation, the two things a lock changes.
@@ -264,12 +277,13 @@ fn releasing_orbcomm_after_a_refused_acars_engage_restores_the_users_decimation(
 #[test]
 fn acars_engage_and_release_echo_rate_and_span() {
     let (mut state, tx, rx) = r2_playing();
+    european(&mut state, &tx);
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
 
     assert_eq!(
         report_before_reply(&drain(&rx)),
-        Some((ACARS_SOURCE_RATE_HZ, ACARS_SOURCE_RATE_HZ))
+        Some((R2_LOW_RATE_HZ, R2_LOW_RATE_HZ))
     );
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
@@ -280,6 +294,7 @@ fn acars_engage_and_release_echo_rate_and_span() {
 #[test]
 fn a_failed_acars_engage_reports_the_rate_and_span_it_rolled_back_to() {
     let (mut state, tx, rx) = playing(|_| Box::new(AirbandDeaf(r2())));
+    european(&mut state, &tx);
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
 
@@ -317,6 +332,7 @@ fn orbcomm_engage_and_release_echo_the_effective_rate() {
 #[test]
 fn play_under_the_acars_lock_and_the_release_after_it_report_rate_and_span() {
     let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
+    european(&mut state, &tx);
     let user_decimation = state.frontend.decim_ratio();
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
     let events = drain(&rx);
@@ -326,7 +342,7 @@ fn play_under_the_acars_lock_and_the_release_after_it_report_rate_and_span() {
 
     assert_eq!(
         last_report(&drain(&rx)),
-        Some((ACARS_SOURCE_RATE_HZ, ACARS_SOURCE_RATE_HZ))
+        Some((R2_LOW_RATE_HZ, R2_LOW_RATE_HZ))
     );
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
@@ -364,4 +380,112 @@ fn an_orbcomm_release_whose_rebuild_fails_still_reports_the_committed_rate() {
     );
     assert_eq!(geometry(&state), user_geometry(), "the ratio was committed");
     assert_eq!(report_before_reply(&events), Some(user_report()));
+}
+
+/// At the R2's low rate the two outer US channels are 97 % of the way to
+/// the band edge. The driver's filter loses 3 dB there and lets each of
+/// them through as a copy of the other only 7 dB down, so a strong message
+/// is decoded twice, once on the wrong channel. The full rate holds all
+/// six in its clean band.
+#[test]
+fn acars_on_an_r2_runs_the_us_channels_at_the_full_rate() {
+    let (mut state, tx, rx) = r2_playing();
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+
+    let events = drain(&rx);
+    assert!(state.acars_bank.is_some(), "{events:?}");
+    assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
+    assert_eq!(
+        report_before_reply(&events),
+        Some((R2_FULL_RATE_HZ, R2_FULL_RATE_HZ))
+    );
+}
+
+#[test]
+fn acars_raises_an_r2_playing_at_its_low_rate_and_puts_it_back() {
+    let (mut state, tx, rx) = r2_playing();
+    handle_command(&mut state, &tx, rate_request(1, R2_LOW_RATE_HZ));
+    let events = drain(&rx);
+    let user = geometry(&state);
+    assert_eq!(user.0, R2_LOW_RATE_HZ, "{events:?}");
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+
+    assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
+    assert_eq!(
+        report_before_reply(&drain(&rx)),
+        Some((R2_FULL_RATE_HZ, R2_FULL_RATE_HZ))
+    );
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    assert_eq!(geometry(&state), user);
+    assert_eq!(
+        report_before_reply(&drain(&rx)),
+        Some((R2_LOW_RATE_HZ / f64::from(user.1), R2_LOW_RATE_HZ))
+    );
+}
+
+#[test]
+fn acars_keeps_an_r2_at_its_low_rate_where_that_is_clean() {
+    let (mut state, tx, rx) = r2_playing();
+    european(&mut state, &tx);
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+
+    let events = drain(&rx);
+    assert!(state.acars_bank.is_some(), "{events:?}");
+    assert_eq!(geometry(&state), (R2_LOW_RATE_HZ, LOCKED_DECIMATION));
+}
+
+/// Armed before Play, the lock cannot know yet what the receiver offers,
+/// and holds the fixed rate. Start opens the receiver and puts the lock
+/// back on it, and that is where the rate is chosen.
+#[test]
+fn acars_armed_before_play_takes_the_full_rate_once_the_r2_is_open() {
+    let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    let events = drain(&rx);
+    assert!(state.acars_pre_lock.is_some(), "{events:?}");
+    assert_eq!(geometry(&state), (ACARS_SOURCE_RATE_HZ, LOCKED_DECIMATION));
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    let events = drain(&rx);
+    assert!(
+        state.running && state.acars_pre_lock.is_some(),
+        "{events:?}"
+    );
+    assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
+    assert_eq!(
+        last_report(&events),
+        Some((R2_FULL_RATE_HZ, R2_FULL_RATE_HZ))
+    );
+}
+
+/// A release that cannot put the user's tuning back locks the receiver
+/// again, so the decoder keeps running. It has to come back at the rate
+/// the lock chose, which the decoder's bank was built for.
+#[test]
+fn a_release_that_cannot_restore_locks_again_at_the_rate_the_lock_chose() {
+    let (mut state, tx, rx) = r2_playing();
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    let _ = drain(&rx);
+    // No frontend can be set to decimate by zero, so the restore fails
+    // after it has already retuned the receiver.
+    state.acars_pre_lock.as_mut().unwrap().frontend_decim = 0;
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    let events = drain(&rx);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            DspToUi::AcarsEnabledChanged(Err(AcarsEnableError::FrontendDecimFailed(_)))
+        )),
+        "{events:?}"
+    );
+    assert!(state.acars_pre_lock.is_some() && state.acars_bank.is_some());
+    assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
 }
