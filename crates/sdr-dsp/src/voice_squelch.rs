@@ -8,9 +8,9 @@
 //!   characteristic of human speech. Audio is full-wave rectified
 //!   to extract its amplitude envelope, bandpass filtered to the
 //!   syllabic rate band, and the short-term RMS of that filtered
-//!   envelope is compared against a threshold. Speech produces
-//!   strong envelope modulation in the ~4 Hz region that music,
-//!   continuous tones, hiss, and most data modes lack.
+//!   envelope is compared against a threshold. The input must
+//!   also show repeated level changes, since a single step can
+//!   excite the filter when a steady tone starts.
 //! - **Snr** (#271) — detects voice-band signal energy above
 //!   out-of-voice-band noise energy. Parallel bandpass filters
 //!   carve the audio into an in-voice-band region (telephone
@@ -38,11 +38,8 @@ pub const VOICE_SQUELCH_SAMPLE_RATE_HZ: f32 = 48_000.0;
 
 /// Short-window RMS integration length in milliseconds.
 ///
-/// 100 ms is long enough to smooth out normal syllabic structure
-/// (one syllable is ~150–300 ms so the RMS window sees at least a
-/// few cycles of envelope at the 4 Hz syllabic rate) and short
-/// enough that the gate opens/closes within one utterance boundary
-/// rather than lagging by a full second.
+/// At 4 Hz this covers 40% of a syllable cycle, enough to observe
+/// changes in level without waiting for an entire syllable.
 pub const VOICE_SQUELCH_RMS_WINDOW_MS: f32 = 100.0;
 
 /// Hold-open time after the last "strong" detector evaluation
@@ -396,23 +393,86 @@ impl RollingRms {
 
 // ─── Syllabic detector ───────────────────────────────────────
 
-/// Syllabic-envelope voice squelch implementation.
-///
-/// Pipeline per sample:
-/// 1. Full-wave rectify: `|x|`
-/// 2. Bandpass the rectified envelope at ~4 Hz (syllable rate)
-/// 3. Update rolling RMS of the BPF output (envelope RMS)
-/// 4. Update rolling RMS of the raw input (signal RMS) for
-///    normalization — the gate decision compares the envelope
-///    RMS against a fraction of the signal RMS, which makes
-///    the threshold scale-invariant to audio level
-///
-/// Gate opens when `envelope_rms > threshold * signal_rms` AND
-/// `signal_rms` is above a tiny floor (pure-silence rejection).
+/// Ten 10 ms slices per verdict, each spanning several voice-band cycles.
+const SYLLABIC_SLICES: usize = 10;
+const SYLLABIC_SLICE_SAMPLES: usize = VOICE_SQUELCH_RMS_WINDOW_SAMPLES / SYLLABIC_SLICES;
+const _: () = assert!(SYLLABIC_SLICE_SAMPLES * SYLLABIC_SLICES == VOICE_SQUELCH_RMS_WINDOW_SAMPLES);
+
+/// Fractions of the whole window RMS. Ignore small changes caused
+/// by receiver noise and by sampling between the crests of a tone.
+const MIN_LEVEL_CHANGE: f32 = 0.02;
+const MIN_PEAK_CHANGE: f32 = 0.01;
+
+/// Weight the middle of each slice to reduce RMS ripple from partial
+/// tone cycles at the ends. The periodic Hann has mean 0.5, so double
+/// its weights to keep steady-state power on the original scale.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+static SLICE_WEIGHTS: std::sync::LazyLock<[f32; SYLLABIC_SLICE_SAMPLES]> =
+    std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            2.0 * crate::window::hann(i as f64, SYLLABIC_SLICE_SAMPLES as f64) as f32
+        })
+    });
+
+/// Accumulate exactly one verdict window. Starting fresh avoids residual
+/// energy from a previous word keeping the gate open in digital silence.
+#[derive(Default)]
+struct SyllabicWindow {
+    peaks: [f32; SYLLABIC_SLICES],
+    signal_energy: f32,
+    slice_energies: [f32; SYLLABIC_SLICES],
+    envelope_energy: f32,
+}
+
+impl SyllabicWindow {
+    #[allow(clippy::cast_precision_loss)]
+    fn has_level_changes(&self, signal_rms: f32, minimum_range: f32) -> bool {
+        // Noise can have varying peaks even with steady power. Require
+        // a corresponding change in the short-term RMS levels.
+        let levels = self
+            .slice_energies
+            .map(|s| (s / SYLLABIC_SLICE_SAMPLES as f32).sqrt());
+        let loudest = levels.into_iter().fold(0.0, f32::max);
+        let quietest = levels.into_iter().fold(f32::INFINITY, f32::min);
+        // A single edge can change two adjacent pairs. Require at
+        // least one more change, even if the onset spans a large range.
+        loudest - quietest >= minimum_range
+            && levels
+                .windows(2)
+                .filter(|w| (w[1] - w[0]).abs() > MIN_LEVEL_CHANGE * signal_rms)
+                .count()
+                >= 3
+    }
+
+    fn has_sustained_modulation(&self, signal_rms: f32) -> bool {
+        // Check the shape of the attack only after the RMS test.
+        // Use absolute steps in amplitude. Dividing by the previous
+        // level makes a rising syllable look like a decaying ramp.
+        let mut changes = [0.0; SYLLABIC_SLICES - 1];
+        let mut count = 0;
+        for pair in self.peaks.windows(2) {
+            let delta = pair[1] - pair[0];
+            if delta.abs() > MIN_PEAK_CHANGE * signal_rms {
+                changes[count] = delta;
+                count += 1;
+            }
+        }
+        if count <= changes.len() / 2 {
+            return false;
+        }
+        // The first two significant changes can straddle the onset,
+        // regardless of how many quiet slices came before. Reject
+        // a steady carrier if the rest settle in one direction.
+        let settling = changes[2..count]
+            .windows(2)
+            .all(|w| w[0] * w[1] > 0.0 && w[1].abs() < w[0].abs());
+        !settling
+    }
+}
+
 struct SyllabicDetector {
     envelope_bpf: BandpassBiquad,
-    envelope_rms: RollingRms,
-    signal_rms: RollingRms,
+    window: SyllabicWindow,
     threshold: f32,
 }
 
@@ -424,50 +484,56 @@ impl SyllabicDetector {
                 SYLLABIC_BPF_Q,
                 sample_rate_hz,
             ),
-            envelope_rms: RollingRms::new(),
-            signal_rms: RollingRms::new(),
+            window: SyllabicWindow::default(),
             threshold,
         }
     }
 
     fn reset(&mut self) {
         self.envelope_bpf.reset();
-        self.envelope_rms.reset();
-        self.signal_rms.reset();
+        self.window = SyllabicWindow::default();
     }
 
     fn set_threshold(&mut self, threshold: f32) {
         self.threshold = threshold;
     }
 
-    /// Feed mono audio into the envelope filter and the rolling
-    /// RMS trackers. No verdict — see [`Self::verdict`].
-    fn push(&mut self, samples: &[f32]) {
-        for &x in samples {
-            // Full-wave rectify for envelope extraction. Using
-            // abs() rather than x² + sqrt because the BPF that
-            // follows is linear and the spectral content we care
-            // about (syllabic rate) sits in the rectified
-            // envelope regardless of whether we take |x| or x².
+    /// The caller splits input at verdict boundaries. Index the slices
+    /// by sample position, independent of how the source divides reads.
+    fn push(&mut self, samples: &[f32], offset: usize) {
+        let weights = &*SLICE_WEIGHTS;
+        for (i, &x) in samples.iter().enumerate() {
             let rectified = x.abs();
+            let slice = (offset + i) / SYLLABIC_SLICE_SAMPLES;
+            let peak = &mut self.window.peaks[slice];
+            *peak = peak.max(rectified);
             let envelope = self.envelope_bpf.process_sample(rectified);
-            self.envelope_rms.push(envelope);
-            self.signal_rms.push(x);
+            self.window.envelope_energy += envelope * envelope;
+            let energy = x * x;
+            self.window.slice_energies[slice] +=
+                energy * weights[(offset + i) % SYLLABIC_SLICE_SAMPLES];
+            self.window.signal_energy += energy;
         }
     }
 
-    /// Gate verdict from the current rolling-RMS state.
-    fn verdict(&self) -> bool {
-        let env = self.envelope_rms.rms();
-        let sig = self.signal_rms.rms();
-        // Pure-silence guard: if the whole signal is effectively
-        // zero, don't let the ratio blow up. The raw RMS must
-        // also clear a tiny floor before we even consider the
-        // envelope ratio.
-        if sig < SNR_OUT_OF_BAND_FLOOR {
-            return false;
-        }
-        env > self.threshold * sig
+    #[allow(clippy::cast_precision_loss)]
+    fn verdict(&mut self) -> bool {
+        let window = std::mem::take(&mut self.window);
+        let n = VOICE_SQUELCH_RMS_WINDOW_SAMPLES as f32;
+        let signal_rms = (window.signal_energy / n).sqrt();
+        let envelope_rms = (window.envelope_energy / n).sqrt();
+        // Look for at least the peak excursion of a sinusoid at the
+        // reference RMS level. Relax this guard for sensitive settings,
+        // but apply stricter user thresholds only to the filtered RMS.
+        // Applying them to both rejects short spoken words (#1174).
+        let reference = self.threshold.min(VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD);
+        signal_rms >= SNR_OUT_OF_BAND_FLOOR
+            && envelope_rms > self.threshold * signal_rms
+            && window.has_level_changes(
+                signal_rms,
+                core::f32::consts::SQRT_2 * reference * signal_rms,
+            )
+            && window.has_sustained_modulation(signal_rms)
     }
 }
 
@@ -664,9 +730,7 @@ impl VoiceSquelch {
     }
 
     /// Swap the mode in place. Drops the previous detector (if
-    /// any) and constructs a new one. Cheap — the detectors
-    /// allocate one ring buffer each, which is ~19 KiB at the
-    /// current window length, per detector.
+    /// any) and constructs a new one. Only SNR uses RMS ring buffers.
     ///
     /// # Errors
     ///
@@ -735,7 +799,7 @@ impl VoiceSquelch {
     ///   counter hits zero — i.e. after 500 ms of sustained
     ///   weakness with no intervening strong window.
     ///
-    /// The detectors judge from a rolling RMS over the last
+    /// The detectors judge from the RMS over the last
     /// [`VOICE_SQUELCH_RMS_WINDOW_SAMPLES`] (100 ms), so a verdict is
     /// taken — and the hang counter charged by one window — every
     /// time that many samples of audio have accumulated, counted
@@ -787,7 +851,7 @@ impl VoiceSquelch {
             VoiceSquelchMode::Off => {}
             VoiceSquelchMode::Syllabic { .. } => {
                 if let Some(d) = &mut self.syllabic {
-                    d.push(samples);
+                    d.push(samples, self.window_fill);
                 }
             }
             VoiceSquelchMode::Snr { .. } => {
@@ -805,7 +869,7 @@ impl VoiceSquelch {
             VoiceSquelchMode::Off => return,
             VoiceSquelchMode::Syllabic { .. } => self
                 .syllabic
-                .as_ref()
+                .as_mut()
                 .is_some_and(SyllabicDetector::verdict),
             VoiceSquelchMode::Snr { .. } => self.snr.as_ref().is_some_and(SnrDetector::verdict),
         };

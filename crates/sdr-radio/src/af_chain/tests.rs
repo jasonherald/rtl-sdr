@@ -473,21 +473,21 @@ fn test_ungated_output_survives_a_closed_voice_gate() {
             threshold: sdr_dsp::voice_squelch::VOICE_SQUELCH_SYLLABIC_DEFAULT_THRESHOLD,
         })
         .unwrap();
-    // A steady tone has no speech cadence: once the envelope
-    // filter's start-up transient has decayed (the long block), the
-    // Syllabic gate is closed although the input is a clean tone.
+    // A steady tone has no speech cadence, even when it first appears.
     let input = stereo_tone(VS_LONG_BLOCK_SAMPLES, VS_NORMAL_AMPLITUDE);
-    let mut output = vec![Stereo::default(); VS_LONG_BLOCK_SAMPLES];
-    let n = chain.process(&input, &mut output).unwrap();
-    assert!(!chain.voice_squelch_open(), "test premise: gate closed");
-    assert!(output[..n].iter().all(|s| s.l == 0.0 && s.r == 0.0));
-
-    let ungated = chain.ungated_output();
-    assert_eq!(ungated.len(), n);
-    assert!(
-        ungated.iter().any(|s| s.l.abs() > 0.0),
-        "ungated copy must keep the tone"
-    );
+    // Check every 10 ms, including the first verdict after startup.
+    let mut output = vec![Stereo::default(); 480];
+    for chunk in input.chunks(480) {
+        let n = chain.process(chunk, &mut output).unwrap();
+        assert!(!chain.voice_squelch_open(), "test premise: gate closed");
+        assert!(output[..n].iter().all(|s| s.l == 0.0 && s.r == 0.0));
+        let ungated = chain.ungated_output();
+        assert_eq!(ungated.len(), n);
+        assert!(
+            ungated.iter().any(|s| s.l.abs() > 0.0),
+            "ungated copy must keep the tone"
+        );
+    }
 }
 
 /// #734 (CR round 1 on PR #791) — an empty-input call returns 0 and

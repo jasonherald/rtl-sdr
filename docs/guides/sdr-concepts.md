@@ -223,30 +223,32 @@ strong enough to be intelligible. Without squelch, listening to
 an idle voice repeater is just continuous hiss — squelch makes the
 hiss vanish until someone keys up.
 
-### Variants
+### Choosing a squelch setting
 
-The Radio panel offers four:
+Start with **power squelch** in the Radio panel. Set the threshold
+in dBFS a few dB above the local noise floor, or use **automatic
+squelch** to track the noise floor as you tune.
 
-- **Power squelch**: gates on raw signal-strength threshold (in
-  dBFS). Set the threshold a few dB above your local noise floor.
-  The classic, works for any modulation.
-- **Auto-squelch**: tracks the noise floor automatically and
-  gates above it. Set-and-forget for casual listening.
-- **CTCSS** (Continuous Tone-Coded Squelch System): the audio gate
-  opens only when a specific sub-audible tone (67 Hz - 254 Hz) is
-  detected on the carrier. Used by many amateur repeaters to
-  reject signals from other repeaters on the same frequency. If
-  you know the repeater's CTCSS tone (Repeaterbook lists them),
-  set it here and the squelch only opens for that repeater.
-- **Voice-squelch**: detects the syllabic envelope of human
-  speech and gates the audio when speech is present, irrespective
-  of carrier level. Useful in noisy bands where power squelch
-  would either let through hiss or cut off weak voice.
+In NFM you can add either or both of these checks. Every enabled
+check must pass before you hear the channel.
 
-You can have only one type of squelch active at a time (the
-panel enforces this). All of them only affect what you hear from
-the speaker; the spectrum / waterfall / decoders see the
-ungated signal.
+- **CTCSS** listens for the selected subaudible tone. Use it when
+  repeaters share a frequency and you know the tone for the one
+  you want to hear.
+- **Voice squelch** has two modes. **Syllabic** looks for repeated
+  changes in loudness at speech rates. Try it if steady tones
+  keep stopping your scan. **SNR ratio** compares energy in the
+  voice band with higher-frequency noise. A steady tone in the
+  voice band can pass this check.
+
+Voice squelch makes a decision every 100 ms and stays open for
+500 ms after the last positive decision to bridge pauses in speech.
+This hold is separate from the scanner's hang time. Very short
+calls can end before the first decision.
+
+Squelch leaves the spectrum and waterfall visible. Scanner audio
+and transcription wait for the enabled checks. Image decoders
+can use a copy of the audio taken before the CTCSS and voice gates.
 
 ---
 
