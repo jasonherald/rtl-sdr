@@ -2,8 +2,9 @@
 //!
 //! ACARS sub-project 2 (epic #474). When `SetAcarsEnabled(true)`
 //! arrives, the controller snapshots the prior source config and
-//! forces airband geometry (2.5 `MSps`, 130.3375 MHz center,
-//! `IqFrontend` decimation = 1). Toggle off restores the snapshot.
+//! forces airband geometry (the region's center, a source rate that
+//! holds its channels, `IqFrontend` decimation = 1). Toggle off
+//! restores the snapshot.
 //!
 //! This module is pure (no controller, no I/O, no GTK). It
 //! reports what should change; the controller applies the
@@ -14,8 +15,12 @@
 use crate::messages::SourceType;
 use thiserror::Error;
 
-/// Locked source rate when ACARS is on. Spec section
-/// "Airband-lock mechanism".
+mod rate;
+pub use rate::{AIRSPY_CLEAN_NYQUIST_FRACTION, lock_rate_hz};
+
+/// The lock's source rate for a receiver with no rate table to choose
+/// from: an RTL-SDR, or an Airspy that is not open yet. [`lock_rate_hz`]
+/// picks the rate for an open Airspy.
 pub const ACARS_SOURCE_RATE_HZ: f64 = 2_500_000.0;
 
 /// Locked source center frequency when ACARS is on. Midpoint
@@ -24,7 +29,7 @@ pub const ACARS_CENTER_HZ: f64 = 130_337_500.0;
 
 /// `IqFrontend` decimation when ACARS is on. Forces the
 /// post-frontend buffer to carry the full source rate so
-/// the ACARS tap reads 2.5 `MSps` IQ unchanged.
+/// the ACARS tap reads the source's IQ unchanged.
 pub const ACARS_FRONTEND_DECIM: u32 = 1;
 
 /// Default ring-buffer cap for the recent-message `AppState`
@@ -68,7 +73,8 @@ pub const MAX_CUSTOM_CHANNELS: usize = 8;
 
 /// Maximum allowed span (max - min) of a custom channel set
 /// in Hz. Set to 2.4 MHz to leave a 100 kHz margin against
-/// the 2.5 `MSps` source rate (Nyquist bandwidth ≈ 2.5 MHz).
+/// the 2.5 `MSps` rate an RTL-SDR is locked at (Nyquist
+/// bandwidth ≈ 2.5 MHz).
 /// Issue #592.
 pub const MAX_CHANNEL_SPAN_HZ: f64 = 2_400_000.0;
 
@@ -178,7 +184,7 @@ impl AcarsRegion {
 
     /// Source center frequency for this region (Hz). Computed
     /// as the midpoint of `min(channels)` and `max(channels)`
-    /// so the cluster fits symmetrically inside the 2.5 MHz
+    /// so the cluster sits symmetrically inside the source's
     /// Nyquist window.
     #[must_use]
     pub fn center_hz(&self) -> f64 {
@@ -345,6 +351,8 @@ pub struct CurrentSourceState {
     pub vfo_offset_hz: f64,
     pub source_type: SourceType,
     pub frontend_decim: u32,
+    /// The rates the open receiver offers; empty while it is closed.
+    pub sample_rates_hz: Vec<f64>,
 }
 
 /// What `engage` decides should happen. The controller
@@ -385,7 +393,7 @@ pub fn source_supports_acars(source_type: SourceType) -> bool {
 ///
 /// Returns [`AcarsEnableError::UnsupportedSourceType`] unless
 /// [`source_supports_acars`] — local USB sources only (RTL-SDR or
-/// Airspy; the lock's 2.5 Msps geometry is native to both).
+/// Airspy). [`lock_rate_hz`] picks the rate the plan asks for.
 ///
 /// `region` selects which channel set the resulting plan tunes
 /// to (issue #581). The default is `AcarsRegion::Us6` —
@@ -412,7 +420,7 @@ pub fn engage(
         })?;
     }
     Ok(EngagePlan {
-        target_source_rate_hz: ACARS_SOURCE_RATE_HZ,
+        target_source_rate_hz: lock_rate_hz(current.source_type, &current.sample_rates_hz, region),
         target_center_hz: region.center_hz(),
         target_frontend_decim: ACARS_FRONTEND_DECIM,
         snapshot: PreLockSnapshot {
@@ -449,6 +457,7 @@ mod tests {
             vfo_offset_hz: -25_000.0,
             source_type: SourceType::RtlSdr,
             frontend_decim: 4,
+            sample_rates_hz: Vec::new(),
         }
     }
 
@@ -509,18 +518,18 @@ mod tests {
 
     #[test]
     fn engage_accepts_airspy() {
-        // #849: the airband lock's geometry targets 2.5 Msps — the
-        // Airspy R2's exact native rate — so Airspy engages with the
-        // same plan shape as RTL, snapshotting the user's state for
-        // the disengage restore.
+        // #849: Airspy engages with the same plan shape as RTL,
+        // snapshotting the user's state for the disengage restore.
+        // #1066: the rate comes from the receiver's own table.
         let mut state = rtl_state();
         state.source_type = SourceType::Airspy;
-        state.source_rate_hz = 10_000_000.0;
+        state.source_rate_hz = 2_500_000.0;
+        state.sample_rates_hz = vec![10_000_000.0, 2_500_000.0];
         let plan = engage(&state, &AcarsRegion::default()).expect("airspy engages");
-        assert_eq!(plan.target_source_rate_hz, ACARS_SOURCE_RATE_HZ);
+        assert_eq!(plan.target_source_rate_hz, 10_000_000.0);
         assert_eq!(plan.target_frontend_decim, ACARS_FRONTEND_DECIM);
         assert_eq!(plan.snapshot.source_type, SourceType::Airspy);
-        assert_eq!(plan.snapshot.source_rate_hz, 10_000_000.0);
+        assert_eq!(plan.snapshot.source_rate_hz, 2_500_000.0);
     }
 
     #[test]

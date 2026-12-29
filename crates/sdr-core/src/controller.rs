@@ -227,7 +227,7 @@ mod transcription;
 mod wefax;
 
 use acars::{
-    AcarsHandlerOutcome, acars_decode_tap, acars_lock_rejects_geometry_change,
+    AcarsHandlerOutcome, acars_decode_tap, acars_lock_rate_hz, acars_lock_rejects_geometry_change,
     apply_acars_geometry, handle_set_acars_enabled, handle_set_acars_jsonl_enabled,
     handle_set_acars_jsonl_path, handle_set_acars_network_addr, handle_set_acars_network_enabled,
     handle_set_acars_station_id,

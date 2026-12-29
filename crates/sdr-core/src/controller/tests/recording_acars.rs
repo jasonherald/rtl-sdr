@@ -481,15 +481,12 @@ impl Source for MiniLikeSource {
     }
 }
 
-/// #849 (CR round 2 on PR #860) — engagement-level half of the Mini
-/// coverage: engaging on a source that CLAMPS the 2.5 Msps request
-/// must read back the actual hardware rate and build the bank at it,
-/// not at the pre-clamp request.
-#[test]
-fn acars_engage_builds_bank_at_the_clamped_rate() {
+/// A receiver with the Mini's rates, engaged as `source_type`. Returns
+/// the rate the DSP graph was left at.
+fn engage_on_a_mini(source_type: SourceType) -> f64 {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.source_type = SourceType::Airspy;
+    state.source_type = source_type;
     state.source = Some(Box::new(MiniLikeSource {
         rate: AIRSPY_MINI_MAX_RATE_HZ,
         rates: &AIRSPY_MINI_RATES_HZ,
@@ -503,9 +500,29 @@ fn acars_engage_builds_bank_at_the_clamped_rate() {
         "engaged on the Mini-like source"
     );
     assert!(state.acars_bank.is_some(), "bank pre-built at engage");
-    // The 2.5 Msps request clamped to 3 Msps — and the read-back
-    // value is what the DSP graph AND the bank were built from. The
-    // clamp copies a table entry verbatim, so exact comparison is
-    // the correct check.
-    assert!((state.sample_rate - AIRSPY_MINI_MIN_RATE_HZ).abs() < f64::EPSILON);
+    state.sample_rate
+}
+
+/// #849 — engagement-level half of the Mini coverage. The lock picks
+/// the Mini's 3 Msps for the US channels from its table (#1066), and
+/// the bank builds at it.
+#[test]
+fn acars_engage_on_a_mini_builds_the_bank_at_its_low_rate() {
+    assert_eq!(
+        engage_on_a_mini(SourceType::Airspy).to_bits(),
+        AIRSPY_MINI_MIN_RATE_HZ.to_bits()
+    );
+}
+
+/// #849 (CR round 2 on PR #860) — engaging on a receiver that CLAMPS
+/// the request must read back the rate it applied and build the DSP
+/// graph and the bank at that, not at the request. Driven as an
+/// RTL-SDR the lock asks for its fixed 2.5 Msps, which this receiver
+/// turns into 3 Msps.
+#[test]
+fn acars_engage_builds_bank_at_the_clamped_rate() {
+    assert_eq!(
+        engage_on_a_mini(SourceType::RtlSdr).to_bits(),
+        AIRSPY_MINI_MIN_RATE_HZ.to_bits()
+    );
 }

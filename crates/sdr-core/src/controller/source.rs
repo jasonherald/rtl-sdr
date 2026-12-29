@@ -4,7 +4,7 @@
 use super::{
     AcarsHandlerOutcome, AudioSinkType, DEVICE_INDEX, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN,
     DspState, DspToUi, IqFrontend, NetworkSinkStatus, RTL_TCP_STATE_POLL_INTERVAL, RtlSdrSource,
-    RtlTcpConnectionState, RxVfo, Source, SourceType, WefaxHandoff,
+    RtlTcpConnectionState, RxVfo, Source, SourceType, WefaxHandoff, acars_lock_rate_hz,
     acars_lock_rejects_geometry_change, apply_acars_geometry, bias, cleanup, cluster, gain,
     handle_set_acars_enabled, handle_set_orbcomm_enabled, iq_recording_rejects_rate_change, mpsc,
     orbcomm_lock_rejects_geometry_change, radio, reset_wefax_decoder, scanner, stop_source,
