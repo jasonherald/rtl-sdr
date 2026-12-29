@@ -94,10 +94,24 @@ fn configure(rig: &mut Rig, rate: f64, device: SourceType) {
 }
 
 fn receiver_at(rate: f64) -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
+    receiver_with_noise(rate, 0.0)
+}
+
+fn receiver_with_noise(
+    rate: f64,
+    noise: f32,
+) -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
     let cursor = Arc::new(AtomicUsize::new(0));
     let (signal, rx) = mpsc::channel();
-    let rig =
-        Rig::live(|source| Box::new(replay::Replay::sweeping(rate, cursor.clone(), source, rx)));
+    let rig = Rig::live(|source| {
+        Box::new(replay::Replay::sweeping(
+            rate,
+            cursor.clone(),
+            source,
+            rx,
+            noise,
+        ))
+    });
     (rig, cursor, signal)
 }
 

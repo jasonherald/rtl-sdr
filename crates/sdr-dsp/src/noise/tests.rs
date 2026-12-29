@@ -1,6 +1,8 @@
 use super::*;
 use rustfft::FftPlanner;
 
+mod calibration;
+
 /// Minimum energy ratio for NR tone preservation test.
 const MIN_ENERGY_RATIO: f32 = 0.05;
 

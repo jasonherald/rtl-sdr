@@ -44,10 +44,9 @@ const NOISE_FLOOR_INITIAL_DB: f32 = -120.0;
 /// settled and the slow alpha is used.
 pub const NOISE_FLOOR_SETTLE_BLOCKS: u32 = 50;
 
-/// Maximum allowed rise in the noise floor estimate per block during settling (dB).
-/// Prevents strong signals at startup from biasing the floor estimate high.
-/// Must be large enough that the floor can converge from `NOISE_FLOOR_INITIAL_DB`
-/// to a typical noise floor (~-60 dB) within `NOISE_FLOOR_SETTLE_BLOCKS`.
+/// Cap the input to the settling EMA on large upward steps. With the
+/// fast alpha this limits the rise to 0.9 dB per block. Independent
+/// envelope measurements below can lift that estimate at handoff.
 const NOISE_FLOOR_MAX_RISE_DB_PER_BLOCK: f32 = 3.0;
 
 /// Margin above the noise floor (dB) for squelch-open threshold.
@@ -251,6 +250,99 @@ impl SquelchAudioEnvelope {
     }
 }
 
+/// Even if each valid read contains only one sample, warmup supplies
+/// enough samples to measure at least one full window.
+const MIN_CALIBRATION_SAMPLES: usize = NOISE_FLOOR_SETTLE_BLOCKS as usize;
+
+/// A typical background level observed during the existing warmup.
+struct NoiseCalibration {
+    levels: [f32; NOISE_FLOOR_SETTLE_BLOCKS as usize],
+    len: usize,
+    pending: [Complex; MIN_CALIBRATION_SAMPLES],
+    pending_len: usize,
+}
+
+impl NoiseCalibration {
+    fn new() -> Self {
+        Self {
+            levels: [0.0; NOISE_FLOOR_SETTLE_BLOCKS as usize],
+            len: 0,
+            pending: [Complex::default(); MIN_CALIBRATION_SAMPLES],
+            pending_len: 0,
+        }
+    }
+
+    /// Take at most one estimate per valid read. Pool tiny reads into
+    /// contiguous windows to measure phase as well as amplitude.
+    fn observe(&mut self, input: &[Complex]) {
+        if input.len() >= MIN_CALIBRATION_SAMPLES {
+            self.pending_len = 0;
+            self.levels[self.len] = background_amplitude(input);
+        } else {
+            let take = (MIN_CALIBRATION_SAMPLES - self.pending_len).min(input.len());
+            self.pending[self.pending_len..self.pending_len + take].copy_from_slice(&input[..take]);
+            self.pending_len += take;
+            if self.pending_len < MIN_CALIBRATION_SAMPLES {
+                return;
+            }
+            self.levels[self.len] = background_amplitude(&self.pending);
+            self.pending_len = input.len() - take;
+            self.pending[..self.pending_len].copy_from_slice(&input[take..]);
+        }
+        self.len += 1;
+    }
+
+    /// The median rejects short bursts and filter startup transients.
+    fn median_db(&mut self) -> f32 {
+        let (_, median, _) =
+            self.levels[..self.len].select_nth_unstable_by(self.len / 2, f32::total_cmp);
+        20.0 * median.max(f32::MIN_POSITIVE).log10()
+    }
+}
+
+/// A steady FM envelope or a coherent AM carrier can be present for
+/// the entire warmup. In either case only the residual variation is
+/// evidence of background. For noise, use the mean amplitude as usual.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn background_amplitude(input: &[Complex]) -> f32 {
+    let (first, second) = input.split_at(input.len() / 2);
+    let mut sum = 0.0;
+    let mut squares = 0.0;
+    let mut products = 0.0;
+    let mut correlation = RustFftComplex::<f64>::default();
+    // A fixed lag gives an AM carrier the same phase advance across
+    // every pair, even off center. Use half a window to avoid mistaking
+    // correlation between adjacent filtered noise samples for a carrier.
+    for (&a, &b) in first.iter().zip(second) {
+        let x = f64::from(a.amplitude());
+        let y = f64::from(b.amplitude());
+        sum += x + y;
+        squares += x * x + y * y;
+        products += x * y;
+        let pair = a.conj() * b;
+        correlation.re += f64::from(pair.re);
+        correlation.im += f64::from(pair.im);
+    }
+    let n = (2 * first.len()) as f64;
+    let mean = sum / n;
+    let power = mean * mean;
+    let variance = (squares / n - power).max(0.0);
+    // Normalize by the sum of pair magnitudes so the modulation
+    // itself doesn't count as noise. Coherent pairs add in phase.
+    let coherence = if products > 0.0 {
+        (correlation.norm() / products).min(1.0)
+    } else {
+        0.0
+    };
+    let residual = variance.min(power * (1.0 - coherence));
+    let ratio = 10_f64.powf(f64::from(AUTO_SQUELCH_OPEN_MARGIN_DB) / 10.0);
+    if power > ratio * residual {
+        residual.sqrt() as f32
+    } else {
+        mean as f32
+    }
+}
+
 /// Power squelch — gates signal based on average power level.
 ///
 /// Ports SDR++ `dsp::noise_reduction::PowerSquelch`. Computes the mean
@@ -268,6 +360,7 @@ pub struct PowerSquelch {
     /// Number of blocks processed since auto-squelch was enabled.
     /// Used to detect the initial convergence period.
     settle_count: u32,
+    calibration: NoiseCalibration,
     /// Last `measured_db` this processor computed. Exposed via
     /// `diagnostic_snapshot` for issue #348 investigation; no
     /// behavioral effect.
@@ -290,6 +383,7 @@ impl PowerSquelch {
             auto_squelch: false,
             noise_floor_db: NOISE_FLOOR_INITIAL_DB,
             settle_count: 0,
+            calibration: NoiseCalibration::new(),
             last_measured_db: NOISE_FLOOR_INITIAL_DB,
             mute_closed: true,
         }
@@ -329,6 +423,7 @@ impl PowerSquelch {
     fn reset_auto_squelch_tracking(&mut self) {
         self.noise_floor_db = NOISE_FLOOR_INITIAL_DB;
         self.settle_count = 0;
+        self.calibration = NoiseCalibration::new();
     }
 
     /// Enable or disable auto-squelch (noise floor tracking).
@@ -356,6 +451,25 @@ impl PowerSquelch {
     pub fn rearm_auto_squelch(&mut self) {
         if self.auto_squelch {
             self.reset_auto_squelch_tracking();
+        }
+    }
+
+    fn settle(&mut self, input: &[Complex], measured_db: f32) {
+        let capped_db = if measured_db > self.noise_floor_db + AUTO_SQUELCH_OPEN_MARGIN_DB * 2.0 {
+            self.noise_floor_db + NOISE_FLOOR_MAX_RISE_DB_PER_BLOCK
+        } else {
+            measured_db
+        };
+        self.noise_floor_db = NOISE_FLOOR_FAST_ALPHA.mul_add(
+            capped_db,
+            (1.0 - NOISE_FLOOR_FAST_ALPHA) * self.noise_floor_db,
+        );
+
+        self.calibration.observe(input);
+        // The capped tracker alone can still be tens of dB below a loud
+        // background on the first measured block (#1172).
+        if self.settle_count == NOISE_FLOOR_SETTLE_BLOCKS {
+            self.noise_floor_db = self.noise_floor_db.max(self.calibration.median_db());
         }
     }
 
@@ -432,20 +546,7 @@ impl PowerSquelch {
             let settling = self.settle_count < NOISE_FLOOR_SETTLE_BLOCKS;
             self.settle_count = self.settle_count.saturating_add(1);
             if settling {
-                // During settling, use fast alpha but cap extreme upward jumps
-                // that are likely strong signals rather than noise. Only cap
-                // when the measurement is far above the current estimate
-                // (more than 2x the open margin).
-                let extreme_threshold = self.noise_floor_db + AUTO_SQUELCH_OPEN_MARGIN_DB * 2.0;
-                let capped_db = if measured_db > extreme_threshold {
-                    self.noise_floor_db + NOISE_FLOOR_MAX_RISE_DB_PER_BLOCK
-                } else {
-                    measured_db
-                };
-                self.noise_floor_db = NOISE_FLOOR_FAST_ALPHA.mul_add(
-                    capped_db,
-                    (1.0 - NOISE_FLOOR_FAST_ALPHA) * self.noise_floor_db,
-                );
+                self.settle(input, measured_db);
             } else if !self.open || measured_db < self.noise_floor_db + AUTO_SQUELCH_CLOSE_MARGIN_DB
             {
                 // Near-noise regime: gate is closed or the
