@@ -3,7 +3,7 @@
 use super::{
     DspState, DspToUi, SourceType, acars_lock_rejects_geometry_change, auto_decimation_ratio,
     iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change, rebuild_frontend,
-    rebuild_vfo_echoing, stop_if_airspy_lost,
+    rebuild_vfo_echoing, report_rate_and_span, stop_if_airspy_lost,
 };
 
 /// Answer every Airspy edit, even when a recording or geometry lock
@@ -102,10 +102,7 @@ pub(super) fn apply_rate_to_frontend(state: &mut DspState, dsp_tx: &mpsc::Sender
                 tracing::warn!("VFO rebuild on sample rate change failed: {e}");
                 let _ = dsp_tx.send(DspToUi::Error(format!("VFO rebuild failed: {e}")));
             }
-            let _ = dsp_tx.send(DspToUi::SampleRateChanged(
-                state.frontend.effective_sample_rate(),
-            ));
-            let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
+            report_rate_and_span(state, dsp_tx);
         }
         Err(e) => {
             tracing::warn!("frontend rebuild failed: {e}");
@@ -140,10 +137,7 @@ pub(in crate::controller) fn handle_set_decimation(
             tracing::warn!("VFO rebuild on decimation change failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("VFO rebuild failed: {e}")));
         }
-        let _ = dsp_tx.send(DspToUi::SampleRateChanged(
-            state.frontend.effective_sample_rate(),
-        ));
-        let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
+        report_rate_and_span(state, dsp_tx);
     }
 }
 

@@ -7,6 +7,9 @@ use libadwaita::prelude::*;
 mod acars_events;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod acars_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod airspy_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

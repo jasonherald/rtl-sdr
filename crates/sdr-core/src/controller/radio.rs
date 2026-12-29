@@ -3,6 +3,7 @@
 use super::{
     DspState, DspToUi, acars_lock_rejects_geometry_change, auto_decimation_ratio, mpsc,
     on_tune_change, orbcomm_lock_rejects_geometry_change, rebuild_vfo_echoing,
+    report_rate_and_span,
 };
 use sdr_types::DemodMode;
 
@@ -65,10 +66,7 @@ pub(super) fn handle_set_demod_mode(
             tracing::warn!("VFO rebuild on mode switch failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("VFO rebuild failed: {e}")));
         }
-        let _ = dsp_tx.send(DspToUi::SampleRateChanged(
-            state.frontend.effective_sample_rate(),
-        ));
-        let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
+        report_rate_and_span(state, dsp_tx);
         // The bandwidth was just reset to the new mode's default;
         // echo it so the Radio-panel row, status bar and spectrum
         // VFO width track the engine instead of keeping the old

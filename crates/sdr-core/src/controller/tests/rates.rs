@@ -196,11 +196,13 @@ fn airspy_source_switch_releases_orbcomm_before_applying_the_new_rate() {
             .iter()
             .position(|m| matches!(m, DspToUi::OrbcommEnabledChanged(false)))
             .unwrap();
+        // The release reports the rate it restored (#1060), so the new
+        // receiver's rate is the last one reported.
         let changed = events
             .iter()
-            .position(|m| matches!(m, DspToUi::SampleRateChanged(_)))
+            .rposition(|m| matches!(m, DspToUi::SampleRateChanged(_)))
             .unwrap();
-        assert!(released < changed);
+        assert!(released < changed, "{events:?}");
         assert!(!state.orbcomm_enabled);
         assert_eq!(
             state.configured_sample_rate,
@@ -208,6 +210,43 @@ fn airspy_source_switch_releases_orbcomm_before_applying_the_new_rate() {
         );
         handle_command(&mut state, &tx, UiToDsp::Stop);
     }
+}
+
+/// A Mini playing at its high rate, with the start-up events drained.
+fn mini_playing() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (mut state, tx, rx) = setup();
+    handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    let _ = drain(&rx);
+    (state, tx, rx)
+}
+
+#[test]
+fn a_decimation_change_reports_the_new_rate_and_the_span() {
+    let (mut state, tx, rx) = mini_playing();
+
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(8));
+
+    assert_eq!(last_report(&drain(&rx)), Some((MINI_HIGH / 8.0, MINI_HIGH)));
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+#[test]
+fn a_demod_mode_change_reports_the_new_rate_and_the_span() {
+    let (mut state, tx, rx) = mini_playing();
+    let wideband_rate = state.frontend.effective_sample_rate();
+
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Nfm),
+    );
+
+    let narrowband_rate = state.frontend.effective_sample_rate();
+    assert!(narrowband_rate < wideband_rate, "the mode changed the rate");
+    assert_eq!(last_report(&drain(&rx)), Some((narrowband_rate, MINI_HIGH)));
+    handle_command(&mut state, &tx, UiToDsp::Stop);
 }
 
 #[test]

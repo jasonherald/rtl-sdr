@@ -1,6 +1,6 @@
 //! Orbcomm decode tap and the `SetOrbcomm*` command helper.
 
-use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing};
+use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span};
 
 /// Orbcomm channel-bank stats emission throttle. Same cadence as
 /// `crate::acars_airband_lock::ACARS_STATS_EMIT_INTERVAL_MS` — kept
@@ -390,7 +390,8 @@ fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 ///
 /// **Not atomic**: `set_decimation` commits on the live frontend before
 /// the two rebuilds run, so an `Err` from either rebuild leaves the ratio
-/// already changed. Callers that care must roll it back themselves —
+/// already changed. The rate that ratio gives is reported to the UI in
+/// both cases. Callers that care must roll it back themselves —
 /// [`engage_orbcomm`] does, [`disengage_orbcomm`] deliberately doesn't
 /// (there is nothing better to roll back TO once the user's saved ratio
 /// is what already failed).
@@ -403,7 +404,10 @@ fn force_orbcomm_decim(
         .frontend
         .set_decimation(decim)
         .map_err(|e| format!("frontend decim={decim}: {e}"))?;
-    rebuild_frontend(state)?;
-    rebuild_vfo_echoing(state, dsp_tx)?;
-    Ok(())
+    let rebuilt = rebuild_frontend(state).and_then(|()| rebuild_vfo_echoing(state, dsp_tx));
+    // The ratio is committed from here on, whether or not the rebuilds
+    // for it succeeded, so the effective rate it gives is the one the UI
+    // has to show (#1060). The span stays.
+    report_rate_and_span(state, dsp_tx);
+    rebuilt
 }
