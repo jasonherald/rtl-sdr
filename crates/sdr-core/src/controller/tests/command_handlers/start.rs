@@ -118,8 +118,8 @@ fn lock_while_stopped(
 ) -> PreLockSnapshot {
     handle_command(state, tx, UiToDsp::SetAcarsEnabled(true));
     let events = drain(rx);
-    assert!(state.acars_pre_lock.is_some(), "not engaged: {events:?}");
-    state.acars_pre_lock.clone().unwrap()
+    assert!(state.acars.pre_lock.is_some(), "not engaged: {events:?}");
+    state.acars.pre_lock.clone().unwrap()
 }
 
 fn position(events: &[DspToUi], wanted: impl Fn(&DspToUi) -> bool) -> usize {
@@ -262,11 +262,11 @@ fn start_puts_the_acars_lock_back_on_the_opened_receiver() {
     handle_command(&mut state, &tx, UiToDsp::Start);
 
     let events = drain(&rx);
-    assert!(state.running && state.acars_pre_lock.is_some());
+    assert!(state.running && state.acars.pre_lock.is_some());
     assert_eq!(state.frontend.decim_ratio(), ACARS_FRONTEND_DECIM);
     assert!(the_acars_rate(state.sample_rate), "{}", state.sample_rate);
     assert!(
-        state.acars_bank.is_none(),
+        state.acars.bank.is_none(),
         "the tap builds it at the live rate"
     );
     assert_eq!(acars_acks(&events), [], "{events:?}");
@@ -290,7 +290,7 @@ fn a_refused_acars_reassert_returns_the_receiver_to_the_users_tuning() {
         ),
         "{acks:?}"
     );
-    assert!(state.running && state.acars_pre_lock.is_none());
+    assert!(state.running && state.acars.pre_lock.is_none());
     assert_eq!(
         (state.sample_rate.to_bits(), state.center_freq.to_bits()),
         (
@@ -323,7 +323,7 @@ fn an_acars_reassert_that_cannot_be_undone_stops_the_receiver() {
         ),
         "{acks:?}"
     );
-    assert!(!state.running && state.source.is_none() && state.acars_pre_lock.is_none());
+    assert!(!state.running && state.source.is_none() && state.acars.pre_lock.is_none());
     assert_eq!(
         (
             state.configured_sample_rate.to_bits(),

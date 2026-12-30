@@ -47,8 +47,8 @@ fn wefax_center_carrier_never_signals_a_fax_to_auto_catch() {
         let count = state.radio.process(&iq, &mut state.audio_buf).unwrap();
         wefax_decode_tap(&mut state, &tx, count);
     }
-    assert!(state.wefax_mono_buf.iter().any(|s| s.abs() > 0.01));
-    assert_eq!(state.wefax_presence_last, Some(false));
+    assert!(state.wefax.mono_buf.iter().any(|s| s.abs() > 0.01));
+    assert_eq!(state.wefax.presence_last, Some(false));
     assert!(
         !rx.try_iter()
             .any(|m| matches!(m, DspToUi::WefaxPresence(true)))
@@ -151,7 +151,8 @@ fn wefax_iq_replay_emits_live_rows_then_one_complete_chart() {
     // Advance the detector's gap timer without replaying two minutes
     // of silence. The ordinary controller loop must consume the edge.
     state
-        .wefax_decoder
+        .wefax
+        .decoder
         .as_mut()
         .unwrap()
         .observe_presence(false, 120 * 48_000);
@@ -183,16 +184,16 @@ fn wefax_decode_tap_lazy_inits_decoder_without_an_image_handle() {
         audio_count > 0,
         "test premise: WEFAX demod must produce audio"
     );
-    assert!(state.wefax_image.is_none());
+    assert!(state.wefax.image.is_none());
 
     wefax_decode_tap(&mut state, &dsp_tx, audio_count);
 
     assert!(
-        state.wefax_decoder.is_some(),
+        state.wefax.decoder.is_some(),
         "tap must lazy-init the decoder even with no image handle wired"
     );
     assert!(
-        state.wefax_init_failed_at_rate.is_none(),
+        state.wefax.init_failed_at_rate.is_none(),
         "a valid audio rate must not be cached as a failure"
     );
     // No panic with a `None` handle is the assertion here; draining
@@ -201,7 +202,7 @@ fn wefax_decode_tap_lazy_inits_decoder_without_an_image_handle() {
 }
 
 /// `UiToDsp::SetWefaxImage` / `ClearWefaxImage` must wire and drop
-/// `state.wefax_image` — the Task 11 replacement for the Task 10
+/// `state.wefax.image` — the Task 11 replacement for the Task 10
 /// no-op arm. Mirrors the SSTV round trip.
 #[test]
 fn set_and_clear_wefax_image_round_trips_through_handle_command() {
@@ -210,13 +211,13 @@ fn set_and_clear_wefax_image_round_trips_through_handle_command() {
 
     handle_command(&mut state, &dsp_tx, UiToDsp::SetWefaxImage(image.handle()));
     assert!(
-        state.wefax_image.is_some(),
+        state.wefax.image.is_some(),
         "SetWefaxImage must wire the handle"
     );
 
     handle_command(&mut state, &dsp_tx, UiToDsp::ClearWefaxImage);
     assert!(
-        state.wefax_image.is_none(),
+        state.wefax.image.is_none(),
         "ClearWefaxImage must drop the handle"
     );
 }
@@ -237,21 +238,21 @@ fn reset_imaging_decoders_clears_wefax_state_and_image() {
         handle.snapshot().is_some(),
         "test premise: a stale row exists"
     );
-    state.wefax_image = Some(handle.clone());
-    state.wefax_init_failed_at_rate = Some(8_000);
-    state.wefax_last_state = Some(sdr_dsp::wefax::WefaxState::Imaging);
+    state.wefax.image = Some(handle.clone());
+    state.wefax.init_failed_at_rate = Some(8_000);
+    state.wefax.last_reported = Some(sdr_dsp::wefax::WefaxState::Imaging);
 
     reset_imaging_decoders(&mut state);
 
-    assert!(state.wefax_decoder.is_none());
-    assert!(state.wefax_init_failed_at_rate.is_none());
-    assert!(state.wefax_last_state.is_none());
+    assert!(state.wefax.decoder.is_none());
+    assert!(state.wefax.init_failed_at_rate.is_none());
+    assert!(state.wefax.last_reported.is_none());
     assert!(
         handle.snapshot().is_none(),
         "stale pixels survived the between-pass reset"
     );
     assert!(
-        state.wefax_image.is_some(),
+        state.wefax.image.is_some(),
         "the handle itself must survive the reset — only its pixels are wiped"
     );
 }
@@ -261,23 +262,23 @@ fn wefax_handoff_drops_partial_chart_without_resetting_satellite_decoders() {
     let (mut state, dsp_tx, dsp_rx) = wefax_test_state();
     let image = sdr_radio::wefax_image::WefaxImage::new();
     let handle = image.handle();
-    state.wefax_image = Some(handle.clone());
+    state.wefax.image = Some(handle.clone());
     let count = drive_silent_audio_block(&mut state);
     wefax_decode_tap(&mut state, &dsp_tx, count);
     let _ = drain(&dsp_rx);
-    assert!(state.wefax_decoder.is_some() && state.wefax_presence.is_some());
-    state.wefax_last_state = Some(WefaxState::Imaging);
-    state.wefax_presence_last = Some(true);
+    assert!(state.wefax.decoder.is_some() && state.wefax.presence.is_some());
+    state.wefax.last_reported = Some(WefaxState::Imaging);
+    state.wefax.presence_last = Some(true);
     handle.write_line(0, 4, &[1, 2, 3, 4]);
-    state.apt_mono_buf.push(0.5);
+    state.apt.mono_buf.push(0.5);
 
     handle_command(&mut state, &dsp_tx, UiToDsp::ResetWefaxDecoder);
 
-    assert!(state.wefax_decoder.is_none() && state.wefax_presence.is_none());
-    assert_eq!(state.wefax_last_state, None);
-    assert_eq!(state.wefax_presence_last, None);
-    assert!(state.wefax_image.is_some() && handle.snapshot().is_none());
-    assert_eq!(state.apt_mono_buf, [0.5]);
+    assert!(state.wefax.decoder.is_none() && state.wefax.presence.is_none());
+    assert_eq!(state.wefax.last_reported, None);
+    assert_eq!(state.wefax.presence_last, None);
+    assert!(state.wefax.image.is_some() && handle.snapshot().is_none());
+    assert_eq!(state.apt.mono_buf, [0.5]);
     assert!(drain(&dsp_rx).is_empty(), "no partial chart completion");
 
     let count = drive_silent_audio_block(&mut state);

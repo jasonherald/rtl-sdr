@@ -278,7 +278,7 @@ fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
         drain(&rx).as_slice(),
         [DspToUi::SatelliteTuneResult(Ok(()))]
     ));
-    assert!(state.running && state.wefax_handoff.is_some());
+    assert!(state.running && state.wefax.handoff.is_some());
     assert_eq!(state.center_freq, f64::from(PASS));
     let mut peer = accept_receiver(&listener, &state);
     expect_tune(&mut peer, ORIGINAL);
@@ -286,6 +286,6 @@ fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
     expect_tune(&mut peer, ORIGINAL);
     assert!(matches!(rx.try_recv(), Ok(DspToUi::SatelliteTuneRestored)));
     assert_eq!(state.center_freq, f64::from(ORIGINAL));
-    assert!(state.running && state.wefax_handoff.is_none());
+    assert!(state.running && state.wefax.handoff.is_none());
     stop_source(&mut state, &tx);
 }

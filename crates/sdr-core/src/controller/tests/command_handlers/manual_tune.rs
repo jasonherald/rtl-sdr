@@ -85,7 +85,7 @@ fn rejected_tunes_leave_wefax_intact_and_airband_lock_prevents_a_write() {
         state.vfo_offset = -850.0;
         reject(&mut state, &tx, &rx, 6_340_500.0);
         assert_wefax_chart(&state, true);
-        state.acars_pre_lock = Some(test_pre_lock_snapshot());
+        state.acars.pre_lock = Some(test_pre_lock_snapshot());
         reject(&mut state, &tx, &rx, 7_000_000.0);
         assert_eq!(*tunes.lock().unwrap(), [6_340_500.0]);
     }

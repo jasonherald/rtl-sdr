@@ -157,7 +157,7 @@ fn sstv_queued_frame_survives_a_header_without_rows_and_source_stop() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let handle = sdr_radio::sstv_image::SstvImage::new().handle();
-    state.sstv_image = Some(handle.clone());
+    state.sstv.image = Some(handle.clone());
     handle.write_line(0, 1, 1, &[[11, 22, 33]]);
     handle_sstv_event(&mut state, &tx, fake_image_complete_event());
     handle_sstv_event(&mut state, &tx, fake_vis_event());
@@ -187,7 +187,7 @@ fn sstv_vis_detected_resets_the_in_flight_image() {
         handle.snapshot().is_some(),
         "test premise: a stale row exists"
     );
-    state.sstv_image = Some(handle.clone());
+    state.sstv.image = Some(handle.clone());
     let _ = drain(&dsp_rx);
 
     handle_sstv_event(&mut state, &dsp_tx, fake_vis_event());
@@ -232,21 +232,21 @@ fn sstv_pass_stats_counts_fallback_starts_separately() {
 fn sstv_vis_detected_sets_the_lost_vis_fallback() {
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.sstv_decoder = Some(slowrx::SstvDecoder::new(48_000).unwrap());
-    assert_eq!(state.sstv_last_vis_mode, None, "no guess before a VIS");
+    state.sstv.decoder = Some(slowrx::SstvDecoder::new(48_000).unwrap());
+    assert_eq!(state.sstv.last_vis_mode, None, "no guess before a VIS");
 
     handle_sstv_event(&mut state, &dsp_tx, fake_vis_event());
 
-    assert_eq!(state.sstv_last_vis_mode, Some(slowrx::SstvMode::Robot36));
+    assert_eq!(state.sstv.last_vis_mode, Some(slowrx::SstvMode::Robot36));
     assert_eq!(
-        state.sstv_decoder.as_ref().unwrap().fallback_mode(),
+        state.sstv.decoder.as_ref().unwrap().fallback_mode(),
         Some(slowrx::SstvMode::Robot36),
         "the live decoder picks it up immediately"
     );
     // Survives the per-pass reset; the next pass's decoder is built with it.
     reset_imaging_decoders(&mut state);
-    assert!(state.sstv_decoder.is_none());
-    assert_eq!(state.sstv_last_vis_mode, Some(slowrx::SstvMode::Robot36));
+    assert!(state.sstv.decoder.is_none());
+    assert_eq!(state.sstv.last_vis_mode, Some(slowrx::SstvMode::Robot36));
 }
 
 /// An assumed start resets the in-flight image like a decoded VIS and
@@ -258,7 +258,7 @@ fn sstv_vis_fallback_starts_an_image_flagged_as_assumed() {
     let image = sdr_radio::sstv_image::SstvImage::new();
     let handle = image.handle();
     handle.write_line(0, 320, 240, &[[1, 2, 3]; 320]);
-    state.sstv_image = Some(handle.clone());
+    state.sstv.image = Some(handle.clone());
     let _ = drain(&dsp_rx);
 
     handle_sstv_event(&mut state, &dsp_tx, fake_vis_fallback_event());
@@ -294,15 +294,15 @@ fn sstv_sync_start_starts_an_image_flagged_as_sync_rhythm() {
     let image = sdr_radio::sstv_image::SstvImage::new();
     let handle = image.handle();
     handle.write_line(0, 320, 240, &[[1, 2, 3]; 320]);
-    state.sstv_image = Some(handle.clone());
+    state.sstv.image = Some(handle.clone());
     let _ = drain(&dsp_rx);
 
     handle_sstv_event(&mut state, &dsp_tx, fake_sync_start_event());
 
     assert!(handle.snapshot().is_none(), "in-flight image reset");
-    assert_eq!(state.sstv_pass_stats.sync_start_count, 1);
-    assert_eq!(state.sstv_pass_stats.vis_count, 0);
-    assert!(state.sstv_pass_stats.saw_any_event());
+    assert_eq!(state.sstv.pass_stats.sync_start_count, 1);
+    assert_eq!(state.sstv.pass_stats.vis_count, 0);
+    assert!(state.sstv.pass_stats.saw_any_event());
     let events = drain(&dsp_rx);
     assert!(
         events.iter().any(|e| matches!(
@@ -332,8 +332,8 @@ fn sstv_image_that_looks_like_noise_is_not_saved() {
             .any(|e| matches!(e, DspToUi::SstvImageComplete(_))),
         "a noise image must not be queued for saving"
     );
-    assert_eq!(state.sstv_pass_stats.noise_images_dropped, 1);
-    assert_eq!(state.sstv_pass_stats.image_complete_count, 1);
+    assert_eq!(state.sstv.pass_stats.noise_images_dropped, 1);
+    assert_eq!(state.sstv.pass_stats.image_complete_count, 1);
 
     handle_sstv_event(&mut state, &dsp_tx, image_complete_with_quality(0.45));
     assert!(
@@ -342,7 +342,7 @@ fn sstv_image_that_looks_like_noise_is_not_saved() {
             .any(|e| matches!(e, DspToUi::SstvImageComplete(_))),
         "a weak but real image is still saved"
     );
-    assert_eq!(state.sstv_pass_stats.noise_images_dropped, 1);
+    assert_eq!(state.sstv.pass_stats.noise_images_dropped, 1);
 }
 
 /// The modes slowrx 0.8.0 added get real names in the viewer header
@@ -368,7 +368,7 @@ fn sstv_decoder_uses_the_analytic_demod() {
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     sstv_decode_tap(&mut state, &dsp_tx, 0);
-    let decoder = state.sstv_decoder.as_ref().expect("decoder initialised");
+    let decoder = state.sstv.decoder.as_ref().expect("decoder initialised");
     assert!(decoder.analytic_demod());
 }
 
@@ -385,7 +385,7 @@ fn a_double_height_line_fills_two_rows_of_the_image() {
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let handle = sdr_radio::sstv_image::SstvImage::new().handle();
-    state.sstv_image = Some(handle.clone());
+    state.sstv.image = Some(handle.clone());
     for line_index in 0..2 {
         let event = slowrx::SstvEvent::LineDecoded {
             mode: slowrx::SstvMode::Robot12Bw,
@@ -413,7 +413,7 @@ fn sstv_robot12_repeats_each_row_at_display_height_with_and_without_a_handle() {
         let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
         let mut state = DspState::new(dsp_tx.clone()).unwrap();
         if wired {
-            state.sstv_image = Some(sdr_radio::sstv_image::SstvImage::new().handle());
+            state.sstv.image = Some(sdr_radio::sstv_image::SstvImage::new().handle());
         }
         let mut image = slowrx::SstvImage::new(slowrx::SstvMode::Robot12Bw, 320, 120);
         for (row, chunk) in image.pixels.chunks_mut(320).enumerate() {
@@ -441,7 +441,7 @@ fn sstv_robot12_repeats_each_row_at_display_height_with_and_without_a_handle() {
             (320, 240, 320 * 240),
             "wired={wired}"
         );
-        if let Some(handle) = state.sstv_image.as_ref() {
+        if let Some(handle) = state.sstv.image.as_ref() {
             assert_eq!(image.snapshot_for(handle).unwrap().pixels, image.pixels);
         }
         for (row, pixels) in image.pixels.as_chunks::<320>().0.iter().enumerate() {

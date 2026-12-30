@@ -33,7 +33,7 @@ pub(in crate::controller) fn poll_rtl_tcp_connection_state(
     // Recheck even if a short outage began and ended within one poll.
     // Keep the manager available on a denial so the event below can
     // offer Retry or a role choice while the return tune stays pending.
-    if let Some(WefaxHandoff::Reconnecting(freq)) = state.wefax_handoff
+    if let Some(WefaxHandoff::Reconnecting(freq)) = state.wefax.handoff
         && current.is_connected()
     {
         handle_satellite_restore(state, dsp_tx, freq);
@@ -162,7 +162,7 @@ fn reapply_rtl_tcp_rate_and_tune(
     }
     // Retry replaces the replay cache before a live restore can commit
     // center_freq. Never send the superseded satellite frequency first.
-    let target = match state.wefax_handoff {
+    let target = match state.wefax.handoff {
         Some(WefaxHandoff::Reconnecting(freq)) => freq,
         _ => state.center_freq,
     };

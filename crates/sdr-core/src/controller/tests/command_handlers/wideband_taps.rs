@@ -46,7 +46,7 @@ fn orbcomm_stats(events: &[DspToUi]) -> Vec<usize> {
 fn acars_engaged() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     let (mut state, tx, rx) = playing();
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
-    assert!(state.acars_pre_lock.is_some(), "{:?}", drain(&rx));
+    assert!(state.acars.pre_lock.is_some(), "{:?}", drain(&rx));
     drain(&rx);
     (state, tx, rx)
 }
@@ -58,7 +58,7 @@ fn orbcomm_enabled_at(
     let (mut state, tx, rx) = playing();
     state.center_freq = center_hz;
     handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(true));
-    assert!(state.orbcomm_enabled, "{:?}", drain(&rx));
+    assert!(state.orbcomm.enabled, "{:?}", drain(&rx));
     drain(&rx);
     (state, tx, rx)
 }
@@ -68,28 +68,28 @@ fn orbcomm_enabled_at(
 #[test]
 fn an_engaged_acars_lock_rebuilds_a_dropped_bank_on_the_next_block() {
     let (mut state, tx, _rx) = acars_engaged();
-    state.acars_bank = None;
+    state.acars.bank = None;
 
     read_block(&mut state, &tx);
 
-    assert!(state.acars_bank.is_some());
-    assert!(!state.acars_init_failed);
+    assert!(state.acars.bank.is_some());
+    assert!(!state.acars.init_failed);
 }
 
 #[test]
 fn acars_channel_statistics_are_published_when_an_interval_has_passed() {
     let (mut state, tx, rx) = acars_engaged();
     let last_sent = an_interval_ago(ACARS_STATS_INTERVAL);
-    state.acars_stats_emitted_at = last_sent;
+    state.acars.stats_emitted_at = last_sent;
 
     read_block(&mut state, &tx);
 
     assert_eq!(
         acars_stats(&drain(&rx)),
-        [state.acars_region.channels().len()]
+        [state.acars.region.channels().len()]
     );
     assert!(
-        state.acars_stats_emitted_at > last_sent,
+        state.acars.stats_emitted_at > last_sent,
         "the interval starts again"
     );
 }
@@ -97,23 +97,23 @@ fn acars_channel_statistics_are_published_when_an_interval_has_passed() {
 #[test]
 fn acars_channel_statistics_wait_out_the_interval() {
     let (mut state, tx, rx) = acars_engaged();
-    state.acars_stats_emitted_at = not_due_for(ACARS_STATS_INTERVAL);
+    state.acars.stats_emitted_at = not_due_for(ACARS_STATS_INTERVAL);
 
     read_block(&mut state, &tx);
 
-    assert!(state.acars_bank.is_some());
+    assert!(state.acars.bank.is_some());
     assert_eq!(acars_stats(&drain(&rx)), [0_usize; 0]);
 }
 
 #[test]
 fn the_acars_tap_is_idle_without_a_lock() {
     let (mut state, tx, rx) = playing();
-    state.acars_stats_emitted_at = an_interval_ago(ACARS_STATS_INTERVAL);
+    state.acars.stats_emitted_at = an_interval_ago(ACARS_STATS_INTERVAL);
 
     read_block(&mut state, &tx);
 
-    assert!(state.acars_bank.is_none());
-    assert!(!state.acars_init_failed, "the tap did not try to build one");
+    assert!(state.acars.bank.is_none());
+    assert!(!state.acars.init_failed, "the tap did not try to build one");
     assert_eq!(acars_stats(&drain(&rx)), [0_usize; 0]);
 }
 
@@ -122,13 +122,13 @@ fn the_acars_tap_is_idle_without_a_lock() {
 #[test]
 fn an_acars_bank_that_cannot_start_publishes_no_statistics() {
     let (mut state, tx, rx) = playing();
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
-    state.acars_stats_emitted_at = an_interval_ago(ACARS_STATS_INTERVAL);
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
+    state.acars.stats_emitted_at = an_interval_ago(ACARS_STATS_INTERVAL);
 
     read_block(&mut state, &tx);
 
-    assert!(state.acars_init_failed);
-    assert!(state.acars_bank.is_none());
+    assert!(state.acars.init_failed);
+    assert!(state.acars.bank.is_none());
     assert_eq!(acars_stats(&drain(&rx)), [0_usize; 0]);
 }
 
@@ -136,7 +136,7 @@ fn an_acars_bank_that_cannot_start_publishes_no_statistics() {
 #[test]
 fn the_first_orbcomm_block_publishes_statistics() {
     let (mut state, tx, rx) = orbcomm_enabled_at(ORBCOMM_BAND_CENTER_HZ);
-    assert!(state.orbcomm_stats_emitted_at.is_none());
+    assert!(state.orbcomm.stats_emitted_at.is_none());
 
     read_block(&mut state, &tx);
 
@@ -145,7 +145,7 @@ fn the_first_orbcomm_block_publishes_statistics() {
         [sdr_orbcomm::ORBCOMM_CHANNELS_HZ.len()]
     );
     assert!(
-        state.orbcomm_stats_emitted_at.is_some(),
+        state.orbcomm.stats_emitted_at.is_some(),
         "the interval starts"
     );
 }
@@ -153,18 +153,18 @@ fn the_first_orbcomm_block_publishes_statistics() {
 #[test]
 fn orbcomm_statistics_wait_out_the_interval() {
     let (mut state, tx, rx) = orbcomm_enabled_at(ORBCOMM_BAND_CENTER_HZ);
-    state.orbcomm_stats_emitted_at = Some(not_due_for(ORBCOMM_STATS_INTERVAL));
+    state.orbcomm.stats_emitted_at = Some(not_due_for(ORBCOMM_STATS_INTERVAL));
 
     read_block(&mut state, &tx);
 
-    assert!(state.orbcomm_bank.is_some());
+    assert!(state.orbcomm.bank.is_some());
     assert_eq!(orbcomm_stats(&drain(&rx)), [0_usize; 0]);
 }
 
 #[test]
 fn orbcomm_statistics_are_published_again_after_the_interval() {
     let (mut state, tx, rx) = orbcomm_enabled_at(ORBCOMM_BAND_CENTER_HZ);
-    state.orbcomm_stats_emitted_at = Some(an_interval_ago(ORBCOMM_STATS_INTERVAL));
+    state.orbcomm.stats_emitted_at = Some(an_interval_ago(ORBCOMM_STATS_INTERVAL));
 
     read_block(&mut state, &tx);
 
@@ -181,7 +181,7 @@ fn the_orbcomm_tap_is_idle_while_switched_off() {
 
     read_block(&mut state, &tx);
 
-    assert!(state.orbcomm_bank.is_none());
+    assert!(state.orbcomm.bank.is_none());
     assert_eq!(orbcomm_stats(&drain(&rx)), [0_usize; 0]);
 }
 
@@ -202,6 +202,6 @@ fn an_orbcomm_bank_that_cannot_start_says_so_once_and_publishes_no_statistics() 
         )
         .count();
     assert_eq!(refusals, 1, "{events:?}");
-    assert!(state.orbcomm_init_failed);
+    assert!(state.orbcomm.init_failed);
     assert_eq!(orbcomm_stats(&events), [0_usize; 0]);
 }

@@ -4,12 +4,64 @@
 //! Mirrors [`super::sstv::sstv_decode_tap`]'s shape as closely as the
 //! two decoders' APIs allow. Issue #877.
 
-use super::{DspState, DspToUi, WefaxDecoder, WefaxLine, mpsc};
+use super::{DspState, DspToUi, WefaxDecoder, WefaxHandoff, WefaxLine, mpsc};
 use sdr_dsp::wefax::{PIXELS_PER_LINE, WefaxPresenceDetector, WefaxState};
 use sdr_radio::wefax_image::{MAX_WEFAX_LINES, WefaxImageHandle};
 
+/// What the engine keeps for the HF radiofax (WEFAX) decode tap.
+#[derive(Default)]
+pub(super) struct State {
+    /// HF radiofax (WEFAX) decoder. Lazy-init on first
+    /// `wefax_decode_tap` call at the `RadioModule`'s current audio
+    /// sample rate (typically 48 kHz). `None` means "not yet
+    /// built" — built once, kept across demod-mode toggles so
+    /// re-entering WEFAX mode during a session picks up where it
+    /// left off. Mirrors `sstv.decoder`. Issue #877.
+    pub(super) decoder: Option<WefaxDecoder>,
+    pub(super) handoff: Option<WefaxHandoff>,
+    /// Pre-allocated mono downmix buffer for the WEFAX decoder
+    /// input. Reused across DSP blocks, resized in place each call
+    /// so we don't alloc inside the hot loop. Mirrors
+    /// `sstv.mono_buf` / `apt.mono_buf`.
+    pub(super) mono_buf: Vec<f32>,
+    /// Pre-allocated output buffer for `WefaxDecoder::process`.
+    /// Sized on first successful init. Mirrors `apt.lines_buf`.
+    pub(super) lines_buf: Vec<WefaxLine>,
+    /// Most recent audio sample rate that `WefaxDecoder::new`
+    /// rejected, or `None` if every prior init succeeded / hasn't
+    /// been tried. Guards against the audio-block hot loop
+    /// retrying (and warn-logging) on a rate the decoder will
+    /// never accept. Mirrors `sstv.init_failed_at_rate` /
+    /// `apt.init_failed_at_rate`. Issue #877.
+    pub(super) init_failed_at_rate: Option<u32>,
+    /// Shared WEFAX image handle. `None` until the UI side wires
+    /// it via `UiToDsp::SetWefaxImage`; when `None` the decode tap
+    /// still runs (so decoder state is preserved) but line writes
+    /// and chart-complete sends are silently skipped. Mirrors
+    /// `sstv.image`. Issue #877.
+    pub(super) image: Option<sdr_radio::wefax_image::WefaxImageHandle>,
+    /// Last `WefaxState` reported to the UI. Used to edge-detect
+    /// phase transitions (Idle / Phasing / Imaging / Stopped) so
+    /// `DspToUi::WefaxState` is only sent on change rather than on
+    /// every audio block. Issue #877.
+    pub(super) last_reported: Option<WefaxState>,
+    /// Fax-subcarrier presence detector, fed the same pre-gate mono
+    /// buffer as `wefax.decoder`. Lazy-init alongside the decoder
+    /// (same audio sample rate) so the two never disagree on rate.
+    /// `None` means "not yet built". Per #913.
+    pub(super) presence: Option<WefaxPresenceDetector>,
+    /// FM acquisition or imaging has confirmed this channel. A fade
+    /// clears the carrier reading, but only a decoder reset starts a
+    /// new scan candidate.
+    pub(super) channel_confirmed: bool,
+    /// Last presence value reported to the UI. Used to edge-detect
+    /// `DspToUi::WefaxPresence` sends, mirroring `wefax.last_reported`.
+    /// Per #913.
+    pub(super) presence_last: Option<bool>,
+}
+
 /// Max scan lines a single [`WefaxDecoder::process`] call can emit
-/// into `wefax_lines_buf`. WEFAX runs at 120 lines/minute (2 lines
+/// into `wefax.lines_buf`. WEFAX runs at 120 lines/minute (2 lines
 /// per second); an audio block is far shorter than half a second in
 /// practice, so lines-per-call is almost always 0 or 1. Generous
 /// headroom, allocated once — mirrors the sizing philosophy behind
@@ -37,12 +89,12 @@ pub(super) fn wefax_decode_tap(
     dsp_tx: &mpsc::Sender<DspToUi>,
     audio_count: usize,
 ) {
-    if state.wefax_handoff.is_some()
-        || (state.wefax_decoder.is_none() && !init_wefax_decoder(state))
+    if state.wefax.handoff.is_some()
+        || (state.wefax.decoder.is_none() && !init_wefax_decoder(state))
     {
         return;
     }
-    let Some(decoder) = state.wefax_decoder.as_mut() else {
+    let Some(decoder) = state.wefax.decoder.as_mut() else {
         return;
     };
 
@@ -50,9 +102,9 @@ pub(super) fn wefax_decode_tap(
     // taps (#734): the fax subcarrier has no speech cadence, so the
     // gated (squelch-zeroed) buffer would feed the decoder black
     // lines on every fade.
-    super::audio::downmix_pre_gate_mono(&state.radio, audio_count, &mut state.wefax_mono_buf);
+    super::audio::downmix_pre_gate_mono(&state.radio, audio_count, &mut state.wefax.mono_buf);
 
-    let produced = match decoder.process(&state.wefax_mono_buf, &mut state.wefax_lines_buf) {
+    let produced = match decoder.process(&state.wefax.mono_buf, &mut state.wefax.lines_buf) {
         Ok(n) => n,
         Err(e) => {
             tracing::warn!("WEFAX decode failed: {e}");
@@ -76,17 +128,17 @@ pub(super) fn wefax_decode_tap(
 /// carrier through phasing, imaging and the wait between charts. Each
 /// scan candidate resets the decoder and must qualify independently.
 fn update_presence(state: &mut DspState) -> Option<bool> {
-    let detector = state.wefax_presence.as_mut()?;
-    let acquired = detector.update(&state.wefax_mono_buf);
+    let detector = state.wefax.presence.as_mut()?;
+    let acquired = detector.update(&state.wefax.mono_buf);
     let carrier = detector.has_carrier();
-    let decoder = state.wefax_decoder.as_mut()?;
-    decoder.observe_presence(carrier, state.wefax_mono_buf.len());
-    state.wefax_channel_confirmed |= acquired || decoder.state() == WefaxState::Imaging;
-    Some(state.wefax_channel_confirmed && carrier)
+    let decoder = state.wefax.decoder.as_mut()?;
+    decoder.observe_presence(carrier, state.wefax.mono_buf.len());
+    state.wefax.channel_confirmed |= acquired || decoder.state() == WefaxState::Imaging;
+    Some(state.wefax.channel_confirmed && carrier)
 }
 
-/// Lazy-init `state.wefax_decoder`. Caches a failing rate in
-/// `wefax_init_failed_at_rate` so the audio-block hot loop doesn't
+/// Lazy-init `state.wefax.decoder`. Caches a failing rate in
+/// `wefax.init_failed_at_rate` so the audio-block hot loop doesn't
 /// retry (and warn-log) construction on every block. Mirrors
 /// `apt_decode_tap` / `sstv_decode_tap`'s init guard.
 fn init_wefax_decoder(state: &mut DspState) -> bool {
@@ -94,27 +146,28 @@ fn init_wefax_decoder(state: &mut DspState) -> bool {
     // configures audio output differently from the 48 kHz WEFAX IF.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rate_hz = state.radio.audio_sample_rate() as u32;
-    if state.wefax_init_failed_at_rate == Some(rate_hz) {
+    if state.wefax.init_failed_at_rate == Some(rate_hz) {
         return false;
     }
     match WefaxDecoder::new(rate_hz) {
         Ok(decoder) => {
             tracing::info!("WEFAX decoder initialised at {rate_hz} Hz");
-            state.wefax_decoder = Some(decoder);
-            state.wefax_init_failed_at_rate = None;
+            state.wefax.decoder = Some(decoder);
+            state.wefax.init_failed_at_rate = None;
             state
-                .wefax_lines_buf
+                .wefax
+                .lines_buf
                 .resize(WEFAX_LINES_BUF_CAP, WefaxLine::default());
             // Presence detector shares the decoder's rate and lifecycle —
             // rebuilt alongside it so the two never observe different
             // sample rates. Per #913.
-            state.wefax_presence = Some(WefaxPresenceDetector::new(f64::from(rate_hz)));
-            state.wefax_presence_last = None;
+            state.wefax.presence = Some(WefaxPresenceDetector::new(f64::from(rate_hz)));
+            state.wefax.presence_last = None;
             true
         }
         Err(e) => {
             tracing::warn!("WEFAX decoder init failed at {rate_hz} Hz: {e}");
-            state.wefax_init_failed_at_rate = Some(rate_hz);
+            state.wefax.init_failed_at_rate = Some(rate_hz);
             false
         }
     }
@@ -133,9 +186,9 @@ fn init_wefax_decoder(state: &mut DspState) -> bool {
 /// [`emit_complete_if_ready`] doesn't flush the new chart as well.
 fn emit_lines(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, produced: usize) -> bool {
     let mut boundary_flushed = false;
-    for slot in state.wefax_lines_buf.iter_mut().take(produced) {
+    for slot in state.wefax.lines_buf.iter_mut().take(produced) {
         let line = std::mem::take(slot);
-        if let Some(handle) = state.wefax_image.as_ref() {
+        if let Some(handle) = state.wefax.image.as_ref() {
             let (row, cap_rollover) = image_row(line.line_index);
             if line.line_index == 0 {
                 boundary_flushed |= flush_completed(handle, dsp_tx);
@@ -159,17 +212,17 @@ fn emit_lines(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, produced: us
 /// the last check. Edge-triggered so the channel isn't flooded at
 /// the audio-block rate.
 fn emit_state_if_changed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    let Some(decoder) = state.wefax_decoder.as_ref() else {
+    let Some(decoder) = state.wefax.decoder.as_ref() else {
         return;
     };
     let current = decoder.state();
-    if state.wefax_last_state != Some(current) {
+    if state.wefax.last_reported != Some(current) {
         // Log the phase transition (Idle → Phasing → Imaging → Stopped).
         // The `WefaxState` message only reaches the live viewer; this log
         // is the sole record for headless / log-based debugging of a live
         // reception.
-        tracing::debug!(from = ?state.wefax_last_state, to = ?current, "WEFAX decoder state changed");
-        state.wefax_last_state = Some(current);
+        tracing::debug!(from = ?state.wefax.last_reported, to = ?current, "WEFAX decoder state changed");
+        state.wefax.last_reported = Some(current);
         let _ = dsp_tx.send(DspToUi::WefaxState(current));
     }
 }
@@ -186,14 +239,14 @@ fn emit_complete_if_ready(
     dsp_tx: &mpsc::Sender<DspToUi>,
     boundary_flushed: bool,
 ) {
-    let Some(decoder) = state.wefax_decoder.as_mut() else {
+    let Some(decoder) = state.wefax.decoder.as_mut() else {
         return;
     };
     // Drain first, unconditionally — the flag is one-shot.
     if !decoder.take_chart_complete() || boundary_flushed {
         return;
     }
-    if let Some(handle) = state.wefax_image.as_ref() {
+    if let Some(handle) = state.wefax.image.as_ref() {
         flush_completed(handle, dsp_tx);
     }
 }
@@ -231,7 +284,7 @@ fn emit_presence_if_changed(
     let Some(current) = present else {
         return;
     };
-    if let Some(edge) = presence_edge(&mut state.wefax_presence_last, current) {
+    if let Some(edge) = presence_edge(&mut state.wefax.presence_last, current) {
         let _ = dsp_tx.send(DspToUi::WefaxPresence(edge));
     }
 }
@@ -249,7 +302,7 @@ fn presence_edge(last: &mut Option<bool>, current: bool) -> Option<bool> {
 /// Handle `UiToDsp::SetWefaxImage`.
 pub(super) fn handle_set_wefax_image(state: &mut DspState, handle: WefaxImageHandle) {
     tracing::info!("WEFAX image handle attached — decoder tap will push lines");
-    state.wefax_image = Some(handle);
+    state.wefax.image = Some(handle);
     // Decoder state intentionally NOT dropped here — same
     // contract as `SetSstvImage`. Issue #877.
 }
@@ -257,7 +310,7 @@ pub(super) fn handle_set_wefax_image(state: &mut DspState, handle: WefaxImageHan
 /// Handle `UiToDsp::ClearWefaxImage`.
 pub(super) fn handle_clear_wefax_image(state: &mut DspState) {
     tracing::info!("WEFAX image handle cleared — line writes silently discarded");
-    state.wefax_image = None;
+    state.wefax.image = None;
     // Decoder stays alive — mirrors `ClearSstvImage`. Issue #877.
 }
 
@@ -289,9 +342,9 @@ mod tests {
     #[test]
     fn wefax_uniform_audio_preserves_manual_start_and_active_chart() {
         let (mut state, _, _) = state_with_image();
-        state.wefax_decoder = Some(WefaxDecoder::new(TEST_AUDIO_RATE_HZ).unwrap());
-        state.wefax_presence = Some(WefaxPresenceDetector::new(f64::from(TEST_AUDIO_RATE_HZ)));
-        state.wefax_mono_buf = tone_block(1900.0);
+        state.wefax.decoder = Some(WefaxDecoder::new(TEST_AUDIO_RATE_HZ).unwrap());
+        state.wefax.presence = Some(WefaxPresenceDetector::new(f64::from(TEST_AUDIO_RATE_HZ)));
+        state.wefax.mono_buf = tone_block(1900.0);
 
         // Auto-catch cannot acquire this carrier. A manual tune still
         // counts continuous reception from the first tonal streak.
@@ -302,18 +355,18 @@ mod tests {
             update_presence(&mut state);
         }
         assert_eq!(
-            state.wefax_decoder.as_ref().unwrap().state(),
+            state.wefax.decoder.as_ref().unwrap().state(),
             WefaxState::Imaging
         );
 
         // A short fade drops the carrier but leaves the chart open. The
         // uniform signal must be usable again without another FM sweep.
-        state.wefax_mono_buf.fill(0.0);
+        state.wefax.mono_buf.fill(0.0);
         for _ in 0..6 {
             update_presence(&mut state);
         }
-        assert!(!state.wefax_presence.as_ref().unwrap().has_carrier());
-        state.wefax_mono_buf = tone_block(1900.0);
+        assert!(!state.wefax.presence.as_ref().unwrap().has_carrier());
+        state.wefax.mono_buf = tone_block(1900.0);
         for _ in 0..3 {
             update_presence(&mut state);
         }
@@ -322,17 +375,18 @@ mod tests {
         for _ in 0..920 {
             assert_eq!(update_presence(&mut state), Some(true));
         }
-        let decoder = state.wefax_decoder.as_mut().unwrap();
+        let decoder = state.wefax.decoder.as_mut().unwrap();
         assert_eq!(decoder.state(), WefaxState::Imaging);
         assert!(!decoder.take_chart_complete());
     }
 
     fn process_block(state: &mut DspState) -> bool {
         state
-            .wefax_decoder
+            .wefax
+            .decoder
             .as_mut()
             .unwrap()
-            .process(&state.wefax_mono_buf, &mut [])
+            .process(&state.wefax.mono_buf, &mut [])
             .unwrap();
         update_presence(state).unwrap()
     }
@@ -340,7 +394,7 @@ mod tests {
     /// A carrier that returns before the catcher's timeout must keep
     /// the channel through the decoder's unaligned start.
     fn assert_carrier_recovers(state: &mut DspState) {
-        state.wefax_mono_buf.fill(0.0);
+        state.wefax.mono_buf.fill(0.0);
         for _ in 0..9 {
             process_block(state);
         }
@@ -348,12 +402,12 @@ mod tests {
             !process_block(state),
             "carrier loss must still reach the UI"
         );
-        assert!(!state.wefax_presence.as_ref().unwrap().has_carrier());
+        assert!(!state.wefax.presence.as_ref().unwrap().has_carrier());
         assert_ne!(
-            state.wefax_decoder.as_ref().unwrap().state(),
+            state.wefax.decoder.as_ref().unwrap().state(),
             WefaxState::Imaging
         );
-        state.wefax_mono_buf = tone_block(1900.0);
+        state.wefax.mono_buf = tone_block(1900.0);
         for _ in 0..3 {
             process_block(state);
         }
@@ -361,7 +415,7 @@ mod tests {
             assert!(process_block(state), "lost the channel after a brief fade");
         }
         assert_eq!(
-            state.wefax_decoder.as_ref().unwrap().state(),
+            state.wefax.decoder.as_ref().unwrap().state(),
             WefaxState::Imaging
         );
     }
@@ -376,18 +430,18 @@ mod tests {
         let black = tone_block(1500.0);
         let white = tone_block(2300.0);
         for block in 0..20 {
-            state.wefax_mono_buf.clone_from(&black);
+            state.wefax.mono_buf.clone_from(&black);
             if block % 5 == 1 {
                 let n = white.len() / 4;
-                state.wefax_mono_buf[..n].copy_from_slice(&white[..n]);
+                state.wefax.mono_buf[..n].copy_from_slice(&white[..n]);
             }
             process_block(&mut state);
         }
         assert_eq!(
-            state.wefax_decoder.as_ref().unwrap().state(),
+            state.wefax.decoder.as_ref().unwrap().state(),
             WefaxState::Phasing
         );
-        assert!(state.wefax_presence.as_ref().unwrap().is_present());
+        assert!(state.wefax.presence.as_ref().unwrap().is_present());
         assert_carrier_recovers(&mut state);
     }
 
@@ -395,31 +449,31 @@ mod tests {
     fn wefax_returning_carrier_holds_a_completed_channel_until_retune() {
         let (mut state, _, _) = state_with_image();
         assert!(super::init_wefax_decoder(&mut state));
-        let decoder = state.wefax_decoder.as_mut().unwrap();
+        let decoder = state.wefax.decoder.as_mut().unwrap();
         decoder.observe_presence(true, 40 * TEST_AUDIO_RATE_HZ as usize);
-        state.wefax_mono_buf = tone_block(1900.0);
+        state.wefax.mono_buf = tone_block(1900.0);
         for _ in 0..3 {
             process_block(&mut state);
         }
         assert_eq!(
-            state.wefax_decoder.as_ref().unwrap().state(),
+            state.wefax.decoder.as_ref().unwrap().state(),
             WefaxState::Imaging
         );
 
         // Stop the first chart, then lose the carrier for less than the
         // catcher's five-second timeout while waiting for the next chart.
-        state.wefax_mono_buf = tone_block(sdr_dsp::wefax::STOP_TONE_HZ);
+        state.wefax.mono_buf = tone_block(sdr_dsp::wefax::STOP_TONE_HZ);
         process_block(&mut state);
         process_block(&mut state);
-        assert!(state.wefax_decoder.as_mut().unwrap().take_chart_complete());
+        assert!(state.wefax.decoder.as_mut().unwrap().take_chart_complete());
         assert_carrier_recovers(&mut state);
 
         state.center_freq = 6_340_500.0;
         super::super::source::commit_center_tune(&mut state, 9_110_000.0);
-        assert!(state.wefax_decoder.is_none());
-        assert!(state.wefax_presence.is_none());
+        assert!(state.wefax.decoder.is_none());
+        assert!(state.wefax.presence.is_none());
         assert!(super::init_wefax_decoder(&mut state));
-        state.wefax_mono_buf = tone_block(1900.0);
+        state.wefax.mono_buf = tone_block(1900.0);
         for _ in 0..15 {
             assert!(!process_block(&mut state), "stale lock on a new channel");
         }
@@ -429,7 +483,7 @@ mod tests {
     fn state_with_image() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
         let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
         let mut state = DspState::new(dsp_tx.clone()).unwrap();
-        state.wefax_image = Some(WefaxImage::new().handle());
+        state.wefax.image = Some(WefaxImage::new().handle());
         (state, dsp_tx, dsp_rx)
     }
 
@@ -470,15 +524,15 @@ mod tests {
     #[test]
     fn next_chart_in_the_same_block_does_not_overwrite_the_finished_one() {
         let (mut state, dsp_tx, dsp_rx) = state_with_image();
-        state.wefax_decoder = Some(decoder_with_completed_chart());
+        state.wefax.decoder = Some(decoder_with_completed_chart());
         // The finished chart's rows are already buffered…
-        let handle = state.wefax_image.clone().unwrap();
+        let handle = state.wefax.image.clone().unwrap();
         for row in 0..3 {
             handle.write_line(row, WIDTH, &[50u8; PIXELS_PER_LINE]);
         }
         // …and the same decode block also produced the next chart's first
         // lines (`line_index` restarts at 0).
-        state.wefax_lines_buf = (0..2)
+        state.wefax.lines_buf = (0..2)
             .map(|line_index| WefaxLine {
                 pixels: [220u8; PIXELS_PER_LINE],
                 line_index,
@@ -510,7 +564,7 @@ mod tests {
             MAX_WEFAX_LINES,
             MAX_WEFAX_LINES + 1,
         ];
-        state.wefax_lines_buf = indices
+        state.wefax.lines_buf = indices
             .iter()
             .map(|&line_index| WefaxLine {
                 line_index,
@@ -525,7 +579,7 @@ mod tests {
             vec![MAX_WEFAX_LINES],
             "the full first part is saved once when the cap is crossed"
         );
-        let next = state.wefax_image.as_ref().unwrap().snapshot().unwrap();
+        let next = state.wefax.image.as_ref().unwrap().snapshot().unwrap();
         assert_eq!(next.height, 2, "lines past the cap start a fresh image");
         assert_eq!(next.width, WIDTH);
     }
@@ -533,8 +587,8 @@ mod tests {
     #[test]
     fn chart_ended_by_a_presence_gap_is_flushed_to_the_ui() {
         let (mut state, dsp_tx, dsp_rx) = state_with_image();
-        state.wefax_decoder = Some(decoder_with_completed_chart());
-        let handle = state.wefax_image.as_ref().unwrap();
+        state.wefax.decoder = Some(decoder_with_completed_chart());
+        let handle = state.wefax.image.as_ref().unwrap();
         handle.write_line(0, WIDTH, &[200u8; PIXELS_PER_LINE]);
         handle.write_line(1, WIDTH, &[200u8; PIXELS_PER_LINE]);
 
@@ -546,7 +600,7 @@ mod tests {
             "the chart is handed off"
         );
         assert!(
-            state.wefax_image.as_ref().unwrap().snapshot().is_none(),
+            state.wefax.image.as_ref().unwrap().snapshot().is_none(),
             "the buffer is reset for the next chart"
         );
         // The completion flag is one-shot: a second check sends nothing.

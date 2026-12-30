@@ -100,7 +100,7 @@ pub(in crate::controller) fn handle_wefax_tune(
     freq_hz: u64,
 ) {
     let mut lost_tune = false;
-    let result = if state.scanner_active() || state.wefax_handoff.is_some() {
+    let result = if state.scanner_active() || state.wefax.handoff.is_some() {
         Err("Receiver in use".into())
     } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
         Err("Choose a tunable source".into())
@@ -129,7 +129,7 @@ pub(in crate::controller) fn handle_satellite_tune(
 ) {
     let result = try_live_tune(state, dsp_tx, freq);
     if result.is_ok() {
-        state.wefax_handoff = Some(WefaxHandoff::Tuned);
+        state.wefax.handoff = Some(WefaxHandoff::Tuned);
     }
     let lost_tune = result
         .as_ref()
@@ -148,13 +148,13 @@ pub(in crate::controller) fn handle_satellite_restore(
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
 ) {
-    if state.wefax_handoff.is_none() {
+    if state.wefax.handoff.is_none() {
         // Source cleanup already retired this pass.
         return;
     }
     match try_live_tune(state, dsp_tx, freq) {
         Ok(()) => {
-            state.wefax_handoff = None;
+            state.wefax.handoff = None;
             let _ = dsp_tx.send(DspToUi::SatelliteTuneRestored);
         }
         Err(SatelliteTuneError::Source(
@@ -190,7 +190,7 @@ fn queue_reconnect_restore(state: &mut DspState, freq: f64) -> bool {
     if !retryable || source.tune(freq).is_err() {
         return false;
     }
-    state.wefax_handoff = Some(WefaxHandoff::Reconnecting(freq));
+    state.wefax.handoff = Some(WefaxHandoff::Reconnecting(freq));
     true
 }
 
@@ -204,7 +204,7 @@ fn try_live_tune(
     if !state.running {
         return Err(SatelliteTuneError::Stopped);
     }
-    if state.acars_pre_lock.is_some() || state.orbcomm_pre_decim.is_some() {
+    if state.acars.pre_lock.is_some() || state.orbcomm.pre_decim.is_some() {
         return Err(SatelliteTuneError::Locked);
     }
     let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
@@ -246,7 +246,7 @@ fn try_live_tune(
 pub(super) fn reset_if_retuned(state: &mut DspState, previous_hz: f64, applied_hz: f64) {
     if (applied_hz - previous_hz).abs() > f64::EPSILON {
         state.radio.af_chain_mut().reset_squelch_history();
-        if state.wefax_decoder.is_some() {
+        if state.wefax.decoder.is_some() {
             super::reset_wefax_decoder(state);
         }
     }

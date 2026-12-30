@@ -331,7 +331,7 @@ fn failed_satellite_handoff_after_an_airspy_restart_releases_audio_and_returns_h
             .try_iter()
             .any(|e| matches!(e, DspToUi::SatelliteTuneResult(Err(_))))
     );
-    assert!(rig.state.running && rig.state.wefax_handoff.is_none());
+    assert!(rig.state.running && rig.state.wefax.handoff.is_none());
     assert_home(&rig);
 }
 

@@ -231,22 +231,22 @@ fn wefax_chart_in_progress() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver
     state.center_freq = 4_235_000.0;
     wefax_decode_tap(&mut state, &tx, 0);
     drain(&rx);
-    state.wefax_last_state = Some(WefaxState::Imaging);
+    state.wefax.last_reported = Some(WefaxState::Imaging);
     let image = sdr_radio::wefax_image::WefaxImage::new().handle();
     image.write_line(0, 2, &[1, 2]);
-    state.wefax_image = Some(image);
+    state.wefax.image = Some(image);
     (state, tx, rx)
 }
 
 fn assert_wefax_chart(state: &DspState, active: bool) {
-    assert_eq!(state.wefax_decoder.is_some(), active);
-    assert_eq!(state.wefax_presence.is_some(), active);
+    assert_eq!(state.wefax.decoder.is_some(), active);
+    assert_eq!(state.wefax.presence.is_some(), active);
     assert_eq!(
-        state.wefax_last_state,
+        state.wefax.last_reported,
         active.then_some(WefaxState::Imaging)
     );
     assert_eq!(
-        state.wefax_image.as_ref().unwrap().snapshot().is_some(),
+        state.wefax.image.as_ref().unwrap().snapshot().is_some(),
         active
     );
 }
@@ -263,9 +263,9 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
         state.running = true;
         state.center_freq = 4_235_000.0;
         state.vfo_offset = -850.0;
-        state.wefax_last_state = Some(WefaxState::Imaging);
+        state.wefax.last_reported = Some(WefaxState::Imaging);
         let image = sdr_radio::wefax_image::WefaxImage::new();
-        state.wefax_image = Some(image.handle());
+        state.wefax.image = Some(image.handle());
         image.handle().write_line(0, 2, &[1, 2]);
         handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
 
@@ -278,8 +278,8 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
                     crate::messages::SatelliteTuneError::Source(_)
                 ))]
             ));
-            assert!(state.wefax_handoff.is_none());
-            assert_eq!(state.wefax_last_state, Some(WefaxState::Imaging));
+            assert!(state.wefax.handoff.is_none());
+            assert_eq!(state.wefax.last_reported, Some(WefaxState::Imaging));
             assert!(image.handle().snapshot().is_some());
             assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
             assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
@@ -291,10 +291,10 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
                     DspToUi::SatelliteTuneResult(Ok(()))
                 ]
             ));
-            assert!(state.wefax_handoff.is_some());
+            assert!(state.wefax.handoff.is_some());
             wefax_decode_tap(&mut state, &tx, 0);
-            assert!(state.wefax_decoder.is_none());
-            assert!(state.wefax_last_state.is_none());
+            assert!(state.wefax.decoder.is_none());
+            assert!(state.wefax.last_reported.is_none());
             assert!(image.handle().snapshot().is_none());
             assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
             assert_wefax_return(&mut state, &tx, &rx);
@@ -308,14 +308,14 @@ fn assert_wefax_return(
     rx: &mpsc::Receiver<DspToUi>,
 ) {
     handle_command(state, tx, UiToDsp::ResetImagingDecoders);
-    assert!(state.wefax_handoff.is_some());
+    assert!(state.wefax.handoff.is_some());
     handle_command(state, tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     assert!(matches!(
         drain(rx).as_slice(),
         [DspToUi::SatelliteTuneRestored]
     ));
     assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
-    assert!(state.wefax_handoff.is_none());
+    assert!(state.wefax.handoff.is_none());
 }
 
 #[test]
@@ -331,10 +331,10 @@ fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
         }));
         let live = sdr_radio::lrpt_image::LrptImage::new();
         live.push_line(APID, &[55; 8]);
-        let mut old = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        let mut old = LrptDecoder::new(live.clone(), state.lrpt.downlink).unwrap();
         old.assembler_mut().place_mcu(APID, 0, 0, &[[90_u8; 8]; 8]);
-        state.lrpt_decoder = Some(old);
-        state.lrpt_image = Some(live.clone());
+        state.lrpt.decoder = Some(old);
+        state.lrpt.image = Some(live.clone());
         handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
         if initialized {
             handle_command(
@@ -345,7 +345,7 @@ fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
                     from_wefax: true,
                 },
             );
-            assert!(state.lrpt_decoder.is_none());
+            assert!(state.lrpt.decoder.is_none());
             live.push_line(APID, &[200; 8]);
         }
         let fft = SharedFftBuffer::new(state.frontend.fft_size());

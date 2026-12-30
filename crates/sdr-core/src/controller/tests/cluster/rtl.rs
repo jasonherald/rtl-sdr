@@ -190,7 +190,7 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
         }
         assert!(rig.state.cluster.is_none());
         assert_eq!(rig.state.running, running);
-        assert_eq!(rig.state.wefax_handoff.is_some(), accepted);
+        assert_eq!(rig.state.wefax.handoff.is_some(), accepted);
         assert!(matches!(
             out.speech.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)

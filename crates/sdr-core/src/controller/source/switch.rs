@@ -35,14 +35,14 @@ pub(in crate::controller) fn handle_set_source_type(
     // Live switches release the previous source's decimation lock in
     // cleanup. A stopped receiver can also have Orbcomm armed. Release
     // it before changing geometry, but keep a same-source lock intact.
-    if state.source_type != source_type && state.orbcomm_pre_decim.is_some() {
+    if state.source_type != source_type && state.orbcomm.pre_decim.is_some() {
         super::handle_set_orbcomm_enabled(state, dsp_tx, false);
     }
     state.source_type = source_type;
     super::gain::select_software_agc(state);
     // Choose the new source's preference before it opens. A follow-up
     // setter would start at the previous rate and interrupt RX again.
-    if state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none() {
+    if state.acars.pre_lock.is_none() && state.orbcomm.pre_decim.is_none() {
         state.configured_sample_rate = if source_type == SourceType::Airspy {
             state
                 .airspy_rate_hz
@@ -97,7 +97,7 @@ fn auto_disable_acars_for_source_switch(
     source_type: SourceType,
 ) -> AcarsHandlerOutcome {
     // ACARS source-type gate (epic #474). MUST run BEFORE
-    // cleanup() — cleanup() drops state.acars_bank, which
+    // cleanup() — cleanup() drops state.acars.bank, which
     // would make the `is_some()` check below trivially
     // false and skip the synthetic disengage entirely
     // (CR round 2 on PR #584). Running first means the
@@ -106,11 +106,11 @@ fn auto_disable_acars_for_source_switch(
     // values, drop the bank, and emit the
     // AcarsEnabledChanged(Ok(false)) ack the UI is
     // waiting on. cleanup() then stops the source as
-    // usual; the post-cleanup acars_bank=None becomes a
+    // usual; the post-cleanup acars.bank=None becomes a
     // harmless re-set since handle_set_acars_enabled
     // already cleared it.
-    // Use `acars_pre_lock.is_some()` (the canonical
-    // "ACARS engaged" signal), NOT `acars_bank.is_some()`.
+    // Use `acars.pre_lock.is_some()` (the canonical
+    // "ACARS engaged" signal), NOT `acars.bank.is_some()`.
     // The Start path intentionally invalidates the bank
     // for the lazy-rebuild window — bank can be None
     // while ACARS is still engaged. CR round 5 on PR #584.
@@ -129,7 +129,8 @@ fn auto_disable_acars_for_source_switch(
     // user's state. Re-engaging on the new source takes one click
     // and snapshots correctly. Per review round 1 on PR #860.
     if state
-        .acars_pre_lock
+        .acars
+        .pre_lock
         .as_ref()
         .is_some_and(|snap| snap.source_type != source_type)
         && !defer_to_cleanup

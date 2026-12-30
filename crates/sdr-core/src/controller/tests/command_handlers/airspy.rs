@@ -93,7 +93,7 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
     state.source_type = SourceType::Airspy;
     state.center_freq = 130_000_000.0;
     state.vfo_offset = -750.0;
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
     let replies = drain(&rx);
     assert!(replies.iter().any(|event| matches!(

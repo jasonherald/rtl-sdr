@@ -14,7 +14,7 @@ const ROUTED_PPM: i32 = 7;
 fn one_command_from_each_group_reaches_its_handler() {
     let (tx, _events) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
-    state.lrpt_image = Some(sdr_radio::lrpt_image::LrptImage::new());
+    state.lrpt.image = Some(sdr_radio::lrpt_image::LrptImage::new());
     let (reply, _report) = mpsc::channel();
 
     handle_command(&mut state, &tx, UiToDsp::Shutdown(reply));
@@ -42,9 +42,9 @@ fn one_command_from_each_group_reaches_its_handler() {
         (state.volume - ROUTED_VOLUME).abs() < f32::EPSILON,
         "output group"
     );
-    assert!(state.lrpt_image.is_none(), "imaging group");
+    assert!(state.lrpt.image.is_none(), "imaging group");
     assert!(state.scanner.is_enabled(), "scan group");
-    assert_eq!(state.acars_region, AcarsRegion::Europe, "decoder group");
+    assert_eq!(state.acars.region, AcarsRegion::Europe, "decoder group");
 }
 
 /// Squelch level that differs from the default.
@@ -115,10 +115,10 @@ fn sstv_image_handle_attaches_and_detaches() {
     let image = sdr_radio::sstv_image::SstvImage::new();
 
     handle_command(&mut state, &tx, UiToDsp::SetSstvImage(image.handle()));
-    assert!(state.sstv_image.is_some());
+    assert!(state.sstv.image.is_some());
 
     handle_command(&mut state, &tx, UiToDsp::ClearSstvImage);
-    assert!(state.sstv_image.is_none());
+    assert!(state.sstv.image.is_none());
 }
 
 #[test]

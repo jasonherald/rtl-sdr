@@ -124,7 +124,7 @@ fn wefax_failed_hardware_recovery_rejects_the_pass_and_stops_the_source() {
     }));
     state.running = true;
     state.center_freq = 4_235_000.0;
-    state.wefax_last_state = Some(WefaxState::Imaging);
+    state.wefax.last_reported = Some(WefaxState::Imaging);
     handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
     let events = drain(&rx);
     assert!(
@@ -134,6 +134,6 @@ fn wefax_failed_hardware_recovery_rejects_the_pass_and_stops_the_source() {
     assert!(matches!(events.last(), Some(DspToUi::SourceStopped(None))));
     assert!(!state.running && state.source.is_none());
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
-    assert!(state.wefax_handoff.is_none());
-    assert!(state.wefax_last_state.is_none());
+    assert!(state.wefax.handoff.is_none());
+    assert!(state.wefax.last_reported.is_none());
 }

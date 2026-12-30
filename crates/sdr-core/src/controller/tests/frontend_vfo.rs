@@ -319,7 +319,7 @@ fn vfo_replies_cover_unchanged_and_locked_commands_in_order() {
     let mut state = DspState::new(tx.clone()).unwrap();
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(-750.0));
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     handle_command(&mut state, &tx, tune_request(146_520_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(9_000.0));
     let replies: Vec<_> = rx

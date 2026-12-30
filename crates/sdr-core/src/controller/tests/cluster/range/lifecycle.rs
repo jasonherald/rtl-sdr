@@ -14,12 +14,12 @@ fn rejected(events: &RangeEvents) {
 #[test]
 fn capture_owners_and_unverified_settings_are_rejected_before_tuning() {
     let cases: &[fn(&mut Rig)] = &[
-        |rig| rig.state.acars_pre_lock = Some(test_pre_lock_snapshot()),
-        |rig| rig.state.orbcomm_enabled = true,
-        |rig| rig.state.wefax_handoff = Some(WefaxHandoff::Tuned),
-        |rig| rig.state.wefax_image = Some(sdr_radio::wefax_image::WefaxImage::new().handle()),
-        |rig| rig.state.sstv_image = Some(sdr_radio::sstv_image::SstvImage::new().handle()),
-        |rig| rig.state.lrpt_image = Some(sdr_radio::lrpt_image::LrptImage::new()),
+        |rig| rig.state.acars.pre_lock = Some(test_pre_lock_snapshot()),
+        |rig| rig.state.orbcomm.enabled = true,
+        |rig| rig.state.wefax.handoff = Some(WefaxHandoff::Tuned),
+        |rig| rig.state.wefax.image = Some(sdr_radio::wefax_image::WefaxImage::new().handle()),
+        |rig| rig.state.sstv.image = Some(sdr_radio::sstv_image::SstvImage::new().handle()),
+        |rig| rig.state.lrpt.image = Some(sdr_radio::lrpt_image::LrptImage::new()),
         |rig| rig.state.source_id = SourceSelectionId(8),
         |rig| rig.state.source_type = SourceType::Network,
         |rig| rig.state.sample_rate = 250_000.0,

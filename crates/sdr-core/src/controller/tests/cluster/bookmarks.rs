@@ -200,7 +200,7 @@ fn stale_panel_source_and_capture_conflicts_leave_the_receiver_alone() {
         rig.statuses().as_slice(),
         [ClusterStatus::Failed(_)]
     ));
-    rig.state.orbcomm_enabled = true;
+    rig.state.orbcomm.enabled = true;
     rig.bookmarks(vec![bookmark(OFFSET)]);
     assert!(matches!(
         rig.statuses().as_slice(),

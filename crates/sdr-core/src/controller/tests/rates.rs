@@ -181,13 +181,13 @@ fn airspy_source_switch_releases_orbcomm_before_applying_the_new_rate() {
             handle_command(&mut state, &tx, UiToDsp::Start);
         }
         handle_set_orbcomm_enabled(&mut state, &tx, true);
-        assert!(state.orbcomm_enabled);
+        assert!(state.orbcomm.enabled);
         let _ = drain(&rx);
         if !running {
             handle_command(&mut state, &tx, select_source(2, SourceType::Network));
             assert_eq!(state.configured_sample_rate, 2_400_000.0);
             assert_eq!(state.frontend.decim_ratio(), 1);
-            assert!(state.orbcomm_enabled);
+            assert!(state.orbcomm.enabled);
         }
         handle_command(&mut state, &tx, select_source(3, SourceType::Airspy));
         let events = drain(&rx);
@@ -202,7 +202,7 @@ fn airspy_source_switch_releases_orbcomm_before_applying_the_new_rate() {
             .rposition(|m| matches!(m, DspToUi::SampleRateChanged(_)))
             .unwrap();
         assert!(released < changed, "{events:?}");
-        assert!(!state.orbcomm_enabled);
+        assert!(!state.orbcomm.enabled);
         assert_eq!(
             state.configured_sample_rate,
             if running { MINI_HIGH } else { 10_000_000.0 }

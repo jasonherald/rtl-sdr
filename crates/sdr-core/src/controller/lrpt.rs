@@ -5,6 +5,55 @@ use super::{
     Complex, DspState, DspToUi, LrptDecoder, LrptDownlink, WefaxHandoff, finish_lrpt_image, mpsc,
 };
 
+/// What the engine keeps for the Meteor-M LRPT decode tap.
+pub(super) struct State {
+    /// Meteor-M LRPT decoder driver. Lazy-init when the demod
+    /// mode first switches to `DemodMode::Lrpt`; teardown in
+    /// `cleanup` (per-source-stop). The driver owns
+    /// `LrptDemod` + `LrptPipeline` + the per-APID line-
+    /// watermark map; the shared `LrptImage` handle is wired
+    /// in from the UI side via `UiToDsp::SetLrptImage` so the
+    /// live viewer reads from the same buffer this driver
+    /// pushes lines into. Per epic #469 task 7.
+    pub(super) decoder: Option<LrptDecoder>,
+    /// Shared image handle the LRPT decoder pushes scan lines
+    /// into. `None` until the UI side wires it via
+    /// `UiToDsp::SetLrptImage`; in that case the controller
+    /// simply doesn't run the LRPT tap (auto-record will set
+    /// it at AOS, manual LRPT-mode use without a viewer is a
+    /// silent-but-harmless state).
+    pub(super) image: Option<sdr_radio::lrpt_image::LrptImage>,
+    /// One-shot guard: set to `true` when `LrptDecoder::new`
+    /// fails, so subsequent `lrpt_decode_tap` calls return
+    /// early instead of retrying init (and warn-logging) on
+    /// every IQ chunk. Cleared in `cleanup` so a fresh `Start`
+    /// gets a fresh attempt. Mirrors `apt.init_failed_at_rate`
+    /// — without this, a sustained init failure would spam the
+    /// log at the IQ block rate (~100 Hz) until source-stop.
+    /// Per `CodeRabbit` round 12 on PR #543.
+    pub(super) init_failed: bool,
+    /// Downlink profile the LRPT decoder should be built with on
+    /// the next lazy-init. Set by `UiToDsp::SetLrptDownlink` from
+    /// the wiring layer (which knows the current satellite from
+    /// the `KnownSatellite` catalog). Manual reception starts with
+    /// the same differential OQPSK profile as M2-3 and M2-4. A
+    /// change here drops the existing decoder so the next IQ chunk
+    /// re-inits with the new profile. Per #662 / #730.
+    pub(super) downlink: LrptDownlink,
+}
+
+impl Default for State {
+    /// No decoder and no image yet, and the downlink of manual reception.
+    fn default() -> Self {
+        Self {
+            decoder: None,
+            image: None,
+            init_failed: false,
+            downlink: LrptDownlink::METEOR_M2,
+        }
+    }
+}
+
 /// Meteor-M LRPT decode tap — IQ counterpart of [`apt_decode_tap`].
 /// Lazy-initialises the decoder against the shared
 /// `LrptImage` handle the wiring layer set via
@@ -38,7 +87,7 @@ pub(super) fn lrpt_decode_tap(
     // until source-stop cleanup clears the flag, otherwise
     // we'd warn-log on every IQ chunk (~100 Hz). Per
     // `CodeRabbit` round 12 on PR #543 — mirrors the
-    // `apt_init_failed_at_rate` guard on the APT side.
+    // `apt.init_failed_at_rate` guard on the APT side.
     if *init_failed {
         return;
     }
@@ -68,7 +117,7 @@ pub(super) fn lrpt_decode_tap(
 /// (#816 PR B).
 pub(super) fn handle_set_lrpt_image(state: &mut DspState, image: sdr_radio::lrpt_image::LrptImage) {
     tracing::info!("LRPT image handle attached — decoder tap will push lines");
-    state.lrpt_image = Some(image);
+    state.lrpt.image = Some(image);
     // Decoder state intentionally NOT dropped here.
     // `AppState::lrpt_image` is a long-lived singleton
     // — every `SetLrptImage` carries the same handle —
@@ -94,16 +143,16 @@ pub(super) fn handle_set_lrpt_downlink(
     // the new chains. A no-op repeat (auto-record
     // re-sending the same profile across overlapping
     // passes) won't cost a Viterbi reset.
-    if state.lrpt_downlink != downlink {
-        state.lrpt_downlink = downlink;
+    if state.lrpt.downlink != downlink {
+        state.lrpt.downlink = downlink;
         // The harvest holds back the in-progress row group
         // (#725); hand it to the viewer before the decoder
         // goes away.
-        if let Some(decoder) = state.lrpt_decoder.as_mut() {
+        if let Some(decoder) = state.lrpt.decoder.as_mut() {
             decoder.flush_pending_lines();
         }
-        state.lrpt_decoder = None;
-        state.lrpt_init_failed = false;
+        state.lrpt.decoder = None;
+        state.lrpt.init_failed = false;
     }
 }
 
@@ -111,9 +160,9 @@ pub(super) fn handle_set_lrpt_downlink(
 /// (#816 PR B).
 pub(super) fn handle_clear_lrpt_image(state: &mut DspState) {
     tracing::info!("LRPT image handle cleared — decoder tap is silent");
-    state.lrpt_image = None;
+    state.lrpt.image = None;
     // Decoder state stays alive — the tap is already
-    // disabled because `lrpt_image` is None, and
+    // disabled because `lrpt.image` is None, and
     // teardown / reset belong to the source-stop
     // cleanup path. Mirrors the APT decoder, which
     // also keeps its state across stop-listening /
@@ -134,7 +183,7 @@ pub(super) fn handle_begin_lrpt_pass(
     // Ordered after `SetLrptDownlink` on this queue, so any
     // held-back rows of the previous profile's decoder have
     // already been flushed into `image` (CR on PR #806).
-    if from_wefax && !matches!(state.wefax_handoff, Some(WefaxHandoff::Tuned)) {
+    if from_wefax && !matches!(state.wefax.handoff, Some(WefaxHandoff::Tuned)) {
         // The tune may have been lost before this queued reset.
         // Discard live rows without revoking a stopped manual pass.
         image.reset_decoder();
@@ -142,10 +191,10 @@ pub(super) fn handle_begin_lrpt_pass(
         image.begin_scheduled_pass();
         // Even an unchanged downlink can have pending rows
         // from an earlier pass. Start its assembler afresh.
-        state.lrpt_decoder = None;
-        state.lrpt_init_failed = false;
+        state.lrpt.decoder = None;
+        state.lrpt.init_failed = false;
         if from_wefax {
-            state.wefax_handoff = Some(WefaxHandoff::Lrpt);
+            state.wefax.handoff = Some(WefaxHandoff::Lrpt);
         }
     }
 }

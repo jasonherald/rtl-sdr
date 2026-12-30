@@ -369,7 +369,7 @@ pub(super) fn handle_set_scanner_enabled(
     // apply_scanner_commands and violate the airband-lock
     // invariants the round 14-15 UiToDsp guards protect.
     // CR round 17 on PR #584.
-    if enabled && state.acars_pre_lock.is_some() {
+    if enabled && state.acars.pre_lock.is_some() {
         tracing::warn!("scanner enable rejected: ACARS airband lock is active");
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: ACARS airband lock is active. \
@@ -383,7 +383,7 @@ pub(super) fn handle_set_scanner_enabled(
     // decimation directly (this handler, on demod-mode hops), which
     // would fight the decim=1 Orbcomm forces while enabled. Issue
     // #865, CR round 3 (smoke-test fix).
-    if enabled && state.orbcomm_enabled {
+    if enabled && state.orbcomm.enabled {
         tracing::warn!("scanner enable rejected: Orbcomm decode is active");
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: Orbcomm decode is active. Disable Orbcomm first.".to_string(),

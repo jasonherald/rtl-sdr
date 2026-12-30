@@ -8,15 +8,16 @@ use super::{
 
 /// Detach exactly once, whether source stop or scheduled LOS arrives first.
 pub(super) fn finish_lrpt_image(state: &mut DspState) -> Option<sdr_radio::lrpt_image::LrptImage> {
-    if let Some(decoder) = state.lrpt_decoder.as_mut() {
+    if let Some(decoder) = state.lrpt.decoder.as_mut() {
         decoder.flush_pending_lines();
     }
     state
-        .lrpt_image
+        .lrpt
+        .image
         .as_ref()
         // A fatal read can follow the accepted tune before GTK starts
         // the pass. The old canvas must never be exported as this pass.
-        .filter(|_| matches!(state.wefax_handoff, None | Some(WefaxHandoff::Lrpt)))
+        .filter(|_| matches!(state.wefax.handoff, None | Some(WefaxHandoff::Lrpt)))
         .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export)
 }
 
@@ -43,8 +44,8 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // Before the source stops, while a live retune is still possible.
     force_acars_off(state, dsp_tx);
 
-    // Orbcomm teardown (issue #865, CR round 2). Unlike `acars_region`
-    // (a config preference), `orbcomm_enabled` is the actual on/off
+    // Orbcomm teardown (issue #865, CR round 2). Unlike `acars.region`
+    // (a config preference), `orbcomm.enabled` is the actual on/off
     // toggle — force it off on every source stop, routed through the
     // command handler so the bank/latch/geometry clear and the
     // `OrbcommEnabledChanged(false)` ack live in exactly one place
@@ -81,7 +82,7 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 
     state.source = None;
     bias::selection_changed(state, dsp_tx);
-    state.wefax_handoff = None;
+    state.wefax.handoff = None;
 
     // Hard stream discontinuity — flush imaging-decoder state so
     // a subsequent Start can't bleed pre-stop accumulator / ready
@@ -108,7 +109,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // source back to the user's pre-lock rate/center via
     // `apply_acars_geometry`. Without this, `Stop → Start` would
     // re-open at the airband-locked `configured_sample_rate`
-    // but with `acars_bank == None`, which makes
+    // but with `acars.bank == None`, which makes
     // `process_iq_block`'s tap a permanent no-op until the user
     // toggles ACARS off and on again — the half-enabled state
     // CodeRabbit flagged on PR #584.
@@ -116,12 +117,12 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // Force-clear the ACARS session state after the call so a
     // disengage Err (rare) doesn't leave a stale snapshot
     // lingering across the source teardown. Use
-    // `acars_pre_lock.is_some()` (the canonical "ACARS engaged"
-    // signal); `acars_bank.is_some()` is too narrow because the
+    // `acars.pre_lock.is_some()` (the canonical "ACARS engaged"
+    // signal); `acars.bank.is_some()` is too narrow because the
     // Start path intentionally invalidates the bank for the
     // lazy-rebuild window. CR round 5 on PR #584.
     let mut acars_forced_off = false;
-    if state.acars_pre_lock.is_some() {
+    if state.acars.pre_lock.is_some() {
         // Cleanup is already tearing the source down, so
         // intentionally IGNORE any TeardownNeeded outcome from
         // the synthetic disengage — acting on it would recurse
@@ -147,7 +148,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // airband). Without this restore, the next Start would
         // reopen at the airband-locked `configured_sample_rate`
         // even though ACARS is now off. CR round 8 on PR #584.
-        if let Some(snapshot) = state.acars_pre_lock.as_ref() {
+        if let Some(snapshot) = state.acars.pre_lock.as_ref() {
             acars_forced_off = true;
             tracing::warn!(
                 source_rate = snapshot.source_rate_hz,
@@ -167,9 +168,9 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
             // can't read back hardware rate here either way.
         }
     }
-    state.acars_bank = None;
-    state.acars_init_failed = false;
-    state.acars_pre_lock = None;
+    state.acars.bank = None;
+    state.acars.init_failed = false;
+    state.acars.pre_lock = None;
     if acars_forced_off {
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(false)));
     }
@@ -182,52 +183,52 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 /// source stays open). Per issue #544.
 ///
 /// What gets reset:
-/// - `state.apt_decoder` — accumulator + ready queue + sync
+/// - `state.apt.decoder` — accumulator + ready queue + sync
 ///   tracker via [`sdr_dsp::AptDecoder::reset`]. The filter
 ///   taps and resampler tables stay allocated.
-/// - `state.apt_mono_buf` — scratch buffer for the L+R downmix
+/// - `state.apt.mono_buf` — scratch buffer for the L+R downmix
 ///   (cleared, kept allocated).
-/// - `state.apt_init_failed_at_rate` — clear the cached
+/// - `state.apt.init_failed_at_rate` — clear the cached
 ///   per-rate init-failure memo so the next session retries
 ///   even if a previous attempt failed.
-/// - `state.lrpt_decoder` — Viterbi traceback + ASM sync
+/// - `state.lrpt.decoder` — Viterbi traceback + ASM sync
 ///   window + RS path + image assembler via
 ///   [`sdr_radio::LrptDecoder::reset`]. If `reset` fails (the
 ///   demod rebuild it does internally is practically
 ///   unreachable), drop the decoder so the next tap call lazily
 ///   re-initialises.
-/// - `state.lrpt_init_failed` — same rationale as the APT
+/// - `state.lrpt.init_failed` — same rationale as the APT
 ///   memo.
 pub(super) fn reset_imaging_decoders(state: &mut DspState) {
-    if let Some(decoder) = state.apt_decoder.as_mut() {
+    if let Some(decoder) = state.apt.decoder.as_mut() {
         decoder.reset();
     }
-    state.apt_mono_buf.clear();
-    state.apt_init_failed_at_rate = None;
+    state.apt.mono_buf.clear();
+    state.apt.init_failed_at_rate = None;
 
-    if let Some(decoder) = state.lrpt_decoder.as_mut()
+    if let Some(decoder) = state.lrpt.decoder.as_mut()
         && let Err(e) = decoder.reset()
     {
         tracing::warn!("LRPT decoder reset failed; dropping for re-init: {e}");
-        state.lrpt_decoder = None;
+        state.lrpt.decoder = None;
     }
     // Clear the shared LRPT canvas directly rather than relying on the
     // decoder's reset to do it: `SetLrptDownlink` and the reset-Err
-    // branch above leave `lrpt_decoder = None`, and a between-pass
+    // branch above leave `lrpt.decoder = None`, and a between-pass
     // reset then left pass 1's pixels for pass 2 to composite over —
     // the LOS PNG held both passes (#700). The handle itself survives
     // (the viewer holds a clone); only its pixels are wiped.
-    if let Some(image) = state.lrpt_image.as_ref() {
+    if let Some(image) = state.lrpt.image.as_ref() {
         image.reset_decoder();
     }
-    state.lrpt_init_failed = false;
+    state.lrpt.init_failed = false;
 
     // SSTV decoder reset: drop and re-init on next tap call so
     // the next pass starts from a clean VIS-detection state.
     // Mirrors the LRPT `drop + None` approach — slowrx doesn't
     // expose a `reset()` method so we reconstruct lazily. The
-    // `sstv_mono_buf` is left allocated (reused), and the
-    // `sstv_init_failed_at_rate` memo is cleared so the next
+    // `sstv.mono_buf` is left allocated (reused), and the
+    // `sstv.init_failed_at_rate` memo is cleared so the next
     // source-start gets a fresh init attempt. Per epic #472.
     //
     // Clear the shared image handle so stale pixels from a
@@ -235,23 +236,23 @@ pub(super) fn reset_imaging_decoders(state: &mut DspState) {
     // viewer. The handle survives here (the DSP tap re-uses it
     // across passes if the user keeps the source running);
     // only the in-flight buffer is wiped.
-    if let Some(handle) = state.sstv_image.as_ref() {
+    if let Some(handle) = state.sstv.image.as_ref() {
         handle.discard_in_flight();
     }
-    state.sstv_decoder = None;
-    state.sstv_mono_buf.clear();
-    state.sstv_init_failed_at_rate = None;
+    state.sstv.decoder = None;
+    state.sstv.mono_buf.clear();
+    state.sstv.init_failed_at_rate = None;
     // Per-pass SSTV diagnostic summary. Skip the log when the
     // pass produced no events — a no-op reset between two non-
     // SSTV passes (e.g. back-to-back LRPT recordings on a
     // shared SSTV-decoder lifecycle) shouldn't clutter the
     // trace with a "0 VIS / 0 images" line. Per #648.
-    if state.sstv_pass_stats.saw_any_event() {
+    if state.sstv.pass_stats.saw_any_event() {
         // `stats` triggered `clippy::similar_names` against the
         // surrounding `state` binding — rename to `pass_stats` for
         // visual distinctness while keeping the access concise.
         // Per CI clippy round on PR #658.
-        let pass_stats = &state.sstv_pass_stats;
+        let pass_stats = &state.sstv.pass_stats;
         tracing::info!(
             vis_count = pass_stats.vis_count,
             vis_fallback_count = pass_stats.vis_fallback_count,
@@ -262,7 +263,7 @@ pub(super) fn reset_imaging_decoders(state: &mut DspState) {
             "SSTV pass summary"
         );
     }
-    state.sstv_pass_stats = SstvPassStats::default();
+    state.sstv.pass_stats = SstvPassStats::default();
 
     reset_wefax_decoder(state);
 }
@@ -270,18 +271,18 @@ pub(super) fn reset_imaging_decoders(state: &mut DspState) {
 /// Drop the partial chart and detector together. The next WEFAX block
 /// starts a new acquisition, reusing the buffers and viewer handle.
 pub(super) fn reset_wefax_decoder(state: &mut DspState) {
-    if let Some(handle) = state.wefax_image.as_ref() {
+    if let Some(handle) = state.wefax.image.as_ref() {
         handle.clear();
     }
-    state.wefax_decoder = None;
-    state.wefax_mono_buf.clear();
-    state.wefax_init_failed_at_rate = None;
-    state.wefax_last_state = None;
+    state.wefax.decoder = None;
+    state.wefax.mono_buf.clear();
+    state.wefax.init_failed_at_rate = None;
+    state.wefax.last_reported = None;
     // Presence detector shares the decoder's lifecycle (both are
     // lazily rebuilt at the same rate in `init_wefax_decoder`) so a
     // stale presence reading never carries across passes/channels.
     // Per #913.
-    state.wefax_presence = None;
-    state.wefax_channel_confirmed = false;
-    state.wefax_presence_last = None;
+    state.wefax.presence = None;
+    state.wefax.channel_confirmed = false;
+    state.wefax.presence_last = None;
 }

@@ -13,32 +13,32 @@ pub(super) fn acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, proces
     // unchanged. Mirror of `lrpt_decode_tap`
     // but at source rate vs post-VFO 144 ksps.
     //
-    // Outer guard is `acars_pre_lock.is_some()` (the
-    // "ACARS engaged" signal), NOT `acars_bank.is_some()`.
+    // Outer guard is `acars.pre_lock.is_some()` (the
+    // "ACARS engaged" signal), NOT `acars.bank.is_some()`.
     // Otherwise the lazy-init in `acars_decode_tap`
     // never runs after the Start path invalidates the
     // bank for an enable-while-stopped/startup-replay
     // path (CR round 4 on PR #584).
-    if state.acars_pre_lock.is_some() {
+    if state.acars.pre_lock.is_some() {
         acars_decode_tap(
-            &mut state.acars_bank,
-            &mut state.acars_init_failed,
+            &mut state.acars.bank,
+            &mut state.acars.init_failed,
             state.sample_rate,
             state.center_freq,
-            state.acars_region.channels(),
+            state.acars.region.channels(),
             &state.processed_buf[..processed_count],
             dsp_tx,
-            &state.acars_outputs,
+            &state.acars.outputs,
         );
 
         // ~1 Hz channel-stats emission throttle.
         let now = std::time::Instant::now();
-        let elapsed = now.duration_since(state.acars_stats_emitted_at);
+        let elapsed = now.duration_since(state.acars.stats_emitted_at);
         if elapsed
             >= std::time::Duration::from_millis(
                 crate::acars_airband_lock::ACARS_STATS_EMIT_INTERVAL_MS,
             )
-            && let Some(bank) = state.acars_bank.as_ref()
+            && let Some(bank) = state.acars.bank.as_ref()
         {
             let ch_stats = bank.channels();
             // Box the slice as `Box<[ChannelStats]>` so the
@@ -50,7 +50,7 @@ pub(super) fn acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, proces
             let _ = dsp_tx.send(crate::messages::DspToUi::AcarsChannelStats(
                 ch_stats.to_vec().into_boxed_slice(),
             ));
-            state.acars_stats_emitted_at = now;
+            state.acars.stats_emitted_at = now;
         }
     }
 }
@@ -69,20 +69,20 @@ pub(super) fn orbcomm(
     // point as the ACARS tap (before the VFO) so it sees
     // the full instantaneous span rather than the VFO's
     // narrowed channel. The tap self-checks
-    // `orbcomm_geometry` against these live values every
+    // `orbcomm.geometry` against these live values every
     // call and rebuilds on a mismatch (CR round 1), so no
     // call site outside `cleanup()` needs its own
     // invalidation clear — this covers the scanner's
     // direct `center_freq` / decimation writes too.
-    if state.orbcomm_enabled {
+    if state.orbcomm.enabled {
         orbcomm_decode_tap(
-            &mut state.orbcomm_bank,
-            &mut state.orbcomm_init_failed,
-            &mut state.orbcomm_geometry,
+            &mut state.orbcomm.bank,
+            &mut state.orbcomm.init_failed,
+            &mut state.orbcomm.geometry,
             state.frontend.effective_sample_rate(),
             state.center_freq,
             &state.processed_buf[..processed_count],
-            &mut state.orbcomm_events_buf,
+            &mut state.orbcomm.events_buf,
             dsp_tx,
         );
 
@@ -92,12 +92,13 @@ pub(super) fn orbcomm(
         // than waiting a full interval.
         let now = std::time::Instant::now();
         let due = state
-            .orbcomm_stats_emitted_at
+            .orbcomm
+            .stats_emitted_at
             .is_none_or(|at| now.duration_since(at) >= ORBCOMM_STATS_INTERVAL);
-        if due && let Some(bank) = state.orbcomm_bank.as_ref() {
+        if due && let Some(bank) = state.orbcomm.bank.as_ref() {
             let ch_stats = bank.stats();
             let _ = dsp_tx.send(DspToUi::OrbcommChannelStats(ch_stats.into_boxed_slice()));
-            state.orbcomm_stats_emitted_at = Some(now);
+            state.orbcomm.stats_emitted_at = Some(now);
         }
     }
 }

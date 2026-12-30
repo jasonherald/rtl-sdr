@@ -116,12 +116,12 @@ pub(super) fn check_source(
 
 fn check_ownership(state: &DspState) -> Result<(), StartError> {
     if state.scanner_active()
-        || state.acars_pre_lock.is_some()
-        || state.orbcomm_enabled
-        || state.wefax_handoff.is_some()
-        || state.wefax_image.is_some()
-        || state.sstv_image.is_some()
-        || state.lrpt_image.is_some()
+        || state.acars.pre_lock.is_some()
+        || state.orbcomm.enabled
+        || state.wefax.handoff.is_some()
+        || state.wefax.image.is_some()
+        || state.sstv.image.is_some()
+        || state.lrpt.image.is_some()
         || state.audio_tap_tx.is_some()
     {
         return Err(StartError::Busy);

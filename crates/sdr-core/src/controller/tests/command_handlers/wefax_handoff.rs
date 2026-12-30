@@ -17,7 +17,7 @@ fn wefax_return_keeps_denied_rtl_tcp_sessions_available_for_retry() {
             ..Default::default()
         }));
         state.center_freq = 137_900_000.0;
-        state.wefax_handoff = Some(WefaxHandoff::Tuned);
+        state.wefax.handoff = Some(WefaxHandoff::Tuned);
         handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
         // A denial must be delivered even when the 500 ms status poll
         // is not yet due and the manager has already exited.
@@ -29,7 +29,7 @@ fn wefax_return_keeps_denied_rtl_tcp_sessions_available_for_retry() {
             [DspToUi::RtlTcpConnectionState(status)] if status == &denial));
         assert!(state.running && state.source.is_some());
         assert!(matches!(
-            state.wefax_handoff,
+            state.wefax.handoff,
             Some(WefaxHandoff::Reconnecting(14_230_000.0))
         ));
         assert_eq!(state.center_freq, 137_900_000.0);
@@ -45,7 +45,7 @@ fn wefax_rejected_return_tune_stops_playback_without_a_false_confirmation() {
         ..Default::default()
     }));
     state.running = true;
-    state.wefax_handoff = Some(WefaxHandoff::Tuned);
+    state.wefax.handoff = Some(WefaxHandoff::Tuned);
     state.center_freq = 137_900_000.0;
     handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     let events = drain(&rx);
@@ -57,7 +57,7 @@ fn wefax_rejected_return_tune_stops_playback_without_a_false_confirmation() {
             .iter()
             .any(|event| matches!(event, DspToUi::SatelliteTuneRestored))
     );
-    assert!(!state.running && state.wefax_handoff.is_none() && state.source.is_none());
+    assert!(!state.running && state.wefax.handoff.is_none() && state.source.is_none());
     assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
     handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     assert!(rx.try_recv().is_err());
@@ -84,12 +84,12 @@ fn wefax_handoff_rejects_competing_decoder_locks_until_restored() {
                 DspToUi::OrbcommEnabledChanged(false),
             ]
         ));
-        assert!(state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none());
+        assert!(state.acars.pre_lock.is_none() && state.orbcomm.pre_decim.is_none());
         assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
     }
     assert_wefax_return(&mut state, &tx, &rx);
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
-    assert!(state.acars_pre_lock.is_some());
+    assert!(state.acars.pre_lock.is_some());
 }
 
 #[test]
@@ -147,12 +147,12 @@ fn lrpt_source_loss_preserves_the_last_rows_for_export() {
             ..Default::default()
         }));
         let live = sdr_radio::lrpt_image::LrptImage::new();
-        let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        let mut decoder = LrptDecoder::new(live.clone(), state.lrpt.downlink).unwrap();
         decoder
             .assembler_mut()
             .place_mcu(APID, 0, 0, &[[200_u8; 8]; 8]);
-        state.lrpt_decoder = Some(decoder);
-        state.lrpt_image = Some(live.clone());
+        state.lrpt.decoder = Some(decoder);
+        state.lrpt.image = Some(live.clone());
         let fft_shared = SharedFftBuffer::new(state.frontend.fft_size());
         process_iq_block(&mut state, &tx, &fft_shared);
 

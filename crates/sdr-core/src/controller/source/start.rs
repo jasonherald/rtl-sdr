@@ -34,7 +34,7 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
             tracing::error!("failed to start source: {e}");
             // A direct scheduled pass can be armed before opening the
             // source. This failure skips normal source-stop cleanup.
-            if let Some(image) = &state.lrpt_image
+            if let Some(image) = &state.lrpt.image
                 && image.awaiting_scheduled_rows()
             {
                 image.reset_decoder();
@@ -120,14 +120,14 @@ fn reassert_acars_geometry_post_start(
     // into the locked state. Then drop the bank for
     // lazy-rebuild at the now-coherent live rate.
     // Per CR rounds 4+8 on PR #584.
-    if state.acars_pre_lock.is_some() {
+    if state.acars.pre_lock.is_some() {
         // Use the active region's center, not
         // the US-6 default — for non-US regions
         // the post-Start reassert would otherwise
         // retune to the wrong source center and
         // desynchronize channel geometry. Issue
         // #581 / CR round 1 on PR #593.
-        let acars_center = state.acars_region.center_hz();
+        let acars_center = state.acars.region.center_hz();
         // The receiver is open now, so its rate table is known. A lock
         // armed before Play could not see it and held the fixed rate.
         let acars_rate = acars_lock_rate_hz(state);
@@ -139,9 +139,9 @@ fn reassert_acars_geometry_post_start(
             crate::acars_airband_lock::ACARS_FRONTEND_DECIM,
         ) {
             Ok(()) => {
-                state.acars_bank = None;
-                state.acars_init_failed = false;
-                state.acars_stats_emitted_at = std::time::Instant::now();
+                state.acars.bank = None;
+                state.acars.init_failed = false;
+                state.acars.stats_emitted_at = std::time::Instant::now();
                 // Writer thread auto-opens JSONL / UDP
                 // on the next message based on the
                 // config lock; no per-Start reopen
@@ -193,7 +193,7 @@ fn acars_reassert_failed(
     // clean re-Start path. CR round 10
     // on PR #584.
     tracing::error!("ACARS geometry reassert failed post-Start: {err}");
-    let snapshot_clone = state.acars_pre_lock.clone();
+    let snapshot_clone = state.acars.pre_lock.clone();
     let live_restore = match &snapshot_clone {
         Some(snap) => {
             // Restore the pre-engage offset BEFORE
@@ -231,9 +231,9 @@ fn acars_reassert_failed(
         tracing::error!("ACARS live-graph restore ALSO failed: {restore_err}");
     }
 
-    state.acars_bank = None;
-    state.acars_init_failed = false;
-    state.acars_pre_lock = None;
+    state.acars.bank = None;
+    state.acars.init_failed = false;
+    state.acars.pre_lock = None;
     let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(err)));
     // Also send a definitive Ok(false)
     // so the UI (which preserves state

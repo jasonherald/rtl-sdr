@@ -157,16 +157,16 @@ fn report_before_reply(events: &[DspToUi]) -> Option<(f64, f64)> {
 /// Build Orbcomm's bank the way its first decoded block does.
 fn build_orbcomm_bank(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
     orbcomm_decode_tap(
-        &mut state.orbcomm_bank,
-        &mut state.orbcomm_init_failed,
-        &mut state.orbcomm_geometry,
+        &mut state.orbcomm.bank,
+        &mut state.orbcomm.init_failed,
+        &mut state.orbcomm.geometry,
         state.sample_rate,
         ORBCOMM_BAND_CENTER_HZ,
         &[],
         &mut Vec::new(),
         tx,
     );
-    assert!(state.orbcomm_bank.is_some(), "test setup: no Orbcomm bank");
+    assert!(state.orbcomm.bank.is_some(), "test setup: no Orbcomm bank");
 }
 
 fn send_all(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, commands: [UiToDsp; 4]) {
@@ -180,13 +180,13 @@ fn orbcomm_engage_refused_while_acars_engaged() {
     let (mut state, tx, rx) = r2_playing();
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
     let events = drain(&rx);
-    assert!(state.acars_pre_lock.is_some(), "{events:?}");
+    assert!(state.acars.pre_lock.is_some(), "{events:?}");
     let locked = geometry(&state);
 
     handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(true));
 
     let events = drain(&rx);
-    assert!(!state.orbcomm_enabled && state.orbcomm_pre_decim.is_none());
+    assert!(!state.orbcomm.enabled && state.orbcomm.pre_decim.is_none());
     assert!(
         events
             .iter()
@@ -200,7 +200,7 @@ fn orbcomm_engage_refused_while_acars_engaged() {
         "{events:?}"
     );
     assert_eq!(geometry(&state), locked, "ACARS keeps the receiver");
-    assert!(state.acars_pre_lock.is_some() && state.acars_bank.is_some());
+    assert!(state.acars.pre_lock.is_some() && state.acars.bank.is_some());
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn acars_engage_refused_while_orbcomm_engaged() {
     handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(true));
     build_orbcomm_bank(&mut state, &tx);
     let events = drain(&rx);
-    assert!(state.orbcomm_enabled, "{events:?}");
+    assert!(state.orbcomm.enabled, "{events:?}");
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
 
@@ -226,14 +226,14 @@ fn acars_engage_refused_while_orbcomm_engaged() {
             .to_string()
             .contains("Orbcomm")
     );
-    assert!(state.acars_pre_lock.is_none() && state.acars_bank.is_none());
+    assert!(state.acars.pre_lock.is_none() && state.acars.bank.is_none());
     assert_eq!(
         geometry(&state),
         (R2_FULL_RATE_HZ, LOCKED_DECIMATION),
         "Orbcomm keeps the receiver"
     );
-    assert_eq!(state.orbcomm_pre_decim, Some(USER_DECIMATION));
-    assert!(state.orbcomm_enabled && state.orbcomm_bank.is_some());
+    assert_eq!(state.orbcomm.pre_decim, Some(USER_DECIMATION));
+    assert!(state.orbcomm.enabled && state.orbcomm.bank.is_some());
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn releasing_acars_after_a_refused_orbcomm_engage_restores_the_users_decimation(
     );
 
     assert_eq!(geometry(&state), user_geometry());
-    assert!(state.acars_pre_lock.is_none() && !state.orbcomm_enabled);
+    assert!(state.acars.pre_lock.is_none() && !state.orbcomm.enabled);
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn releasing_orbcomm_after_a_refused_acars_engage_restores_the_users_decimation(
     );
 
     assert_eq!(geometry(&state), user_geometry());
-    assert!(state.acars_pre_lock.is_none() && !state.orbcomm_enabled);
+    assert!(state.acars.pre_lock.is_none() && !state.orbcomm.enabled);
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn play_under_the_acars_lock_and_the_release_after_it_report_rate_and_span() {
     let user_decimation = state.frontend.decim_ratio();
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
     let events = drain(&rx);
-    assert!(state.acars_pre_lock.is_some(), "{events:?}");
+    assert!(state.acars.pre_lock.is_some(), "{events:?}");
 
     handle_command(&mut state, &tx, UiToDsp::Start);
 
@@ -394,7 +394,7 @@ fn acars_on_an_r2_runs_the_us_channels_at_the_full_rate() {
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
 
     let events = drain(&rx);
-    assert!(state.acars_bank.is_some(), "{events:?}");
+    assert!(state.acars.bank.is_some(), "{events:?}");
     assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
     assert_eq!(
         report_before_reply(&events),
@@ -435,7 +435,7 @@ fn acars_keeps_an_r2_at_its_low_rate_where_that_is_clean() {
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
 
     let events = drain(&rx);
-    assert!(state.acars_bank.is_some(), "{events:?}");
+    assert!(state.acars.bank.is_some(), "{events:?}");
     assert_eq!(geometry(&state), (R2_LOW_RATE_HZ, LOCKED_DECIMATION));
 }
 
@@ -447,14 +447,14 @@ fn acars_armed_before_play_takes_the_full_rate_once_the_r2_is_open() {
     let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
     let events = drain(&rx);
-    assert!(state.acars_pre_lock.is_some(), "{events:?}");
+    assert!(state.acars.pre_lock.is_some(), "{events:?}");
     assert_eq!(geometry(&state), (ACARS_SOURCE_RATE_HZ, LOCKED_DECIMATION));
 
     handle_command(&mut state, &tx, UiToDsp::Start);
 
     let events = drain(&rx);
     assert!(
-        state.running && state.acars_pre_lock.is_some(),
+        state.running && state.acars.pre_lock.is_some(),
         "{events:?}"
     );
     assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
@@ -474,7 +474,7 @@ fn a_release_that_cannot_restore_locks_again_at_the_rate_the_lock_chose() {
     let _ = drain(&rx);
     // No frontend can be set to decimate by zero, so the restore fails
     // after it has already retuned the receiver.
-    state.acars_pre_lock.as_mut().unwrap().frontend_decim = 0;
+    state.acars.pre_lock.as_mut().unwrap().frontend_decim = 0;
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
 
@@ -486,6 +486,6 @@ fn a_release_that_cannot_restore_locks_again_at_the_rate_the_lock_chose() {
         )),
         "{events:?}"
     );
-    assert!(state.acars_pre_lock.is_some() && state.acars_bank.is_some());
+    assert!(state.acars.pre_lock.is_some() && state.acars.bank.is_some());
     assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
 }

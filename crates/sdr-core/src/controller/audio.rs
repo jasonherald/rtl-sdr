@@ -505,7 +505,7 @@ pub(super) fn handle_start_satellite_audio_recording(
 ) {
     // A fatal read can queue SourceStopped behind the tune ack.
     // Check ownership before opening a file or touching other taps.
-    if state.wefax_handoff.is_some() && state.running && state.source.is_some() {
+    if state.wefax.handoff.is_some() && state.running && state.source.is_some() {
         handle_start_audio_recording(state, dsp_tx, path);
     }
 }

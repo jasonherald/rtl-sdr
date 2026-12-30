@@ -270,11 +270,11 @@ fn demodulate(
     // the live viewer reads from.
     if state.radio.current_mode() == sdr_types::DemodMode::Lrpt {
         lrpt_decode_tap(
-            &mut state.lrpt_decoder,
-            state.lrpt_image.as_ref(),
+            &mut state.lrpt.decoder,
+            state.lrpt.image.as_ref(),
             radio_input,
-            &mut state.lrpt_init_failed,
-            state.lrpt_downlink,
+            &mut state.lrpt.init_failed,
+            state.lrpt.downlink,
         );
     }
 

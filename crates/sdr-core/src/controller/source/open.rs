@@ -289,7 +289,7 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
 fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
     // First available can resolve to a different board on the next Play.
     // Map the saved request afresh, even if the previous open clamped it.
-    let requested = if state.source_type == SourceType::Airspy && state.acars_pre_lock.is_none() {
+    let requested = if state.source_type == SourceType::Airspy && state.acars.pre_lock.is_none() {
         state.airspy_rate_hz.unwrap_or(state.configured_sample_rate)
     } else {
         state.configured_sample_rate
