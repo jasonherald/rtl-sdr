@@ -391,4 +391,27 @@ mod tests {
         let formatted_zero = format!("Doppler: {khz_zero:+.1} kHz");
         assert_eq!(formatted_zero, "Doppler: +0.0 kHz");
     }
+
+    /// Above 1 GHz the tuned frequency and the cursor readout stay in
+    /// megahertz, as the spectrum's grid writes them, and tell two
+    /// signals 100 kHz apart from each other (#1216).
+    #[gtk4::test]
+    #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+    fn readouts_above_one_gigahertz_are_in_megahertz() {
+        const LEVEL_DB: f32 = -50.0;
+        /// Two signals 100 kHz apart, which gigahertz text showed as one.
+        const LOWER_HZ: f64 = 1_090_400_000.0;
+        const UPPER_HZ: f64 = 1_090_500_000.0;
+        let bar = build_status_bar();
+
+        bar.update_frequency(LOWER_HZ);
+        assert_eq!(bar.frequency_label.label(), "1090.400 MHz");
+        bar.update_frequency(UPPER_HZ);
+        assert_eq!(bar.frequency_label.label(), "1090.500 MHz");
+
+        bar.update_cursor(LOWER_HZ, LEVEL_DB);
+        assert_eq!(bar.cursor_label.label(), "Cursor: 1090.400 MHz / -50.0 dB");
+        bar.update_cursor(UPPER_HZ, LEVEL_DB);
+        assert_eq!(bar.cursor_label.label(), "Cursor: 1090.500 MHz / -50.0 dB");
+    }
 }

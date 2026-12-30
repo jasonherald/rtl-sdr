@@ -14,8 +14,10 @@ fn format_frequency_mhz() {
 }
 
 #[test]
-fn format_frequency_ghz() {
-    assert_eq!(format_frequency(1_090_000_000), "1.090 GHz");
+fn format_frequency_stays_in_megahertz_from_one_gigahertz() {
+    assert_eq!(format_frequency(1_000_000_000), "1000.000 MHz");
+    assert_eq!(format_frequency(1_090_000_000), "1090.000 MHz");
+    assert_eq!(format_frequency(1_090_400_000), "1090.400 MHz");
 }
 
 #[test]
@@ -178,8 +180,22 @@ fn bookmark_settings_subtitle_basic() {
 fn bookmark_subtitle_preserves_fine_channel_centers() {
     for (hz, expected) in [
         (150_012_500, "NFM 150.012500 MHz"),
-        (1_090_001_000, "NFM 1090.001000 MHz"),
+        (1_090_000_500, "NFM 1090.000500 MHz"),
         (987_654, "NFM 987.654 kHz"),
+    ] {
+        let bm = Bookmark::new("Station", hz, DemodMode::Nfm, 12_500.0);
+        assert_eq!(bm.settings_subtitle(), expected);
+    }
+}
+
+/// A bookmark from 1 GHz reads as one below it does: megahertz, with the
+/// three decimals that are exact for a whole kilohertz (#1216).
+#[test]
+fn bookmark_subtitle_above_one_gigahertz_is_in_megahertz() {
+    for (hz, expected) in [
+        (1_090_000_000, "NFM 1090.000 MHz"),
+        (1_090_400_000, "NFM 1090.400 MHz"),
+        (1_090_001_000, "NFM 1090.001 MHz"),
     ] {
         let bm = Bookmark::new("Station", hz, DemodMode::Nfm, 12_500.0);
         assert_eq!(bm.settings_subtitle(), expected);

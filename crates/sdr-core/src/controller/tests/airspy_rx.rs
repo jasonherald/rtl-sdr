@@ -132,6 +132,7 @@ fn airspy_new_wav_excludes_old_losses_and_counts_a_final_overrun_without_a_read(
     handle_command(&mut state, &tx, UiToDsp::StopIqRecording);
     let expected = IqRecordingSummary {
         lost: loss(123, 5),
+        possible_gaps: 0,
         write_error: None,
     };
     assert!(expected.warning().unwrap().contains("driver 123, queue 5"));
@@ -308,6 +309,7 @@ fn airspy_wav_follows_written_samples_across_a_prequeued_gap_and_a_final_overrun
         summaries(&rx),
         [IqRecordingSummary {
             lost: loss(12, 11),
+            possible_gaps: 0,
             write_error: None
         }]
     );

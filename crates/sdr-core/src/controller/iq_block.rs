@@ -71,6 +71,8 @@ struct IqBlock {
     count: usize,
     /// The source's loss counters at this read, when it reports them.
     loss: Option<IqLossSnapshot>,
+    /// The source's continuity marker at this read, when it has one.
+    segment: Option<u64>,
 }
 
 /// Read one block of IQ data from the source, process it, and send FFT data
@@ -89,11 +91,12 @@ pub(super) fn process_iq_block(
     let IqBlock {
         count: iq_count,
         loss,
+        ..
     } = block;
     if !cluster::accept_read(state, dsp_tx, loss.map(|snapshot| snapshot.read)) {
         return;
     }
-    record_iq(state, dsp_tx, iq_count, loss);
+    record_iq(state, dsp_tx, block);
     let Some(processed_count) = run_frontend(state, dsp_tx, fft_shared, iq_count) else {
         return;
     };
@@ -143,11 +146,18 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
         }
         Ok(ReadOutcome::Samples { count, .. }) => {
             let loss = source.iq_loss();
+            // A read never straddles a boundary, so this is the marker of
+            // every sample in the block.
+            let segment = source.read_segment();
             state.iq_loss.observe(loss, dsp_tx, false, (state.clock)());
             let n = count.get();
             state.diag.iq_samples_read = state.diag.iq_samples_read.saturating_add(n as u64);
             log_pipeline_rates(state);
-            Some(IqBlock { count: n, loss })
+            Some(IqBlock {
+                count: n,
+                loss,
+                segment,
+            })
         }
         Err(e) => {
             read_failed(state, dsp_tx, &e);
@@ -218,16 +228,16 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
     stop_source(state, dsp_tx);
 }
 
-fn record_iq(
-    state: &mut DspState,
-    dsp_tx: &mpsc::Sender<DspToUi>,
-    iq_count: usize,
-    loss: Option<IqLossSnapshot>,
-) {
+fn record_iq(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, block: IqBlock) {
+    let IqBlock {
+        count,
+        loss,
+        segment,
+    } = block;
     // Write raw IQ samples to recording file (before any processing).
     if let Some(writer) = &mut state.recording.iq_writer {
-        match writer.write_iq(&state.bufs.iq[..iq_count]) {
-            Ok(()) => state.iq_loss.written(loss),
+        match writer.write_iq(&state.bufs.iq[..count]) {
+            Ok(()) => state.iq_loss.written(loss, segment),
             Err(e) => {
                 tracing::warn!("IQ recording write error: {e}");
                 iq_loss::stop_recording(

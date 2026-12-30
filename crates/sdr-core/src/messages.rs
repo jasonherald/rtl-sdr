@@ -13,26 +13,43 @@ use sdr_radio::{DeemphasisMode, af_chain::CtcssMode};
 use sdr_types::{DemodMode, Protocol, RtlTcpConnectionState};
 
 /// One completion per WAV. Count gaps between writes and a final overrun.
+/// A receiver that cannot count them reports how often a gap may have
+/// occurred.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IqRecordingSummary {
     pub lost: IqLoss,
+    /// Places in the WAV where samples may be missing, for a receiver
+    /// that cannot count what it lost: the times its continuity marker
+    /// changed between two blocks of this WAV (#1215).
+    pub possible_gaps: u64,
     pub write_error: Option<String>,
 }
 
 impl IqRecordingSummary {
+    /// What the user is told when the WAV closes, if anything. A count of
+    /// lost pairs says more than a possible gap, so it comes first.
     #[must_use]
     pub fn warning(&self) -> Option<String> {
-        if self.lost == IqLoss::default() {
-            return self.write_error.clone();
-        }
-        let action = self
-            .write_error
-            .as_deref()
-            .unwrap_or("IQ recording has gaps");
-        Some(format!(
-            "{action}. Reported IQ pair losses — driver {}, queue {}",
-            self.lost.driver, self.lost.bridge
-        ))
+        let counted = (self.lost != IqLoss::default()).then(|| {
+            format!(
+                "Reported IQ pair losses — driver {}, queue {}",
+                self.lost.driver, self.lost.bridge
+            )
+        });
+        let also = if counted.is_some() { " also" } else { "" };
+        let possible = match self.possible_gaps {
+            0 => None,
+            1 => Some(format!("The receiver{also} reported 1 possible gap")),
+            gaps => Some(format!("The receiver{also} reported {gaps} possible gaps")),
+        };
+        let found = match (&counted, &possible) {
+            (None, None) => return self.write_error.clone(),
+            (Some(_), _) => "IQ recording has gaps",
+            (None, Some(_)) => "IQ recording may have gaps",
+        };
+        let action = self.write_error.as_deref().unwrap_or(found).to_owned();
+        let parts = [Some(action), counted, possible];
+        Some(parts.into_iter().flatten().collect::<Vec<_>>().join(". "))
     }
 }
 

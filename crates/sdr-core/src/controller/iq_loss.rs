@@ -93,11 +93,19 @@ impl Status {
         };
     }
 
-    pub fn written(&mut self, current: Option<IqLossSnapshot>) {
+    /// Call for each block that the open WAV has received, with the
+    /// receiver's loss count and its continuity marker at that read.
+    pub fn written(&mut self, current: Option<IqLossSnapshot>, segment: Option<u64>) {
         if let Some(snapshot) = self.session(current) {
             self.recording.first.get_or_insert(snapshot.read);
             self.recording.last = snapshot.read;
         }
+        self.recording.mark(segment);
+    }
+
+    /// Places where the open WAV may lack samples that no count covers.
+    fn possible_gaps(&self) -> u64 {
+        self.recording.possible_gaps
     }
 
     /// What the open WAV has lost, when its receiver's count is `end`.
@@ -154,16 +162,46 @@ struct Recording {
     opened: IqLoss,
     first: Option<IqLoss>,
     last: IqLoss,
+    /// The receiver's continuity marker at the last block written, for a
+    /// receiver that has one.
+    segment: Option<u64>,
+    /// How often that marker changed between two written blocks. The
+    /// receiver cannot say how many samples are missing at such a place,
+    /// or whether any are (#1215).
+    possible_gaps: u64,
 }
 
+/// The count at which a WAV's possible gaps are logged while it is open.
+/// A reader that stays behind gets a marker change with every transfer,
+/// some twenty a second, so the later ones are logged once, as the total,
+/// when the WAV closes.
+const FIRST_POSSIBLE_GAP: u64 = 1;
+
 impl Recording {
+    /// Notes the marker of a block that the WAV has received. A gap before
+    /// the first block is not in the WAV, so that block only sets the
+    /// marker. A receiver without a marker reports nothing here.
+    fn mark(&mut self, segment: Option<u64>) {
+        let Some(now) = segment else {
+            return;
+        };
+        let before = self.segment.replace(now);
+        if before.is_some_and(|before| before != now) {
+            self.possible_gaps = self.possible_gaps.saturating_add(1);
+            if self.possible_gaps == FIRST_POSSIBLE_GAP {
+                tracing::warn!("the receiver's stream may have a gap in the open IQ recording");
+            }
+        }
+    }
+
     fn lost(&self, end: IqLossSnapshot) -> IqLoss {
         // A gap between two written blocks belongs to this WAV even if both
         // were queued before it opened. A gap before its first sample does not.
         let gaps = self.last.since(self.first.unwrap_or_default());
         // Include a final queue overrun since open. A driver total first
         // reported during a retune has no reliable position in this WAV.
-        // A reader can see a block just before its marker is published.
+        // A reader can see a block just before the loss count that places
+        // it is published.
         let tail = end.live.since(IqLoss {
             driver: end
                 .queued
@@ -196,8 +234,15 @@ pub(super) fn stop_recording(
     state.iq_loss.observe(current, tx, true, now);
     let summary = IqRecordingSummary {
         lost: state.iq_loss.recorded(current),
+        possible_gaps: state.iq_loss.possible_gaps(),
         write_error,
     };
+    if summary.possible_gaps > 0 {
+        tracing::warn!(
+            possible_gaps = summary.possible_gaps,
+            "IQ recording closed with possible gaps"
+        );
+    }
     let _ = tx.send(DspToUi::IqRecordingStopped(summary));
     true
 }
@@ -295,13 +340,13 @@ mod tests {
         // Each receiver counts from zero, and the WAV gets a block from each.
         let fresh = Some(IqLossSnapshot::default());
         status.begin(fresh);
-        status.written(fresh);
+        status.written(fresh, None);
         let first = IqLoss {
             driver: 7,
             bridge: 3,
         };
         status.carry(Some(ended(first, 5)), &tx, now);
-        status.written(fresh);
+        status.written(fresh, None);
         // A receiver that counts nothing adds nothing, and keeps the rest.
         status.carry(None, &tx, now);
         let second = IqLoss {
@@ -309,7 +354,7 @@ mod tests {
             bridge: 1,
         };
         status.carry(Some(ended(second, 4)), &tx, now);
-        status.written(fresh);
+        status.written(fresh, None);
         status.observe(fresh, &tx, true, now);
         // The session: 7 + 5 driver pairs, then 2 + 4 more.
         assert_eq!(reported(&rx), [0, 12, 18]);
@@ -339,6 +384,50 @@ mod tests {
                 bridge: 2
             }
         );
+    }
+
+    /// The marker of a stream without a gap, and after a possible gap.
+    const STEADY: u64 = 7;
+    const RESTARTED: u64 = 8;
+
+    /// A status with an open WAV that has received a block at each of
+    /// `markers`, from a receiver that counts no loss.
+    fn recorded_at(markers: &[Option<u64>]) -> Status {
+        let mut status = Status::default();
+        status.begin(None);
+        for marker in markers {
+            status.written(None, *marker);
+        }
+        status
+    }
+
+    #[test]
+    fn a_marker_that_changes_between_two_written_blocks_is_a_possible_gap() {
+        let steady = [Some(STEADY); 3];
+        assert_eq!(recorded_at(&steady).possible_gaps(), 0);
+        // The first block has nothing before it to compare with.
+        assert_eq!(recorded_at(&[Some(RESTARTED)]).possible_gaps(), 0);
+        let one = [Some(STEADY), Some(RESTARTED), Some(RESTARTED)];
+        assert_eq!(recorded_at(&one).possible_gaps(), 1);
+        // The marker is opaque: a change counts whichever way it goes.
+        let two = [Some(STEADY), Some(RESTARTED), Some(STEADY)];
+        assert_eq!(recorded_at(&two).possible_gaps(), 2);
+    }
+
+    #[test]
+    fn a_receiver_without_a_marker_reports_no_possible_gap() {
+        assert_eq!(recorded_at(&[None; 3]).possible_gaps(), 0);
+    }
+
+    #[test]
+    fn the_next_wav_counts_its_possible_gaps_from_its_own_first_block() {
+        let mut status = recorded_at(&[Some(STEADY), Some(RESTARTED)]);
+        assert_eq!(status.possible_gaps(), 1);
+        status.begin(None);
+        assert_eq!(status.possible_gaps(), 0);
+        // Its first block is not compared with the last WAV's.
+        status.written(None, Some(STEADY));
+        assert_eq!(status.possible_gaps(), 0);
     }
 
     #[test]

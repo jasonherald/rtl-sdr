@@ -1,17 +1,14 @@
 //! Frequency axis formatting and grid-line computation.
 //!
-//! Provides smart frequency formatting ("100.0 MHz", "433.5 MHz", "1.2 GHz")
-//! and grid-line placement logic for FFT plot and waterfall axes.
+//! Provides smart frequency formatting ("100.000 MHz", "7.055 MHz",
+//! "1090.400 MHz") and grid-line placement logic for FFT plot and waterfall
+//! axes.
 
-/// Threshold above which to display in GHz.
-const GHZ_THRESHOLD: f64 = 1_000_000_000.0;
 /// Threshold above which to display in MHz.
 const MHZ_THRESHOLD: f64 = 1_000_000.0;
 /// Threshold above which to display in kHz.
 const KHZ_THRESHOLD: f64 = 1_000.0;
 
-/// Hz per GHz.
-const HZ_PER_GHZ: f64 = 1_000_000_000.0;
 /// Hz per MHz.
 const HZ_PER_MHZ: f64 = 1_000_000.0;
 /// Hz per kHz.
@@ -19,12 +16,16 @@ const HZ_PER_KHZ: f64 = 1_000.0;
 
 /// Format a frequency in Hz to a human-readable string with appropriate unit.
 ///
+/// A frequency from 1 GHz stays in megahertz, as the labels of the
+/// spectrum's grid do. Three decimals of a gigahertz are a megahertz, which
+/// cannot tell two signals less than 1 MHz apart (#1216).
+///
 /// # Examples
 ///
 /// ```
 /// # use sdr_ui::spectrum::frequency_axis::format_frequency;
 /// assert_eq!(format_frequency(100_000_000.0), "100.000 MHz");
-/// assert_eq!(format_frequency(1_200_000_000.0), "1.200 GHz");
+/// assert_eq!(format_frequency(1_090_400_000.0), "1090.400 MHz");
 /// assert_eq!(format_frequency(7_055_000.0), "7.055 MHz");
 /// assert_eq!(format_frequency(455.0), "455.0 Hz");
 /// ```
@@ -32,9 +33,7 @@ pub fn format_frequency(hz: f64) -> String {
     let abs = hz.abs();
     let sign = if hz < 0.0 { "-" } else { "" };
 
-    if abs >= GHZ_THRESHOLD {
-        format!("{sign}{:.3} GHz", abs / HZ_PER_GHZ)
-    } else if abs >= MHZ_THRESHOLD {
+    if abs >= MHZ_THRESHOLD {
         format!("{sign}{:.3} MHz", abs / HZ_PER_MHZ)
     } else if abs >= KHZ_THRESHOLD {
         format!("{sign}{:.1} kHz", abs / HZ_PER_KHZ)
@@ -51,10 +50,9 @@ const KHZ_MIN_DECIMALS: usize = 1;
 
 /// The unit and the precision that all labels of one axis share.
 ///
-/// [`format_frequency`] chooses both per value: three decimals, and
-/// gigahertz from 1 GHz. Three decimals of a gigahertz are a megahertz, so
-/// grid lines 500 kHz apart shared a label, and so did lines under 1 kHz
-/// apart on any band (#1081).
+/// [`format_frequency`] chooses both per value, with a fixed number of
+/// decimals: three of a megahertz, one of a kilohertz. Grid lines closer
+/// than that last digit would share its label (#1081).
 #[derive(Clone, Copy)]
 struct AxisFormat {
     unit_hz: f64,
@@ -257,10 +255,32 @@ mod tests {
         assert_eq!(format_frequency(7_055_000.0), "7.055 MHz");
     }
 
+    /// From 1 GHz the unit stays megahertz, so the last digit is still a
+    /// kilohertz and two signals 100 kHz apart read differently (#1216).
     #[test]
-    fn format_ghz() {
-        assert_eq!(format_frequency(1_200_000_000.0), "1.200 GHz");
-        assert_eq!(format_frequency(2_400_000_000.0), "2.400 GHz");
+    fn format_stays_in_megahertz_from_one_gigahertz() {
+        assert_eq!(format_frequency(1_000_000_000.0), "1000.000 MHz");
+        assert_eq!(format_frequency(1_200_000_000.0), "1200.000 MHz");
+        assert_eq!(format_frequency(2_400_000_000.0), "2400.000 MHz");
+        assert_eq!(format_frequency(1_090_400_000.0), "1090.400 MHz");
+        assert_eq!(format_frequency(1_090_500_000.0), "1090.500 MHz");
+        assert_eq!(format_frequency(-1_090_400_000.0), "-1090.400 MHz");
+    }
+
+    /// The readouts and the labels of the grid write the same text for a
+    /// line above 1 GHz, so the status bar and the axis agree (#1216).
+    #[test]
+    fn the_readouts_and_the_grid_agree_above_one_gigahertz() {
+        const START_HZ: f64 = 1_088_750_000.0;
+        const END_HZ: f64 = 1_091_250_000.0;
+        const MAX_LINES: usize = 10;
+
+        let lines = compute_grid_lines(START_HZ, END_HZ, MAX_LINES);
+
+        assert!(lines.len() > 1, "{lines:?}");
+        for (hz, label) in &lines {
+            assert_eq!(label, &format_frequency(*hz));
+        }
     }
 
     #[test]

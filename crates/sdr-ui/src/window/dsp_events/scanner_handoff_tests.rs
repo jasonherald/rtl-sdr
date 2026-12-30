@@ -255,6 +255,21 @@ fn late_scanner_hop_cannot_replace_bookmark_profile_or_skip_an_unchanged_mode() 
     assert!(rx.try_recv().is_err());
 }
 
+/// The scanner's active-channel row writes a channel above 1 GHz in
+/// megahertz, as the status bar does (#1216).
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn a_hop_above_one_gigahertz_reads_in_megahertz() {
+    const ABOVE_ONE_GHZ: u32 = 1_090_400_000;
+    let (ctx, _rx) = scanning();
+    handle_dsp_message(hop(ABOVE_ONE_GHZ), &ctx);
+    assert_eq!(
+        ctx.scanner_panel.active_channel_row.subtitle().as_deref(),
+        Some("Simplex — 1090.400 MHz")
+    );
+    assert_eq!(ctx.status_bar.frequency_label.label(), "1090.400 MHz");
+}
+
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn late_scanner_hop_stays_retired_across_rapid_restarts() {
