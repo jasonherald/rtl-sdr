@@ -133,9 +133,9 @@ pub const DIRECT_SAMPLING_MAX_IDX: u32 = DIRECT_SAMPLING_Q_BRANCH_IDX;
 // each key has a matching `load_*` / `save_*` pair below and a
 // `connect_source_panel` restore-then-wire block in `window.rs`.
 
-/// Currently-selected source type (RTL-SDR / Network / File /
-/// RTL-TCP). Stored as the combo-row index per the `DEVICE_*`
-/// constants (`DEVICE_RTLSDR` / `DEVICE_NETWORK` / etc.).
+/// Currently-selected source type. Stored as the combo-row index:
+/// one of the `DEVICE_*` constants (`DEVICE_RTLSDR`, `DEVICE_NETWORK`,
+/// `DEVICE_FILE`, `DEVICE_RTLTCP`, `DEVICE_AIRSPY`).
 /// Default `DEVICE_RTLSDR` (`0`). Per issue `#552`.
 pub const KEY_SOURCE_DEVICE_INDEX: &str = "src_device_index";
 /// Raw Airspy preference, independent of the firmware's menu order.
@@ -196,8 +196,9 @@ pub const RTL_SAMPLE_RATE_LABELS: &[&str] = &[
 
 /// Display labels for the Airspy IQ sample-rate table — index-aligned
 /// with [`sdr_source_airspy::DEFAULT_SAMPLE_RATES`] (the R2 firmware
-/// table; a Mini's extra rates arrive with the rate-list event in
-/// #848 follow-up scope).
+/// table). They are shown until a unit is opened. Its own table then
+/// arrives as `DspToUi::SampleRateList` and replaces them; a Mini
+/// reports other rates than an R2.
 pub const AIRSPY_SAMPLE_RATE_LABELS: &[&str] = &["2.5 MHz", "10 MHz"];
 
 /// The sample-rate table backing the rate combo for a device-combo
@@ -439,7 +440,7 @@ const PPM_PAGE: f64 = 10.0;
 pub struct SourcePanel {
     /// The `AdwPreferencesGroup` widget to pack into the sidebar.
     pub widget: adw::PreferencesGroup,
-    /// Device type selector (RTL-SDR, Network).
+    /// Source type selector: one entry per `DEVICE_*` constant.
     pub device_row: adw::ComboRow,
     /// Backing `StringList` for `device_row`. Exposed so a
     /// hotplug poller can update the RTL-SDR slot's label (entry
@@ -447,11 +448,12 @@ pub struct SourcePanel {
     /// presence changes, without replacing the whole model (which
     /// would reset the selection).
     pub device_model: gtk4::StringList,
-    /// RTL-SDR sample rate selector.
+    /// Sample rate selector of the receiver sources (RTL-SDR, `rtl_tcp`
+    /// and Airspy).
     pub sample_rate_row: adw::ComboRow,
-    /// RTL-SDR gain control.
+    /// Gain control of the receiver sources: decibels for an RTL-SDR,
+    /// the linearity step for an Airspy.
     pub gain_row: adw::SpinRow,
-    /// RTL-SDR AGC toggle.
     /// Three-way AGC selector (Off / Hardware / Software). See
     /// [`AgcType`] for the enum shape and `AGC_TYPE_*_IDX` for
     /// the combo indices. Dispatch wiring in `window.rs` reads

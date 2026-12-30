@@ -135,7 +135,7 @@ fn select_source(
     state.source_id = id;
     source::handle_set_source_type(state, dsp_tx, source_type);
     if state.source.is_none() {
-        state.iq_loss.open(id, dsp_tx);
+        state.iq_loss.open(id, dsp_tx, (state.clock)());
     }
 }
 

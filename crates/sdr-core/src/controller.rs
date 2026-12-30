@@ -41,8 +41,10 @@ use crate::fft_buffer::SharedFftBuffer;
 use crate::messages::{DspToUi, ScannerMutexReason, SourceType, UiToDsp};
 use crate::wav_writer::WavWriter;
 
-/// Number of IQ sample pairs per USB bulk read.
-const IQ_PAIRS_PER_READ: usize = 16_384;
+/// IQ pairs in the controller's read buffer: the most one
+/// `Source::read_samples` call returns, for every source (file and
+/// network included). It is not the size of a USB transfer.
+const IQ_READ_PAIRS: usize = 16_384;
 
 /// Default FFT size for spectrum display.
 const DEFAULT_FFT_SIZE: usize = 2048;
@@ -422,6 +424,8 @@ struct DspState {
     audio_writer: Option<WavWriter>,
     iq_writer: Option<WavWriter>,
     iq_loss: iq_loss::Status,
+    /// The time as the loss status sees it.
+    clock: iq_loss::Clock,
 
     /// Transcription audio tap — when Some, audio is copied to this channel.
     transcription_tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,
@@ -893,13 +897,14 @@ impl DspState {
             tuner_gain_tenths_db: 0,
             tuner_gain_index: None,
             ppm_correction: 0,
-            iq_buf: vec![Complex::default(); IQ_PAIRS_PER_READ],
-            processed_buf: vec![Complex::default(); IQ_PAIRS_PER_READ],
+            iq_buf: vec![Complex::default(); IQ_READ_PAIRS],
+            processed_buf: vec![Complex::default(); IQ_READ_PAIRS],
             fft_buf: vec![0.0; DEFAULT_FFT_SIZE],
             audio_buf: Vec::new(),
             audio_writer: None,
             iq_writer: None,
             iq_loss: iq_loss::Status::default(),
+            clock: std::time::Instant::now,
             transcription_tx: None,
             transcript_owner: None,
             transcript_boundary_pending: false,

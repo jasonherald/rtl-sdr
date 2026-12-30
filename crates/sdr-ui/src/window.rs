@@ -228,8 +228,8 @@ fn tune_to_target(
 
 #[allow(
     clippy::cast_precision_loss,
-    reason = "freq_hz is bounded by the user-tunable RTL-SDR range (≤6 GHz) and \
-              well below f64's 2^53 mantissa ceiling"
+    reason = "a frequency in hertz is exact in f64 below 2^53 (about 9e15 Hz), far \
+              above any frequency a source can tune or the frequency selector can show"
 )]
 fn apply_tune_target(
     ctx: &TuneCtx,

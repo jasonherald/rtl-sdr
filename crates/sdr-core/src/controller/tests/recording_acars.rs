@@ -91,19 +91,46 @@ fn rtl_sdr_pre_start_settings_dispatch_gain_before_start() {
     );
 }
 
-pub(super) fn temp_wav(name: &str) -> std::path::PathBuf {
-    // Randomized, 0700 per-process `tempfile` root; unique file names
-    // beneath it instead of fixed names in the system temp dir.
-    static TEST_TMP_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    TEST_TMP_ROOT
-        .get_or_init(|| {
-            tempfile::Builder::new()
-                .prefix("sdr-rs-ctl-tests-")
-                .tempdir()
-                .expect("test temp root")
-        })
-        .path()
-        .join(format!("{name}.wav"))
+/// A WAV path in a randomized, 0700 `tempfile` directory of its own.
+/// Dropping this value removes the directory, so a test run leaves
+/// nothing in the system temp dir. Keep it until the test ends.
+pub(super) struct TempWav {
+    dir: tempfile::TempDir,
+    name: String,
+}
+
+impl TempWav {
+    pub(super) fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join(&self.name)
+    }
+}
+
+pub(super) fn temp_wav(name: &str) -> TempWav {
+    let dir = tempfile::Builder::new()
+        .prefix("sdr-rs-ctl-tests-")
+        .tempdir()
+        .expect("test temp dir");
+    TempWav {
+        dir,
+        name: format!("{name}.wav"),
+    }
+}
+
+/// A helper that kept its directory would leave one in the system temp
+/// dir on every run, as the shared static did (#1109). The directory must
+/// go with a file in it, which is how a WAV test leaves it.
+#[test]
+fn a_temp_wav_removes_its_directory_and_its_file_when_dropped() {
+    let wav = temp_wav("dropped");
+    let path = wav.path();
+    let dir = path
+        .parent()
+        .expect("the WAV has a directory")
+        .to_path_buf();
+    std::fs::write(&path, b"RIFF").expect("write into the directory");
+    assert!(path.is_file());
+    drop(wav);
+    assert!(!dir.exists(), "{} was left behind", dir.display());
 }
 
 /// #695 — the IQ WAV header bakes in the sample rate at start, so a
@@ -113,8 +140,8 @@ fn set_sample_rate_is_rejected_while_iq_recording() {
     const NEW_RATE_HZ: f64 = 1_024_000.0;
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    let path = temp_wav("rate-mutex");
-    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("rate-mutex");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     let before = state.configured_sample_rate;
     let _ = drain(&dsp_rx);
 
@@ -129,7 +156,6 @@ fn set_sample_rate_is_rejected_while_iq_recording() {
         "expected a recording-mutex error, got {events:?}"
     );
     state.iq_writer = None;
-    let _ = std::fs::remove_file(&path);
 }
 
 /// #695 — with no source there is no IQ flowing and `state.sample_rate`
@@ -139,10 +165,10 @@ fn start_iq_recording_requires_a_running_source() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     assert!(state.source.is_none());
-    let path = temp_wav("needs-source");
+    let wav = temp_wav("needs-source");
     let _ = drain(&dsp_rx);
 
-    handle_command(&mut state, &dsp_tx, UiToDsp::StartIqRecording(path.clone()));
+    handle_command(&mut state, &dsp_tx, UiToDsp::StartIqRecording(wav.path()));
 
     assert!(state.iq_writer.is_none(), "no writer without a source");
     let events = drain(&dsp_rx);
@@ -156,7 +182,6 @@ fn start_iq_recording_requires_a_running_source() {
             .any(|e| matches!(e, DspToUi::IqRecordingStarted(_))),
         "must not report a started recording"
     );
-    let _ = std::fs::remove_file(&path);
 }
 
 /// #695 — ACARS engage forces the airband rate; refuse while recording.
@@ -164,8 +189,8 @@ fn start_iq_recording_requires_a_running_source() {
 fn acars_engage_is_rejected_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    let path = temp_wav("acars-mutex");
-    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("acars-mutex");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     let _ = drain(&dsp_rx);
 
     let _ = handle_set_acars_enabled(&mut state, true, &dsp_tx);
@@ -182,7 +207,6 @@ fn acars_engage_is_rejected_while_iq_recording() {
         "expected AcarsEnabledChanged(Err(IqRecordingActive)), got {events:?}"
     );
     state.iq_writer = None;
-    let _ = std::fs::remove_file(&path);
 }
 
 /// #695 (CR round 3) — a user-initiated ACARS disengage restores the
@@ -191,8 +215,8 @@ fn acars_engage_is_rejected_while_iq_recording() {
 fn acars_disengage_is_rejected_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    let path = temp_wav("acars-disengage-mutex");
-    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("acars-disengage-mutex");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     state.acars_pre_lock = Some(test_pre_lock_snapshot());
     let _ = drain(&dsp_rx);
 
@@ -210,7 +234,6 @@ fn acars_disengage_is_rejected_while_iq_recording() {
         "expected AcarsEnabledChanged(Err(IqRecordingActive)), got {events:?}"
     );
     state.iq_writer = None;
-    let _ = std::fs::remove_file(&path);
 }
 
 /// #695 (CR round 3) — `cleanup()` is the forced teardown path: it
@@ -220,8 +243,8 @@ fn acars_disengage_is_rejected_while_iq_recording() {
 fn cleanup_disengages_acars_even_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    let path = temp_wav("acars-cleanup");
-    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("acars-cleanup");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     state.acars_pre_lock = Some(test_pre_lock_snapshot());
     let _ = drain(&dsp_rx);
 
@@ -251,7 +274,6 @@ fn cleanup_disengages_acars_even_while_iq_recording() {
             .any(|e| matches!(e, DspToUi::IqRecordingStopped(_))),
         "cleanup must tell the UI the recording stopped, got {events:?}"
     );
-    let _ = std::fs::remove_file(&path);
 }
 
 /// #695 (CR round 5) — switching source type while IQ-recording with
@@ -261,8 +283,8 @@ fn cleanup_disengages_acars_even_while_iq_recording() {
 fn source_type_switch_while_iq_recording_defers_acars_teardown_to_cleanup() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    let path = temp_wav("acars-source-switch");
-    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("acars-source-switch");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     state.acars_pre_lock = Some(test_pre_lock_snapshot());
     state.running = true;
     let _ = drain(&dsp_rx);
@@ -289,7 +311,6 @@ fn source_type_switch_while_iq_recording_defers_acars_teardown_to_cleanup() {
             .any(|e| matches!(e, DspToUi::IqRecordingStopped(_))),
         "expected IqRecordingStopped, got {events:?}"
     );
-    let _ = std::fs::remove_file(&path);
 }
 
 /// #694 (CR round 5) — only the WAV structural limit gets the

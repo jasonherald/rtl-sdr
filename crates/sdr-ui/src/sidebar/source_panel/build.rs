@@ -237,9 +237,11 @@ fn build_common_rows() -> (
 /// [`build_source_panel`] per the 50-NLOC gate (#819, PR #880
 /// Codacy precedent).
 fn build_device_selector() -> (gtk4::StringList, adw::ComboRow) {
-    // Order is load-bearing — matches `DEVICE_RTLSDR / NETWORK / FILE /
-    // RTLTCP` index constants. If you change the order here, update the
-    // constants AND the `SourceType` match in window.rs at the same time.
+    // Order is load-bearing — it matches the `DEVICE_*` index constants
+    // (`DEVICE_RTLSDR`, `DEVICE_NETWORK`, `DEVICE_FILE`, `DEVICE_RTLTCP`,
+    // `DEVICE_AIRSPY`). If you change the order here, update the
+    // constants AND the match on the selected index in
+    // `window/source/rows.rs` at the same time.
     // Initial label for the RTL-SDR slot — probed against the USB
     // bus so a first-launch user without a dongle sees "No RTL-SDR
     // device found" instead of the app lying that a dongle is

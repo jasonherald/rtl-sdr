@@ -78,7 +78,10 @@ cargo test --workspace           # Run all tests
 cargo clippy --all-targets --workspace -- -D warnings  # Lint
 cargo fmt --all -- --check       # Format check
 make lint                        # All of the above + cargo deny + cargo audit
+make test-core FILTER=airspy     # sdr-core tests alone (FILTER is optional)
 ```
+
+`cargo test -p sdr-core` does not build by itself: the crate depends on `sdr-transcription`, which needs exactly one backend feature (see the feature mutex above), and only the root package chooses one by default. `make test-core` runs `cargo test -p sdr-core --features sdr-transcription/whisper-cpu`.
 
 ## Workflow
 

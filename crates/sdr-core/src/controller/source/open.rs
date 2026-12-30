@@ -393,7 +393,7 @@ pub(in crate::controller) fn open_source(
         state.configured_sample_rate = state.sample_rate;
         state.gain.reopen_required = false;
     }
-    state.iq_loss.open(state.source_id, dsp_tx);
+    state.iq_loss.open(state.source_id, dsp_tx, (state.clock)());
     if state.source_type == SourceType::RtlTcp {
         state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
         state.rtl_tcp_poll_at = std::time::Instant::now();

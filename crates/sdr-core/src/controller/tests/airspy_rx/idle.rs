@@ -1,21 +1,36 @@
 use super::*;
 use std::time::Instant;
 
-#[test]
-fn loss_snapshot_is_not_taken_on_idle_reads() {
+const IDLE_READS: usize = 5;
+
+/// Read an idle receiver `IDLE_READS` times, then stop. Returns how often
+/// its loss totals were taken before the stop, and for the stop.
+fn snapshots_on_idle_reads(clock: iq_loss::Clock) -> (usize, usize) {
     let (tx_snapshot, snapshots) = mpsc::channel();
     let receiver = Receiver {
         snapshots: Some(tx_snapshot),
         ..Default::default()
     };
-    let (mut state, tx, _rx) = setup(receiver);
+    let (mut state, tx, _rx) = setup_with_clock(receiver, clock);
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
-    for _ in 0..5 {
+    for _ in 0..IDLE_READS {
         process_iq_block(&mut state, &tx, &fft);
     }
-    assert_eq!(snapshots.try_iter().count(), 0);
+    let while_idle = snapshots.try_iter().count();
     handle_command(&mut state, &tx, UiToDsp::Stop);
-    assert_eq!(snapshots.try_iter().count(), 1);
+    (while_idle, snapshots.try_iter().count())
+}
+
+#[test]
+fn loss_snapshot_is_not_taken_on_idle_reads() {
+    assert_eq!(snapshots_on_idle_reads(stopped_clock), (0, 1));
+}
+
+/// The totals of an idle receiver are taken when the controller's clock
+/// says that the interval has passed, however long the reads took.
+#[test]
+fn loss_snapshot_is_taken_on_an_idle_read_once_the_interval_has_passed() {
+    assert_eq!(snapshots_on_idle_reads(striding_clock), (IDLE_READS, 1));
 }
 
 /// For the cadence check, wait for the first periodic snapshot. For
@@ -55,14 +70,16 @@ fn idle_session(wait_for_tick: bool) -> (usize, Duration) {
     (reads, latency)
 }
 
+/// Only too many reads means polling. A loaded machine completes fewer
+/// reads before the first periodic snapshot, and that is not a failure.
 #[test]
 fn controller_does_not_poll_while_idle() {
+    /// Reads beyond one per wait that a slow hand-over to the test's
+    /// second thread may add.
+    const SLACK_READS: u128 = 10;
     let (reads, _) = idle_session(true);
-    let expected = Duration::from_secs(1).as_millis() / SOURCE_READ_WAIT.as_millis();
-    assert!(
-        (expected / 2..=expected + 10).contains(&(reads as u128)),
-        "{reads}"
-    );
+    let one_per_wait = iq_loss::IDLE_SAMPLE_INTERVAL.as_millis() / SOURCE_READ_WAIT.as_millis();
+    assert!(reads as u128 <= one_per_wait + SLACK_READS, "{reads}");
 }
 
 #[test]
