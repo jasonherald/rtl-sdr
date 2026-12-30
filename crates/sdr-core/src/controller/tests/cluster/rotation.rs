@@ -414,6 +414,23 @@ fn rejected_hop_away_from_home_restores_the_manual_tune_without_a_phantom_visit(
     assert_home(&rig);
 }
 
+/// The causes as the two receivers give them: only the Airspy names the
+/// frequency.
+#[test]
+fn a_refused_hop_says_that_the_tune_failed() {
+    for (mut rig, cause) in receivers().zip(HOP_CAUSES) {
+        let out = away(&mut rig);
+        rig.reject
+            .send(SourceError::TuneFailed(cause.into()))
+            .expect("a live receiver");
+        for _ in 0..SECOND_DWELL_READS {
+            rig.read(Input::Quiet);
+        }
+        let reason = format!("Could not tune: {cause}");
+        assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Failed(reason)));
+    }
+}
+
 #[test]
 fn an_unconfirmed_wrap_to_the_manual_center_cannot_resume_playback() {
     // First two tunes succeed. On the wrap, the frequency write succeeds

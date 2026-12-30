@@ -120,7 +120,7 @@ pub enum SatelliteTuneError {
     Locked,
     #[error("No active source")]
     NoSource,
-    #[error("Satellite tune failed: {0}")]
+    #[error("Satellite tune failed: {}", .0.cause())]
     Source(#[from] sdr_types::SourceError),
 }
 
@@ -139,6 +139,15 @@ impl SatelliteTuneError {
         )
     }
 
+    /// Why, for a text that has named the tune.
+    #[must_use]
+    pub fn cause(&self) -> String {
+        match self {
+            Self::Source(error) => error.cause(),
+            other => other.to_string(),
+        }
+    }
+
     /// The receiver is gone, and the DSP has sent the one message that
     /// says so. GTK acts on the reply and shows no text for it.
     #[must_use]
@@ -148,6 +157,13 @@ impl SatelliteTuneError {
             Self::Source(sdr_types::SourceError::Disconnected { .. })
         )
     }
+}
+
+/// The text for a WEFAX scan that ends with a refused tune. `reason` is the
+/// error of [`DspToUi::WefaxTuneResult`].
+#[must_use]
+pub fn wefax_scan_stopped(reason: &str) -> String {
+    format!("WEFAX scan stopped. {reason}")
 }
 
 /// The last accepted geometry when a manual center request was refused.

@@ -134,6 +134,99 @@ fn manual_tune_supersedes_parked_center_and_scheduled_recording_stays_protected(
     assert!(rig.tunes.try_recv().is_err());
 }
 
+/// The texts on the screen, and the end of the search, after a `command`
+/// whose tunes fail with `errors`.
+fn after_refusals(errors: Vec<SourceError>, command: UiToDsp) -> (Vec<String>, Event) {
+    let mut rig = Rig::new(None);
+    let events = away(&mut rig);
+    rig.ui.try_iter().for_each(drop);
+    for error in errors {
+        rig.reject.send(error).expect("a live receiver");
+    }
+    rig.command(command);
+    let texts = rig.texts().into_iter().map(|(_, text)| text).collect();
+    let last = events.try_iter().last().expect("the end of the search");
+    (texts, last.kind)
+}
+
+/// The search, and the scan that restores the manual tune, each say their
+/// own failure once.
+#[test]
+fn a_failed_tune_during_a_search_is_said_once() {
+    const MANUAL: &str = "144.050 MHz: endpoint stalled";
+    const HOME: &str = "146.000 MHz: endpoint stalled";
+    const FAILED: &str = "Tune failed";
+    const NOT_TUNED: &str = "Could not tune";
+    let refused = |cause: &str| SourceError::TuneFailed(cause.into());
+    let unrestorable = || SourceError::TuneRestoreFailed {
+        tune: refused(MANUAL).to_string(),
+        restore: HOME.into(),
+    };
+    let not_home = format!("Cluster scan could not restore the manual tune: {HOME}");
+    let tuned = format!("Tune failed: {MANUAL}");
+    let unrestored = format!("{tuned}. The previous setting could not be restored ({HOME})");
+    let satellite = format!("Satellite {}", tuned.replacen('T', "t", 1));
+    let manual: fn() -> UiToDsp = || tune_request(144_050_000.0);
+    let pass: fn() -> UiToDsp = || UiToDsp::TrySatelliteTune(137_900_000.0);
+    for (errors, command, texts, reason) in [
+        (
+            vec![refused(MANUAL)],
+            manual,
+            vec![&tuned],
+            tuned.replacen(FAILED, NOT_TUNED, 1),
+        ),
+        (
+            vec![unrestorable()],
+            manual,
+            vec![&unrestored],
+            unrestored.replacen(FAILED, NOT_TUNED, 1),
+        ),
+        (
+            vec![refused(MANUAL), refused(HOME)],
+            manual,
+            vec![&not_home, &tuned],
+            not_home.clone(),
+        ),
+        (
+            vec![refused(MANUAL), refused(HOME)],
+            pass,
+            vec![&not_home, &satellite],
+            not_home.clone(),
+        ),
+    ] {
+        let (shown, last) = after_refusals(errors, command());
+        assert_eq!(shown.iter().collect::<Vec<_>>(), texts);
+        assert!(
+            matches!(&last, Event::Failed(text) if *text == reason),
+            "{last:?}"
+        );
+    }
+}
+
+/// The first window and a later one.
+#[test]
+fn a_refused_hop_says_that_the_tune_failed() {
+    for (index, cause) in HOP_CAUSES.into_iter().enumerate() {
+        let refused = || SourceError::TuneFailed(cause.into());
+        let reason = format!("Could not tune: {cause}");
+        let mut rig = receivers().nth(index).expect("a receiver");
+        rig.reject.send(refused()).expect("a live receiver");
+        let first = begin(&mut rig, 1, far()).try_recv().expect("an answer");
+        assert!(
+            matches!(&first.kind, Event::Rejected(text) if *text == reason),
+            "{first:?}"
+        );
+        let events = begin(&mut rig, 2, wide());
+        rig.reject.send(refused()).expect("a live receiver");
+        read(&mut rig, MAX_PROBE_READS, Input::Quiet);
+        let last = events.try_iter().last().expect("the end of the search");
+        assert!(
+            matches!(&last.kind, Event::Failed(text) if *text == reason),
+            "{last:?}"
+        );
+    }
+}
+
 #[test]
 fn a_failed_manual_takeover_returns_home_and_failed_restore_stops_playback() {
     for mut rig in receivers() {

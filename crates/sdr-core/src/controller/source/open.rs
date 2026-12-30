@@ -85,10 +85,13 @@ pub(in crate::controller) fn airspy_pre_start_settings(
     source
         .set_converter_offset(state.converter_offset_hz)
         .map_err(|e| {
-            format!("{AIRSPY_STAYED_CLOSED} Check frequency and Upconverter Offset. {e}")
+            format!(
+                "{AIRSPY_STAYED_CLOSED} Check frequency and Upconverter Offset. {}",
+                e.cause()
+            )
         })?;
     super::gain::apply(source, state.gain.airspy)
-        .map_err(|e| format!("Airspy gain setup failed: {e}"))
+        .map_err(|e| format!("Could not set the gain: {}", e.cause()))
 }
 
 /// Re-apply the persisted RTL-SDR settings tracked on
@@ -308,7 +311,7 @@ fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(
         if state.source_type == SourceType::File {
             tracing::warn!("file source sample rate mismatch: {e}");
         } else {
-            return Err(e.to_string());
+            return Err(e.cause());
         }
     }
 
@@ -316,14 +319,14 @@ fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(
     if state.source_type == SourceType::RtlTcp {
         source
             .set_converter_offset(state.converter_offset_hz)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.cause())?;
     }
     // Raw IQ streams and recordings have no tunable hardware.
     if matches!(
         state.source_type,
         SourceType::RtlSdr | SourceType::RtlTcp | SourceType::Airspy
     ) {
-        source.tune(state.center_freq).map_err(|e| e.to_string())?;
+        source.tune(state.center_freq).map_err(|e| e.cause())?;
     }
     Ok(())
 }
@@ -356,7 +359,7 @@ pub(in crate::controller) fn start_configured_source(
         Err(error @ sdr_types::SourceError::Disconnected { .. }) => {
             let lost = bias::Lost::in_start(state);
             state.bias.report_lost(dsp_tx, lost);
-            return Err(error.to_string());
+            return Err(error.cause());
         }
         // The Airspy checks the tuner's range before it opens the receiver.
         Err(error @ sdr_types::SourceError::OutOfTunerRange(_))
@@ -364,7 +367,7 @@ pub(in crate::controller) fn start_configured_source(
         {
             return Err(format!("{AIRSPY_STAYED_CLOSED} {error}"));
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(error.cause()),
     }
 
     // Replay the remaining tuner settings after the device is running.
@@ -375,8 +378,9 @@ pub(in crate::controller) fn start_configured_source(
 }
 
 /// Open the active IQ source and configure it for streaming. The caller
-/// shows the error, unless [`bias::lost_told`] says that a lost connection
-/// has been reported in its place.
+/// says that the start failed and shows the error, which is only the cause
+/// ([`sdr_types::SourceError::cause`]), unless [`bias::lost_told`] says
+/// that a lost connection has been reported in its place.
 pub(in crate::controller) fn open_source(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,

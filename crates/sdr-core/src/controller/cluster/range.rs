@@ -252,7 +252,7 @@ impl Search {
         let center = window.center_hz as f64;
         let marker = match current {
             Some(marker) if center.to_bits() == state.center_freq.to_bits() => marker,
-            _ => super::confirm_stream(state, tx, center, true)?,
+            _ => super::confirm_stream(state, tx, center, true).map_err(|e| e.to_string())?,
         };
         if geometry(state).map_err(|e| e.to_string())? != self.geometry {
             return Err("Receiver changed during Range Search tune".into());

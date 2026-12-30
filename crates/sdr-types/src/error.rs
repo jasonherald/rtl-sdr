@@ -128,6 +128,11 @@ pub enum GainState {
     Unknown,
 }
 
+/// What the text of a failed tune and of a failed rate change begins with.
+/// [`SourceError::TuneRestoreFailed`] carries one of the two.
+const TUNE_FAILED: &str = "tune failed: ";
+const RATE_FAILED: &str = "sample rate change failed: ";
+
 /// Errors from source modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -139,9 +144,10 @@ pub enum SourceError {
     #[error("device open failed: {0}")]
     OpenFailed(String),
     /// Failed startup and a separate failure while releasing the device.
-    #[error("{start}. Receiver cleanup failed. {cleanup}")]
+    /// Both are only the cause ([`Self::cause`]).
+    #[error("start failed: {start}. Receiver cleanup failed. {cleanup}")]
     StartCleanupFailed { start: String, cleanup: String },
-    #[error("tune failed: {0}")]
+    #[error("{TUNE_FAILED}{0}")]
     TuneFailed(String),
     /// A bias-T request failed. `cause` is the receiver's own account of
     /// the failure and is the whole text. `state` is for the code that
@@ -157,7 +163,7 @@ pub enum SourceError {
     /// setting is not in force again. The hardware may no longer be at the
     /// displayed frequency or rate. `tune` is the whole text of the failed
     /// change, so it names which of the two it was. `restore` is only the
-    /// cause ([`Self::into_cause`]).
+    /// cause ([`Self::cause`]).
     #[error("{tune}. The previous setting could not be restored ({restore})")]
     TuneRestoreFailed { tune: String, restore: String },
     /// A multi-stage gain write and its rollback both failed. Reopen before RX.
@@ -172,7 +178,7 @@ pub enum SourceError {
     /// has put that rate back, or it answers [`Self::TuneRestoreFailed`].
     /// The RTL-SDR undoes nothing: after a write that failed half way, the
     /// rate of the hardware is not known.
-    #[error("sample rate change failed: {cause}")]
+    #[error("{RATE_FAILED}{cause}")]
     SampleRate { cause: String },
     /// The request itself was refused as invalid. A receiver that failed
     /// to carry out a valid one has a variant of its own.
@@ -266,16 +272,30 @@ pub enum SourceError {
 
 impl SourceError {
     /// What went wrong, without the words for what failed. For a text that
-    /// has named that already.
+    /// has named that already. A failed release is not in it: that is a
+    /// failure of its own.
     #[must_use]
-    pub fn into_cause(self) -> String {
+    pub fn cause(&self) -> String {
         match self {
             Self::OpenFailed(cause)
             | Self::TuneFailed(cause)
+            | Self::InvalidParameter(cause)
             | Self::ReadFailed(cause)
+            | Self::Protocol(cause)
             | Self::SampleRate { cause }
             | Self::Gain { cause, .. }
-            | Self::Disconnected { cause } => cause,
+            | Self::Disconnected { cause } => cause.clone(),
+            Self::Io(error) => error.to_string(),
+            // Either names a device or a server, and is no cause alone.
+            Self::DeviceNotFound(what) => format!("{what}: device not found"),
+            Self::TemporarilyUnavailable(what) => format!("{what}: temporarily unavailable"),
+            Self::StartCleanupFailed { start, .. } => start.clone(),
+            Self::TuneRestoreFailed { .. } => {
+                let text = self.to_string();
+                let mut named = [TUNE_FAILED, RATE_FAILED].into_iter();
+                let cause = named.find_map(|name| text.strip_prefix(name));
+                cause.unwrap_or(&text).to_owned()
+            }
             other => other.to_string(),
         }
     }
@@ -351,9 +371,12 @@ mod tests {
         for state in [PowerState::Off, PowerState::Unknown] {
             let error = SourceError::AntennaPower {
                 state,
-                cause: "bias-T enable failed (endpoint stalled)".to_owned(),
+                cause: "bias-T could not be enabled (endpoint stalled)".to_owned(),
             };
-            assert_eq!(error.to_string(), "bias-T enable failed (endpoint stalled)");
+            assert_eq!(
+                error.to_string(),
+                "bias-T could not be enabled (endpoint stalled)"
+            );
         }
     }
 
@@ -396,6 +419,9 @@ mod tests {
         for error in [
             SourceError::OpenFailed(cause()),
             SourceError::TuneFailed(cause()),
+            SourceError::InvalidParameter(cause()),
+            SourceError::Protocol(cause()),
+            SourceError::Io(std::io::Error::other(DRIVER_TEXT)),
             SourceError::ReadFailed(cause()),
             SourceError::SampleRate { cause: cause() },
             SourceError::Gain {
@@ -409,10 +435,42 @@ mod tests {
                 DRIVER_TEXT,
                 "{error:?} names what failed"
             );
-            assert_eq!(error.into_cause(), DRIVER_TEXT);
+            assert_eq!(error.cause(), DRIVER_TEXT);
         }
         // An error that names no failed request is its own cause.
-        assert_eq!(SourceError::NotRunning.into_cause(), "not running");
+        assert_eq!(SourceError::NotRunning.cause(), "not running");
+    }
+
+    /// The causes that are more than the text of the variant.
+    #[test]
+    fn the_cause_keeps_what_the_error_is_about() {
+        let restore = || "2.5 Msps: gone".to_owned();
+        let not_restored = ". The previous setting could not be restored (2.5 Msps: gone)";
+        let change = || "refused".to_owned();
+        for changed in [
+            SourceError::TuneFailed(change()),
+            SourceError::SampleRate { cause: change() },
+        ] {
+            let error = SourceError::TuneRestoreFailed {
+                tune: changed.to_string(),
+                restore: restore(),
+            };
+            assert_eq!(error.to_string(), format!("{changed}{not_restored}"));
+            assert_eq!(error.cause(), format!("refused{not_restored}"));
+        }
+        let start = SourceError::StartCleanupFailed {
+            start: change(),
+            cleanup: "gone".into(),
+        };
+        assert_eq!(
+            start.to_string(),
+            "start failed: refused. Receiver cleanup failed. gone"
+        );
+        assert_eq!(start.cause(), "refused");
+        let error = SourceError::DeviceNotFound("index 0".into());
+        assert_eq!(error.cause(), "index 0: device not found");
+        let error = SourceError::TemporarilyUnavailable("host".into());
+        assert_eq!(error.cause(), "host: temporarily unavailable");
     }
 
     #[test]

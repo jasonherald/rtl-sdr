@@ -134,7 +134,7 @@ pub(super) enum Failure {
     #[error("{}: {}", megahertz(*.display_hz), plain(.error))]
     StartTune { display_hz: f64, error: Error },
     /// The gain preset of a start.
-    #[error("Airspy gain setup failed: {0}")]
+    #[error("Could not set the gain: {0}")]
     GainSetup(ProgramError),
     /// A gain change on the playing receiver. `restore` is the result of
     /// programming the previous preset again.
@@ -150,7 +150,7 @@ pub(super) enum Failure {
     #[error("{}: {}", refused(*.request), plain(.error))]
     Refused { request: Request, error: Error },
     /// Bias-T ON failed. `off` is the result of switching power off again.
-    #[error("Airspy bias-T enable failed ({}), {}", plain(.error), recovery(.off.as_ref()))]
+    #[error("Airspy bias-T could not be enabled ({}), {}", plain(.error), recovery(.off.as_ref()))]
     PowerOn {
         error: Error,
         off: Result<(), Error>,

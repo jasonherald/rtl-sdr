@@ -74,7 +74,8 @@ fn shown_and_said(rx: &mpsc::Receiver<DspToUi>) -> (Option<bool>, Vec<String>) {
 /// shows off, and the message does not call the change unconfirmed.
 #[test]
 fn bias_enable_failure_with_confirmed_off_reports_off() {
-    const CAUSE: &str = "Airspy bias-T enable failed (endpoint stalled), bias-T switched off";
+    const CAUSE: &str =
+        "Airspy bias-T could not be enabled (endpoint stalled), bias-T switched off";
     let (tx, rx) = mpsc::channel();
     let mut state = airspy_with_failing_bias(&tx, PowerState::Off, CAUSE);
     let receiver = status(&rx);
@@ -113,7 +114,7 @@ fn bias_off_unconfirmed_still_reports_unknown() {
     assert_eq!(
         warnings,
         [format!(
-            "Airspy {FAILING_UNIT:016X} shutdown failed. read failed: bias-T OFF unconfirmed"
+            "Airspy {FAILING_UNIT:016X} shutdown failed. Bias-T OFF unconfirmed"
         )]
     );
 }
@@ -147,7 +148,7 @@ fn a_failed_rtl_bias_request_is_never_shown_as_off() {
 
     bias::toggle(&mut state, &tx, &receiver, false);
     let messages: Vec<_> = rx.try_iter().collect();
-    let warning = format!("RTL-SDR {DONGLE} may still be powered. Bias-T OFF failed. {CAUSE}");
+    let warning = format!("RTL-SDR {DONGLE} may still be powered. Bias-T OFF unconfirmed. {CAUSE}");
     assert!(
         messages
             .iter()

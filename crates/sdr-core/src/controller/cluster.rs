@@ -67,7 +67,7 @@ fn enter(
     rotation: &ClusterRotation,
 ) -> Result<(Continuity, ClusterEvent), String> {
     let (index, total, center_hz) = rotation.visit();
-    let marker = confirm_stream(state, tx, center_hz as f64, false)?;
+    let marker = confirm_stream(state, tx, center_hz as f64, false).map_err(|e| e.to_string())?;
     Ok((
         marker,
         ClusterEvent::Window {
@@ -204,7 +204,10 @@ fn restore(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, home: f64) -> Resul
     let result = confirm_stream(state, tx, home, false);
     state.center_freq = home;
     if let Err(error) = result {
-        let message = format!("Cluster scan could not restore the manual tune: {error}");
+        let message = format!(
+            "Cluster scan could not restore the manual tune: {}",
+            error.cause()
+        );
         if !bias::lost_told(state) {
             let _ = tx.send(DspToUi::Error(message.clone()));
         }
@@ -238,7 +241,10 @@ pub(super) fn interrupted(
         abandon(state, event);
         return Ok(());
     }
-    finish(state, tx, event).map_err(|cause| {
+    // A failed restore has a text of its own, so the reply keeps the cause
+    // of the refused tune.
+    finish(state, tx, event).map_err(|_| {
+        let cause = error.cause();
         if bias::lost_told(state) {
             SourceError::Disconnected { cause }
         } else {
@@ -314,8 +320,9 @@ pub(super) fn manual_tune(
             Ok(())
         }
         Err(error) => {
-            finish(state, tx, ClusterEvent::Failed(error.clone()))?;
-            Err(error)
+            // A failed restore of the parked tune has a text of its own.
+            let _ = finish(state, tx, ClusterEvent::Failed(error.to_string()));
+            Err(error.cause())
         }
     }
 }

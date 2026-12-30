@@ -143,12 +143,12 @@ pub(in crate::controller::tests) fn shown(event: DspToUi) -> Option<Shown> {
             result: Err(text),
             told: false,
             ..
-        } => Some((false, format!("WEFAX scan stopped. {text}"))),
+        } => Some((false, crate::messages::wefax_scan_stopped(&text))),
         DspToUi::ClusterScanner(ClusterStatus::Failed(reason)) => {
             Some((false, format!("Cluster scan stopped · {reason}")))
         }
         DspToUi::AcarsEnabledChanged(Err(error)) if !error.already_told() => {
-            Some((false, format!("ACARS: {error}")))
+            Some((false, error.message()))
         }
         _ => None,
     }

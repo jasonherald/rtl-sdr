@@ -130,7 +130,7 @@ const FAILED_STEPS: [FailedStep; 5] = [
     FailedStep {
         command: Command::SetVgaGain,
         failures: 1,
-        is_expected: |e| matches!(e, SourceError::OpenFailed(why) if why.contains("gain setup")),
+        is_expected: |e| matches!(e, SourceError::OpenFailed(why) if why.contains("Could not set the gain")),
     },
     FailedStep {
         command: Command::GpioWrite,

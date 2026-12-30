@@ -134,7 +134,7 @@ fn gain_errors_name_the_stage_and_say_why() -> Result<(), SourceError> {
     stall(&radio, Command::SetVgaGain, 1);
     assert_eq!(
         text(closed(&radio).start()),
-        format!("device open failed: Airspy gain setup failed: linearity step {step}: {STALL}")
+        format!("device open failed: Could not set the gain: linearity step {step}: {STALL}")
     );
     Ok(())
 }
@@ -319,7 +319,7 @@ fn configuration_errors_at_a_start_name_the_step_and_say_why() -> Result<(), Sou
     assert_eq!(
         text(closed(&radio).start()),
         format!(
-            "tune failed: 100.000 MHz: {STALL}. Receiver cleanup failed. read failed: Airspy \
+            "start failed: 100.000 MHz: {STALL}. Receiver cleanup failed. Airspy \
              bias-T OFF unconfirmed after retry ({STALL}). Antenna power may still be on"
         )
     );
@@ -334,7 +334,7 @@ fn antenna_power_errors_say_why() -> Result<(), SourceError> {
     stall(&radio, Command::GpioWrite, 1);
     assert_eq!(
         text(source.set_bias_tee(true)),
-        format!("Airspy bias-T enable failed ({STALL}), bias-T switched off")
+        format!("Airspy bias-T could not be enabled ({STALL}), bias-T switched off")
     );
 
     // Bias-T OFF stalls too, and again when it is retried.
@@ -344,7 +344,7 @@ fn antenna_power_errors_say_why() -> Result<(), SourceError> {
     assert_eq!(
         text(source.set_bias_tee(true)),
         format!(
-            "Airspy bias-T enable failed ({STALL}), Airspy bias-T OFF unconfirmed after retry \
+            "Airspy bias-T could not be enabled ({STALL}), Airspy bias-T OFF unconfirmed after retry \
              ({STALL}). Antenna power may still be on"
         )
     );

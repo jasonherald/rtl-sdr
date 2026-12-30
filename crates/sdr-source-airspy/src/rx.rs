@@ -373,7 +373,7 @@ impl Stream {
                 Ok(applied)
             }
             Err(error) => {
-                let why = error.into_cause();
+                let why = error.cause();
                 // start_rx may have failed after the control succeeded.
                 let restored = super::diagnostics::join(device, Some(&losses), None)
                     .1
@@ -381,7 +381,7 @@ impl Stream {
                     .and_then(|()| Self::restart(device, previous, rate, &losses))
                     .map_err(|restore| match restore {
                         gone @ SourceError::Disconnected { .. } => gone,
-                        restore => not_restored(why.clone(), requested, restore.into_cause()),
+                        restore => not_restored(why.clone(), requested, restore.cause()),
                     })?;
                 *slot = Some(restored);
                 // The receiver took the previous setting and plays, so it

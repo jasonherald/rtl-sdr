@@ -25,7 +25,7 @@ fn pair() -> RangeSettings {
     }
 }
 
-fn wide() -> RangeSettings {
+pub(super) fn wide() -> RangeSettings {
     RangeSettings {
         upper_hz: LOWER + 1_000_000,
         spacing_hz: 1_000_000,

@@ -197,7 +197,7 @@ fn airspy_start_programs_all_stages_before_rx_and_aborts_on_any_stall() {
                 assert!(result.is_ok());
             } else {
                 assert!(!started);
-                let named = format!("Airspy gain setup failed: {}", stage(profile, fail));
+                let named = format!("Could not set the gain: {}", stage(profile, fail));
                 assert!(matches!(result, Err(SourceError::OpenFailed(e))
                     if e.starts_with(&named) && e.contains(STALLED)));
             }

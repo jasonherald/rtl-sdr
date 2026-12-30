@@ -10,6 +10,7 @@ use sdr_types::{GainState, SourceError};
 use std::cell::Cell;
 
 mod rendering;
+mod wording;
 
 /// The rates of the receiver. ACARS locks an Airspy at the first.
 const RATES_HZ: [f64; 2] = [10_000_000.0, 2_500_000.0];
@@ -26,8 +27,11 @@ enum Call {
     Tune,
     Rate,
     Gain,
+    /// Direct sampling, offset tuning or PPM correction.
+    Input,
     Read,
     Bias,
+    Stop,
 }
 
 type Make = fn() -> SourceError;
@@ -36,6 +40,8 @@ thread_local! {
     /// The request that fails next, and with what. Every [`Refusing`] of a
     /// test reads it, also the one that the controller opens.
     static NEXT: Cell<Option<(Call, Make)>> = const { Cell::new(None) };
+    /// Whether a closed receiver refuses that request too.
+    static REFUSES_CLOSED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A receiver that takes everything but the one request in [`NEXT`].
@@ -63,9 +69,9 @@ impl Refusing {
         }
     }
 
-    /// A closed source stores a setting.
+    /// A closed source stores a setting, unless the value is refused.
     fn write(&self, call: Call) -> Result<(), SourceError> {
-        if self.open {
+        if self.open || REFUSES_CLOSED.get() {
             return Self::answer(call);
         }
         Ok(())
@@ -83,7 +89,7 @@ impl Source for Refusing {
     }
     fn stop(&mut self) -> Result<(), SourceError> {
         self.open = false;
-        Ok(())
+        Self::answer(Call::Stop)
     }
     fn tune(&mut self, _hz: f64) -> Result<(), SourceError> {
         self.write(Call::Tune)
@@ -126,7 +132,14 @@ impl Source for Refusing {
     }
     /// Leaving direct sampling writes the gain again.
     fn set_direct_sampling(&mut self, _mode: i32) -> Result<(), SourceError> {
+        self.write(Call::Input)?;
         self.write(Call::Gain)
+    }
+    fn set_offset_tuning(&mut self, _enabled: bool) -> Result<(), SourceError> {
+        self.write(Call::Input)
+    }
+    fn set_ppm_correction(&mut self, _ppm: i32) -> Result<(), SourceError> {
+        self.write(Call::Input)
     }
     fn rtl_serial(&self) -> Option<&str> {
         Some("unit-A")
@@ -388,8 +401,7 @@ fn rate_that_cannot_be_put_back_stops_playback_with_one_text() {
 /// plays on, and a lock that could not be released stays.
 #[test]
 fn rate_refused_to_the_acars_lock_shows_one_text_and_plays_on() {
-    let text = "ACARS: source rejected airband-lock retune: sample rate change failed: 10.0 Msps: \
-                endpoint stalled";
+    let text = "ACARS: sample rate change failed: 10.0 Msps: endpoint stalled";
     for kind in [SourceType::Airspy, SourceType::RtlSdr] {
         // On, off, and the lock that was armed before Play.
         for (engaged, enable) in [(false, true), (true, false)] {
