@@ -131,6 +131,38 @@ fn unplug_during_the_restore_of_a_setting_is_a_lost_connection() -> Result<(), S
     source.stop()
 }
 
+/// The change fails as an unplug does, and the receiver then takes the old
+/// setting and plays on. So it is connected, and the change was refused.
+#[test]
+fn change_whose_restore_brings_the_stream_back_is_no_lost_connection() -> Result<(), SourceError> {
+    let changes: [(Command, Change); 2] = [
+        (Command::SetFreq, |source| source.tune(OTHER_HZ)),
+        (Command::SetSamplerate, |source| {
+            source.set_sample_rate(OTHER_RATE_HZ)
+        }),
+    ];
+    for (command, change) in changes {
+        let radio = SimulatedRadio::r2();
+        let mut source = powered(&radio)?;
+        let rate = source.sample_rate();
+        radio.fail_next(command, TransferError::Disconnected);
+        let error = change(&mut source).expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                SourceError::TuneFailed(_) | SourceError::InvalidParameter(_)
+            ),
+            "{command:?}: {error:?}"
+        );
+        assert!(error.to_string().contains(GONE), "{error}");
+        assert!(source.stream.is_some(), "{command:?}");
+        assert_eq!(source.sample_rate().to_bits(), rate.to_bits());
+        receive(&radio, &mut source)?;
+        source.stop()?;
+    }
+    Ok(())
+}
+
 /// A tune to the frequency in force sends nothing. It reports the end of
 /// the stream that it finds.
 #[test]

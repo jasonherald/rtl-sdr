@@ -130,9 +130,9 @@ pub(super) fn apply_acars_geometry(
     state.center_freq = target_center_hz;
 
     if let Some(source) = state.source.as_mut() {
-        source
-            .set_sample_rate(target_source_rate_hz)
-            .map_err(|e| AcarsEnableError::SourceRetuneFailed(e.to_string()))?;
+        if let Err(error) = source.set_sample_rate(target_source_rate_hz) {
+            return Err(retune_failed(state, dsp_tx, &error));
+        }
         // Read back the rate the source runs at. An RTL-SDR reports the
         // rate it was asked for.
         state.sample_rate = source.sample_rate();
@@ -142,9 +142,9 @@ pub(super) fn apply_acars_geometry(
         if state.source_type == SourceType::Airspy {
             state.rates.configured = state.sample_rate;
         }
-        source
-            .tune(target_center_hz)
-            .map_err(|e| AcarsEnableError::SourceRetuneFailed(e.to_string()))?;
+        if let Err(error) = source.tune(target_center_hz) {
+            return Err(retune_failed(state, dsp_tx, &error));
+        }
     } else {
         state.sample_rate = target_source_rate_hz;
     }
@@ -173,6 +173,24 @@ pub(super) fn apply_acars_geometry(
     // all end here, and each one can change the source rate (#1060).
     report_rate_and_span(state, dsp_tx);
     Ok(())
+}
+
+/// A retune that the receiver did not take. If the connection is lost it
+/// is reported here, and the reply to the lock has no text of its own.
+fn retune_failed(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    error: &sdr_types::SourceError,
+) -> crate::acars_airband_lock::AcarsEnableError {
+    use crate::acars_airband_lock::AcarsEnableError;
+
+    tracing::warn!("ACARS retune failed: {error}");
+    super::bias::report_if_lost(state, dsp_tx, error);
+    if super::bias::lost_told(state) {
+        AcarsEnableError::ReceiverLost
+    } else {
+        AcarsEnableError::SourceRetuneFailed(error.to_string())
+    }
 }
 
 /// Put the receiver back to the tuning from before the lock. The release,

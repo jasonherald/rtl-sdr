@@ -18,21 +18,33 @@ pub(in crate::controller) struct Lost {
 }
 
 impl Lost {
-    /// While the receiver is still opening, no request has an answer that
-    /// the controller knows of, so antenna power is unknown.
+    /// For the receiver in use, or for the idle one that the bias-T switch
+    /// asked and got no answer from.
     pub fn of(state: &DspState) -> Self {
         let open = state.source.is_some();
-        Self::worded(state, if open { antenna_power(state) } else { None })
+        let power = if open { antenna_power(state) } else { None };
+        Self::worded(state, state.bias.rtl_target.as_deref(), power)
     }
 
-    /// For a receiver that has started and is not in use yet: its start
-    /// had the requested antenna power acknowledged.
+    /// While the receiver is still opening, no request has an answer that
+    /// the controller knows of, so antenna power is unknown. The serial of
+    /// an RTL-SDR is that of the session before until [`super::opened`].
+    pub fn in_start(state: &DspState) -> Self {
+        Self::worded(state, None, None)
+    }
+
+    /// For a receiver that has started and is not in use yet. The start of
+    /// an Airspy had the requested antenna power acknowledged. An RTL-SDR
+    /// gets its first request later, and its GPIO can be on from before.
     pub fn after_start(state: &DspState) -> Self {
-        Self::worded(state, antenna_power(state))
+        if state.source_type == SourceType::RtlSdr {
+            return Self::in_start(state);
+        }
+        Self::worded(state, None, antenna_power(state))
     }
 
-    fn worded(state: &DspState, power: Option<bool>) -> Self {
-        let receiver = match (state.source_type, &state.bias.rtl_target) {
+    fn worded(state: &DspState, rtl_serial: Option<&str>, power: Option<bool>) -> Self {
+        let receiver = match (state.source_type, rtl_serial) {
             (SourceType::Airspy, _) if names_a_unit(state) => receiver_label(state),
             (SourceType::Airspy, _) => "the Airspy".to_owned(),
             (SourceType::RtlSdr, Some(serial)) => format!("RTL-SDR {serial}"),
@@ -57,7 +69,7 @@ impl Power {
     /// Tell the user, once for each session: the read, the command and the
     /// stop that follows can all find the receiver gone. If antenna power
     /// may be on, the message stays until it is dismissed, and through quit.
-    pub(super) fn report_lost(&mut self, tx: &mpsc::Sender<DspToUi>, lost: Lost) {
+    pub fn report_lost(&mut self, tx: &mpsc::Sender<DspToUi>, lost: Lost) {
         if std::mem::replace(&mut self.lost_reported, true) {
             return;
         }
@@ -98,13 +110,14 @@ pub(in crate::controller) fn report_if_lost(
 }
 
 /// Stop the source after a request that ended its stream. Returns whether
-/// the user has been told why, which is so for a lost connection only.
+/// the user has read that the connection is lost: `error` can say so, and
+/// so can the stop, which may be the first to find out.
 pub(in crate::controller) fn stop_after(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
     error: &SourceError,
 ) -> bool {
-    let told = report_if_lost(state, tx, error);
+    report_if_lost(state, tx, error);
     stop_source(state, tx);
-    told
+    lost_told(state)
 }

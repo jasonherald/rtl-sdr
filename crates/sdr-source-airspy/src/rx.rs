@@ -390,9 +390,24 @@ impl Stream {
                         },
                     })?;
                 *slot = Some(restored);
-                Err(error)
+                Err(refused(error, requested))
             }
         }
+    }
+}
+
+/// The error of a change whose previous setting is in force again. The
+/// receiver took that one and plays, so it is connected, whatever the
+/// failed request said.
+fn refused(error: SourceError, requested: Request) -> SourceError {
+    match (error, requested) {
+        (SourceError::Disconnected { cause }, Request::Frequency { .. }) => {
+            SourceError::TuneFailed(cause)
+        }
+        (SourceError::Disconnected { cause }, Request::Rate { .. }) => {
+            SourceError::InvalidParameter(cause)
+        }
+        (error, _) => error,
     }
 }
 

@@ -11,6 +11,8 @@ const AIRSPY_SERIAL: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
 const RTL_SERIAL: &str = "unit-A";
 const SATELLITE_HZ: f64 = 137_900_000.0;
 const STATION_HZ: u64 = 14_230_000;
+/// The rig's own rate, and one that ACARS can lock an Airspy at.
+const RATES_HZ: [f64; 2] = [RATE as f64, 10_000_000.0];
 const CLAUSE: &str = " Antenna power stays on only if the receiver still has power.";
 
 /// A receiver that works until it is unplugged. After that it refuses
@@ -21,6 +23,7 @@ struct Cable {
     /// An Airspy has to send requests to stop. An RTL-SDR only ends its
     /// reader.
     stop_sends: bool,
+    rate_hz: f64,
 }
 
 impl Cable {
@@ -68,13 +71,15 @@ impl Source for Cable {
         self.inner.tuner_bands()
     }
     fn sample_rates(&self) -> &[f64] {
-        self.inner.sample_rates()
+        &RATES_HZ
     }
     fn sample_rate(&self) -> f64 {
-        self.inner.sample_rate()
+        self.rate_hz
     }
-    fn set_sample_rate(&mut self, _hz: f64) -> Result<(), SourceError> {
-        self.check()
+    fn set_sample_rate(&mut self, hz: f64) -> Result<(), SourceError> {
+        self.check()?;
+        self.rate_hz = hz;
+        Ok(())
     }
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
         self.inner.iq_loss()
@@ -100,6 +105,18 @@ impl Source for Cable {
         self.check()
     }
     fn set_gain_profile(&mut self, _manual: bool, _tenths: i32) -> Result<(), SourceError> {
+        self.check()
+    }
+    fn set_rtl_agc(&mut self, _enabled: bool) -> Result<(), SourceError> {
+        self.check()
+    }
+    fn set_ppm_correction(&mut self, _ppm: i32) -> Result<(), SourceError> {
+        self.check()
+    }
+    fn set_direct_sampling(&mut self, _mode: i32) -> Result<(), SourceError> {
+        self.check()
+    }
+    fn set_offset_tuning(&mut self, _enabled: bool) -> Result<(), SourceError> {
         self.check()
     }
     fn rtl_serial(&self) -> Option<&str> {
@@ -130,7 +147,9 @@ fn shown(event: DspToUi) -> Option<Shown> {
         DspToUi::ClusterScanner(ClusterStatus::Failed(reason)) => {
             Some((false, format!("Cluster scan stopped · {reason}")))
         }
-        DspToUi::AcarsEnabledChanged(Err(error)) => Some((false, error.to_string())),
+        DspToUi::AcarsEnabledChanged(Err(error)) if !error.already_told() => {
+            Some((false, error.to_string()))
+        }
         _ => None,
     }
 }
@@ -154,6 +173,7 @@ fn live(kind: SourceType, powered: bool) -> (Rig, Arc<AtomicBool>) {
         inner,
         pulled: Arc::clone(&pulled),
         stop_sends: kind == SourceType::Airspy,
+        rate_hz: f64::from(RATE),
     }));
     rig.state.airspy.unit = AirspyUnit::Serial(AIRSPY_SERIAL);
     if powered {
@@ -252,6 +272,11 @@ fn rate(rig: &mut Rig) {
     });
 }
 
+fn acars(rig: &mut Rig) {
+    rig.command(UiToDsp::SetAcarsEnabled(true));
+    assert!(rig.state.acars.pre_lock.is_some(), "ACARS did not engage");
+}
+
 /// The entry points that both receivers share.
 const ENTRIES: &[Entry] = &[
     Entry {
@@ -329,6 +354,26 @@ const ENTRIES: &[Entry] = &[
         before: nothing,
         finds: wefax,
     },
+    Entry {
+        name: "ACARS on",
+        before: nothing,
+        finds: |rig| rig.command(UiToDsp::SetAcarsEnabled(true)),
+    },
+    Entry {
+        name: "ACARS off",
+        before: acars,
+        finds: |rig| rig.command(UiToDsp::SetAcarsEnabled(false)),
+    },
+    Entry {
+        name: "read with ACARS on",
+        before: acars,
+        finds: nothing,
+    },
+    Entry {
+        name: "Stop with ACARS on",
+        before: acars,
+        finds: |rig| rig.command(UiToDsp::Stop),
+    },
 ];
 
 const AIRSPY_ONLY: &[Entry] = &[
@@ -364,6 +409,26 @@ const RTL_ONLY: &[Entry] = &[
         name: "tuner AGC",
         before: nothing,
         finds: |rig| rig.command(UiToDsp::SetAgc(true)),
+    },
+    Entry {
+        name: "RTL AGC",
+        before: nothing,
+        finds: |rig| rig.command(UiToDsp::SetRtlAgc(true)),
+    },
+    Entry {
+        name: "PPM correction",
+        before: nothing,
+        finds: |rig| rig.command(UiToDsp::SetPpmCorrection(1)),
+    },
+    Entry {
+        name: "direct sampling",
+        before: nothing,
+        finds: |rig| rig.command(UiToDsp::SetDirectSampling(0)),
+    },
+    Entry {
+        name: "offset tuning",
+        before: nothing,
+        finds: |rig| rig.command(UiToDsp::SetOffsetTuning(true)),
     },
 ];
 

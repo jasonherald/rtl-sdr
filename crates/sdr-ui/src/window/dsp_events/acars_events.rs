@@ -347,7 +347,9 @@ fn on_acars_enable_error(ctx: &DspEventCtx, err: &sdr_core::acars_airband_lock::
                 error = %err,
                 "AOS aborted: ACARS disengage failed",
             );
-            if let Some(overlay) = toast_overlay_weak.upgrade() {
+            if !err.already_told()
+                && let Some(overlay) = toast_overlay_weak.upgrade()
+            {
                 overlay.add_toast(plain_toast(&format!(
                     "Pass {satellite} aborted: ACARS disengage failed"
                 )));
@@ -358,7 +360,10 @@ fn on_acars_enable_error(ctx: &DspEventCtx, err: &sdr_core::acars_airband_lock::
     // failure as a toast too so the user sees
     // the actionable error (e.g. "scanner is
     // running" or "RTL-SDR required").
-    if let Some(overlay) = toast_overlay_weak.upgrade() {
+    // A lost receiver has a message of its own.
+    if !err.already_told()
+        && let Some(overlay) = toast_overlay_weak.upgrade()
+    {
         overlay.add_toast(plain_toast(&format!("ACARS: {err}")));
     }
 }

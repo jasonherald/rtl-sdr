@@ -935,7 +935,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_freq_correction(ppm)
-                .map_err(|e| SourceError::TuneFailed(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::TuneFailed))?;
         }
         Ok(())
     }
@@ -1051,7 +1051,7 @@ impl Source for RtlSdrSource {
         };
         device
             .set_direct_sampling(mode)
-            .map_err(|e| SourceError::TuneFailed(e.to_string()))?;
+            .map_err(|e| control::failed(&e, SourceError::TuneFailed))?;
         // Leaving direct sampling re-runs the tuner init array
         // (librtlsdr `set_direct_sampling(0)` → `tuner.init()`),
         // which overwrites the LNA/mixer/VGA gain registers the
@@ -1061,12 +1061,12 @@ impl Source for RtlSdrSource {
             if let Some(manual) = self.last_gain_manual {
                 device
                     .set_tuner_gain_mode(manual)
-                    .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                    .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
             }
             if let Some(gain) = self.last_tuner_gain_tenths_db {
                 device
                     .set_tuner_gain(gain)
-                    .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                    .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
             }
         }
         // Persist only after the device accepted the mode AND the gain
@@ -1094,7 +1094,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_offset_tuning(enabled)
-                .map_err(|e| SourceError::TuneFailed(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::TuneFailed))?;
         }
         Ok(())
     }

@@ -123,7 +123,7 @@ fn rtl_sdr_replay_persisted_settings(
             ppm = state.rtl.ppm_correction,
             "re-applying persisted PPM correction on source open failed"
         );
-        let _ = dsp_tx.send(DspToUi::Error(format!("PPM correction failed: {e}")));
+        replay_refused(dsp_tx, "PPM correction failed", &e);
     }
 
     // Only replay an *enabled* offset-tuning state. The
@@ -148,7 +148,7 @@ fn rtl_sdr_replay_persisted_settings(
             error = %e,
             "re-applying persisted offset-tuning on source open failed"
         );
-        let _ = dsp_tx.send(DspToUi::Error(format!("Offset tuning failed: {e}")));
+        replay_refused(dsp_tx, "Offset tuning failed", &e);
     }
 
     // Discrete gain index — only when the FFI/scanner side has
@@ -197,12 +197,17 @@ fn replay_tuner_gain_index(
                 index,
                 "re-applying persisted tuner gain index on source open failed"
             );
-            // The bias-T request that follows finds a lost connection too,
-            // and reports it under the name of the opened receiver.
-            if !matches!(e, sdr_types::SourceError::Disconnected { .. }) {
-                let _ = dsp_tx.send(DspToUi::Error(format!("Set gain failed: {e}")));
-            }
+            replay_refused(dsp_tx, "Set gain failed", &e);
         }
+    }
+}
+
+/// Tell the user of a saved setting that the receiver did not take. The
+/// bias-T request that follows the replay finds a lost connection too, and
+/// reports it under the name of the opened receiver.
+fn replay_refused(dsp_tx: &mpsc::Sender<DspToUi>, what: &str, error: &sdr_types::SourceError) {
+    if !matches!(error, sdr_types::SourceError::Disconnected { .. }) {
+        let _ = dsp_tx.send(DspToUi::Error(format!("{what}: {error}")));
     }
 }
 
@@ -349,7 +354,8 @@ pub(in crate::controller) fn start_configured_source(
             return Err(start);
         }
         Err(error @ sdr_types::SourceError::Disconnected { .. }) => {
-            bias::report_if_lost(state, dsp_tx, &error);
+            let lost = bias::Lost::in_start(state);
+            state.bias.report_lost(dsp_tx, lost);
             return Err(error.to_string());
         }
         // The Airspy checks the tuner's range before it opens the receiver.

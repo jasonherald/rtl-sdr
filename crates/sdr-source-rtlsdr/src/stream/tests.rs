@@ -211,6 +211,38 @@ fn failed_restore_or_endpoint_reset_cannot_replay_the_retired_queue() {
     }
 }
 
+/// A reset of an unplugged receiver fails too, and its error would hide
+/// that the connection is lost.
+#[test]
+fn unplugged_tune_ends_the_restart_with_its_own_error() {
+    const CAUSE: &str = "device lost";
+    let mut source = RtlSdrSource::new(0);
+    source.start_reader(fill_new).expect("old reader");
+    let mut after = Vec::new();
+    let mut started = false;
+    let result = source.restart_for_tune(
+        |_| {
+            Err(SourceError::Disconnected {
+                cause: CAUSE.into(),
+            })
+        },
+        |_| {
+            after.push("reset");
+            Err::<(), _>(SourceError::ReadFailed("USB reset".into()))
+        },
+        |_, ()| {
+            started = true;
+            Ok(())
+        },
+    );
+    assert!(
+        matches!(&result, Err(SourceError::Disconnected { cause }) if cause == CAUSE),
+        "{result:?}"
+    );
+    assert!(after.is_empty() && !started);
+    assert_retired(&mut source);
+}
+
 #[test]
 fn offline_fresh_tune_cannot_be_deferred_until_play() {
     let mut source = RtlSdrSource::new(0);

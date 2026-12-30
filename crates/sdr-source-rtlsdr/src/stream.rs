@@ -180,7 +180,9 @@ impl RtlSdrSource {
         let result = tune(self);
         if matches!(
             result,
-            Err(SourceError::TuneRestoreFailed { .. } | SourceError::NotRunning)
+            Err(SourceError::TuneRestoreFailed { .. }
+                | SourceError::Disconnected { .. }
+                | SourceError::NotRunning)
         ) {
             return result;
         }

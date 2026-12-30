@@ -4,6 +4,7 @@
 use super::*;
 use crate::messages::GainEdit;
 use sdr_types::SourceError;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const UNIT: u64 = 1;
@@ -22,12 +23,19 @@ struct Plugged {
     /// An Airspy has to send requests to stop. An RTL-SDR only ends its
     /// reader.
     stop_sends: bool,
-    /// The start succeeds and the unplug follows it. No rate is left.
+    /// The start succeeds and the unplug follows it.
     starts_then_goes: bool,
+    /// It reports no rate, which the controller cannot set up.
+    no_rate: bool,
+    /// What the next request says, whatever is behind it.
+    says: Arc<Mutex<Option<SourceError>>>,
 }
 
 impl Plugged {
     fn answer(&self) -> Result<(), SourceError> {
+        if let Some(error) = self.says.lock().unwrap().take() {
+            return Err(error);
+        }
         if self.pulled.load(Ordering::Acquire) {
             return Err(SourceError::Disconnected {
                 cause: "gone".into(),
@@ -62,7 +70,7 @@ impl Source for Plugged {
         &[2_500_000.0]
     }
     fn sample_rate(&self) -> f64 {
-        if self.starts_then_goes {
+        if self.no_rate {
             return 0.0;
         }
         2_500_000.0
@@ -74,6 +82,18 @@ impl Source for Plugged {
         self.answer()
     }
     fn set_gain_profile(&mut self, _manual: bool, _tenths: i32) -> Result<(), SourceError> {
+        self.answer()
+    }
+    fn set_gain_by_index(&mut self, _index: u32) -> Result<(), SourceError> {
+        self.answer()
+    }
+    fn set_rtl_agc(&mut self, _enabled: bool) -> Result<(), SourceError> {
+        self.answer()
+    }
+    fn set_ppm_correction(&mut self, _ppm: i32) -> Result<(), SourceError> {
+        self.answer()
+    }
+    fn set_offset_tuning(&mut self, _enabled: bool) -> Result<(), SourceError> {
         self.answer()
     }
     fn set_bias_tee(&mut self, _enabled: bool) -> Result<(), SourceError> {
@@ -99,6 +119,9 @@ struct Session {
     state: DspState,
     tx: mpsc::Sender<DspToUi>,
     rx: mpsc::Receiver<DspToUi>,
+    /// [`Plugged::says`] and [`Plugged::pulled`] of the receiver in use.
+    says: Arc<Mutex<Option<SourceError>>>,
+    pulled: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -114,6 +137,7 @@ impl Session {
         };
         let pulled = Arc::clone(&source.pulled);
         let bias_stalls = Arc::clone(&source.bias_stalls);
+        let says = Arc::clone(&source.says);
         state.source = Some(Box::new(source));
         state.running = true;
         bias::opened(&mut state, &tx);
@@ -124,7 +148,13 @@ impl Session {
         bias::toggle(&mut state, &tx, &status(&rx), enabled);
         assert_eq!(status(&rx).enabled, power);
         pulled.store(true, Ordering::Release);
-        Self { state, tx, rx }
+        Self {
+            state,
+            tx,
+            rx,
+            says,
+            pulled,
+        }
     }
 
     fn airspy(power: Option<bool>) -> Self {
@@ -283,7 +313,13 @@ fn starting(kind: SourceType, requested: bool, open: Open) -> Session {
         state.bias.preferences.airspy.insert(airspy_serial(UNIT));
     }
     state.source_factory = Some(open);
-    Session { state, tx, rx }
+    Session {
+        state,
+        tx,
+        rx,
+        says: Arc::default(),
+        pulled: Arc::default(),
+    }
 }
 
 type Open = fn(SourceType) -> Box<dyn Source>;
@@ -303,6 +339,7 @@ fn unplugged_after_start(_: SourceType) -> Box<dyn Source> {
     Box::new(Plugged {
         stop_sends: true,
         starts_then_goes: true,
+        no_rate: true,
         ..Default::default()
     })
 }
@@ -351,4 +388,93 @@ fn start_that_fails_on_a_second_unplug_reports_it_again() {
         handle_command(&mut session.state, &session.tx, UiToDsp::Start);
         session.assert_stopped_with(requested, text);
     }
+}
+
+const RTL_CLAUSE: &str = "was lost. Antenna power stays on only if the receiver still has power.";
+
+/// The dongle of the session before is not the one that this Start opens,
+/// and a switch that was acknowledged then says nothing of this session:
+/// the GPIO of a dongle stays as it was over a close.
+#[test]
+fn start_that_loses_an_unidentified_rtl_sdr_borrows_nothing_from_the_session_before() {
+    let starts: [Open; 2] = [unplugged_in_start, unplugged_after_start];
+    for open in starts {
+        let mut session = Session::unplugged(SourceType::RtlSdr, Some("unit-A"), Some(false));
+        session.read();
+        session.assert_stopped_with(false, "The connection to RTL-SDR unit-A was lost.");
+        session.state.source_factory = Some(open);
+        handle_command(&mut session.state, &session.tx, UiToDsp::Start);
+        let text = format!("The connection to the RTL-SDR {RTL_CLAUSE}");
+        session.assert_stopped_with(true, &text);
+    }
+}
+
+/// It is gone when the saved settings are put on it.
+fn unplugged_in_replay(_: SourceType) -> Box<dyn Source> {
+    Box::new(Plugged {
+        rtl_serial: Some("unit-A"),
+        starts_then_goes: true,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn start_whose_saved_rtl_sdr_settings_find_the_unplug_shows_one_message() {
+    let mut start = starting(SourceType::RtlSdr, false, unplugged_in_replay);
+    start.state.rtl.ppm_correction = 1;
+    start.state.rtl.offset_tuning_enabled = true;
+    start.state.rtl.tuner_gain_index = Some(0);
+    handle_command(&mut start.state, &start.tx, UiToDsp::Start);
+    start.read();
+    start.assert_stopped_with(
+        true,
+        &format!("The connection to RTL-SDR unit-A {RTL_CLAUSE}"),
+    );
+}
+
+/// The request fails in another way, and the stop that follows is the
+/// first to find the receiver gone. The failed request has the same cause.
+#[test]
+fn unplug_found_by_the_stop_after_a_failed_change_leaves_one_message() {
+    let tune = SourceError::TuneRestoreFailed {
+        tune: "write".into(),
+        restore: "write".into(),
+    };
+    let gain = SourceError::GainRestoreFailed {
+        change: "write".into(),
+        restore: "write".into(),
+    };
+    let edit = GainEdit::Step(3);
+    let id = crate::messages::GainEditId(1);
+    for (error, command) in [
+        (
+            tune,
+            UiToDsp::Tune {
+                id: 1,
+                freq_hz: 107_000_000.0,
+            },
+        ),
+        (gain, UiToDsp::SetAirspyGain { id, edit }),
+    ] {
+        let mut session = Session::airspy(Some(true));
+        session.says.lock().unwrap().replace(error);
+        handle_command(&mut session.state, &session.tx, command);
+        session.assert_stopped_with(true, ON_AIRSPY);
+    }
+}
+
+#[test]
+fn rtl_agc_write_ends_playback_only_if_the_receiver_is_unplugged() {
+    let mut lost = Session::unplugged(SourceType::RtlSdr, Some("unit-A"), Some(false));
+    handle_command(&mut lost.state, &lost.tx, UiToDsp::SetRtlAgc(true));
+    lost.assert_stopped_with(false, "The connection to RTL-SDR unit-A was lost.");
+
+    let mut refused = Session::unplugged(SourceType::RtlSdr, Some("unit-A"), Some(false));
+    refused.pulled.store(false, Ordering::Release);
+    let error = SourceError::InvalidParameter("write".into());
+    let text = format!("RTL AGC failed: {error}");
+    refused.says.lock().unwrap().replace(error);
+    handle_command(&mut refused.state, &refused.tx, UiToDsp::SetRtlAgc(true));
+    assert_eq!(refused.told(), [(false, text)]);
+    assert!(refused.state.running && refused.state.source.is_some());
 }

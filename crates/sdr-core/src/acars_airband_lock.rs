@@ -296,6 +296,11 @@ pub enum AcarsEnableError {
     #[error("source rejected airband-lock retune: {0}")]
     SourceRetuneFailed(String),
 
+    /// The receiver is no longer connected, and the DSP has sent the one
+    /// message that says so ([`Self::already_told`]).
+    #[error("connection to the receiver lost")]
+    ReceiverLost,
+
     /// Frontend rejected the forced decimation factor.
     #[error("frontend rejected decim={ACARS_FRONTEND_DECIM}: {0}")]
     FrontendDecimFailed(String),
@@ -340,6 +345,14 @@ pub enum AcarsEnableError {
     /// pull the decimation out from under the other (#1063).
     #[error("ACARS cannot engage while Orbcomm decoding is on")]
     OrbcommActive,
+}
+
+impl AcarsEnableError {
+    /// GTK acts on the reply and shows no text for it.
+    #[must_use]
+    pub fn already_told(&self) -> bool {
+        matches!(self, Self::ReceiverLost)
+    }
 }
 
 /// Current source-side configuration the airband-lock state

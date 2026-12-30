@@ -41,7 +41,10 @@ pub(in crate::controller) fn change_failed(
     tracing::warn!("{what}: {error}");
     let ended = matches!(error, sdr_types::SourceError::Disconnected { .. })
         || airspy_stream_lost(state.source_type, error);
-    if !(ended && bias::stop_after(state, tx, error)) {
+    if ended {
+        bias::stop_after(state, tx, error);
+    }
+    if !bias::lost_told(state) {
         let _ = tx.send(DspToUi::Error(format!("{what}: {error}")));
     }
 }

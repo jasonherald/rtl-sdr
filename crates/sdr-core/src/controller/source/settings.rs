@@ -84,8 +84,7 @@ pub(in crate::controller) fn handle_set_direct_sampling(
         if let Some(source) = &mut state.source
             && let Err(e) = source.set_direct_sampling(mode)
         {
-            tracing::warn!("set direct sampling failed: {e}");
-            let _ = dsp_tx.send(DspToUi::Error(format!("Direct sampling failed: {e}")));
+            change_failed(state, dsp_tx, "Direct sampling failed", &e);
         }
     } else {
         tracing::warn!(
@@ -207,8 +206,7 @@ pub(in crate::controller) fn handle_set_offset_tuning(
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_offset_tuning(enabled)
     {
-        tracing::warn!("set offset tuning failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!("Offset tuning failed: {e}")));
+        change_failed(state, dsp_tx, "Offset tuning failed", &e);
     }
 }
 
@@ -242,7 +240,6 @@ pub(in crate::controller) fn handle_set_ppm_correction(
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_ppm_correction(ppm)
     {
-        tracing::warn!("set PPM correction failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!("PPM correction failed: {e}")));
+        change_failed(state, dsp_tx, "PPM correction failed", &e);
     }
 }

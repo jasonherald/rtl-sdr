@@ -94,3 +94,29 @@ fn a_lost_scanner_tune_switches_the_scanner_off_with_or_without_a_text() {
         assert_eq!(toasts(&overlay), expected);
     }
 }
+
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn an_acars_reply_ends_the_wait_and_shows_only_what_was_not_told() {
+    use sdr_core::acars_airband_lock::AcarsEnableError;
+    adw::init().expect("GTK display");
+    let refused = || AcarsEnableError::SourceRetuneFailed("USB reset".into());
+    let refusal = "ACARS: source rejected airband-lock retune: USB reset";
+    // The overlay shows one toast at a time, the first one first.
+    let aborted = "Pass METEOR-M2 4 aborted: ACARS disengage failed";
+    for (error, pass_waits, expected) in [
+        (AcarsEnableError::ReceiverLost, false, vec![]),
+        (AcarsEnableError::ReceiverLost, true, vec![]),
+        (refused(), false, vec![refusal]),
+        (refused(), true, vec![aborted]),
+    ] {
+        let (ctx, _rx, overlay) = playing();
+        ctx.state.acars_pending.set(true);
+        let waiting = pass_waits.then(|| vec![lrpt_pass()]);
+        ctx.state.pending_aos_actions.replace(waiting);
+        handle_dsp_message(DspToUi::AcarsEnabledChanged(Err(error)), &ctx);
+        assert!(!ctx.state.acars_pending.get());
+        assert!(ctx.state.pending_aos_actions.borrow().is_none());
+        assert_eq!(toasts(&overlay), expected);
+    }
+}
