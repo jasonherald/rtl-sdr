@@ -6,7 +6,9 @@ use std::sync::atomic::AtomicU16;
 
 /// A liveness bound. Nothing waits this long unless it is broken.
 const WAIT: Duration = Duration::from_secs(30);
-/// A callback that does not wait for the gate has returned long before this.
+/// How long the test holds the gate for a callback that waits for it. A
+/// callback that does not wait has returned long before, and the test goes
+/// on at once: the time passes only when the test fails.
 const PROMPT: Duration = Duration::from_secs(10);
 
 /// The reader holds the gate while it pauses or resumes. The callback is
@@ -37,13 +39,15 @@ fn callback_gives_up_a_block_instead_of_waiting_for_a_held_gate() {
 
 /// Rounds of pause, resume, read and snapshot.
 const ROUNDS: u16 = 100;
-/// Reads in each round after the first one.
-const READS_PER_ROUND: usize = 16;
-/// Snapshots after each read. A read makes room in the queue, and the
-/// callback fills it within these: its publish and a snapshot overlap.
-const SNAPSHOTS_PER_READ: usize = 32;
-/// Smaller than the driver's blocks, to keep the test short.
-const BLOCK_PAIRS: usize = 4_096;
+/// Reads in each round after the first one, each followed by a snapshot.
+/// A read makes room in the queue. The callback fills it at once, so its
+/// publish and the snapshot overlap.
+const READS_PER_ROUND: usize = 1_024;
+/// Far smaller than the driver's blocks, so that the callback publishes
+/// far more often. A snapshot that does not look at the sequence again
+/// after its reads failed this test in 100 of 100 runs with this size, and
+/// in 23 of 100 with blocks of 4,096 pairs.
+const BLOCK_PAIRS: usize = 4;
 /// Pairs that the driver reports lost before each block.
 const LOST_BEFORE_EACH_BLOCK: u64 = 3;
 /// Pairs that the driver lost after the last block. Only its final total
@@ -107,7 +111,7 @@ struct Seen {
     marker: IqLoss,
 }
 
-/// One read, then snapshots while the callback fills the room that the
+/// One read, then a snapshot while the callback fills the room that the
 /// read made.
 fn read_then_snapshot(stream: &mut Stream, now: u16, out: &mut [Complex], seen: &mut Seen) {
     let count = stream.read(out, Duration::ZERO).expect("live");
@@ -116,12 +120,10 @@ fn read_then_snapshot(stream: &mut Stream, now: u16, out: &mut [Complex], seen: 
     // is queued before its loss is published. It never goes back.
     assert!(not_ahead(seen.marker, stream.read_loss), "round {now}");
     seen.marker = stream.read_loss;
-    for _ in 0..SNAPSHOTS_PER_READ {
-        let totals = stream.losses.snapshot();
-        assert!(not_ahead(totals.queued, totals.live), "{totals:?}");
-        assert!(not_ahead(seen.live, totals.live), "{totals:?}");
-        seen.live = totals.live;
-    }
+    let totals = stream.losses.snapshot();
+    assert!(not_ahead(totals.queued, totals.live), "{totals:?}");
+    assert!(not_ahead(seen.live, totals.live), "{totals:?}");
+    seen.live = totals.live;
 }
 
 /// The callback runs at full speed on its own thread while the reader

@@ -75,21 +75,29 @@ impl Counters {
         self.sequence.fetch_add(1, SeqCst);
     }
 
+    /// Wait for the callback to finish a publish, never for the reader.
     pub fn snapshot(&self) -> IqLossSnapshot {
         loop {
-            let before = self.sequence.load(SeqCst);
-            let total = self.live.load();
-            let queued = self.queued.load();
-            if before.is_multiple_of(2) && before == self.sequence.load(SeqCst) {
-                return IqLossSnapshot {
-                    live: total,
-                    unplaced_driver: self.unplaced_driver.load(SeqCst),
-                    queued,
-                    read: IqLoss::default(),
-                };
+            if let Some(snapshot) = self.try_snapshot() {
+                return snapshot;
             }
             std::hint::spin_loop();
         }
+    }
+
+    /// One reading of both totals. `None` if the callback was between the
+    /// two halves of a publish, or published while this read them.
+    fn try_snapshot(&self) -> Option<IqLossSnapshot> {
+        let before = self.sequence.load(SeqCst);
+        let total = self.live.load();
+        let queued = self.queued.load();
+        let stable = before.is_multiple_of(2) && before == self.sequence.load(SeqCst);
+        stable.then(|| IqLossSnapshot {
+            live: total,
+            unplaced_driver: self.unplaced_driver.load(SeqCst),
+            queued,
+            read: IqLoss::default(),
+        })
     }
 }
 
@@ -128,8 +136,8 @@ mod tests {
     use super::*;
 
     /// The callback publishes the live total and the queued total one
-    /// after the other. A snapshot that finds a publish half done waits
-    /// for the rest of it.
+    /// after the other. No snapshot is taken from a publish that is half
+    /// done: `snapshot` returns the pair of the finished one.
     #[test]
     fn airspy_snapshot_waits_for_a_publish_in_progress() {
         let earlier = IqLoss {
@@ -146,11 +154,12 @@ mod tests {
         // total only.
         counts.sequence.fetch_add(1, SeqCst);
         counts.live.store(later);
+        assert_eq!(counts.try_snapshot(), None, "a pair from two publishes");
         let (ready, reader_is_ready) = std::sync::mpsc::channel();
         let shared = &counts;
         let snapshot = std::thread::scope(|scope| {
             scope.spawn(move || {
-                // The callback goes on once the reader is at its snapshot.
+                // The callback goes on once the reader has been refused.
                 let _ = reader_is_ready.recv();
                 shared.queued.store(later);
                 shared.sequence.fetch_add(1, SeqCst);
