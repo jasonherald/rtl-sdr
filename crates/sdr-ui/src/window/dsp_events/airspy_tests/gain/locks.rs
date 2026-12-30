@@ -106,6 +106,8 @@ fn an_rtl_gain_edit_reaches_the_engine_unless_hardware_agc_holds_the_tuner() {
         (panel::AGC_TYPE_OFF_IDX, 10.0, true),
     ] {
         ctx.agc_row.set_selected(choice);
+        // The caption stays that of the RTL-SDR whatever the AGC type.
+        assert_rows(&ctx, &panels, !sent, "dB");
         let _ = rx.try_iter().count();
         // A bookmark recall sets the value of a locked row as well.
         ctx.gain_row.set_value(db);

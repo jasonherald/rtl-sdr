@@ -703,10 +703,6 @@ fn airspy_device_maps_to_airspy_rate_table() {
         sample_rates_for_device(DEVICE_AIRSPY),
         sdr_source_airspy::DEFAULT_SAMPLE_RATES
     );
-    assert_eq!(
-        sample_rate_labels_for_device(DEVICE_AIRSPY),
-        AIRSPY_SAMPLE_RATE_LABELS
-    );
 }
 
 #[test]
@@ -770,17 +766,14 @@ fn rate_labels_trim_trailing_zeros() {
     assert_eq!(format_rate_label(1_024_000.0), "1.024 MHz");
 }
 
+/// What the rate row shows for an Airspy until a unit has reported its
+/// own table: the R2's two rates.
 #[test]
-fn dynamic_rate_labels_match_static_airspy_table() {
-    // The R2's device-reported table must render EXACTLY the same
-    // labels as the static fallback — otherwise the combo visibly
-    // flickers on first Play.
-    let static_labels = sample_rate_labels_for_device(DEVICE_AIRSPY);
-    let dynamic: Vec<String> = sdr_source_airspy::DEFAULT_SAMPLE_RATES
-        .iter()
-        .map(|&r| format_rate_label(r))
-        .collect();
-    assert_eq!(dynamic, static_labels);
+fn the_airspy_rate_labels_before_a_unit_is_opened_are_the_r2_rates() {
+    assert_eq!(
+        sample_rate_labels_for_device(DEVICE_AIRSPY),
+        ["2.5 MHz", "10 MHz"]
+    );
 }
 
 #[test]

@@ -194,13 +194,6 @@ pub const RTL_SAMPLE_RATE_LABELS: &[&str] = &[
     "3.2 MHz",
 ];
 
-/// Display labels for the Airspy IQ sample-rate table — index-aligned
-/// with [`sdr_source_airspy::DEFAULT_SAMPLE_RATES`] (the R2 firmware
-/// table). They are shown until a unit is opened. Its own table then
-/// arrives as `DspToUi::SampleRateList` and replaces them; a Mini
-/// reports other rates than an R2.
-pub const AIRSPY_SAMPLE_RATE_LABELS: &[&str] = &["2.5 MHz", "10 MHz"];
-
 /// The sample-rate table backing the rate combo for a device-combo
 /// index. Sources without a tunable rate row fall back to the RTL
 /// table (their row is hidden anyway).
@@ -213,13 +206,30 @@ pub fn sample_rates_for_device(device: u32) -> &'static [f64] {
 }
 
 /// Index-aligned labels for [`sample_rates_for_device`].
+///
+/// The Airspy's are made from its rates, as the labels of a unit's own
+/// table are. They are shown until a unit is opened: its table then
+/// arrives as `DspToUi::SampleRateList` and replaces them, and a Mini
+/// reports other rates than an R2.
 #[must_use]
-pub fn sample_rate_labels_for_device(device: u32) -> &'static [&'static str] {
+pub fn sample_rate_labels_for_device(device: u32) -> Vec<String> {
     match device {
-        DEVICE_AIRSPY => AIRSPY_SAMPLE_RATE_LABELS,
-        _ => RTL_SAMPLE_RATE_LABELS,
+        DEVICE_AIRSPY => sample_rates_for_device(device)
+            .iter()
+            .map(|&rate| format_rate_label(rate))
+            .collect(),
+        _ => RTL_SAMPLE_RATE_LABELS
+            .iter()
+            .map(|&label| label.to_owned())
+            .collect(),
     }
 }
+
+/// Under the gain row's title for an Airspy, whose gain is a step of the
+/// linearity ladder and has no unit.
+pub const AIRSPY_GAIN_CAPTION: &str = "Linearity step";
+/// Under the gain row's title for a receiver whose gain is in decibels.
+pub const DB_GAIN_CAPTION: &str = "dB";
 
 /// Reconfigure the gain row for the selected device. Airspy's gain
 /// is the unitless 0-21 composite linearity ladder in whole steps
@@ -242,14 +252,14 @@ const AIRSPY_GAIN_PAGE: f64 = 3.0;
 pub fn apply_device_gain_row(gain_row: &adw::SpinRow, device: u32) {
     let adj = gain_row.adjustment();
     if device == DEVICE_AIRSPY {
-        gain_row.set_subtitle("Linearity step");
+        gain_row.set_subtitle(AIRSPY_GAIN_CAPTION);
         gain_row.set_digits(0);
         adj.set_lower(AIRSPY_GAIN_MIN_STEP);
         adj.set_upper(AIRSPY_GAIN_MAX_STEP);
         adj.set_step_increment(AIRSPY_GAIN_STEP);
         adj.set_page_increment(AIRSPY_GAIN_PAGE);
     } else {
-        gain_row.set_subtitle("dB");
+        gain_row.set_subtitle(DB_GAIN_CAPTION);
         gain_row.set_digits(1);
         adj.set_lower(MIN_GAIN_DB);
         adj.set_upper(MAX_GAIN_DB);
@@ -271,7 +281,8 @@ pub fn repopulate_sample_rate_model(sample_rate_row: &adw::ComboRow, device: u32
         return;
     };
     let labels = sample_rate_labels_for_device(device);
-    model.splice(0, model.n_items(), labels);
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    model.splice(0, model.n_items(), &labels);
 }
 
 pub use crate::messages::AgcType;
