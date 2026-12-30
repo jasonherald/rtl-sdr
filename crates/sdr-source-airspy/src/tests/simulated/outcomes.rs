@@ -117,7 +117,9 @@ fn run_to(outcome: &Outcome, fail_off: usize) -> Result<(SimulatedRadio, Device)
     let radio = SimulatedRadio::r2();
     let mut device = radio.open();
     let consumer = outcome.consumer;
-    device.run(move |_, _| consume(consumer))?;
+    device
+        .run(move |_, _| consume(consumer))
+        .map_err(|error| SourceError::OpenFailed(error.to_string()))?;
     radio.take_requests();
     for _ in 0..fail_off {
         radio.fail_next(Command::ReceiverMode, TransferError::Fault);

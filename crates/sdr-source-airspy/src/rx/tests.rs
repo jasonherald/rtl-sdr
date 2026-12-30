@@ -1,7 +1,7 @@
 use super::*;
 use crate::diagnostics::End;
 use crate::{AirspySource, bias::Session};
-use libairspy_rs::{RxStopReason, TransferError};
+use libairspy_rs::{Error, RxStopReason, TransferError};
 use sdr_pipeline::source_manager::Source;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -76,9 +76,9 @@ enum Phase {
     Ended,
 }
 
-/// The text of a receiver-OFF request that failed.
-fn off_refused() -> String {
-    libairspy_rs::Error::from(TransferError::Fault).to_string()
+/// What a receiver-OFF request that failed returns.
+fn off_refused() -> Error {
+    TransferError::Fault.into()
 }
 
 /// Keep retired callbacks callable to inject completions even later
@@ -101,7 +101,7 @@ struct Mock {
     unexplained_stop: bool,
     phase: Phase,
     off_confirmed: bool,
-    off_error: Option<String>,
+    off_error: Option<Error>,
     report: End,
 }
 
@@ -120,7 +120,7 @@ impl Mock {
         };
     }
 
-    fn request_off(&mut self) -> Result<(), String> {
+    fn request_off(&mut self) -> Result<(), Error> {
         if self.ending.off_failures == 0 {
             self.off_confirmed = true;
             return Ok(());
@@ -136,12 +136,12 @@ impl BiasDevice for Mock {
     fn end(&self) -> End {
         self.report.clone()
     }
-    fn bias(&self, enabled: bool) -> Result<(), String> {
+    fn bias(&self, enabled: bool) -> Result<(), Error> {
         self.events
             .borrow_mut()
             .push(if enabled { "ON" } else { "OFF" });
         if enabled && self.failed_on {
-            return Err("GPIO".into());
+            return Err(Error::Busy);
         }
         Ok(())
     }
@@ -150,7 +150,7 @@ impl BiasDevice for Mock {
     }
     /// As `stop_rx`: a worker panic takes precedence over the result of the
     /// OFF request, and a later stop asks for OFF again.
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), Error> {
         self.events.borrow_mut().push("stop");
         if let Some(callback) = self.callbacks.last_mut() {
             callback(&Samples::Float32(&[-1.0, -1.0]), 0);
@@ -178,7 +178,7 @@ impl BiasDevice for Mock {
             dropped_samples: ending.dropped,
         };
         if ending.panicked() {
-            return Err(libairspy_rs::Error::StreamingThread.to_string());
+            return Err(Error::StreamingThread);
         }
         off
     }
@@ -188,14 +188,10 @@ impl Receiver for Mock {
     fn run(
         &mut self,
         mut callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
-    ) -> Result<(), SourceError> {
+    ) -> Result<(), Error> {
         self.events.borrow_mut().push("start");
         if self.fail_start.pop_front().unwrap_or(false) {
-            // What the production seam makes of a failed `start_rx`.
-            return Err(SourceError::OpenFailed(format!(
-                "start_rx: {}",
-                libairspy_rs::Error::from(TransferError::Stall)
-            )));
+            return Err(TransferError::Stall.into());
         }
         self.report = End::default();
         self.phase = Phase::Live;
@@ -210,10 +206,10 @@ impl Receiver for Mock {
         }
         Ok(())
     }
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError> {
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error> {
         self.changes.push(setting);
         if self.fail_write.pop_front().unwrap_or(false) {
-            return Err(SourceError::TuneFailed("stall".into()));
+            return Err(TransferError::Stall.into());
         }
         Ok(match setting {
             Setting::Frequency(_) => rate,

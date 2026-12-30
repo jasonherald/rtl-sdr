@@ -55,6 +55,21 @@ fn same_hardware_target_preserves_the_partial_block_and_queue() {
     }
 }
 
+/// A change whose own request stalled is reported as that setting's
+/// failure. One whose restart stalled is reported as a failed start.
+fn names_the_failed_step(error: &SourceError, target: Setting, write: bool) -> bool {
+    match (error, target) {
+        (SourceError::OpenFailed(why), _) => !write && why.starts_with("start_rx: "),
+        (SourceError::TuneFailed(why), Setting::Frequency(hz)) => {
+            write && why.starts_with(&format!("Airspy {hz} Hz: "))
+        }
+        (SourceError::InvalidParameter(why), Setting::RateIndex(index)) => {
+            write && why.starts_with(&format!("Airspy rate index {index}: "))
+        }
+        _ => false,
+    }
+}
+
 #[test]
 fn failed_control_or_restart_reapplies_the_previous_setting_with_fresh_iq() {
     for (previous, target) in TARGETS {
@@ -64,7 +79,7 @@ fn failed_control_or_restart_reapplies_the_previous_setting_with_fresh_iq() {
             device.fail_start.push_back(!write);
             let err = Stream::change(&mut slot, &mut device, previous, target)
                 .expect_err("failed change");
-            assert!(!matches!(err, SourceError::TuneRestoreFailed { .. }));
+            assert!(names_the_failed_step(&err, target, write), "{err}");
             assert_eq!(device.changes, [target, previous]);
             let mut stream = slot.expect("recovered");
             assert_eq!(stream.rate, 2_500_000);

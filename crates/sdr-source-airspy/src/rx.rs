@@ -4,7 +4,7 @@
 use super::{
     BLOCK_CHANNEL_BOUND, Counters, PendingBlock, bias::BiasDevice, bridge_transfer, convert_samples,
 };
-use libairspy_rs::{Device, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
+use libairspy_rs::{Device, Error, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
 use sdr_types::{Complex, SourceError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -22,33 +22,39 @@ pub(super) enum Setting {
     RateIndex(u32),
 }
 
+impl Setting {
+    /// What the source reports when the receiver did not take this setting.
+    fn refused(self, error: &Error) -> SourceError {
+        match self {
+            Self::Frequency(hz) => SourceError::TuneFailed(format!("Airspy {hz} Hz: {error}")),
+            Self::RateIndex(index) => {
+                SourceError::InvalidParameter(format!("Airspy rate index {index}: {error}"))
+            }
+        }
+    }
+}
+
 pub(super) trait Receiver: BiasDevice {
     fn run(
         &mut self,
         callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
-    ) -> Result<(), SourceError>;
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError>;
+    ) -> Result<(), Error>;
+    /// Returns the sample rate that is in force afterwards.
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error>;
 }
 
 impl Receiver for Device {
     fn run(
         &mut self,
         mut callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
-    ) -> Result<(), SourceError> {
+    ) -> Result<(), Error> {
         self.start_rx(move |transfer| callback(&transfer.samples, transfer.dropped_samples))
-            .map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))
     }
 
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError> {
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error> {
         match setting {
-            Setting::Frequency(hz) => {
-                self.set_freq(hz)
-                    .map_err(|e| SourceError::TuneFailed(format!("Airspy {hz} Hz: {e}")))?;
-                Ok(rate)
-            }
-            Setting::RateIndex(index) => self.select_samplerate(index).map_err(|e| {
-                SourceError::InvalidParameter(format!("Airspy rate index {index}: {e}"))
-            }),
+            Setting::Frequency(hz) => self.set_freq(hz).map(|()| rate),
+            Setting::RateIndex(index) => self.select_samplerate(index),
         }
     }
 }
@@ -108,7 +114,7 @@ impl Stream {
         let callback_gate = Arc::clone(&gate);
         let callback_dead = Arc::clone(&dead);
         let dropped = Arc::clone(&losses);
-        device.run(move |samples, lost| {
+        let started = device.run(move |samples, lost| {
             dropped.reported(lost);
             // Never wait for the DSP thread. Holding the guard through the
             // nonblocking send prevents a late enqueue across a bias edit.
@@ -123,7 +129,8 @@ impl Stream {
                 callback_dead.store(true, Ordering::Release);
             }
             keep
-        })?;
+        });
+        started.map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))?;
         // The first block of this run is stamped with the session's total,
         // not with zero. Start there, so that only loss after this point
         // moves the marker. The gate is still closed: no block is stamped
@@ -227,7 +234,9 @@ impl Stream {
         rate: u32,
         losses: &Arc<Counters>,
     ) -> Result<Self, SourceError> {
-        let applied = device.apply(setting, rate)?;
+        let applied = device
+            .apply(setting, rate)
+            .map_err(|error| setting.refused(&error))?;
         let stream = Self::start_run(device, applied, Arc::clone(losses))?;
         if !device.streaming() {
             return Err(SourceError::ReadFailed(

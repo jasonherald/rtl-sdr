@@ -17,14 +17,15 @@ fn driver_overrun_is_reported_with_the_next_block_and_in_the_total_of_the_run()
     let (release, released) = mpsc::channel::<()>();
     let (report, reports) = mpsc::channel();
     let mut first = true;
-    device.run(move |_, lost| {
+    let started = device.run(move |_, lost| {
         if std::mem::take(&mut first) {
             // Keep the driver's consumer busy until the radio has overrun it.
             holding.send(()).ok();
             released.recv().ok();
         }
         report.send(lost).is_ok()
-    })?;
+    });
+    started.map_err(|error| SourceError::OpenFailed(error.to_string()))?;
     radio.queue_blocks(1);
     held.recv_timeout(WAIT).expect("the first block");
     radio.flood_blocks(FLOOD_BLOCKS);
@@ -42,7 +43,9 @@ fn driver_overrun_is_reported_with_the_next_block_and_in_the_total_of_the_run()
     let lost = std::iter::from_fn(|| reports.recv_timeout(WAIT).ok()).find(|&lost| lost > 0);
     let lost = lost.expect("a block that reports the overrun");
     assert_eq!(device.end().dropped_samples, None, "known only at the join");
-    device.stop().map_err(SourceError::ReadFailed)?;
+    device
+        .stop()
+        .map_err(|error| SourceError::ReadFailed(error.to_string()))?;
     // The total of the run includes what the blocks reported.
     let total = device.end().dropped_samples.expect("joined");
     assert!(total >= lost, "{total} < {lost}");

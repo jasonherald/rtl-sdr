@@ -17,6 +17,7 @@ mod overrun;
 mod range;
 mod rates;
 mod session;
+mod texts;
 
 /// IQ pairs in one block from the simulated radio, as in one USB transfer.
 const BLOCK_PAIRS: usize = 65_536;
