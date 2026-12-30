@@ -55,9 +55,11 @@ impl Source for RecordingSource {
     }
     fn set_gain_profile(
         &mut self,
-        _manual: bool,
-        _gain_tenths: i32,
+        manual: bool,
+        gain_tenths: i32,
     ) -> Result<(), sdr_types::SourceError> {
+        self.calls
+            .push(format!("set_gain_profile({manual}, {gain_tenths})"));
         Ok(())
     }
 }

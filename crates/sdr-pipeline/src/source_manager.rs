@@ -74,10 +74,10 @@ pub struct IqLossSnapshot {
     pub unplaced_driver: u64,
     /// Loss preceding the most recently enqueued block.
     pub queued: IqLoss,
-    /// Loss preceding the samples in the last nonempty read. When a call
-    /// by the reader makes the source drop what it had queued, as a tune
-    /// that restarts the stream does, this moves to the loss counted so
-    /// far. From there it changes only for loss inside the samples the
+    /// Loss preceding the samples in the last nonempty read. When a change
+    /// by the reader restarts a running stream, as an Airspy tune does, the
+    /// source drops what it had queued and this moves to the loss counted
+    /// so far. From there it changes only for loss inside the samples the
     /// reader receives.
     pub read: IqLoss,
 }

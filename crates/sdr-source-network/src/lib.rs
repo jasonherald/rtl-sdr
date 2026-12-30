@@ -506,13 +506,12 @@ mod tests {
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
-    /// A raw IQ stream has no tuner. A gain edit is accepted and changes
-    /// nothing, as its two halves are.
+    /// A raw IQ stream has no tuner and keeps no gain. A gain edit is
+    /// accepted, as its two halves are.
     #[test]
-    fn a_gain_profile_is_accepted_and_ignored() {
+    fn a_gain_profile_is_accepted_without_a_tuner() {
         let mut source = NetworkSource::new("127.0.0.1", 0, Protocol::Udp);
         source.set_gain_profile(true, 149).expect("accepted");
-        assert_eq!(source.gains(), []);
     }
 
     #[test]

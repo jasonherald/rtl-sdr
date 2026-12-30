@@ -616,6 +616,10 @@ impl RtlTcpSource {
         let shared = self.shared.clone();
         let config = self.config.clone();
 
+        // `Source::iq_loss` keeps a count through a stop, until the next
+        // start. No pump runs here, so nothing else touches the counter.
+        self.shared.rx_dropped_bytes.store(0, Ordering::Relaxed);
+        self.read_dropped_bytes = 0;
         self.shared.shutdown.store(false, Ordering::SeqCst);
         let handle = thread::Builder::new()
             .name("rtl_tcp-client".into())

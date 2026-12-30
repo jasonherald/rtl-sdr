@@ -431,6 +431,31 @@ fn rtl_tcp_session_end_leaves_the_readers_position_to_the_next_read() {
     assert_eq!((passed.live, passed.read), (lost, lost));
 }
 
+/// `Source::iq_loss` keeps a source's count through a stop, until its
+/// next start.
+#[test]
+fn rtl_tcp_keeps_its_loss_count_through_a_stop_and_starts_again_from_zero() {
+    use sdr_pipeline::source_manager::IqLossSnapshot;
+
+    // Nothing listens on this port, so a started client only retries.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port();
+    let mut src = RtlTcpSource::new("127.0.0.1", closed);
+    pump::enqueue(&src.shared, &vec![0u8; RX_BUFFER_SOFT_CAP_BYTES + 100]);
+    let mut pair = [Complex::default()];
+    src.read_samples(&mut pair, std::time::Duration::ZERO)
+        .expect("buffered");
+    src.stop().expect("stopped");
+    let kept = src.iq_loss().expect("the client counts");
+    assert_eq!((kept.live.bridge, kept.read.bridge), (50, 50));
+
+    src.start().expect("started");
+    assert_eq!(src.iq_loss(), Some(IqLossSnapshot::default()));
+    src.stop().expect("stopped");
+}
+
 #[test]
 fn rtl_tcp_waits_for_a_whole_pair_or_manager_exit() {
     use sdr_pipeline::read_contract::{during_wait, idle_read_waits};

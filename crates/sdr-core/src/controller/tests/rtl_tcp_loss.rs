@@ -7,6 +7,7 @@ use crate::messages::{IqLoss, IqRecordingSummary};
 use sdr_source_network::rtl_tcp::RX_BUFFER_SOFT_CAP_BYTES;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::time::Instant;
 
 /// Any I/Q byte. These tests count pairs and do not read them.
 const BYTE: u8 = 0x80;
@@ -95,12 +96,16 @@ impl Link {
 
     /// Reads one block of samples, which an open WAV receives.
     fn block(&mut self) {
-        let before = self.state.diag.iq_samples_read;
+        // The engine counts the pairs it reads and zeroes the count when
+        // it logs its rates, every two seconds. Each attempt starts that
+        // interval again, so the count is this block's on any machine.
+        self.state.diag.iq_samples_read = 0;
         wait_until(|| {
+            self.state.diag.log_at = Instant::now();
             process_iq_block(&mut self.state, &self.tx, &self.fft);
-            (self.state.diag.iq_samples_read > before).then_some(())
+            (self.state.diag.iq_samples_read > 0).then_some(())
         });
-        let pairs = usize::try_from(self.state.diag.iq_samples_read - before).unwrap();
+        let pairs = usize::try_from(self.state.diag.iq_samples_read).unwrap();
         self.unread -= pairs * BYTES_PER_PAIR;
     }
 
