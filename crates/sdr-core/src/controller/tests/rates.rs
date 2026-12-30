@@ -332,6 +332,114 @@ fn a_demod_mode_change_reports_the_new_rate_and_the_span() {
     handle_command(&mut state, &tx, UiToDsp::Stop);
 }
 
+/// A stopped Airspy in WFM whose saved rate is the R2's 10 Msps, which
+/// the Mini that Play opens does not have. The state then holds that rate
+/// and the decimation chosen for it.
+fn mini_with_an_r2_rate_saved() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (mut state, tx, rx) = airspy_selected(10_000_000);
+    handle_command(
+        &mut state,
+        &tx,
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Wfm),
+    );
+    assert_eq!(state.sample_rate, R2_HIGH);
+    assert_eq!(state.frontend.decim_ratio(), 32);
+    (state, tx, rx)
+}
+
+/// ACARS saved the decimation with the rate it was chosen for. Its release
+/// asked for that rate, the Mini gave 6 Msps, and the release applied the
+/// ratio for 10 Msps to it: WFM ran at 187.5 kHz, below its IF rate (#1075).
+#[test]
+fn acars_release_recomputes_decimation_when_the_rate_was_clamped() {
+    let (mut state, tx, rx) = mini_with_an_r2_rate_saved();
+    for command in [UiToDsp::SetAcarsEnabled(true), UiToDsp::Start] {
+        handle_command(&mut state, &tx, command);
+    }
+    assert_eq!(state.sample_rate, MINI_LOW, "the lock's rate on a Mini");
+    let _ = drain(&rx);
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    assert_eq!(state.frontend.decim_ratio(), 16);
+    assert_eq!(state.rates.configured, MINI_HIGH);
+    assert_eq!(
+        last_report(&drain(&rx)),
+        Some((MINI_HIGH / 16.0, MINI_HIGH))
+    );
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+/// The other half of the rule: at the rate it was chosen for, the ratio
+/// from before the lock goes back, also one that the user set by hand.
+#[test]
+fn acars_release_keeps_a_manual_decimation_when_the_rate_matches() {
+    const BY_HAND: u32 = 4;
+    let (mut state, tx, rx) = mini_playing();
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(BY_HAND));
+    let if_rate_hz = state.radio.demod_config().if_sample_rate;
+    assert_ne!(auto_decimation_ratio(MINI_HIGH, if_rate_hz), BY_HAND);
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    assert_eq!(state.sample_rate, MINI_LOW, "the lock's rate on a Mini");
+    let _ = drain(&rx);
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    assert_eq!(state.frontend.decim_ratio(), BY_HAND);
+    assert_eq!(
+        last_report(&drain(&rx)),
+        Some((MINI_HIGH / f64::from(BY_HAND), MINI_HIGH))
+    );
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+/// Orbcomm saves the ratio alone and never touches the rate, but Play can
+/// change the rate under it: the Mini opens at 6 Msps, and the release put
+/// back the ratio for 10 Msps (#1075).
+#[test]
+fn orbcomm_release_recomputes_decimation_when_play_opened_another_rate() {
+    let (mut state, tx, rx) = mini_with_an_r2_rate_saved();
+    handle_set_orbcomm_enabled(&mut state, &tx, true);
+    handle_command(&mut state, &tx, UiToDsp::Start);
+    assert!(state.orbcomm.enabled);
+    assert_eq!(state.sample_rate, MINI_HIGH, "a Mini has no 10 Msps");
+    let _ = drain(&rx);
+
+    handle_set_orbcomm_enabled(&mut state, &tx, false);
+
+    assert_eq!(state.frontend.decim_ratio(), 16);
+    assert_eq!(
+        last_report(&drain(&rx)),
+        Some((MINI_HIGH / 16.0, MINI_HIGH))
+    );
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+/// At the rate it was chosen for, Orbcomm's release puts the ratio back,
+/// also one that the user set by hand.
+#[test]
+fn orbcomm_release_keeps_a_manual_decimation_when_the_rate_matches() {
+    const BY_HAND: u32 = 4;
+    let (mut state, tx, rx) = mini_playing();
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(BY_HAND));
+    let if_rate_hz = state.radio.demod_config().if_sample_rate;
+    assert_ne!(auto_decimation_ratio(MINI_HIGH, if_rate_hz), BY_HAND);
+    handle_set_orbcomm_enabled(&mut state, &tx, true);
+    assert_eq!(state.frontend.decim_ratio(), 1, "the lock's ratio");
+    let _ = drain(&rx);
+
+    handle_set_orbcomm_enabled(&mut state, &tx, false);
+
+    assert_eq!(state.frontend.decim_ratio(), BY_HAND);
+    assert_eq!(
+        last_report(&drain(&rx)),
+        Some((MINI_HIGH / f64::from(BY_HAND), MINI_HIGH))
+    );
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
 #[test]
 fn rtl_tcp_recording_refusal_keeps_the_stream_but_honors_the_saved_index_on_switch() {
     let (mut state, tx, rx) = setup();

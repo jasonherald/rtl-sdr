@@ -168,6 +168,51 @@ pub(in crate::controller) fn auto_decimation_ratio(sample_rate: f64, if_rate: f6
     pow2.clamp(1, sdr_dsp::decim_taps::MAX_RATIO)
 }
 
+/// A frontend decimation with the source rate it divided.
+///
+/// A ratio is a choice for one rate. At another rate it gives another
+/// effective rate, which can lie below the one the demodulator needs. So
+/// a decoder lock that puts back the ratio it found does so only at the
+/// rate the ratio was chosen for (#1075).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::controller) struct PriorDecimation {
+    pub(in crate::controller) ratio: u32,
+    pub(in crate::controller) of_rate_hz: f64,
+}
+
+impl PriorDecimation {
+    /// The ratio for a receiver that runs at `rate_hz` and feeds a
+    /// demodulator that needs `if_rate_hz`: this one at the rate it was
+    /// chosen for, which keeps a manual choice, and the automatic one at
+    /// any other rate.
+    pub(in crate::controller) fn restored_at(self, rate_hz: f64, if_rate_hz: f64) -> u32 {
+        if rate_hz.to_bits() == self.of_rate_hz.to_bits() {
+            self.ratio
+        } else {
+            auto_decimation_ratio(rate_hz, if_rate_hz)
+        }
+    }
+}
+
+/// The frontend decimation of a decoder lock's geometry change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::controller) enum LockDecimation {
+    /// The lock's own ratio, at whatever rate the receiver gives.
+    Forced(u32),
+    /// The ratio from before the lock, for the way back.
+    Restored(PriorDecimation),
+}
+
+impl LockDecimation {
+    /// The ratio to apply once the receiver runs at `rate_hz`.
+    pub(in crate::controller) fn ratio_at(self, rate_hz: f64, if_rate_hz: f64) -> u32 {
+        match self {
+            Self::Forced(ratio) => ratio,
+            Self::Restored(prior) => prior.restored_at(rate_hz, if_rate_hz),
+        }
+    }
+}
+
 /// Largest VFO offset the post-decimation chain can reach without
 /// aliasing: half the effective sample rate (#699).
 pub(in crate::controller) fn vfo_reachable_offset_hz(effective_sample_rate_hz: f64) -> f64 {

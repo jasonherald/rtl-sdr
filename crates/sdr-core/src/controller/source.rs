@@ -36,10 +36,10 @@ pub(super) use settings::{
     handle_set_rtl_agc,
 };
 pub(super) use signal_path::{
-    auto_decimation_ratio, handle_set_dc_blocking, handle_set_fft_enabled, handle_set_fft_rate,
-    handle_set_fft_size, handle_set_iq_correction, handle_set_iq_inversion,
-    handle_set_window_function, on_tune_change, rebuild_frontend, rebuild_vfo_echoing,
-    report_rate_and_span, vfo_reachable_offset_hz,
+    LockDecimation, PriorDecimation, auto_decimation_ratio, handle_set_dc_blocking,
+    handle_set_fft_enabled, handle_set_fft_rate, handle_set_fft_size, handle_set_iq_correction,
+    handle_set_iq_inversion, handle_set_window_function, on_tune_change, rebuild_frontend,
+    rebuild_vfo_echoing, report_rate_and_span, vfo_reachable_offset_hz,
 };
 pub(super) use start::{handle_start, handle_stop};
 use start::{send_start_epilogue, start_audio_sink};

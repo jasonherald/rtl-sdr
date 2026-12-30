@@ -1,5 +1,6 @@
 //! Orbcomm decode tap and the `SetOrbcomm*` command helper.
 
+use super::source::PriorDecimation;
 use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span};
 
 /// What the engine keeps for the Orbcomm decode tap.
@@ -33,12 +34,13 @@ pub(super) struct State {
     /// CR round 1.
     pub(super) geometry: Option<(f64, f64)>,
     /// Frontend decimation ratio saved when Orbcomm forced it to 1
-    /// (see `orbcomm.enabled`'s doc). `Some(ratio)` is the CANONICAL
-    /// "Orbcomm is engaged" signal — mirrors `acars.pre_lock` — and
-    /// is what a disable / `cleanup()` restores the frontend to.
+    /// (see `orbcomm.enabled`'s doc), with the source rate it divided.
+    /// `Some(..)` is the CANONICAL "Orbcomm is engaged" signal — mirrors
+    /// `acars.pre_lock` — and is what a disable / `cleanup()` restores
+    /// the frontend to, if the source still runs at that rate (#1075).
     /// `None` when not engaged. Issue #865, CR round 3 (smoke-test
     /// fix).
-    pub(super) pre_decim: Option<u32>,
+    pub(super) pre_decim: Option<PriorDecimation>,
     /// User-facing enable flag. Gates whether `process_iq_block`
     /// calls `orbcomm_decode_tap` at all. The actual on/off state
     /// (unlike `acars.region`, a config preference).
@@ -380,7 +382,13 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    let prior_decim = state.frontend.decim_ratio();
+    // Saved with the rate it divides: Play can open another rate under
+    // the lock, and the ratio is put back only at its own (#1075).
+    let prior = PriorDecimation {
+        ratio: state.frontend.decim_ratio(),
+        of_rate_hz: state.sample_rate,
+    };
+    let prior_decim = prior.ratio;
     if let Err(e) = force_orbcomm_decim(state, dsp_tx, 1) {
         tracing::warn!("Orbcomm engage: forcing frontend decim=1 failed: {e}");
         // [`force_orbcomm_decim`] mutates in steps: `set_decimation(1)`
@@ -404,7 +412,7 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    state.orbcomm.pre_decim = Some(prior_decim);
+    state.orbcomm.pre_decim = Some(prior);
     state.orbcomm.enabled = true;
     state.orbcomm.bank = None;
     state.orbcomm.init_failed = false;
@@ -430,20 +438,24 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 /// source's rate/center), which doesn't apply here — Orbcomm only
 /// ever forces decimation.
 fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    if let Some(prior_decim) = state.orbcomm.pre_decim.take()
-        && let Err(e) = force_orbcomm_decim(state, dsp_tx, prior_decim)
-    {
-        // Best-effort: the frontend may now sit at whatever decim the
-        // failed rebuild left it at (likely still 1) rather than the
-        // user's prior setting. Still force the logical state off
-        // below so the session can't get stuck with the toggle
-        // latched on — same "ack the intent even when the live
-        // rollback fails" precedent as ACARS's engage/disengage
-        // failure paths.
-        tracing::warn!("Orbcomm disengage: restoring decim={prior_decim} failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!(
-            "Orbcomm disable: could not restore the prior decimation ({prior_decim}): {e}"
-        )));
+    if let Some(prior) = state.orbcomm.pre_decim.take() {
+        // Play can have opened another rate under the lock. The ratio
+        // goes back only at the rate it was chosen for (#1075).
+        let if_rate_hz = state.radio.demod_config().if_sample_rate;
+        let prior_decim = prior.restored_at(state.sample_rate, if_rate_hz);
+        if let Err(e) = force_orbcomm_decim(state, dsp_tx, prior_decim) {
+            // Best-effort: the frontend may now sit at whatever decim the
+            // failed rebuild left it at (likely still 1) rather than the
+            // user's prior setting. Still force the logical state off
+            // below so the session can't get stuck with the toggle
+            // latched on — same "ack the intent even when the live
+            // rollback fails" precedent as ACARS's engage/disengage
+            // failure paths.
+            tracing::warn!("Orbcomm disengage: restoring decim={prior_decim} failed: {e}");
+            let _ = dsp_tx.send(DspToUi::Error(format!(
+                "Orbcomm disable: could not restore the prior decimation ({prior_decim}): {e}"
+            )));
+        }
     }
     state.orbcomm.enabled = false;
     state.orbcomm.bank = None;
@@ -455,7 +467,7 @@ fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 
 /// Set the frontend's decimation ratio and rebuild the frontend + VFO
 /// to match — the same sequence `apply_acars_geometry` uses for its
-/// `target_frontend_decim` step, scoped to just decimation since
+/// decimation step, scoped to just decimation since
 /// Orbcomm doesn't touch source rate or center.
 ///
 /// **Not atomic**: `set_decimation` commits on the live frontend before

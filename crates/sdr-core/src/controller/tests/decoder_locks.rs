@@ -239,7 +239,10 @@ fn acars_engage_refused_while_orbcomm_engaged() {
         (R2_FULL_RATE_HZ, LOCKED_DECIMATION),
         "Orbcomm keeps the receiver"
     );
-    assert_eq!(state.orbcomm.pre_decim, Some(USER_DECIMATION));
+    assert_eq!(
+        state.orbcomm.pre_decim.map(|prior| prior.ratio),
+        Some(USER_DECIMATION)
+    );
     assert!(state.orbcomm.enabled && state.orbcomm.bank.is_some());
 }
 
@@ -495,4 +498,34 @@ fn a_release_that_cannot_restore_locks_again_at_the_rate_the_lock_chose() {
     );
     assert!(state.acars.pre_lock.is_some() && state.acars.bank.is_some());
     assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
+}
+
+/// The lock can run at a lower rate than the user's, where the user's
+/// offset is out of reach and the VFO clamps it. The release puts the
+/// offset back before it rebuilds, so the user's own returns (#699).
+#[test]
+fn an_acars_release_puts_back_the_offset_the_lock_had_to_clamp() {
+    const FAR_OFFSET_HZ: f64 = 4_000_000.0;
+    let (mut state, tx, rx) = r2_playing();
+    european(&mut state, &tx);
+    for command in [
+        UiToDsp::SetDecimation(LOCKED_DECIMATION),
+        UiToDsp::SetVfoOffset(FAR_OFFSET_HZ),
+    ] {
+        handle_command(&mut state, &tx, command);
+    }
+    let events = drain(&rx);
+    assert_eq!(state.channel.vfo_offset, FAR_OFFSET_HZ, "{events:?}");
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    let events = drain(&rx);
+    assert_eq!(state.sample_rate, R2_LOW_RATE_HZ, "{events:?}");
+    assert!(
+        state.channel.vfo_offset < FAR_OFFSET_HZ,
+        "the lock's span cannot reach the offset: {events:?}"
+    );
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    let events = drain(&rx);
+    assert_eq!(state.channel.vfo_offset, FAR_OFFSET_HZ, "{events:?}");
 }
