@@ -58,7 +58,8 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     }
     // The final session total can include overruns after the WAV closed.
     let final_loss = state.source.as_ref().and_then(|source| source.iq_loss());
-    state.iq_loss.observe(final_loss, dsp_tx, true);
+    let now = (state.clock)();
+    state.iq_loss.observe(final_loss, dsp_tx, true, now);
 
     // Snapshot whether the network sink was active BEFORE we
     // stop it so the post-stop status emit reports the right

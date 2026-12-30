@@ -80,8 +80,9 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
 
     match source.read_samples(&mut state.iq_buf[..read_len], SOURCE_READ_WAIT) {
         Ok(ReadOutcome::Idle) => {
-            if state.iq_loss.status_due() {
-                state.iq_loss.observe(source.iq_loss(), dsp_tx, false);
+            let now = (state.clock)();
+            if state.iq_loss.status_due(now) {
+                state.iq_loss.observe(source.iq_loss(), dsp_tx, false, now);
             }
             None
         }
@@ -93,7 +94,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
         }
         Ok(ReadOutcome::Samples { count, .. }) => {
             let loss = source.iq_loss();
-            state.iq_loss.observe(loss, dsp_tx, false);
+            state.iq_loss.observe(loss, dsp_tx, false, (state.clock)());
             let n = count.get();
             state.iq_samples_read = state.iq_samples_read.saturating_add(n as u64);
             log_pipeline_rates(state);

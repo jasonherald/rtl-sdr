@@ -97,8 +97,8 @@ fn airspy_clamped_edit_survives_recording_refusal_reopen_and_switch() {
     handle_command(&mut state, &tx, UiToDsp::Start);
     assert_eq!(state.sample_rate, MINI_HIGH);
     handle_command(&mut state, &tx, rate_request(4, 2_500_000.0));
-    let path = temp_wav("airspy-rate-lock");
-    state.iq_writer = Some(WavWriter::new(&path, 3_000_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("airspy-rate-lock");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 3_000_000, IQ_CHANNELS).unwrap());
     handle_command(&mut state, &tx, rate_request(5, MINI_HIGH));
     let replies = rx
         .try_iter()
@@ -129,7 +129,6 @@ fn airspy_clamped_edit_survives_recording_refusal_reopen_and_switch() {
     }
     assert!(state.running);
     handle_command(&mut state, &tx, UiToDsp::Stop);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -254,8 +253,8 @@ fn rtl_tcp_recording_refusal_keeps_the_stream_but_honors_the_saved_index_on_swit
     let (mut state, tx, rx) = setup();
     handle_command(&mut state, &tx, select_source(1, SourceType::RtlTcp));
     handle_command(&mut state, &tx, UiToDsp::Start);
-    let path = temp_wav("rtl-tcp-rate-lock");
-    state.iq_writer = Some(WavWriter::new(&path, 2_400_000, IQ_CHANNELS).unwrap());
+    let wav = temp_wav("rtl-tcp-rate-lock");
+    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     handle_command(&mut state, &tx, rate_request(0, 1_024_000.0));
     assert_eq!(state.sample_rate, 2_400_000.0);
     assert_eq!(state.configured_sample_rate, 2_400_000.0);
@@ -269,5 +268,4 @@ fn rtl_tcp_recording_refusal_keeps_the_stream_but_honors_the_saved_index_on_swit
     assert_eq!(state.configured_sample_rate, 1_024_000.0);
     assert_eq!(state.sample_rate, 1_024_000.0);
     handle_command(&mut state, &tx, UiToDsp::Stop);
-    std::fs::remove_file(path).unwrap();
 }

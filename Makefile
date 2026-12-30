@@ -12,7 +12,7 @@ CARGO_FLAGS ?= --release
 .PHONY: all build install install-bin install-sherpa-runtime-libs \
         check-cuda-system-libs check-rocm-system-libs build-sherpa-rocm-libs \
         install-icon install-desktop uninstall \
-        test clippy fmt fmt-check \
+        test test-core clippy fmt fmt-check \
         lint deny audit scan clean help
 
 # Runtime library copy targets are conditionally chained into `install`
@@ -135,6 +135,7 @@ help:
 	@echo "  make uninstall           Remove binary, icon, and desktop shortcut"
 	@echo "  make build               Build release binary only"
 	@echo "  make test                Run all workspace tests"
+	@echo "  make test-core           Run the sdr-core tests alone (FILTER=<name> narrows the run)"
 	@echo "  make lint                Run all checks (fmt, clippy, test, deny, audit)"
 	@echo "  make scan                Run SonarQube scan"
 	@echo "  make clean               Remove build artifacts"
@@ -402,6 +403,16 @@ uninstall:
 
 test:
 	$(CARGO) test --workspace
+
+# sdr-core depends on sdr-transcription, which builds only when exactly
+# one backend feature is chosen. `cargo test -p sdr-core` chooses none
+# and stops at a compile_error!. This target chooses the Whisper CPU
+# backend, which needs no GPU toolkit. FILTER narrows the run to the
+# tests whose name contains it:
+#
+#     make test-core FILTER=airspy
+test-core:
+	$(CARGO) test -p sdr-core --features sdr-transcription/whisper-cpu $(FILTER)
 
 clippy:
 	$(CARGO) clippy --all-targets --workspace -- -D warnings
