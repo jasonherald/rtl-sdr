@@ -334,6 +334,103 @@ fn rx_dropped_bytes_is_observable() {
     assert_eq!(src.rx_dropped_bytes(), 100);
 }
 
+/// #1062 — the pairs that a full buffer discards are lost by the app, and
+/// are reported as the bridge's loss. They are always the oldest in the
+/// buffer, so everything still buffered follows the gap: the loss is ahead
+/// of the reader until the next read that returns samples.
+#[test]
+fn rtl_tcp_overflow_is_reported_as_bridge_loss() {
+    use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, ReadOutcome};
+    use std::time::Duration;
+
+    const DROPPED_PAIRS: u64 = 50;
+    const DROPPED_BYTES: usize = 100;
+    let lost = |pairs| IqLoss {
+        driver: 0,
+        bridge: pairs,
+    };
+    let mut src = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
+    let shared = src.shared.clone();
+    // The source counts, and has lost nothing.
+    assert_eq!(src.iq_loss(), Some(IqLossSnapshot::default()));
+
+    pump::enqueue(&shared, &vec![0u8; RX_BUFFER_SOFT_CAP_BYTES]);
+    let mut pair = [Complex::default()];
+    let mut read = |src: &mut RtlTcpSource| {
+        let outcome = src.read_samples(&mut pair, Duration::ZERO);
+        assert_eq!(outcome.expect("buffered"), ReadOutcome::from_count(1));
+    };
+    read(&mut src);
+    assert_eq!(src.iq_loss(), Some(IqLossSnapshot::default()));
+
+    // One pair fills the buffer again. The rest does not fit.
+    pump::enqueue(&shared, &[0xFFu8; 2 + DROPPED_BYTES]);
+    let ahead = IqLossSnapshot {
+        live: lost(DROPPED_PAIRS),
+        queued: lost(DROPPED_PAIRS),
+        ..Default::default()
+    };
+    assert_eq!(src.iq_loss(), Some(ahead));
+    assert_eq!(ahead.total(), lost(DROPPED_PAIRS));
+
+    read(&mut src);
+    let passed = IqLossSnapshot {
+        read: lost(DROPPED_PAIRS),
+        ..ahead
+    };
+    assert_eq!(src.iq_loss(), Some(passed));
+
+    // A read that returns nothing moves nothing.
+    shared.rx_buf.lock().unwrap().clear();
+    pump::enqueue(
+        &shared,
+        &vec![0u8; RX_BUFFER_SOFT_CAP_BYTES + DROPPED_BYTES],
+    );
+    shared.rx_buf.lock().unwrap().clear();
+    let outcome = src.read_samples(&mut pair, Duration::ZERO);
+    assert_eq!(outcome.expect("empty"), ReadOutcome::Idle);
+    let again = IqLossSnapshot {
+        live: lost(2 * DROPPED_PAIRS),
+        queued: lost(2 * DROPPED_PAIRS),
+        read: lost(DROPPED_PAIRS),
+        ..Default::default()
+    };
+    assert_eq!(src.iq_loss(), Some(again));
+}
+
+/// A session that ends empties the buffer on the client's own thread.
+/// That does not move the reader: a count taken after a read names the
+/// loss before those samples. The next read that returns samples moves it.
+#[test]
+fn rtl_tcp_session_end_leaves_the_readers_position_to_the_next_read() {
+    use sdr_pipeline::source_manager::{IqLoss, ReadOutcome};
+
+    const DROPPED_BYTES: usize = 100;
+    let lost = IqLoss {
+        driver: 0,
+        bridge: 50,
+    };
+    let mut src = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
+    let shared = src.shared.clone();
+    pump::enqueue(
+        &shared,
+        &vec![0u8; RX_BUFFER_SOFT_CAP_BYTES + DROPPED_BYTES],
+    );
+    end_session(&shared);
+    let ahead = src.iq_loss().expect("the client counts");
+    assert_eq!(
+        (ahead.live, ahead.queued, ahead.read),
+        (lost, lost, IqLoss::default())
+    );
+
+    pump::enqueue(&shared, &[0u8; 2]);
+    let mut pair = [Complex::default()];
+    let outcome = src.read_samples(&mut pair, std::time::Duration::ZERO);
+    assert_eq!(outcome.expect("a pair"), ReadOutcome::from_count(1));
+    let passed = src.iq_loss().expect("the client counts");
+    assert_eq!((passed.live, passed.read), (lost, lost));
+}
+
 #[test]
 fn rtl_tcp_waits_for_a_whole_pair_or_manager_exit() {
     use sdr_pipeline::read_contract::{during_wait, idle_read_waits};

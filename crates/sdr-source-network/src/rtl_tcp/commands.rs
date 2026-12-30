@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::sync::atomic::Ordering;
 
-use sdr_pipeline::source_manager::{ReadOutcome, Source};
+use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, ReadOutcome, Source};
 use sdr_server_rtltcp::protocol::{Command, CommandOp};
 use sdr_types::{Complex, SourceError};
 
@@ -411,7 +411,34 @@ impl Source for RtlTcpSource {
             );
         }
         rx.drain(..take_bytes);
+        if take_pairs > 0 {
+            // Still under the lock, and after the wait, which releases
+            // it: the pump may have dropped bytes meanwhile.
+            self.read_dropped_bytes = self.shared.rx_dropped_bytes.load(Ordering::Relaxed);
+        }
         Ok(ReadOutcome::from_count(take_pairs))
+    }
+
+    /// The pairs that the full receive buffer discarded, as the app's own
+    /// loss. The buffer drops its oldest bytes, so a drop is ahead of
+    /// everything that is still buffered, the newest block included.
+    ///
+    /// Pairs that the network lost while the client was disconnected are
+    /// not counted: nobody knows how many they were. A session that ends
+    /// empties the buffer on the client's own thread, and `read` waits
+    /// for the next read that returns samples.
+    fn iq_loss(&self) -> Option<IqLossSnapshot> {
+        let lost = |bytes: u64| IqLoss {
+            driver: 0,
+            bridge: bytes / super::BYTES_PER_IQ_PAIR,
+        };
+        let dropped = lost(self.shared.rx_dropped_bytes.load(Ordering::Relaxed));
+        Some(IqLossSnapshot {
+            live: dropped,
+            unplaced_driver: 0,
+            queued: dropped,
+            read: lost(self.read_dropped_bytes),
+        })
     }
 
     /// Route the workspace-wide "set gain" message to the remote dongle

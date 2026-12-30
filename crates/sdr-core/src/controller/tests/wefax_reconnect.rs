@@ -10,7 +10,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const ORIGINAL: u32 = 14_230_000;
 const PASS: u32 = 137_900_000;
 
-fn wait_until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+pub(super) fn wait_until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         if let Some(value) = poll() {
@@ -21,7 +21,7 @@ fn wait_until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn accept_receiver(listener: &TcpListener, state: &DspState) -> TcpStream {
+pub(super) fn accept_receiver(listener: &TcpListener, state: &DspState) -> TcpStream {
     let (mut peer, _) = wait_until(|| listener.accept().ok());
     peer.set_nonblocking(false).unwrap();
     peer.set_read_timeout(Some(TIMEOUT)).unwrap();

@@ -220,6 +220,9 @@ fn classify_pump_read(
 /// I/Q so the next session doesn't rewind the consumer with pre-drop
 /// samples, and rearm the edge-triggered overflow warning so a stall in
 /// the next session logs again.
+///
+/// The cleared I/Q is not counted as lost. It is part of the gap that
+/// the disconnect leaves, and nobody knows how long that gap is.
 pub(super) fn end_session(shared: &SharedState) {
     if let Ok(mut sink) = shared.command_sink.lock() {
         *sink = None;

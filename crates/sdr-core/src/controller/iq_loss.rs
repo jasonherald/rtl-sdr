@@ -27,6 +27,18 @@ pub(super) struct Status {
     updated: Option<Instant>,
     sampled: Option<Instant>,
     recording: Recording,
+    earlier: Earlier,
+}
+
+/// What the receivers lost that this session has replaced, as Retry
+/// replaces an `rtl_tcp` client. A receiver counts from zero, and the
+/// session and an open WAV go on.
+#[derive(Clone, Copy, Default)]
+struct Earlier {
+    /// Loss that had a position. A replaced receiver goes with its queue,
+    /// so all of it precedes every sample of the next receiver.
+    placed: IqLoss,
+    unplaced_driver: u64,
 }
 
 impl Status {
@@ -42,18 +54,55 @@ impl Status {
         });
     }
 
+    /// The receiver's count as the session's: with what the receivers
+    /// before it lost.
+    fn session(&self, current: Option<IqLossSnapshot>) -> Option<IqLossSnapshot> {
+        let Earlier {
+            placed,
+            unplaced_driver,
+        } = self.earlier;
+        current.map(|now| IqLossSnapshot {
+            live: now.live.plus(placed),
+            unplaced_driver: now.unplaced_driver.saturating_add(unplaced_driver),
+            queued: now.queued.plus(placed),
+            read: now.read.plus(placed),
+        })
+    }
+
+    /// Call for a receiver that has stopped and that another replaces in
+    /// this session, with its final count. The exact total is reported.
+    pub fn carry(
+        &mut self,
+        ended: Option<IqLossSnapshot>,
+        tx: &mpsc::Sender<DspToUi>,
+        now: Instant,
+    ) {
+        self.observe(ended, tx, true, now);
+        if let Some(total) = self.session(ended) {
+            self.earlier = Earlier {
+                placed: total.live,
+                unplaced_driver: total.unplaced_driver,
+            };
+        }
+    }
+
     pub fn begin(&mut self, current: Option<IqLossSnapshot>) {
         self.recording = Recording {
-            opened: current.unwrap_or_default().live,
+            opened: self.session(current).unwrap_or_default().live,
             ..Default::default()
         };
     }
 
     pub fn written(&mut self, current: Option<IqLossSnapshot>) {
-        if let Some(snapshot) = current {
+        if let Some(snapshot) = self.session(current) {
             self.recording.first.get_or_insert(snapshot.read);
             self.recording.last = snapshot.read;
         }
+    }
+
+    /// What the open WAV has lost, when its receiver's count is `end`.
+    fn recorded(&self, end: Option<IqLossSnapshot>) -> IqLoss {
+        self.recording.lost(self.session(end).unwrap_or_default())
     }
 
     /// Even an unchanged snapshot advances the idle sampling deadline.
@@ -70,7 +119,7 @@ impl Status {
         now: Instant,
     ) {
         self.sampled = Some(now);
-        let Some(snapshot) = current else {
+        let Some(snapshot) = self.session(current) else {
             return;
         };
         let lost = snapshot.total();
@@ -127,10 +176,7 @@ impl Recording {
                 .max(self.opened.bridge)
                 .max(self.last.bridge),
         });
-        IqLoss {
-            driver: gaps.driver.saturating_add(tail.driver),
-            bridge: gaps.bridge.saturating_add(tail.bridge),
-        }
+        gaps.plus(tail)
     }
 }
 
@@ -149,7 +195,7 @@ pub(super) fn stop_recording(
     let now = (state.clock)();
     state.iq_loss.observe(current, tx, true, now);
     let summary = IqRecordingSummary {
-        lost: state.iq_loss.recording.lost(current.unwrap_or_default()),
+        lost: state.iq_loss.recorded(current),
         write_error,
     };
     let _ = tx.send(DspToUi::IqRecordingStopped(summary));
@@ -229,6 +275,70 @@ mod tests {
             too_early + REPORT_INTERVAL,
         );
         assert_eq!(reported(&rx), [0, 1, 3]);
+    }
+
+    /// The final count of a receiver whose queue and reader have passed
+    /// all the loss that it placed.
+    fn ended(live: IqLoss, unplaced_driver: u64) -> IqLossSnapshot {
+        IqLossSnapshot {
+            live,
+            unplaced_driver,
+            queued: live,
+            read: live,
+        }
+    }
+
+    #[test]
+    fn replaced_receivers_stay_in_the_session_and_their_unplaced_loss_out_of_the_wav() {
+        let now = Instant::now();
+        let (mut status, tx, rx) = opened(now);
+        // Each receiver counts from zero, and the WAV gets a block from each.
+        let fresh = Some(IqLossSnapshot::default());
+        status.begin(fresh);
+        status.written(fresh);
+        let first = IqLoss {
+            driver: 7,
+            bridge: 3,
+        };
+        status.carry(Some(ended(first, 5)), &tx, now);
+        status.written(fresh);
+        // A receiver that counts nothing adds nothing, and keeps the rest.
+        status.carry(None, &tx, now);
+        let second = IqLoss {
+            driver: 2,
+            bridge: 1,
+        };
+        status.carry(Some(ended(second, 4)), &tx, now);
+        status.written(fresh);
+        status.observe(fresh, &tx, true, now);
+        // The session: 7 + 5 driver pairs, then 2 + 4 more.
+        assert_eq!(reported(&rx), [0, 12, 18]);
+        assert_eq!(status.recorded(fresh), first.plus(second));
+    }
+
+    /// The queue of the receiver in use overran before the WAV opened, and
+    /// again before it closed. No block was written.
+    #[test]
+    fn a_wav_opened_after_a_replacement_excludes_the_overrun_before_it() {
+        let overrun = |bridge| IqLossSnapshot {
+            live: IqLoss { driver: 0, bridge },
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let (mut status, tx, _rx) = opened(now);
+        let earlier = IqLoss {
+            driver: 0,
+            bridge: 4,
+        };
+        status.carry(Some(ended(earlier, 0)), &tx, now);
+        status.begin(Some(overrun(1)));
+        assert_eq!(
+            status.recorded(Some(overrun(3))),
+            IqLoss {
+                driver: 0,
+                bridge: 2
+            }
+        );
     }
 
     #[test]

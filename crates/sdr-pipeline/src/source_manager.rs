@@ -53,6 +53,15 @@ impl IqLoss {
             bridge: self.bridge.saturating_sub(baseline.bridge),
         }
     }
+
+    /// Both counts together, as for two receivers of one session.
+    #[must_use]
+    pub fn plus(self, more: Self) -> Self {
+        Self {
+            driver: self.driver.saturating_add(more.driver),
+            bridge: self.bridge.saturating_add(more.bridge),
+        }
+    }
 }
 
 /// Cumulative loss at three positions along a buffered IQ stream.
@@ -65,10 +74,11 @@ pub struct IqLossSnapshot {
     pub unplaced_driver: u64,
     /// Loss preceding the most recently enqueued block.
     pub queued: IqLoss,
-    /// Loss preceding the samples in the last nonempty read. When the
-    /// source drops what it had queued, as for a tune that restarts the
-    /// stream, this moves to the loss counted so far. From there it changes
-    /// only for loss inside the samples the reader receives.
+    /// Loss preceding the samples in the last nonempty read. When a call
+    /// by the reader makes the source drop what it had queued, as a tune
+    /// that restarts the stream does, this moves to the loss counted so
+    /// far. From there it changes only for loss inside the samples the
+    /// reader receives.
     pub read: IqLoss,
 }
 
