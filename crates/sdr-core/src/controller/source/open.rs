@@ -1,8 +1,9 @@
 //! Open a receiver: create it, replay the persisted settings, tune and start.
 
 use super::{
-    AirspyUnit, DEVICE_INDEX, DspState, DspToUi, RtlSdrSource, RtlTcpConnectionState, Source,
-    SourceType, auto_decimation_ratio, bias, mpsc, rebuild_frontend, rebuild_vfo_echoing,
+    AirspyUnit, DEVICE_INDEX, DspState, DspToUi, PriorDecimation, RtlSdrSource,
+    RtlTcpConnectionState, Source, SourceType, auto_decimation_ratio, bias, mpsc, rebuild_frontend,
+    rebuild_vfo_echoing,
 };
 
 /// Dispatch the persisted RTL-SDR settings that the driver programs
@@ -374,12 +375,17 @@ pub(in crate::controller) fn open_source(
 
     // Auto-adjust decimation for the source's actual sample rate. An
     // Orbcomm lock armed before Play holds the ratio at 1, because its
-    // decoder needs the whole span, and its release chooses the ratio
-    // for this rate (#901). ACARS puts its own ratio back after the
+    // decoder needs the whole span (#901). The choice made here is then
+    // what its release gives back (#1219). ACARS does both after the
     // start.
     let if_rate = state.radio.demod_config().if_sample_rate;
     let auto_decim = auto_decimation_ratio(state.sample_rate, if_rate);
-    if state.orbcomm.pre_decim.is_none() && auto_decim != state.frontend.decim_ratio() {
+    if let Some(prior) = state.orbcomm.pre_decim.as_mut() {
+        *prior = PriorDecimation {
+            ratio: auto_decim,
+            of_rate_hz: state.sample_rate,
+        };
+    } else if auto_decim != state.frontend.decim_ratio() {
         tracing::info!(auto_decim, "auto-adjusting decimation for source rate");
         let _ = state.frontend.set_decimation(auto_decim);
     }

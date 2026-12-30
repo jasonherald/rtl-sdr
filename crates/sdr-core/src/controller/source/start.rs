@@ -2,8 +2,8 @@
 
 use super::{
     AudioSinkType, DspState, DspToUi, LockDecimation, NetworkSinkStatus, Source,
-    acars_lock_rate_hz, apply_acars_geometry, mpsc, open_source, report_rate_and_span,
-    restore_pre_lock_geometry, stop_source,
+    acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, mpsc, open_source,
+    report_rate_and_span, restore_pre_lock_geometry, stop_source,
 };
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
@@ -121,7 +121,12 @@ fn reassert_acars_geometry_post_start(
     // into the locked state. Then drop the bank for
     // lazy-rebuild at the now-coherent live rate.
     // Per CR rounds 4+8 on PR #584.
-    if state.acars.pre_lock.is_some() {
+    if let Some(snapshot) = state.acars.pre_lock.as_mut() {
+        // Without the lock, this Play would have replaced the stopped
+        // frontend's ratio with the automatic one. Save that before the
+        // reassert, whose failure path gives the snapshot back (#1219).
+        let if_rate_hz = state.radio.demod_config().if_sample_rate;
+        snapshot.frontend_decim = auto_decimation_ratio(snapshot.source_rate_hz, if_rate_hz);
         // Use the active region's center, not
         // the US-6 default — for non-US regions
         // the post-Start reassert would otherwise

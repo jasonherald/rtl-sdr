@@ -13,6 +13,8 @@ use super::recording_acars::MiniLikeSource;
 use super::*;
 use crate::acars_airband_lock::{AcarsEnableError, AcarsRegion};
 
+mod play;
+
 /// The two sample rates an Airspy R2 offers.
 const R2_RATES_HZ: [f64; 2] = [2_500_000.0, 10_000_000.0];
 const R2_FULL_RATE_HZ: f64 = 10_000_000.0;
@@ -23,6 +25,8 @@ const AIRBAND_HZ: std::ops::Range<f64> = 118_000_000.0..137_000_000.0;
 /// chooses 32 for WFM at the R2's full rate, so a release that worked the
 /// ratio out again would not give this one back.
 const USER_DECIMATION: u32 = 8;
+/// The decimation that Play chooses for WFM at the R2's full rate.
+const WFM_DECIMATION_AT_FULL_RATE: u32 = 32;
 /// Both locks run the frontend undecimated.
 const LOCKED_DECIMATION: u32 = 1;
 /// Middle of the Orbcomm downlink band: a full-rate span around it holds
@@ -340,12 +344,13 @@ fn orbcomm_engage_and_release_echo_the_effective_rate() {
 
 /// The lock can be engaged before Play. Start then opens the receiver and
 /// puts the lock back on it, and a later release has to widen the spectrum
-/// again.
+/// again. It gives back the ratio that Play chose, not the one set by hand
+/// while stopped (#1219).
 #[test]
 fn play_under_the_acars_lock_and_the_release_after_it_report_rate_and_span() {
     let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
     european(&mut state, &tx);
-    let user_decimation = state.frontend.decim_ratio();
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(USER_DECIMATION));
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
     let events = drain(&rx);
     assert!(state.acars.pre_lock.is_some(), "{events:?}");
@@ -362,7 +367,7 @@ fn play_under_the_acars_lock_and_the_release_after_it_report_rate_and_span() {
     assert_eq!(
         report_before_reply(&drain(&rx)),
         Some((
-            R2_FULL_RATE_HZ / f64::from(user_decimation),
+            R2_FULL_RATE_HZ / f64::from(WFM_DECIMATION_AT_FULL_RATE),
             R2_FULL_RATE_HZ
         ))
     );

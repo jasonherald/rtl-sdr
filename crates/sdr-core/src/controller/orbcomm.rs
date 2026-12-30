@@ -38,6 +38,8 @@ pub(super) struct State {
     /// `Some(..)` is the CANONICAL "Orbcomm is engaged" signal — mirrors
     /// `acars.pre_lock` — and is what a disable / `cleanup()` restores
     /// the frontend to, if the source still runs at that rate (#1075).
+    /// A Play under the lock replaces it with the automatic ratio for
+    /// the rate it opened (#1219).
     /// `None` when not engaged. Issue #865, CR round 3 (smoke-test
     /// fix).
     pub(super) pre_decim: Option<PriorDecimation>,
@@ -382,8 +384,8 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    // Saved with the rate it divides: Play can open another rate under
-    // the lock, and the ratio is put back only at its own (#1075).
+    // Saved with the rate it divides, because the ratio is put back only
+    // at its own (#1075).
     let prior = PriorDecimation {
         ratio: state.frontend.decim_ratio(),
         of_rate_hz: state.sample_rate,
@@ -439,8 +441,9 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 /// ever forces decimation.
 fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     if let Some(prior) = state.orbcomm.pre_decim.take() {
-        // Play can have opened another rate under the lock. The ratio
-        // goes back only at the rate it was chosen for (#1075).
+        // The ratio goes back only at the rate it was chosen for (#1075).
+        // Play saved its own choice if it opened the receiver under the
+        // lock (#1219).
         let if_rate_hz = state.radio.demod_config().if_sample_rate;
         let ratio = prior.restored_at(state.sample_rate, if_rate_hz);
         if let Err(e) = force_orbcomm_decim(state, dsp_tx, ratio) {

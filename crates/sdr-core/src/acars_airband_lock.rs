@@ -265,8 +265,9 @@ pub struct PreLockSnapshot {
     /// source-type-change auto-disable to verify the user
     /// is restoring to the same kind of source.
     pub source_type: SourceType,
-    /// Frontend decimation ratio prior to engage, chosen for
-    /// `source_rate_hz`. The controller puts it back on disengage
+    /// Frontend decimation ratio for `source_rate_hz`: the one found at
+    /// engage, or the automatic one once a Play has opened the receiver
+    /// under the lock (#1219). The controller puts it back on disengage
     /// if the receiver gives that rate again, which keeps a manual
     /// choice. At another rate it uses the automatic ratio (#1075).
     pub frontend_decim: u32,
