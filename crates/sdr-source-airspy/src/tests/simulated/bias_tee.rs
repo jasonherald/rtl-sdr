@@ -67,7 +67,7 @@ fn failed_live_bias_on_switches_power_off_and_keeps_playing() -> Result<(), Sour
     radio.fail_next(Command::GpioWrite, TransferError::Stall);
     let error = source.set_bias_tee(true).expect_err("stalled");
     assert!(
-        matches!(&error, SourceError::TuneFailed(why) if why.contains("bias-T switched off")),
+        matches!(&error, SourceError::AntennaPower { state: PowerState::Off, cause } if cause.contains("bias-T switched off")),
         "{error}"
     );
     // A failed transfer can still have changed the GPIO.

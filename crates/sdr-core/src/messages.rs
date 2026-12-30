@@ -811,8 +811,12 @@ pub enum UiToDsp {
     },
     /// Select the receiver for the next Airspy open.
     SetAirspyUnit(AirspyUnit),
-    /// Enumerate connected Airspy devices; the controller answers
-    /// with [`DspToUi::AirspyDeviceList`]. Per #848 phase 5.
+    /// Enumerate connected Airspy devices. The answer is a
+    /// [`DspToUi::AirspyDeviceList`] from a scan thread, so it can arrive
+    /// after the answers to later commands. A request during a running
+    /// scan starts no second thread: that thread answers, scans once more
+    /// and answers again, so the last answer is of a scan that started
+    /// after the request. Per #848 phase 5.
     RefreshAirspyDevices,
     /// Set the upconverter offset in Hz (0 = none). Hardware tunes to
     /// `display frequency + offset`; every other layer stays in

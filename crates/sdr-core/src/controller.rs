@@ -145,6 +145,9 @@ fn dsp_thread_main(
         }
     };
 
+    // Only this thread scans the real USB bus for Airspy units.
+    state.unit_scan = unit_scan::UnitScan::connected();
+
     run_controller(&mut state, &dsp_tx, &ui_rx, &fft_shared);
 }
 
@@ -224,6 +227,7 @@ mod source;
 mod sstv;
 mod teardown;
 mod transcription;
+mod unit_scan;
 mod wefax;
 
 use acars::{
@@ -376,6 +380,8 @@ struct DspState {
     file_looping: bool,
     /// Power preferences and acknowledgements for the current USB session.
     bias: bias::Power,
+    /// Lists the connected Airspy units on a thread of its own.
+    unit_scan: unit_scan::UnitScan,
     /// Upconverter offset in Hz — replayed to the source on every
     /// open so the setting survives stop/start (#848 phase 4).
     converter_offset_hz: f64,
@@ -876,6 +882,7 @@ impl DspState {
             file_path: std::path::PathBuf::new(),
             file_looping: false,
             bias: bias::Power::new(),
+            unit_scan: unit_scan::UnitScan::unavailable(),
             converter_offset_hz: 0.0,
             airspy_unit: crate::messages::AirspyUnit::default(),
             direct_sampling_mode: 0,

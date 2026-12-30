@@ -13,7 +13,7 @@ mod selection;
 use super::gain::ProgramError;
 use super::rx::Setting;
 use libairspy_rs::{Error, ErrorKind, SelectionError};
-use sdr_types::SourceError;
+use sdr_types::{PowerState, SourceError};
 
 /// Hz → MHz divisor for user-facing frequency text.
 const HERTZ_PER_MHZ: f64 = 1_000_000.0;
@@ -181,9 +181,17 @@ impl From<Failure> for SourceError {
             | Failure::Refused {
                 setting: Setting::Frequency(_),
                 ..
-            }
-            | Failure::PowerOn { .. }
-            | Failure::PowerOff(_) => Self::TuneFailed(text),
+            } => Self::TuneFailed(text),
+            // Power is off only if an OFF request was acknowledged after
+            // the failure.
+            Failure::PowerOn { off: Ok(()), .. } => Self::AntennaPower {
+                state: PowerState::Off,
+                cause: text,
+            },
+            Failure::PowerOn { off: Err(_), .. } | Failure::PowerOff(_) => Self::AntennaPower {
+                state: PowerState::Unknown,
+                cause: text,
+            },
             Failure::Refused {
                 setting: Setting::RateIndex(_),
                 ..
@@ -256,6 +264,8 @@ mod tests {
 
     const SERIAL: u64 = 0x0123_4567_89AB_CDEF;
     const STALL: &str = "endpoint stalled";
+    /// A frequency inside the tuner's range.
+    const TUNED_HZ: u32 = 100_000_000;
     /// Every kind that the driver has, and the words of the four that the
     /// user can do something about.
     const KINDS: [(ErrorKind, Option<&str>); 12] = [
@@ -338,7 +348,7 @@ mod tests {
             error: SelectionError::NoMatch,
         };
         let tune = Failure::StartTune {
-            display_hz: 100_000_000.0,
+            display_hz: f64::from(TUNED_HZ),
             error: stalled(),
         };
         vec![
@@ -350,7 +360,7 @@ mod tests {
             tune,
             Failure::GainSetup(ProgramError::MixerAgc(stalled())),
             Failure::Start(stalled()),
-            refused(Setting::Frequency(100_000_000)),
+            refused(Setting::Frequency(TUNED_HZ)),
             refused(Setting::RateIndex(0)),
             Failure::PowerOff(stalled()),
             Failure::Ended("Airspy RX ended. unplugged".to_owned()),
@@ -442,6 +452,36 @@ mod tests {
             let own = failure.to_string();
             assert!(text(failure).ends_with(&own), "{own}");
         }
+    }
+
+    /// A failed bias-T request is no failed tune. Its error says what is
+    /// known about antenna power: off only if an OFF request was
+    /// acknowledged after the failure.
+    #[test]
+    fn a_failed_bias_request_says_what_is_known_about_antenna_power() {
+        let known = |failure: Failure| match SourceError::from(failure) {
+            SourceError::AntennaPower { state, .. } => Some(state),
+            _ => None,
+        };
+        let on = |off| Failure::PowerOn {
+            error: stalled(),
+            off,
+        };
+        assert_eq!(known(on(Ok(()))), Some(PowerState::Off));
+        assert_eq!(known(on(Err(stalled()))), Some(PowerState::Unknown));
+        assert_eq!(
+            known(Failure::PowerOff(stalled())),
+            Some(PowerState::Unknown)
+        );
+        // A tune that the receiver refuses is still a failed tune.
+        let tune = Failure::Refused {
+            setting: Setting::Frequency(TUNED_HZ),
+            error: stalled(),
+        };
+        assert!(matches!(
+            SourceError::from(tune),
+            SourceError::TuneFailed(_)
+        ));
     }
 
     #[test]

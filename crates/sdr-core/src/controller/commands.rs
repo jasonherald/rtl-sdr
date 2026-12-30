@@ -115,7 +115,7 @@ fn route_device(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToD
         UiToDsp::SetFilePath(path) => source::handle_set_file_path(state, path),
         UiToDsp::SetFileLooping(looping) => source::handle_set_file_looping(state, dsp_tx, looping),
         UiToDsp::SetAirspyUnit(unit) => source::handle_set_airspy_unit(state, dsp_tx, unit),
-        UiToDsp::RefreshAirspyDevices => source::handle_refresh_airspy_devices(dsp_tx),
+        UiToDsp::RefreshAirspyDevices => source::handle_refresh_airspy_devices(state, dsp_tx),
         UiToDsp::DisconnectRtlTcp => source::handle_disconnect_rtl_tcp(state, dsp_tx),
         UiToDsp::RetryRtlTcpNow => source::handle_retry_rtl_tcp_now(state, dsp_tx),
         UiToDsp::RetryRtlTcpWithTakeover => {

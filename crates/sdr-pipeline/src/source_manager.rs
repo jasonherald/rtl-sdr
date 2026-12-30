@@ -219,6 +219,9 @@ pub trait Source: Send {
     }
 
     /// Enable or disable the receiver's bias tee (powers an inline LNA).
+    /// A request that the receiver did not acknowledge returns
+    /// [`SourceError::AntennaPower`], which says whether power is known to
+    /// be off afterwards.
     fn set_bias_tee(&mut self, _enabled: bool) -> Result<(), SourceError> {
         Ok(())
     }

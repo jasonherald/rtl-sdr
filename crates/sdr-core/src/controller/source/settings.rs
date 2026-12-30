@@ -61,9 +61,12 @@ pub(in crate::controller) fn handle_set_file_looping(
 }
 
 /// A failed scan carries no evidence that a saved selection disappeared.
-pub(in crate::controller) fn handle_refresh_airspy_devices(dsp_tx: &mpsc::Sender<DspToUi>) {
-    let result = sdr_source_airspy::list_device_serials().map_err(|e| e.to_string());
-    let _ = dsp_tx.send(DspToUi::AirspyDeviceList(result));
+/// The scan runs on a thread of its own (#1099), which sends the answer.
+pub(in crate::controller) fn handle_refresh_airspy_devices(
+    state: &DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+) {
+    state.unit_scan.request(dsp_tx);
 }
 
 /// Handler for `UiToDsp::SetDirectSampling`, extracted from `handle_command`

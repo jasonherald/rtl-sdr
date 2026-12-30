@@ -3,7 +3,7 @@
 
 use super::{DEVICE_INDEX, DspState, DspToUi, Source, SourceType, mpsc};
 use crate::messages::{AirspyUnit, BiasPreferences, BiasTeeStatus, ShutdownReport};
-use sdr_types::SourceError;
+use sdr_types::{PowerState, SourceError};
 
 #[derive(Default)]
 pub(super) struct Power {
@@ -140,13 +140,26 @@ fn acknowledge(
     enabled: bool,
     tx: &mpsc::Sender<DspToUi>,
 ) -> Option<bool> {
-    if let Err(error) = result {
-        let _ = tx.send(DspToUi::Error(format!(
-            "Bias-T change unconfirmed. {error}"
-        )));
-        return None;
+    match result {
+        Ok(()) => Some(enabled),
+        // The receiver confirmed OFF after the failure. Its own account
+        // says so, and the switch may show off.
+        Err(
+            error @ SourceError::AntennaPower {
+                state: PowerState::Off,
+                ..
+            },
+        ) => {
+            let _ = tx.send(DspToUi::Error(error.to_string()));
+            Some(false)
+        }
+        Err(error) => {
+            let _ = tx.send(DspToUi::Error(format!(
+                "Bias-T change unconfirmed. {error}"
+            )));
+            None
+        }
     }
-    Some(enabled)
 }
 
 fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
