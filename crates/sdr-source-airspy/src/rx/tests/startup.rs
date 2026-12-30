@@ -37,7 +37,11 @@ fn bias_failure_or_an_early_rx_exit_never_returns_a_stream() {
             .start(true, |_| Ok(2_500_000), Stream::start)
             .err()
             .expect("setup failed");
-        let expected = if failed_on { "GPIO" } else { "disconnected" };
+        let expected = if failed_on {
+            "device busy"
+        } else {
+            "disconnected"
+        };
         assert!(err.to_string().contains(expected), "{err}");
     }
 }

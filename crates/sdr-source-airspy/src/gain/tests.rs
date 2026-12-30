@@ -1,5 +1,9 @@
 use super::*;
+use libairspy_rs::TransferError;
 use std::cell::RefCell;
+
+/// The driver's text for the failure that the mock gives a write.
+const STALLED: &str = "endpoint stalled";
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 struct Stages {
@@ -20,11 +24,11 @@ struct Mock {
 }
 
 impl Mock {
-    fn write(&self, apply: impl FnOnce(&mut Stages)) -> Result<(), String> {
+    fn write(&self, apply: impl FnOnce(&mut Stages)) -> Result<(), Error> {
         let n = self.writes.get() + 1;
         self.writes.set(n);
         if self.stalls.contains(&n) {
-            return Err(format!("USB stalled at {n}"));
+            return Err(TransferError::Stall.into());
         }
         apply(&mut self.stages.borrow_mut());
         Ok(())
@@ -32,7 +36,7 @@ impl Mock {
 }
 
 impl GainDevice for Mock {
-    fn linearity(&self, step: u8) -> Result<(), String> {
+    fn linearity(&self, step: u8) -> Result<(), Error> {
         self.write(|s| s.mixer_agc = false)?;
         self.write(|s| s.lna_agc = false)?;
         self.write(|s| s.vga = step)?;
@@ -40,11 +44,11 @@ impl GainDevice for Mock {
         self.write(|s| s.lna = step)
     }
 
-    fn enable_lna_agc(&self) -> Result<(), String> {
+    fn enable_lna_agc(&self) -> Result<(), Error> {
         self.write(|s| s.lna_agc = true)
     }
 
-    fn enable_mixer_agc(&self) -> Result<(), String> {
+    fn enable_mixer_agc(&self) -> Result<(), Error> {
         self.write(|s| s.mixer_agc = true)
     }
 }
@@ -67,6 +71,16 @@ fn writes(profile: Profile) -> usize {
     if profile.manual { 5 } else { 7 }
 }
 
+/// How an error names the write of `profile` that failed, counted from 1:
+/// five writes of the linearity preset, then one for each AGC loop.
+fn stage(profile: Profile, write: usize) -> String {
+    match write {
+        ..=5 => format!("linearity step {}: ", profile.step),
+        6 => "LNA AGC: ".to_owned(),
+        _ => "mixer AGC: ".to_owned(),
+    }
+}
+
 fn transitions() -> [(Profile, Profile); 3] {
     let manual = Profile::default();
     let auto = Profile {
@@ -87,7 +101,11 @@ fn airspy_every_partial_write_restores_all_stages_and_allows_retry() {
             let (mut gain, device) = live(previous, vec![fail]);
             let before = device.stages.borrow().clone();
             let err = gain.update(Some(&device), request).unwrap_err();
-            assert!(err.to_string().contains("USB stalled"));
+            assert!(
+                matches!(&err, SourceError::InvalidParameter(why)
+                    if why.starts_with(&stage(request, fail)) && why.contains(STALLED)),
+                "{err}"
+            );
             assert_eq!(*device.stages.borrow(), before);
             assert_eq!(device.writes.get(), fail + writes(previous));
             assert_eq!(gain.preference, previous);
@@ -108,7 +126,12 @@ fn airspy_failed_restore_invalidates_the_session_until_reopen() {
         for fail in 1..=writes(previous) {
             let (mut gain, device) = live(previous, vec![writes(request), writes(request) + fail]);
             let err = gain.update(Some(&device), request).unwrap_err();
-            assert!(matches!(err, SourceError::GainRestoreFailed { .. }));
+            assert!(
+                matches!(&err, SourceError::GainRestoreFailed { change, restore }
+                    if change.starts_with(&stage(request, writes(request)))
+                        && restore.starts_with(&stage(previous, fail))),
+                "{err}"
+            );
             assert_eq!(gain.preference, previous);
             assert_eq!(gain.confirmed, None);
             assert!(matches!(
@@ -121,12 +144,12 @@ fn airspy_failed_restore_invalidates_the_session_until_reopen() {
 }
 
 impl BiasDevice for Mock {
-    fn bias(&self, enabled: bool) -> Result<(), String> {
+    fn bias(&self, enabled: bool) -> Result<(), Error> {
         assert!(!enabled, "unexpected bias-T enable");
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), Error> {
         Ok(())
     }
 
@@ -174,8 +197,9 @@ fn airspy_start_programs_all_stages_before_rx_and_aborts_on_any_stall() {
                 assert!(result.is_ok());
             } else {
                 assert!(!started);
+                let named = format!("Airspy gain setup failed: {}", stage(profile, fail));
                 assert!(matches!(result, Err(SourceError::OpenFailed(e))
-                    if e.contains("gain setup failed") && e.contains("USB stalled")));
+                    if e.starts_with(&named) && e.contains(STALLED)));
             }
         }
     }

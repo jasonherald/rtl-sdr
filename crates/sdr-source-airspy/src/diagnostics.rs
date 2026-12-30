@@ -2,13 +2,13 @@
 //! can confirm receiver OFF, and worker diagnostics can arrive during join.
 
 use super::{Counters, bias::BiasDevice};
-use libairspy_rs::{RxRetryCause, RxStopReason, RxTermination, TransferError};
+use libairspy_rs::{Error, RxRetryCause, RxStopReason, RxTermination, TransferError};
 
 #[derive(Clone, Default)]
 pub(super) struct End {
     pub reason: Option<RxStopReason>,
     pub worker_panicked: bool,
-    pub off_error: Option<String>,
+    pub off_error: Option<Error>,
     pub drain_timed_out: bool,
     pub dropped_samples: Option<u64>,
 }
@@ -18,7 +18,7 @@ impl From<RxTermination> for End {
         Self {
             reason: Some(end.reason),
             worker_panicked: end.worker_panicked,
-            off_error: end.receiver_off_error.map(|e| e.to_string()),
+            off_error: end.receiver_off_error,
             drain_timed_out: end.drain_timed_out,
             dropped_samples: end.dropped_samples,
         }
@@ -42,7 +42,7 @@ impl End {
     }
 
     /// Report independent failures discovered during teardown.
-    fn cleanup(&self, stop: Result<(), String>) -> Result<(), String> {
+    fn cleanup(&self, stop: Result<(), Error>) -> Result<(), String> {
         let mut issues = Vec::new();
         if self.worker_panicked
             && !matches!(
@@ -58,20 +58,31 @@ impl End {
         if let Err(error) = stop {
             issues.push(format!("receiver OFF unconfirmed ({error})"));
             if let Some(first) = &self.off_error
-                && first != &error
+                && !same_failure(first, &error)
             {
                 issues.push(format!("first OFF failure ({first})"));
             }
         } else if let Some(first) = &self.off_error {
             // A successful owner retry confirms OFF even though the first
             // automatic OFF error remains in the driver report.
-            tracing::warn!(first, "Airspy receiver OFF succeeded on retry");
+            tracing::warn!(%first, "Airspy receiver OFF succeeded on retry");
         }
         if issues.is_empty() {
             Ok(())
         } else {
             Err(issues.join(". "))
         }
+    }
+}
+
+/// Whether the owner's receiver-OFF request failed in the same way as the
+/// one that the driver had sent itself. The report then names the failure
+/// once. Two USB transfer errors are the same if the transfer failed in
+/// the same way, and any other two errors if they are the same variant.
+fn same_failure(first: &Error, second: &Error) -> bool {
+    match (first, second) {
+        (Error::Transfer(first), Error::Transfer(second)) => first == second,
+        _ => std::mem::discriminant(first) == std::mem::discriminant(second),
     }
 }
 
@@ -159,18 +170,22 @@ mod tests {
             reason: Some(RxStopReason::Requested),
             worker_panicked: true,
             drain_timed_out: true,
-            off_error: Some("USB failure".into()),
+            off_error: Some(TransferError::Fault.into()),
             ..Default::default()
         };
         assert!(end.cause().is_none());
         let error = end
-            .cleanup(Err("USB failure".into()))
+            .cleanup(Err(TransferError::Fault.into()))
             .expect_err("OFF failed");
-        for detail in ["worker panicked", "cancellation timed out", "USB failure"] {
+        for detail in [
+            "worker panicked",
+            "cancellation timed out",
+            "hardware fault",
+        ] {
             assert_eq!(error.matches(detail).count(), 1);
         }
         let recovered = End {
-            off_error: Some("retry succeeded".into()),
+            off_error: Some(TransferError::Fault.into()),
             ..Default::default()
         };
         assert!(recovered.cause().is_none());
@@ -180,7 +195,7 @@ mod tests {
     #[test]
     fn airspy_primary_worker_panic_is_not_repeated_as_a_cleanup_error() {
         // After a worker panic the driver's stop never returns `Ok`.
-        let stop = libairspy_rs::Error::StreamingThread.to_string();
+        let stop = Error::StreamingThread.to_string();
         for reason in [RxStopReason::ReaderPanicked, RxStopReason::ConsumerPanicked] {
             let end = End {
                 reason: Some(reason),
@@ -188,9 +203,30 @@ mod tests {
                 ..Default::default()
             };
             assert!(end.cause().expect("RX failed").contains("panicked"));
-            let error = end.cleanup(Err(stop.clone())).expect_err("panic reported");
+            let error = end
+                .cleanup(Err(Error::StreamingThread))
+                .expect_err("panic reported");
             assert!(!error.contains("panicked"), "{error}");
             assert_eq!(error.matches(&stop).count(), 1, "{error}");
         }
+    }
+
+    /// The driver's own OFF request can fail with a transfer error, or
+    /// with a length that does not match. The owner's stop can also report
+    /// a worker panic instead.
+    #[test]
+    fn airspy_off_failures_are_the_same_by_variant_and_by_transfer_error() {
+        let stall = || Error::from(TransferError::Stall);
+        let fault = || Error::from(TransferError::Fault);
+        let length = |actual| Error::TransferLengthMismatch {
+            expected: 0,
+            actual,
+        };
+        assert!(same_failure(&stall(), &stall()));
+        assert!(!same_failure(&stall(), &fault()));
+        assert!(!same_failure(&stall(), &Error::StreamingThread));
+        assert!(!same_failure(&length(1), &fault()));
+        // The variant decides, not what it holds.
+        assert!(same_failure(&length(1), &length(2)));
     }
 }

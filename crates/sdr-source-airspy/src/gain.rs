@@ -3,27 +3,37 @@
 
 use super::bias::{BiasDevice, Session};
 use super::{Device, FIRST_TIME_LINEARITY_STEP, SourceError};
+use libairspy_rs::Error;
 
 pub(super) trait GainDevice {
-    fn linearity(&self, step: u8) -> Result<(), String>;
-    fn enable_lna_agc(&self) -> Result<(), String>;
-    fn enable_mixer_agc(&self) -> Result<(), String>;
+    fn linearity(&self, step: u8) -> Result<(), Error>;
+    fn enable_lna_agc(&self) -> Result<(), Error>;
+    fn enable_mixer_agc(&self) -> Result<(), Error>;
 }
 
 impl GainDevice for Device {
-    fn linearity(&self, step: u8) -> Result<(), String> {
+    fn linearity(&self, step: u8) -> Result<(), Error> {
         self.set_linearity_gain(step)
-            .map_err(|e| format!("linearity step {step}: {e}"))
     }
 
-    fn enable_lna_agc(&self) -> Result<(), String> {
-        self.set_lna_agc(true).map_err(|e| format!("LNA AGC: {e}"))
+    fn enable_lna_agc(&self) -> Result<(), Error> {
+        self.set_lna_agc(true)
     }
 
-    fn enable_mixer_agc(&self) -> Result<(), String> {
+    fn enable_mixer_agc(&self) -> Result<(), Error> {
         self.set_mixer_agc(true)
-            .map_err(|e| format!("mixer AGC: {e}"))
     }
+}
+
+/// The request of a preset that failed, with the driver's error.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ProgramError {
+    #[error("linearity step {step}: {error}")]
+    Linearity { step: u8, error: Error },
+    #[error("LNA AGC: {0}")]
+    LnaAgc(Error),
+    #[error("mixer AGC: {0}")]
+    MixerAgc(Error),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,13 +74,16 @@ impl Profile {
         )
     }
 
-    fn program(self, device: &impl GainDevice) -> Result<(), String> {
+    fn program(self, device: &impl GainDevice) -> Result<(), ProgramError> {
         // Even in automatic mode the VGA is manual. Rebuild its baseline
         // along with both stage gains before enabling the two AGCs.
-        device.linearity(self.step)?;
+        let step = self.step;
+        device
+            .linearity(step)
+            .map_err(|error| ProgramError::Linearity { step, error })?;
         if !self.manual {
-            device.enable_lna_agc()?;
-            device.enable_mixer_agc()?;
+            device.enable_lna_agc().map_err(ProgramError::LnaAgc)?;
+            device.enable_mixer_agc().map_err(ProgramError::MixerAgc)?;
         }
         Ok(())
     }
@@ -100,7 +113,10 @@ impl GainState {
         if let Err(change) = request.program(device) {
             if let Err(restore) = previous.program(device) {
                 self.confirmed = None;
-                return Err(SourceError::GainRestoreFailed { change, restore });
+                return Err(SourceError::GainRestoreFailed {
+                    change: change.to_string(),
+                    restore: restore.to_string(),
+                });
             }
             return Err(SourceError::InvalidParameter(format!(
                 "{change}. Previous Airspy gain restored"

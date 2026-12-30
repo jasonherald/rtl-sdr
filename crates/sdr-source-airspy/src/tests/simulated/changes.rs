@@ -2,6 +2,7 @@
 //! restarts RX on the same handle. A failed one restores the previous
 //! setting, also with a new run.
 use super::*;
+use crate::rx::Setting;
 
 const PLAYING_HZ: f64 = 100_000_000.0;
 
@@ -76,6 +77,12 @@ fn adapter_commits_only_successful_changes_and_discards_stale_iq_on_rollback()
             };
             assert_eq!((change.held)(&source), held, "{case}");
             assert_eq!((change.sent)(&radio), sent, "{case}");
+            // The new run settles by this rate, and the next change
+            // restarts from it. A request for the setting that is in force
+            // sends nothing and returns it.
+            let tuned = Setting::Frequency(source.hardware_freq_hz(source.frequency)?);
+            let running = source.change_if_open(tuned, tuned)?.expect("open");
+            assert_eq!(f64::from(running), source.sample_rate, "{case}");
             // `playing` left IQ unread. This asserts that none of it is
             // read, before it feeds the new run.
             receive_after(&radio, &mut source, settling)?;

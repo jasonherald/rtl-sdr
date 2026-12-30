@@ -10,6 +10,7 @@ repository.workspace = true
 sdr-types.workspace = true
 sdr-pipeline.workspace = true
 libairspy-rs.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

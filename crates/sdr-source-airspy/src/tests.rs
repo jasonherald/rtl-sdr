@@ -370,7 +370,14 @@ fn bias_request_cannot_follow_a_changed_or_unknown_serial() {
 
 mod power {
     use super::bias::{BiasDevice, Session};
+    use libairspy_rs::{Error, TransferError};
     use std::cell::{Cell, RefCell};
+
+    /// The driver's text for the failure that the mock gives each request:
+    /// bias-T ON stalls, bias-T OFF faults, and the stop finds the receiver
+    /// unplugged.
+    const ON_FAILED: &str = "endpoint stalled";
+    const STOP_FAILED: &str = "device disconnected";
 
     #[derive(Default)]
     struct Mock {
@@ -384,24 +391,24 @@ mod power {
         fn streaming(&self) -> bool {
             true
         }
-        fn bias(&self, enabled: bool) -> Result<(), String> {
+        fn bias(&self, enabled: bool) -> Result<(), Error> {
             self.calls
                 .borrow_mut()
                 .push(if enabled { "ON" } else { "OFF" });
             if enabled && self.fail_on {
-                return Err("ON stalled".into());
+                return Err(TransferError::Stall.into());
             }
             if !enabled && self.off_failures.get() > 0 {
                 self.off_failures.set(self.off_failures.get() - 1);
-                return Err("OFF stalled".into());
+                return Err(TransferError::Fault.into());
             }
             Ok(())
         }
 
-        fn stop(&mut self) -> Result<(), String> {
+        fn stop(&mut self) -> Result<(), Error> {
             self.calls.borrow_mut().push("stop");
             if self.fail_rx {
-                return Err("RX stalled".into());
+                return Err(TransferError::Disconnected.into());
             }
             Ok(())
         }
@@ -459,7 +466,7 @@ mod power {
         let mut session = Session::new(&mock, None);
         session.set_bias(true).expect("ON");
         let error = session.shutdown().expect_err("unconfirmed").to_string();
-        assert!(error.contains("OFF unconfirmed") && error.contains("RX stalled"));
+        assert!(error.contains("OFF unconfirmed") && error.contains(STOP_FAILED));
         assert!(
             mock.calls
                 .borrow()
@@ -489,9 +496,9 @@ mod power {
 
     #[test]
     fn startup_and_cleanup_errors_remain_distinguishable() {
-        for failure in ["configure", "ON stalled", "RX failed"] {
+        for failure in ["configure", ON_FAILED, "RX failed"] {
             let mock = Mock {
-                fail_on: failure == "ON stalled",
+                fail_on: failure == ON_FAILED,
                 fail_rx: true,
                 ..Mock::default()
             };
@@ -515,7 +522,7 @@ mod power {
             assert!(
                 matches!(result,
                     Err(super::SourceError::StartCleanupFailed {start, cleanup})
-                    if start.contains(failure) && cleanup.contains("RX stalled")
+                    if start.contains(failure) && cleanup.contains(STOP_FAILED)
                 ),
                 "expected a distinct release error for {failure}"
             );

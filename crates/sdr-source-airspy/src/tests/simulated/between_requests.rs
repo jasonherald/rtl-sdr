@@ -6,7 +6,7 @@ use super::*;
 use crate::bias::{BiasDevice, Session};
 use crate::diagnostics::End;
 use crate::rx::{Receiver, Setting, Stream};
-use libairspy_rs::{Device, conversion::Samples};
+use libairspy_rs::{Device, Error, conversion::Samples};
 
 const RATE: u32 = 2_500_000;
 const PREVIOUS_HZ: u32 = 100_000_000;
@@ -39,13 +39,13 @@ impl BiasDevice for Stepped<'_> {
     fn streaming(&self) -> bool {
         self.device.streaming()
     }
-    fn bias(&self, enabled: bool) -> Result<(), String> {
+    fn bias(&self, enabled: bool) -> Result<(), Error> {
         if let (true, Some(step)) = (enabled, self.before_bias_on) {
             step(self.radio, &self.device);
         }
         self.device.bias(enabled)
     }
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), Error> {
         self.device.stop()
     }
 }
@@ -54,10 +54,10 @@ impl Receiver for Stepped<'_> {
     fn run(
         &mut self,
         callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
-    ) -> Result<(), SourceError> {
+    ) -> Result<(), Error> {
         self.device.run(callback)
     }
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError> {
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error> {
         if let Some(step) = self.before_apply.take() {
             step(self.radio);
         }

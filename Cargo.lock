@@ -3196,6 +3196,7 @@ dependencies = [
  "libairspy-rs",
  "sdr-pipeline",
  "sdr-types",
+ "thiserror 2.0.24",
  "tracing",
 ]
 

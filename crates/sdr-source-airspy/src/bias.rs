@@ -2,12 +2,14 @@
 //! the interval between configuring the receiver and starting its RX workers.
 
 use super::diagnostics::{self, End};
-use libairspy_rs::device::Device;
+use libairspy_rs::{Error, device::Device};
 use sdr_types::SourceError;
 
+/// The driver's errors cross this seam as they are. Whoever reports one
+/// decides what it means and how it reads.
 pub(super) trait BiasDevice {
-    fn bias(&self, enabled: bool) -> Result<(), String>;
-    fn stop(&mut self) -> Result<(), String>;
+    fn bias(&self, enabled: bool) -> Result<(), Error>;
+    fn stop(&mut self) -> Result<(), Error>;
     fn streaming(&self) -> bool;
     fn end(&self) -> End {
         End::default()
@@ -22,12 +24,12 @@ impl BiasDevice for Device {
         self.is_streaming()
     }
 
-    fn bias(&self, enabled: bool) -> Result<(), String> {
-        self.set_rf_bias(enabled).map_err(|e| e.to_string())
+    fn bias(&self, enabled: bool) -> Result<(), Error> {
+        self.set_rf_bias(enabled)
     }
 
-    fn stop(&mut self) -> Result<(), String> {
-        self.stop_rx().map_err(|e| e.to_string())
+    fn stop(&mut self) -> Result<(), Error> {
+        self.stop_rx()
     }
 }
 

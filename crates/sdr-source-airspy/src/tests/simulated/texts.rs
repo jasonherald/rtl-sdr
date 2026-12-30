@@ -4,7 +4,7 @@
 //! adapter passes it on unchanged.
 use super::*;
 use crate::gain::{GainDevice, GainState, Profile};
-use libairspy_rs::Device;
+use libairspy_rs::{Device, Error};
 
 const PLAYING_HZ: u32 = 100_000_000;
 const OTHER_HZ: u32 = 107_000_000;
@@ -58,14 +58,14 @@ impl StallsAtAgc<'_> {
 }
 
 impl GainDevice for StallsAtAgc<'_> {
-    fn linearity(&self, step: u8) -> Result<(), String> {
+    fn linearity(&self, step: u8) -> Result<(), Error> {
         self.device.linearity(step)
     }
-    fn enable_lna_agc(&self) -> Result<(), String> {
+    fn enable_lna_agc(&self) -> Result<(), Error> {
         self.arm(Command::SetLnaAgc);
         self.device.enable_lna_agc()
     }
-    fn enable_mixer_agc(&self) -> Result<(), String> {
+    fn enable_mixer_agc(&self) -> Result<(), Error> {
         self.arm(Command::SetMixerAgc);
         self.device.enable_mixer_agc()
     }
