@@ -12,15 +12,6 @@ const RATE: u32 = 2_500_000;
 const PREVIOUS_HZ: u32 = 100_000_000;
 const REQUESTED_HZ: u32 = 107_000_000;
 
-/// A request for a frequency without a converter: the one on display is
-/// the tuner's.
-fn tuned_to(tuner_hz: u32) -> Request {
-    Request::Frequency {
-        tuner_hz,
-        display_hz: f64::from(tuner_hz),
-    }
-}
-
 struct Stepped<'a> {
     device: Device,
     radio: &'a SimulatedRadio,
@@ -108,8 +99,8 @@ fn rollback_does_not_write_the_previous_setting_to_a_receiver_that_did_not_stop(
     let error = Stream::change(
         &mut slot,
         &mut device,
-        tuned_to(PREVIOUS_HZ),
-        tuned_to(REQUESTED_HZ),
+        Request::direct(PREVIOUS_HZ),
+        Request::direct(REQUESTED_HZ),
     )
     .expect_err("RX did not start");
     assert!(

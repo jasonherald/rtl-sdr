@@ -3,6 +3,7 @@
 
 use super::{Counters, Halt, bias::BiasDevice, failure::plain};
 use libairspy_rs::{Error, RxRetryCause, RxStopReason, RxTermination, TransferError};
+use std::sync::OnceLock;
 
 #[derive(Clone, Default)]
 pub(super) struct End {
@@ -151,16 +152,18 @@ fn retry(cause: RxRetryCause) -> String {
 }
 
 /// Keep the two outcomes separate. A clean join can follow a failed transfer.
-/// `halt` is why the callback of the run stopped it, if it did.
+/// `halt` is where the callback of the run records why it stopped it. The
+/// callback can still run until the join, so the record is read after it.
 pub(super) fn join(
     device: &mut impl BiasDevice,
     losses: Option<&Counters>,
-    halt: Option<Halt>,
+    halt: Option<&OnceLock<Halt>>,
 ) -> (Option<String>, Result<(), String>) {
     let stop = device.stop();
+    let end = device.end();
     let end = End {
-        halt,
-        ..device.end()
+        halt: halt.and_then(OnceLock::get).copied(),
+        ..end
     };
     if let Some(losses) = losses {
         losses.joined(end.dropped_samples);
@@ -175,7 +178,7 @@ pub(super) fn join(
 pub(super) fn pause(
     device: &mut impl BiasDevice,
     losses: &Counters,
-    halt: Option<Halt>,
+    halt: Option<&OnceLock<Halt>>,
 ) -> Result<(), String> {
     match join(device, Some(losses), halt) {
         (Some(cause), Err(cleanup)) => Err(format!("{cause}. {cleanup}")),

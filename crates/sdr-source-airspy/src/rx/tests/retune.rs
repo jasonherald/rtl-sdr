@@ -1,20 +1,21 @@
 use super::*;
 
-/// The targets of these tests are whole megahertz and whole Msps.
-const MILLION: u32 = 1_000_000;
+/// Hertz in a megahertz, and samples a second in a megasample a second.
+const MILLION: f64 = 1_000_000.0;
 
 #[test]
 fn successful_changes_exclude_the_partial_block_queue_and_late_callbacks() {
     for (previous, target) in TARGETS {
         let (mut device, mut slot) = pending();
+        let stream_rate = slot.as_ref().expect("started").rate;
         let rate =
             Stream::change(&mut slot, &mut device, asked(previous), asked(target)).expect("change");
         assert_eq!(
             rate,
-            if target == Setting::RateIndex(0) {
-                10_000_000
-            } else {
-                2_500_000
+            match target {
+                Setting::RateIndex(index) => rate_of(index),
+                // A tune keeps the rate that the run started at.
+                Setting::Frequency(_) => stream_rate,
             }
         );
         assert_eq!(device.changes, [target]);
@@ -68,14 +69,16 @@ fn names_the_failed_step(error: &SourceError, target: Setting, write: bool) -> b
         (SourceError::OpenFailed(why), _) => {
             !write && why.starts_with("Could not start reception: ")
         }
-        // The targets are whole megahertz, and without a converter the
-        // frequency on display is the tuner's.
+        // Without a converter the frequency on display is the tuner's.
         (SourceError::TuneFailed(why), Setting::Frequency(hz)) => {
-            write && why.starts_with(&format!("{}.000 MHz: ", hz / MILLION))
+            write && why.starts_with(&format!("{:.3} MHz: ", f64::from(hz) / MILLION))
         }
         (SourceError::InvalidParameter(why), Setting::RateIndex(index)) => {
-            let msps = rate_of(index) / MILLION;
-            write && why.starts_with(&format!("Could not set the sample rate to {msps}.0 Msps: "))
+            let msps = f64::from(rate_of(index)) / MILLION;
+            write
+                && why.starts_with(&format!(
+                    "Could not set the sample rate to {msps:.1} Msps: "
+                ))
         }
         _ => false,
     }

@@ -4,7 +4,7 @@
 use super::*;
 
 const PLAYING_HZ: f64 = 100_000_000.0;
-/// Less than a hertz from `PLAYING_HZ`, as a step of Doppler correction is.
+/// Rounds to the same tuner hertz as `PLAYING_HZ`.
 const SAME_HERTZ: f64 = PLAYING_HZ + 0.25;
 
 /// One live change, with the setting before and after it.
@@ -107,7 +107,7 @@ fn adapter_preserves_effective_rate_and_iq_on_equivalent_requests() -> Result<()
     source.stop()
 }
 
-/// A display frequency less than a hertz from the one in force is the same
+/// A display frequency that rounds to the tuner hertz in force is the same
 /// tuner frequency, and so the same request. The receiver is not asked
 /// again, and the run goes on.
 #[test]

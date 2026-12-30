@@ -191,8 +191,8 @@ fn bridge_delivers_float32_blocks_in_order() {
 #[test]
 fn bridge_drops_block_and_counts_when_channel_full() {
     // Bound of 1, prefilled: the DSP is "behind". The bridge must
-    // drop (keep streaming = true) and count, never block the
-    // driver's consumer thread.
+    // drop the block, keep the run going (`Ok`) and count, never block
+    // the driver's consumer thread.
     let (tx, rx) = std::sync::mpsc::sync_channel::<PendingBlock>(1);
     let dropped = Counters::default();
     assert_eq!(

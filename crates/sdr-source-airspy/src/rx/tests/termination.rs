@@ -56,7 +56,7 @@ fn defensive_fallbacks_name_a_stop_that_the_driver_did_not_explain() {
 const QUEUED_READS: usize = 4;
 
 #[test]
-fn airspy_dead_callback_never_delivers_stale_partial_iq() {
+fn airspy_halted_callback_never_delivers_stale_partial_iq() {
     let (mut receiver, mut source) = live_adapter();
     assert!(!receiver.callbacks[0](&Samples::Int16(&[1, 2]), 0));
     // The driver records a callback stop once the callback has returned.
@@ -72,6 +72,33 @@ fn airspy_dead_callback_never_delivers_stale_partial_iq() {
     );
     // The read has reported the end, so the stop does not repeat it.
     stop(&mut source, receiver).expect("clean stop");
+}
+
+/// The callback can still run while the owner stops the run. A block of
+/// the wrong format that arrives then ends the run as one that arrives
+/// earlier does, and reads the same.
+#[test]
+fn a_format_halt_during_the_stop_or_the_pause_is_still_named() {
+    const FORMAT: &str = "Airspy RX ended. unexpected sample format";
+    let racing = || {
+        let (mut receiver, source) = live_adapter();
+        receiver.late = Late::Int16;
+        receiver.ending = Ending::of(RxStopReason::Callback);
+        (receiver, source)
+    };
+
+    let (receiver, mut source) = racing();
+    let err = stop(&mut source, receiver).expect_err("ended RX");
+    assert_eq!(err.to_string(), FORMAT);
+
+    let (mut receiver, mut source) = racing();
+    let (old, new) = TARGETS[0];
+    let err = Stream::change(&mut source.stream, &mut receiver, asked(old), asked(new))
+        .expect_err("ended RX");
+    assert!(
+        matches!(&err, SourceError::TuneRestoreFailed { restore, .. } if restore == FORMAT),
+        "{err}"
+    );
 }
 
 #[test]

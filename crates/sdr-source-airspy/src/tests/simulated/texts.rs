@@ -183,6 +183,49 @@ fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceE
     Ok(())
 }
 
+/// Each of the two rates is named. The words around them are the shared
+/// error's, which speaks of a frequency for every failed restore.
+#[test]
+fn rate_change_that_cannot_be_undone_names_both_rates() -> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetSamplerate, 2);
+    assert_eq!(
+        text(source.set_sample_rate(OTHER_RATE_HZ)),
+        format!(
+            "invalid parameter: Could not set the sample rate to 10.0 Msps: {STALL}. Restoring \
+             the previous frequency also failed (invalid parameter: Could not set the sample \
+             rate to 2.5 Msps: {STALL})"
+        )
+    );
+    Ok(())
+}
+
+/// A change of the converter offset moves the tuner and keeps the
+/// frequency on display. When the playing receiver does not take it, the
+/// text names the frequency on display, for the new tuner frequency and
+/// for the previous one.
+#[test]
+fn refused_converter_change_names_the_frequency_on_display() -> Result<(), SourceError> {
+    let refused = format!("tune failed: 100.000 MHz: {STALL}");
+
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(text(source.set_converter_offset(CONVERTER_HZ)), refused);
+    // The receiver was asked for the sum, and then for the previous one.
+    assert_eq!(tunes(&radio), [220_000_000, PLAYING_HZ]);
+
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetFreq, 2);
+    assert_eq!(
+        text(source.set_converter_offset(CONVERTER_HZ)),
+        format!("{refused}. Restoring the previous frequency also failed ({refused})")
+    );
+    Ok(())
+}
+
 /// A receiver behind a converter, playing on a shortwave frequency.
 fn playing_shortwave(radio: &SimulatedRadio) -> Result<AirspySource, SourceError> {
     /// Another shortwave frequency than the one that the tests tune to.
@@ -207,7 +250,7 @@ fn refused_tune_under_a_converter_names_the_frequency_on_display() -> Result<(),
     // The receiver was asked for the sum, and then for the previous one.
     assert_eq!(tunes(&radio), [134_200_000, 127_100_000]);
 
-    // The scanner's tune, which starts a new run at any frequency.
+    // The tune that starts a new run at any frequency.
     let radio = SimulatedRadio::r2();
     let mut source = playing_shortwave(&radio)?;
     stall(&radio, Command::SetFreq, 1);

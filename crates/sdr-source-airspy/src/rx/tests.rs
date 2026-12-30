@@ -76,6 +76,15 @@ enum Phase {
     Ended,
 }
 
+/// The block that races the owner's stop.
+#[derive(Default, Clone, Copy)]
+enum Late {
+    #[default]
+    Float32,
+    /// 16-bit samples, as from a driver at fault.
+    Int16,
+}
+
 /// What a receiver-OFF request that failed returns.
 fn off_refused() -> Error {
     TransferError::Fault.into()
@@ -91,6 +100,7 @@ struct Mock {
     fail_write: VecDeque<bool>,
     fail_start: VecDeque<bool>,
     failed_on: bool,
+    late: Late,
     /// How the run in progress ends: at the owner's stop, or before it when
     /// the test calls `end_run`. The stop that joins the run takes it, and
     /// leaves only the OFF failures that are still to come.
@@ -163,7 +173,10 @@ impl BiasDevice for Mock {
     fn stop(&mut self) -> Result<(), Error> {
         self.events.borrow_mut().push("stop");
         if let Some(callback) = self.callbacks.last_mut() {
-            callback(&Samples::Float32(&[-1.0, -1.0]), 0);
+            match self.late {
+                Late::Float32 => callback(&Samples::Float32(&[-1.0, -1.0]), 0),
+                Late::Int16 => callback(&Samples::Int16(&[-1, -1]), 0),
+            };
         }
         if self.phase == Phase::Live && self.ending.reason != RxStopReason::Requested {
             // The failure is found at the stop.
@@ -234,14 +247,22 @@ fn rate_of(index: u32) -> u32 {
     if index == 0 { 10_000_000 } else { 2_500_000 }
 }
 
-/// The request that sends `setting`, as a user without a converter makes
-/// it: the frequency on display is the tuner's.
-fn asked(setting: Setting) -> Request {
-    match setting {
-        Setting::Frequency(tuner_hz) => Request::Frequency {
+impl Request {
+    /// A tune without a converter, for the tests of this crate: the
+    /// frequency on display is the tuner's.
+    pub(crate) fn direct(tuner_hz: u32) -> Self {
+        Self::Frequency {
             tuner_hz,
             display_hz: f64::from(tuner_hz),
-        },
+        }
+    }
+}
+
+/// The request that sends `setting`, as a user without a converter makes
+/// it.
+fn asked(setting: Setting) -> Request {
+    match setting {
+        Setting::Frequency(tuner_hz) => Request::direct(tuner_hz),
         Setting::RateIndex(index) => Request::Rate {
             index,
             hz: f64::from(rate_of(index)),

@@ -232,9 +232,9 @@ fn megahertz(display_hz: f64) -> String {
     format!("{:.3} MHz", display_hz / HERTZ_PER_MHZ)
 }
 
-/// What the user asked for, in the user's terms: the frequency on display,
-/// which under a converter offset is not the tuner's, and the rate as the
-/// status bar writes it.
+/// The request in the user's terms: the frequency on display, which under
+/// a converter offset is not the tuner's, and the rate as the status bar
+/// writes it.
 fn refused(request: Request) -> String {
     match request {
         Request::Frequency { display_hz, .. } => megahertz(display_hz),
@@ -276,14 +276,6 @@ mod tests {
     const TUNED_HZ: u32 = 100_000_000;
     /// The R2's first rate.
     const RATE_HZ: f64 = 10_000_000.0;
-
-    /// A request for `TUNED_HZ` without a converter.
-    fn tuned() -> Request {
-        Request::Frequency {
-            tuner_hz: TUNED_HZ,
-            display_hz: f64::from(TUNED_HZ),
-        }
-    }
     /// Every kind that the driver has, and the words of the four that the
     /// user can do something about.
     const KINDS: [(ErrorKind, Option<&str>); 12] = [
@@ -378,7 +370,7 @@ mod tests {
             tune,
             Failure::GainSetup(ProgramError::MixerAgc(stalled())),
             Failure::Start(stalled()),
-            refused(tuned()),
+            refused(Request::direct(TUNED_HZ)),
             refused(Request::Rate {
                 index: 0,
                 hz: RATE_HZ,
@@ -496,7 +488,7 @@ mod tests {
         );
         // A tune that the receiver refuses is still a failed tune.
         let tune = Failure::Refused {
-            request: tuned(),
+            request: Request::direct(TUNED_HZ),
             error: stalled(),
         };
         assert!(matches!(

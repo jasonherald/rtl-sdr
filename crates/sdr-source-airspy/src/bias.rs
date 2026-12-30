@@ -7,6 +7,7 @@ use super::failure::{Failure, Unreleased};
 use libairspy_rs::{Error, device::Device};
 use sdr_types::SourceError;
 use std::num::NonZeroU64;
+use std::sync::OnceLock;
 
 /// The driver's errors cross this seam as they are. Whoever reports one
 /// decides what it means and how it reads.
@@ -141,12 +142,12 @@ impl<D: BiasDevice> Session<D> {
         self.finish(false, None, None)
     }
 
-    /// Release the receiver. `halt` is why the callback of the run stopped
-    /// it, if it did.
+    /// Release the receiver. `halt` is where the callback of the run
+    /// records why it stopped it.
     pub fn finish(
         mut self,
         report_cause: bool,
-        halt: Option<Halt>,
+        halt: Option<&OnceLock<Halt>>,
         losses: Option<&super::Counters>,
     ) -> Result<(), SourceError> {
         let power = self.power_off();

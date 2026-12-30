@@ -48,8 +48,8 @@ pub(super) enum Request {
 
 impl Request {
     /// What the receiver is sent. Two requests that send the same are one
-    /// request, whatever the user reads: display frequencies less than a
-    /// hertz apart are one tuner frequency.
+    /// request, whatever the user reads: display frequencies that round to
+    /// the same hertz are one tuner frequency.
     pub fn setting(self) -> Setting {
         match self {
             Self::Frequency { tuner_hz, .. } => Setting::Frequency(tuner_hz),
@@ -95,7 +95,7 @@ struct Settling {
 impl Settling {
     fn accept(&mut self, samples: &Samples<'_>) -> bool {
         let Samples::Float32(block) = samples else {
-            // Pass unexpected sample types to the bridge's fatal error path.
+            // The bridge halts the run on any other sample type.
             return true;
         };
         if self.blocks > 0 {
@@ -156,8 +156,9 @@ impl Stream {
             match bridge_transfer(&tx, samples, lost, &dropped) {
                 Ok(()) => true,
                 Err(why) => {
-                    // The first reason stands.
-                    callback_halt.get_or_init(|| why);
+                    // The driver does not call again after a `false`, so
+                    // this is the only record of the run.
+                    let _ = callback_halt.set(why);
                     false
                 }
             }
@@ -214,12 +215,21 @@ impl Stream {
         self.halt.get().copied()
     }
 
+    /// Where the callback of this run records why it stopped it. The
+    /// callback can still run until the run is joined, so a join reads the
+    /// record itself, afterwards.
+    pub fn halt_record(&self) -> &OnceLock<Halt> {
+        &self.halt
+    }
+
     /// The driver's report of how this run ended, with what only the run
-    /// knows.
+    /// knows. The callback records its halt before the driver records the
+    /// stop, so the driver's report is read first.
     fn end(&self, device: &impl BiasDevice) -> End {
+        let end = device.end();
         End {
             halt: self.halt(),
-            ..device.end()
+            ..end
         }
     }
 
@@ -349,7 +359,7 @@ impl Stream {
         let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
         let rate = stream.rate;
         let losses = Arc::clone(&stream.losses);
-        let stopped = super::diagnostics::pause(device, &losses, stream.halt());
+        let stopped = super::diagnostics::pause(device, &losses, Some(stream.halt_record()));
         // Retire the partial block and every queued or racing callback.
         *slot = None;
         stopped.map_err(|restore| SourceError::TuneRestoreFailed {

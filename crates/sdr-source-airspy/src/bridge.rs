@@ -153,7 +153,8 @@ pub(super) enum Halt {
     /// every start, so the driver has broken its contract, and what it
     /// delivered must not reach the DSP as samples.
     SampleFormat,
-    /// The reader of the queue is gone, so nobody is left to read.
+    /// The reader of the queue is gone. The reader is the stream of the
+    /// run, so this stops the driver and no stream is left to report it.
     ReaderGone,
 }
 

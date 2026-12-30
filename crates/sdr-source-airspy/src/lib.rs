@@ -84,7 +84,8 @@ const BLOCK_CHANNEL_BOUND: usize = 16;
 /// two distinct table entries. Per CR round 1 on PR #850.
 const RATE_MATCH_TOLERANCE_HZ: f64 = 0.5;
 
-/// What [`Source::name`] and a refused tune call this receiver.
+/// What [`Source::name`] and a tune outside the tuner's range call this
+/// receiver.
 const RECEIVER_NAME: &str = "Airspy";
 
 /// Scales the driver's IQ output to the pipeline's fullscale.
@@ -286,7 +287,7 @@ impl AirspySource {
         // joined. Otherwise a racing callback can turn Stop into a failure.
         let stream = self.stream.as_ref();
         let report = stream.is_some_and(|stream| !stream.reported());
-        let halt = stream.and_then(Stream::halt);
+        let halt = stream.map(Stream::halt_record);
         let result = session.map_or(Ok(()), |session| {
             session.finish(report, halt, Some(&self.losses))
         });
