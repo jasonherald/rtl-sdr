@@ -260,6 +260,19 @@ fn converter_offset_shifts_hardware_tune_only() {
     );
 }
 
+/// A source that nobody has tuned must not fail its first Play for a
+/// frequency that nobody chose. It is on 100 MHz, the controller's own
+/// default centre, which the tuner can reach.
+#[test]
+fn a_source_that_was_never_tuned_is_on_100_mhz_inside_the_tuner_range() {
+    let source = AirspySource::new();
+    assert_eq!(source.frequency, 100_000_000.0);
+    assert_eq!(
+        source.hardware_freq_hz(source.frequency).expect("in range"),
+        100_000_000
+    );
+}
+
 #[test]
 fn converter_offset_zero_is_identity() {
     let source = AirspySource::new();
