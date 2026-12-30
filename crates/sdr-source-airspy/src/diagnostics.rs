@@ -77,11 +77,20 @@ impl End {
 
 /// Whether the owner's receiver-OFF request failed in the same way as the
 /// one that the driver had sent itself. The report then names the failure
-/// once. Two USB transfer errors are the same if the transfer failed in
-/// the same way, and any other two errors if they are the same variant.
+/// once. An OFF request fails with a USB transfer error or with a length
+/// that does not match, and two of those are the same only if they say
+/// the same. Any other two errors are the same if they are the same
+/// variant.
 fn same_failure(first: &Error, second: &Error) -> bool {
     match (first, second) {
         (Error::Transfer(first), Error::Transfer(second)) => first == second,
+        (
+            Error::TransferLengthMismatch {
+                expected: wanted,
+                actual: got,
+            },
+            Error::TransferLengthMismatch { expected, actual },
+        ) => (wanted, got) == (expected, actual),
         _ => std::mem::discriminant(first) == std::mem::discriminant(second),
     }
 }
@@ -215,18 +224,21 @@ mod tests {
     /// with a length that does not match. The owner's stop can also report
     /// a worker panic instead.
     #[test]
-    fn airspy_off_failures_are_the_same_by_variant_and_by_transfer_error() {
+    fn airspy_off_failures_are_the_same_only_if_they_say_the_same() {
         let stall = || Error::from(TransferError::Stall);
         let fault = || Error::from(TransferError::Fault);
-        let length = |actual| Error::TransferLengthMismatch {
-            expected: 0,
-            actual,
-        };
+        let length = |expected, actual| Error::TransferLengthMismatch { expected, actual };
         assert!(same_failure(&stall(), &stall()));
         assert!(!same_failure(&stall(), &fault()));
         assert!(!same_failure(&stall(), &Error::StreamingThread));
-        assert!(!same_failure(&length(1), &fault()));
-        // The variant decides, not what it holds.
-        assert!(same_failure(&length(1), &length(2)));
+        assert!(!same_failure(&length(0, 1), &fault()));
+        // Two lengths that do not match are the same only if both the
+        // length asked for and the length reported are.
+        assert!(same_failure(&length(0, 1), &length(0, 1)));
+        assert!(!same_failure(&length(0, 1), &length(0, 2)));
+        assert!(!same_failure(&length(0, 1), &length(1, 1)));
+        // Errors that hold nothing are the same by variant.
+        assert!(same_failure(&Error::Busy, &Error::Busy));
+        assert!(!same_failure(&Error::Busy, &Error::StreamingThread));
     }
 }
