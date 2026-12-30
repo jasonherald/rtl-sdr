@@ -284,20 +284,30 @@ fn repaired_packets_are_a_subset_of_parsed_packets() {
 /// symbol is not an integer, so [`modulate_sdpsk_at_sps`] cannot synthesise
 /// at it directly — see [`transmit_at_airspy_rate`].
 const AIRSPY_RATE_HZ: f64 = 2_500_000.0;
+/// Airspy R2's high native rate.
+const AIRSPY_R2_HIGH_RATE_HZ: f64 = 10_000_000.0;
+/// Airspy Mini's low native rate.
+const AIRSPY_MINI_LOW_RATE_HZ: f64 = 3_000_000.0;
+/// Airspy Mini's high native rate.
+const AIRSPY_MINI_HIGH_RATE_HZ: f64 = 6_000_000.0;
+/// A synthetic rate: no Airspy offers it. It defeats the direct chain the
+/// way the R2's two rates do.
+const SYNTHETIC_RATE_HZ: f64 = 5_000_000.0;
 
 #[test]
 fn bank_constructs_at_airspy_rates() {
-    // 2.5 and 10 Msps are the Airspy R2's native rates
-    // (`sdr-source-airspy::DEFAULT_SAMPLE_RATES`); 5 Msps is the Mini's
-    // middle step. All three used to blow up inside `RationalResampler`
-    // with a 1 484 375-tap prototype, because its power-of-two
-    // pre-decimation leaves a fractional 19 531.25 Hz intermediate rate
-    // that shares no factor with 19 200. The three RTL-SDR rates below
-    // them must stay green — they take the unchanged direct chain.
+    // The R2's two native rates and the synthetic one used to blow up
+    // inside `RationalResampler` with a 1 484 375-tap prototype, because
+    // its power-of-two pre-decimation leaves a fractional 19 531.25 Hz
+    // intermediate rate that shares no factor with 19 200. The Mini's two
+    // and the three RTL-SDR rates below them must stay green — they take
+    // the unchanged direct chain.
     for rate_hz in [
-        2_500_000.0_f64,
-        5_000_000.0,
-        10_000_000.0,
+        AIRSPY_RATE_HZ,
+        AIRSPY_R2_HIGH_RATE_HZ,
+        SYNTHETIC_RATE_HZ,
+        AIRSPY_MINI_LOW_RATE_HZ,
+        AIRSPY_MINI_HIGH_RATE_HZ,
         2_400_000.0,
         3_200_000.0,
         250_000.0,
@@ -322,6 +332,8 @@ fn predecimation_engages_only_where_the_direct_chain_fails() {
         1_228_800.0,
         2_400_000.0,
         3_200_000.0,
+        AIRSPY_MINI_LOW_RATE_HZ,
+        AIRSPY_MINI_HIGH_RATE_HZ,
         SOURCE_RATE_HZ,
     ] {
         let plan = plan_resampling(rate_hz).expect("direct chain constructs");

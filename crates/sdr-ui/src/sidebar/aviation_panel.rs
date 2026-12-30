@@ -154,7 +154,7 @@ pub fn build_aviation_panel(channel_count: usize) -> AviationPanel {
 
     let enable_switch = adw::SwitchRow::builder()
         .title("Enable ACARS")
-        .subtitle("Locks airband geometry and starts the 6-channel decoder")
+        .subtitle("Locks the receiver to the region's channels and starts the decoder")
         .build();
     acars_group.add(&enable_switch);
 
@@ -218,9 +218,9 @@ pub fn build_aviation_panel(channel_count: usize) -> AviationPanel {
     // Title kept region-neutral — the same group hosts both US-6
     // and Europe channels, just relabeled per-row from the active
     // region's `channels()` array. Embedding the region name in
-    // the group title would go stale on every region swap (the
-    // builder doesn't return the group widget, so there's no
-    // later hook to retitle it). CR round 1 on PR #593.
+    // the group title would go stale on every region swap
+    // (`rebuild_channel_rows_parts` replaces the rows and leaves
+    // the title alone). CR round 1 on PR #593.
     let channels_group = adw::PreferencesGroup::builder()
         .title("Channels")
         .description(format!(

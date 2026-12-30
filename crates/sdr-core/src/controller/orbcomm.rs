@@ -28,10 +28,9 @@ pub(super) struct State {
     /// `cleanup()` / `SetOrbcommEnabled` resets it). `orbcomm_decode_tap`
     /// compares this against its live `(source_rate_hz, center_hz)`
     /// arguments on every call and self-rebuilds on a mismatch — a
-    /// safety net for retunes and any other geometry drift that
-    /// happens while enabled (`handle_tune`, `handle_set_sample_rate`,
-    /// etc. need no invalidation clear of their own). Issue #865,
-    /// CR round 1.
+    /// safety net for a manual `Tune`, which is accepted while enabled
+    /// (`handle_tune` needs no invalidation clear of its own).
+    /// Issue #865, CR round 1.
     pub(super) geometry: Option<(f64, f64)>,
     /// Frontend decimation ratio saved when Orbcomm forced it to 1
     /// (see `orbcomm.enabled`'s doc), with the source rate it divided.
@@ -79,8 +78,7 @@ pub(super) struct State {
 /// Orbcomm channel-bank stats emission throttle. Same cadence as
 /// `crate::acars_airband_lock::ACARS_STATS_EMIT_INTERVAL_MS` — kept
 /// as a local constant rather than reused directly because that one
-/// lives in the ACARS-specific airband-lock module and Orbcomm has
-/// no engage/lock machinery to pull it in alongside.
+/// lives in the ACARS-specific airband-lock module.
 pub(super) const ORBCOMM_STATS_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(1_000);
 
@@ -98,10 +96,10 @@ pub(super) const ORBCOMM_INIT_ERROR_PREFIX: &str = "Orbcomm decoder could not st
 ///
 /// # Self-checking geometry (issue #865, CR round 1)
 ///
-/// Unlike ACARS, Orbcomm has no airband-lock engage/disengage
-/// machinery gating every geometry-mutating command — a fixed set of
-/// call sites can't be enumerated and clear-guarded exhaustively. So
-/// the tap self-checks instead: `geometry` tracks the
+/// The ACARS airband lock refuses a manual `Tune`; the Orbcomm lock
+/// accepts it, so the center can move under a live bank. (WEFAX and
+/// satellite tunes are refused under either lock.) So
+/// the tap self-checks: `geometry` tracks the
 /// `(source_rate_hz, center_hz)` pair the current `bank` /
 /// `init_failed` state was last attempted at — success OR failure.
 /// On every call, if the caller's `(source_rate_hz, center_hz)` no
@@ -191,7 +189,7 @@ fn ensure_orbcomm_bank(
         tracing::info!(
             source_rate_hz,
             center_hz,
-            "Orbcomm geometry changed underneath the tap (retune / scanner hop / rate change); \
+            "Orbcomm geometry changed underneath the tap (manual tune); \
              dropping the stale bank and rebuilding"
         );
         *bank = None;

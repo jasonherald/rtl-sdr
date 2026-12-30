@@ -61,19 +61,22 @@ pub(super) fn orbcomm(
     dsp_tx: &mpsc::Sender<DspToUi>,
     processed_count: usize,
 ) {
-    // Orbcomm decode tap (#865). Unlike ACARS, Orbcomm
-    // doesn't force frontend decim=1 — it reads whatever
-    // effective (post-decimation) rate + center is
-    // currently live, via `frontend.effective_sample_rate()`
-    // rather than `state.sample_rate`. Tapped at the same
+    // Orbcomm decode tap (#865). Like ACARS, Orbcomm
+    // forces frontend decim=1 while enabled, so the
+    // effective rate read here is the full source rate.
+    // Unlike ACARS, it leaves the source rate and center
+    // as they are. Tapped at the same
     // point as the ACARS tap (before the VFO) so it sees
     // the full instantaneous span rather than the VFO's
     // narrowed channel. The tap self-checks
     // `orbcomm.geometry` against these live values every
     // call and rebuilds on a mismatch (CR round 1), so no
     // call site outside `cleanup()` needs its own
-    // invalidation clear — this covers the scanner's
-    // direct `center_freq` / decimation writes too.
+    // invalidation clear — this covers a manual `Tune`,
+    // which is accepted while Orbcomm is on. WEFAX and
+    // satellite tunes are refused, and no scan retunes underneath the tap:
+    // the scanner, the cluster scans and Range Search
+    // exclude Orbcomm, and it excludes them.
     if state.orbcomm.enabled {
         orbcomm_decode_tap(
             &mut state.orbcomm.bank,
