@@ -512,3 +512,25 @@ fn wire_scanner_timing_rows(
         );
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Display panel's scanner axis row writes a range above 1 GHz in
+    /// megahertz, as the spectrum's grid does (#1216).
+    #[gtk4::test]
+    #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+    fn the_axis_row_writes_a_range_above_one_gigahertz_in_megahertz() {
+        adw::init().expect("libadwaita starts on the test display");
+        let row = adw::ActionRow::new();
+
+        update_scanner_axis_status_row(&row, Some((1_089_600_000.0, 1_090_400_000.0)));
+
+        assert_eq!(
+            row.subtitle().as_deref(),
+            Some("1089.600 MHz – 1090.400 MHz")
+        );
+        assert!(row.is_visible());
+    }
+}

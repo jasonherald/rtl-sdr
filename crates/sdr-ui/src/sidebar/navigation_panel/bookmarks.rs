@@ -239,12 +239,11 @@ impl Bookmark {
     /// Build a compact subtitle: "NFM 495.300 MHz"
     pub fn settings_subtitle(&self) -> String {
         // Keep fine grid centers exact even after the operator names a station.
+        // `format_frequency` is exact to a kilohertz from 1 MHz up, so only a
+        // center with a part below a kilohertz needs the six decimals.
         let hz = self.frequency;
         let frequency = match hz {
-            1_000_000..
-                if !hz.is_multiple_of(1_000)
-                    || (hz >= 1_000_000_000 && !hz.is_multiple_of(1_000_000)) =>
-            {
+            1_000_000.. if !hz.is_multiple_of(1_000) => {
                 format!("{}.{:06} MHz", hz / 1_000_000, hz % 1_000_000)
             }
             1_000..1_000_000 if !hz.is_multiple_of(100) => {
@@ -348,12 +347,13 @@ pub(super) fn save_bookmarks_at(path: &Path, bookmarks: &[Bookmark]) -> io::Resu
 }
 
 /// Format a frequency as a human-readable string (e.g., "98.100 MHz").
+///
+/// A frequency from 1 GHz stays in megahertz ("1090.400 MHz"), as the
+/// status bar and the spectrum's grid write it (#1216).
 pub fn format_frequency(freq: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let freq_f64 = freq as f64;
-    if freq >= 1_000_000_000 {
-        format!("{:.3} GHz", freq_f64 / 1_000_000_000.0)
-    } else if freq >= 1_000_000 {
+    if freq >= 1_000_000 {
         format!("{:.3} MHz", freq_f64 / 1_000_000.0)
     } else if freq >= 1_000 {
         format!("{:.1} kHz", freq_f64 / 1_000.0)

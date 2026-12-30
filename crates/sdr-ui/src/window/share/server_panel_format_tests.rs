@@ -120,7 +120,9 @@ fn format_hz_picks_unit_by_magnitude() {
     assert_eq!(format_hz(500), "500 Hz");
     assert_eq!(format_hz(1_500), "1.500 kHz");
     assert_eq!(format_hz(100_300_000), "100.300 MHz");
-    assert_eq!(format_hz(1_500_000_000), "1.500 GHz");
+    assert_eq!(format_hz(1_000_000_000), "1000.000 MHz");
+    assert_eq!(format_hz(1_500_000_000), "1500.000 MHz");
+    assert_eq!(format_hz(1_090_400_000), "1090.400 MHz");
 }
 
 #[test]

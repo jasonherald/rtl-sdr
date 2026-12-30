@@ -346,15 +346,15 @@ pub(in crate::window) fn format_commanded_state(
     )
 }
 
-/// Short Hz formatter — kHz / MHz / GHz depending on magnitude.
+/// Short Hz formatter — Hz / kHz / MHz depending on magnitude. A
+/// frequency from 1 GHz stays in megahertz, as the status bar writes
+/// it (#1216).
 /// Kept local to this module because the status row's formatting
 /// needs differ from the header-bar frequency selector (which has
 /// its own 12-digit grid display).
 pub(in crate::window) fn format_hz(hz: u32) -> String {
     let hz_f = f64::from(hz);
-    if hz >= 1_000_000_000 {
-        format!("{:.3} GHz", hz_f / 1_000_000_000.0)
-    } else if hz >= 1_000_000 {
+    if hz >= 1_000_000 {
         format!("{:.3} MHz", hz_f / 1_000_000.0)
     } else if hz >= 1_000 {
         format!("{:.3} kHz", hz_f / 1_000.0)
