@@ -308,4 +308,4 @@ impl Stream {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

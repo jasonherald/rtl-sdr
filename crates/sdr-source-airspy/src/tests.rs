@@ -470,15 +470,20 @@ mod power {
     #[test]
     fn named_open_never_falls_back_to_first_available() {
         let mock = Mock::default();
-        let first = || Ok(&mock);
-        let named = |sn| {
-            assert_eq!(sn, 42);
-            Err(super::SourceError::OpenFailed("ambiguous".into()))
+        let asked = RefCell::new(Vec::new());
+        let only_first = |selected: Option<u64>| {
+            asked.borrow_mut().push(selected);
+            match selected {
+                None => Ok(&mock),
+                Some(_) => Err(super::SourceError::OpenFailed("ambiguous".into())),
+            }
         };
-        assert!(Session::open(Some(42), first, named).is_err());
-        assert!(Session::open(Some(0), first, named).is_err());
+        assert!(Session::open(Some(42), only_first).is_err());
+        // Zero is a wildcard on some driver paths. It never reaches the opener.
+        assert!(Session::open(Some(0), only_first).is_err());
+        assert_eq!(*asked.borrow(), [Some(42)]);
         assert!(mock.calls.borrow().is_empty());
-        let session = Session::open(None, first, named).expect("explicit wildcard");
+        let session = Session::open(None, only_first).expect("explicit wildcard");
         assert!(session.serial.is_none());
     }
 
@@ -522,14 +527,10 @@ mod power {
     fn pre_rx_errors_clean_up_the_claimed_handle() {
         for fail_config in [false, true] {
             let mock = Mock::default();
-            let session = Session::open(
-                Some(42),
-                || Err(super::SourceError::OpenFailed("unexpected wildcard".into())),
-                |sn| {
-                    assert_eq!(sn, 42);
-                    Ok(&mock)
-                },
-            )
+            let session = Session::open(Some(42), |selected| {
+                assert_eq!(selected, Some(42));
+                Ok(&mock)
+            })
             .expect("verified");
             let result = session.start(
                 true,
