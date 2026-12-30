@@ -9,6 +9,10 @@ use crate::messages::{IqLoss, IqRecordingSummary, SourceSelectionId};
 use sdr_pipeline::source_manager::IqLossSnapshot;
 use std::time::{Duration, Instant};
 
+/// Reads the time for the loss status. The engine's is the system clock.
+/// A test supplies its own, and so decides when an interval has passed.
+pub(super) type Clock = fn() -> Instant;
+
 /// An idle receiver's loss totals are read once in this interval.
 pub(super) const IDLE_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 

@@ -5,7 +5,7 @@ const IDLE_READS: usize = 5;
 
 /// Read an idle receiver `IDLE_READS` times, then stop. Returns how often
 /// its loss totals were taken before the stop, and for the stop.
-fn snapshots_on_idle_reads(clock: fn() -> Instant) -> (usize, usize) {
+fn snapshots_on_idle_reads(clock: iq_loss::Clock) -> (usize, usize) {
     let (tx_snapshot, snapshots) = mpsc::channel();
     let receiver = Receiver {
         snapshots: Some(tx_snapshot),

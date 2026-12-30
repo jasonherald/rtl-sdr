@@ -424,9 +424,8 @@ struct DspState {
     audio_writer: Option<WavWriter>,
     iq_writer: Option<WavWriter>,
     iq_loss: iq_loss::Status,
-    /// The time as the loss status sees it. The engine's is the system
-    /// clock. A test supplies a clock that does not advance.
-    clock: fn() -> std::time::Instant,
+    /// The time as the loss status sees it.
+    clock: iq_loss::Clock,
 
     /// Transcription audio tap — when Some, audio is copied to this channel.
     transcription_tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,

@@ -92,7 +92,7 @@ fn setup(receiver: Receiver) -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver
 /// The session's loss status is opened at this clock's first reading.
 fn setup_with_clock(
     receiver: Receiver,
-    clock: fn() -> Instant,
+    clock: iq_loss::Clock,
 ) -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
@@ -232,7 +232,7 @@ fn striding_clock() -> Instant {
 
 /// Read five blocks, each with one more lost pair than the one before,
 /// then stop. Returns the driver totals that were reported.
-fn totals_reported_with(clock: fn() -> Instant) -> Vec<u64> {
+fn totals_reported_with(clock: iq_loss::Clock) -> Vec<u64> {
     let receiver = Receiver {
         blocks: [IqLoss::default(); 5].into(),
         ..Default::default()

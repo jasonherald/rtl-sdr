@@ -116,6 +116,23 @@ pub(super) fn temp_wav(name: &str) -> TempWav {
     }
 }
 
+/// A helper that kept its directory would leave one in the system temp
+/// dir on every run, as the shared static did (#1109). The directory must
+/// go with a file in it, which is how a WAV test leaves it.
+#[test]
+fn a_temp_wav_removes_its_directory_and_its_file_when_dropped() {
+    let wav = temp_wav("dropped");
+    let path = wav.path();
+    let dir = path
+        .parent()
+        .expect("the WAV has a directory")
+        .to_path_buf();
+    std::fs::write(&path, b"RIFF").expect("write into the directory");
+    assert!(path.is_file());
+    drop(wav);
+    assert!(!dir.exists(), "{} was left behind", dir.display());
+}
+
 /// #695 — the IQ WAV header bakes in the sample rate at start, so a
 /// rate change mid-recording silently corrupts the file. Reject it.
 #[test]
