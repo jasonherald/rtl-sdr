@@ -167,12 +167,15 @@ pub trait Source: Send {
         Ok(())
     }
 
-    /// Stage a complete manual gain and mode. Sources whose gain setter
-    /// changes the mode must override this to commit both together.
-    fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
-        self.set_gain_mode(manual)?;
-        self.set_gain(gain_tenths)
-    }
+    /// Set the gain mode and the gain as one edit.
+    ///
+    /// There is no default, so that each source says what one edit is for
+    /// it. Two separate calls are wrong for a source that restores its last
+    /// confirmed profile when a write is refused: a failure between the two
+    /// leaves the mode of one profile with the gain of another. A source
+    /// whose hardware takes two writes makes both calls. A source without
+    /// a tuner does nothing.
+    fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError>;
 
     /// Get available gain values in tenths of dB (empty for non-tuner sources).
     fn gains(&self) -> &[i32] {
@@ -548,6 +551,13 @@ mod tests {
             }
             Ok(ReadOutcome::from_count(output.len()))
         }
+        fn set_gain_profile(
+            &mut self,
+            _manual: bool,
+            _gain_tenths: i32,
+        ) -> Result<(), SourceError> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -663,6 +673,13 @@ mod tests {
                     *s = Complex::default();
                 }
                 Ok(ReadOutcome::from_count(output.len()))
+            }
+            fn set_gain_profile(
+                &mut self,
+                _manual: bool,
+                _gain_tenths: i32,
+            ) -> Result<(), SourceError> {
+                Ok(())
             }
         }
 

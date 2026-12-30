@@ -873,6 +873,13 @@ impl Source for RtlSdrSource {
         Ok(())
     }
 
+    /// Two writes: the dongle takes its gain mode and its gain separately.
+    /// If the second write fails, the first stays applied.
+    fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
+        self.set_gain_mode(manual)?;
+        self.set_gain(gain_tenths)
+    }
+
     fn set_rtl_agc(&mut self, enabled: bool) -> Result<(), SourceError> {
         // RTL2832 digital AGC (distinct from the tuner's LNA/mixer/VGA
         // AGC). Remembered for replay on open; forwarded live. Was a

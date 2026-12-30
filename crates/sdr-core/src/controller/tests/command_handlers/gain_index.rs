@@ -61,6 +61,13 @@ impl Source for FakeGainSource {
                 granted_role: None,
             })
     }
+    fn set_gain_profile(
+        &mut self,
+        _manual: bool,
+        _gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
+        Ok(())
+    }
 }
 
 fn state_with_gain_source(

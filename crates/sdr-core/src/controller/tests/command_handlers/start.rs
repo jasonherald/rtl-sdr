@@ -66,6 +66,13 @@ impl Source for StartedSource {
     fn gains(&self) -> &[i32] {
         &GAIN_TABLE_TENTHS_DB
     }
+    fn set_gain_profile(
+        &mut self,
+        _manual: bool,
+        _gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
+        Ok(())
+    }
 }
 
 fn no_rate(_rate_hz: f64) -> bool {

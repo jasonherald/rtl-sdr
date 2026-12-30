@@ -83,6 +83,9 @@ impl Source for Receiver {
             Ok(ReadOutcome::Idle)
         }
     }
+    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+        Ok(())
+    }
 }
 
 fn setup(receiver: Receiver) -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {

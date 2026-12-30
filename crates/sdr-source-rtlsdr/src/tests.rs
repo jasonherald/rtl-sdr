@@ -180,6 +180,17 @@ fn set_gain_mode_is_remembered_without_a_device() {
     assert_eq!(source.last_gain_manual, Some(false));
 }
 
+/// One edit of mode and gain is two writes on this dongle. Without a
+/// device both are remembered for the next start.
+#[test]
+fn set_gain_profile_remembers_mode_and_gain_without_a_device() {
+    const GAIN_TENTHS: i32 = 149;
+    let mut source = RtlSdrSource::new(0);
+    source.set_gain_profile(true, GAIN_TENTHS).expect("stored");
+    assert_eq!(source.last_gain_manual, Some(true));
+    assert_eq!(source.last_tuner_gain_tenths_db, Some(GAIN_TENTHS));
+}
+
 /// #740 — the reader must tolerate a bounded run of timeouts /
 /// zero-length transfers (host suspend, bus contention, USB
 /// autosuspend) and only give up on real device loss.

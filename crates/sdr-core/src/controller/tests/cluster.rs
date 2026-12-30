@@ -167,6 +167,9 @@ impl Source for LocalReceiver {
         }
         Ok(ReadOutcome::from_count(READ_LEN))
     }
+    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+        Ok(())
+    }
 }
 
 struct Rig {

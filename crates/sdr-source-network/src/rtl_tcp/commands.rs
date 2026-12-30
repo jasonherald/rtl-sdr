@@ -428,6 +428,13 @@ impl Source for RtlTcpSource {
         self.set_gain_mode_manual(manual)
     }
 
+    /// Two writes: the dongle takes its gain mode and its gain separately.
+    /// If the second write fails, the first stays applied.
+    fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
+        self.set_gain_mode(manual)?;
+        self.set_gain(gain_tenths)
+    }
+
     fn set_ppm_correction(&mut self, ppm: i32) -> Result<(), SourceError> {
         self.set_freq_correction_ppm(ppm)
     }

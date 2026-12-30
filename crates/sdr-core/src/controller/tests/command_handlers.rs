@@ -268,6 +268,13 @@ impl Source for OffsetRejectingSource {
     fn set_converter_offset(&mut self, _offset_hz: f64) -> Result<(), sdr_types::SourceError> {
         Err(sdr_types::SourceError::TuneFailed("rejected".into()))
     }
+    fn set_gain_profile(
+        &mut self,
+        _manual: bool,
+        _gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
+        Ok(())
+    }
 }
 
 fn wefax_chart_in_progress() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {

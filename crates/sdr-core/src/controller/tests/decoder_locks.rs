@@ -70,6 +70,13 @@ impl Source for AirbandDeaf {
         }
         self.0.tune(frequency_hz)
     }
+    fn set_gain_profile(
+        &mut self,
+        _manual: bool,
+        _gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
+        Ok(())
+    }
 }
 
 /// An R2-like receiver playing WFM at its full rate with the user's

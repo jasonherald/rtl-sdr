@@ -303,6 +303,9 @@ impl Source for Replay {
         self.cursor.store(end, Ordering::Relaxed);
         Ok(ReadOutcome::from_count(end - start))
     }
+    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+        Ok(())
+    }
 }
 
 #[test]
