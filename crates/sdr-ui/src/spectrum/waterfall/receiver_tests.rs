@@ -253,3 +253,37 @@ fn converter_change_discards_old_rows_and_rejects_queued_frames() {
     assert_ne!(top(&view), 0);
     assert_trace(&view, &[-55.0; BINS]);
 }
+
+/// Rows from before an Invert IQ change have their signals on the other
+/// side of the centre, and so has a frame still queued from then (#1070).
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn inversion_change_discards_old_rows_and_rejects_queued_frames() {
+    let view = display();
+    poll(&view, None, -20.0);
+    let before = top(&view);
+    assert_ne!(before, 0);
+    // The setting replayed at startup echoes the unchanged state.
+    view.set_iq_inversion(false);
+    assert_eq!(top(&view), before);
+    assert_trace(&view, &[-20.0; BINS]);
+    view.set_iq_inversion(true);
+    assert_eq!(top(&view), 0);
+    assert_trace(&view, &[]);
+    poll(&view, None, -10.0);
+    assert_eq!(top(&view), 0);
+    assert_trace(&view, &[]);
+    let inverted = SharedFftBuffer::test_frame(
+        &[-55.0; BINS],
+        FftGeometry {
+            source_id: SOURCE,
+            center_hz: 146_500_000.0,
+            span_hz: 200_000.0,
+            iq_inverted: true,
+            ..FftGeometry::default()
+        },
+    );
+    view.poll_receiver_frame(&inverted, SOURCE);
+    assert_ne!(top(&view), 0);
+    assert_trace(&view, &[-55.0; BINS]);
+}

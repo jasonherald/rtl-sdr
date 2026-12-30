@@ -195,6 +195,9 @@ pub enum DspToUi {
     ReceiverFailed(String),
     /// Echo the effective value even if the tuner rejected an edit.
     ConverterOffsetApplied { requested_hz: f64, active_hz: f64 },
+    /// The inversion of every spectrum frame from now on. Frames with the
+    /// other one, and what was drawn from them, are mirrored to these.
+    IqInversionApplied(bool),
     /// Only a live tune can start a one-pass WEFAX dwell.
     WefaxTuneResult {
         id: u64,
@@ -716,7 +719,9 @@ pub enum UiToDsp {
     SetDecimation(u32),
     /// Enable or disable DC blocking.
     SetDcBlocking(bool),
-    /// Enable or disable IQ inversion (conjugation).
+    /// Enable or disable IQ inversion (conjugation) of the received signal
+    /// and of the spectrum. An IQ recording keeps the samples as received.
+    /// Answered by [`DspToUi::IqInversionApplied`].
     SetIqInversion(bool),
     /// Change the FFT size for spectrum display.
     SetFftSize(usize),

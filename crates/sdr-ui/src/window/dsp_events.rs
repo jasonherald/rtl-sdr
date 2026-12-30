@@ -15,6 +15,8 @@ mod airspy_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod apt_tests;
 mod cluster_events;
+#[cfg(test)]
+mod inversion_tests;
 mod orbcomm_events;
 #[cfg(test)]
 mod pass_log_tests;
@@ -132,10 +134,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::Error(err_msg) | DspToUi::ReceiverFailed(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
         DspToUi::TuneResult { id, result } => on_tune_result(&ctx.tune_ctx, id, result),
-        DspToUi::WefaxTuneResult { id, result, told } => {
-            let finished = super::wefax::finish_tune(&ctx.tune_ctx, id, result);
-            on_handoff_reply(ctx, finished, told);
-        }
+        DspToUi::WefaxTuneResult { id, result, told } => on_wefax_tune(ctx, id, result, told),
         msg @ (DspToUi::SourceStopped(_) | DspToUi::LrptPassFinalized(_)) => {
             crate::lrpt_viewer::recording::handle_pass_event(&ctx.state, msg, |image| {
                 on_source_stopped(ctx, image);
@@ -149,6 +148,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SampleRateChanged(rate) => on_sample_rate_changed(ctx, rate),
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
+        DspToUi::IqInversionApplied(on) => ctx.spectrum_handle.set_iq_inversion(on),
         msg @ (DspToUi::DeviceInfo(_)
         | DspToUi::ConverterOffsetApplied { .. }
         | DspToUi::IqLossChanged { .. }
@@ -962,6 +962,12 @@ fn on_release_failure(ctx: &DspEventCtx, message: &str) {
         toast.set_priority(adw::ToastPriority::High);
         overlay.add_toast(toast);
     }
+}
+
+/// `DspToUi::WefaxTuneResult` arm of [`handle_dsp_message`].
+fn on_wefax_tune(ctx: &DspEventCtx, id: u64, result: Result<(), String>, told: bool) {
+    let finished = super::wefax::finish_tune(&ctx.tune_ctx, id, result);
+    on_handoff_reply(ctx, finished, told);
 }
 
 /// Show why a WEFAX or satellite tune failed, unless the user has been

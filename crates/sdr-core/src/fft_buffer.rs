@@ -33,6 +33,9 @@ pub struct FftGeometry {
     pub source_id: crate::messages::SourceSelectionId,
     pub local_tuner: bool,
     pub converter_offset_hz: f64,
+    /// Invert IQ was on: the bins are turned around their centre, compared
+    /// with the samples as the source delivered them.
+    pub iq_inverted: bool,
     pub center_hz: f64,
     pub span_hz: f64,
     pub cluster_center_hz: Option<u64>,

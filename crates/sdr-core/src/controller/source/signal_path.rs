@@ -266,10 +266,15 @@ pub(in crate::controller) fn handle_set_dc_blocking(state: &mut DspState, enable
 }
 
 /// Handle `UiToDsp::SetIqInversion`.
-pub(in crate::controller) fn handle_set_iq_inversion(state: &mut DspState, enabled: bool) {
+pub(in crate::controller) fn handle_set_iq_inversion(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    enabled: bool,
+) {
     tracing::debug!(enabled, "set IQ inversion");
     state.conditioning.invert_iq = enabled;
     state.frontend.set_invert_iq(enabled);
+    let _ = dsp_tx.send(DspToUi::IqInversionApplied(enabled));
 }
 
 /// Handle `UiToDsp::SetIqCorrection`.

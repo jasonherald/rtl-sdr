@@ -155,6 +155,7 @@ fn spectrum_handle_from(
     SpectrumHandle {
         selection: Rc::clone(&shared.selection),
         converter_offset_hz: Cell::new(0.0),
+        iq_inverted: Cell::new(false),
         fft_state: Rc::clone(&shared.fft_state),
         waterfall_state: Rc::clone(&shared.waterfall_state),
         signal_history_state: Rc::clone(&shared.signal_history_state),

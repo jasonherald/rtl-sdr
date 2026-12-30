@@ -197,7 +197,7 @@ fn route_signal(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToD
             radio::handle_set_voice_squelch_threshold(state, dsp_tx, threshold);
         }
         UiToDsp::SetDcBlocking(enabled) => source::handle_set_dc_blocking(state, enabled),
-        UiToDsp::SetIqInversion(enabled) => source::handle_set_iq_inversion(state, enabled),
+        UiToDsp::SetIqInversion(enabled) => source::handle_set_iq_inversion(state, dsp_tx, enabled),
         UiToDsp::SetIqCorrection(enabled) => source::handle_set_iq_correction(state, enabled),
         UiToDsp::SetFftSize(size) => source::handle_set_fft_size(state, dsp_tx, size),
         UiToDsp::SetWindowFunction(window) => {

@@ -1,6 +1,8 @@
 use super::*;
 use sdr_scanner::ScannerState;
 
+mod iq_inversion;
+
 /// Reads that cover the scanner's settle window several times over at
 /// every rate these tests run at.
 const READS: usize = 32;

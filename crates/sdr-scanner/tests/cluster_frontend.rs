@@ -1,5 +1,5 @@
-//! Cluster sensing follows the processed IQ stream even when the display
-//! FFT skips samples, sees the opposite sideband, or is suspended.
+//! Cluster sensing follows the processed IQ stream, with or without IQ
+//! inversion, even when the display FFT skips samples or is suspended.
 
 mod common;
 use common::{CENTER, channel};
