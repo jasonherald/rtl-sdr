@@ -291,6 +291,7 @@ fn publish_fft(state: &mut DspState, fft_shared: &SharedFftBuffer) {
                 source_id: state.source_id,
                 local_tuner: matches!(state.source_type, SourceType::Airspy | SourceType::RtlSdr),
                 converter_offset_hz: state.converter_offset_hz,
+                iq_inverted: state.frontend.invert_iq(),
                 center_hz: state.center_freq,
                 span_hz: state.frontend.sample_rate(),
                 cluster_center_hz,

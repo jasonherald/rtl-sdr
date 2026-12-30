@@ -24,6 +24,8 @@ use crate::spectrum::AVERAGING_ALPHA;
 pub struct SpectrumHandle {
     pub(crate) selection: Rc<super::selection::Tool>,
     pub(super) converter_offset_hz: Cell<f64>,
+    /// Which way round the frames are that this display takes.
+    pub(super) iq_inverted: Cell<bool>,
     // Fields are `pub(super)` (not private) because
     // `build::build_spectrum_view` constructs this struct with a
     // literal from its sibling module post-#819-split; nothing
@@ -151,6 +153,7 @@ impl SpectrumHandle {
             if geometry.source_id == source
                 && geometry.converter_offset_hz.to_bits()
                     == self.converter_offset_hz.get().to_bits()
+                && geometry.iq_inverted == self.iq_inverted.get()
                 && geometry.cluster_center_hz == cluster
                 && geometry.center_hz.to_bits() == center.to_bits()
                 && geometry.span_hz.to_bits() == self.full_bandwidth.get().to_bits()
@@ -165,6 +168,16 @@ impl SpectrumHandle {
     /// can reject a converter change without changing the current stream.
     pub(crate) fn set_converter_offset(&self, active_hz: f64) {
         if self.converter_offset_hz.replace(active_hz).to_bits() != active_hz.to_bits() {
+            self.reset_trace();
+            self.update_waterfall_axis(true);
+        }
+    }
+
+    /// Use the acknowledged inversion, as for the converter offset. The
+    /// trace and the rows drawn so far have their signals on the other side
+    /// of the centre.
+    pub(crate) fn set_iq_inversion(&self, inverted: bool) {
+        if self.iq_inverted.replace(inverted) != inverted {
             self.reset_trace();
             self.update_waterfall_axis(true);
         }

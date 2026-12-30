@@ -1,6 +1,8 @@
 use super::*;
 use core::f32::consts::PI;
 
+mod inversion;
+
 const TEST_FFT_SIZE: usize = 1024;
 const TEST_SAMPLE_RATE: f64 = 48_000.0;
 

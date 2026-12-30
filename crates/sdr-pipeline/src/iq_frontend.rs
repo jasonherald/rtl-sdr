@@ -288,8 +288,8 @@ impl IqFrontend {
         self.reset_fft_accumulation();
     }
 
-    /// Discard a partial display window on a retune without changing the
-    /// receive filters or rebuilding the FFT plan.
+    /// Discard a partial display window on a retune or an inversion change,
+    /// without changing the receive filters or rebuilding the FFT plan.
     pub fn reset_fft_accumulation(&mut self) {
         self.fft_accum_count = 0;
         self.fft_skip_counter = 0;
@@ -316,9 +316,23 @@ impl IqFrontend {
         self.fft_enabled
     }
 
-    /// Enable or disable IQ inversion correction.
+    /// Enable or disable IQ inversion, which turns the spectrum around its
+    /// centre in the display FFT and in the processed output alike.
+    ///
+    /// A change discards a partly filled FFT frame: its samples belong to
+    /// the other side of the centre.
     pub fn set_invert_iq(&mut self, invert: bool) {
+        if self.invert_iq == invert {
+            return;
+        }
         self.invert_iq = invert;
+        self.reset_fft_accumulation();
+    }
+
+    /// Whether the display FFT and the processed output are inverted.
+    #[must_use]
+    pub fn invert_iq(&self) -> bool {
+        self.invert_iq
     }
 
     /// Enable or disable adaptive IQ-imbalance correction (image
@@ -512,7 +526,9 @@ impl IqFrontend {
             input.len()
         };
 
-        // Step 3: IQ inversion (conjugate) — demod path only
+        // Step 3: IQ inversion (conjugate) of the demod path. The display
+        // FFT was computed from `input`, and `compute_fft` conjugates its
+        // own copy, so both paths agree on the side of a signal.
         if self.invert_iq {
             for s in &mut output[..processed] {
                 s.im = -s.im;
@@ -540,12 +556,14 @@ impl IqFrontend {
 
     /// Compute FFT from the accumulated buffer.
     fn compute_fft(&mut self, fft_out: &mut [f32]) -> Result<(), DspError> {
-        // Copy accumulated samples into pre-allocated work buffer and apply window
+        // Copy accumulated samples into pre-allocated work buffer, apply the
+        // window and, with inversion on, conjugate (see step 3 of `process`)
         self.fft_work.copy_from_slice(&self.fft_accum);
+        let im_sign = if self.invert_iq { -1.0 } else { 1.0 };
         for (i, s) in self.fft_work.iter_mut().enumerate() {
             let w = self.fft_window_buf[i];
             s.re *= w;
-            s.im *= w;
+            s.im *= w * im_sign;
         }
 
         // Execute FFT
