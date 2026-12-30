@@ -1,64 +1,51 @@
+//! How a waiting read ends, at the stream. A whole source waits on the
+//! driver's simulated radio in `tests/simulated/ending.rs`.
 use super::*;
-use sdr_pipeline::read_contract::{during_wait, idle_read_waits as check_idle};
-use sdr_pipeline::source_manager::ReadOutcome;
 use std::time::Instant;
 
-fn idle() -> AirspySource {
+/// How long a read waits before the test signals it.
+const SIGNAL_AFTER: Duration = Duration::from_millis(30);
+/// Allow for CI scheduling.
+const TOLERANCE: Duration = Duration::from_millis(250);
+
+fn idle() -> (Mock, Stream) {
     let mut receiver = Mock::default();
     let mut stream = Stream::start(&mut receiver, 2_500_000).expect("start");
     stream.resume(false);
     settle(&mut receiver, &mut stream, false);
-    AirspySource {
-        losses: Arc::clone(&stream.losses),
-        test_receiver: Some(receiver),
-        stream: Some(stream),
-        ..AirspySource::new()
-    }
+    (receiver, stream)
 }
 
 #[test]
-fn idle_read_waits() {
-    check_idle(&mut idle());
-}
-
-#[test]
-fn block_arriving_during_a_wait_returns_promptly() {
-    let mut source = idle();
-    let mut callback = source
-        .test_receiver
-        .as_mut()
-        .expect("device")
-        .callbacks
-        .pop()
-        .expect("callback");
-    let result = during_wait(&mut source, || {
-        assert!(callback(&Samples::Float32(&[0.25, -0.25]), 0));
+fn short_block_arriving_during_a_wait_is_returned_without_waiting_for_more() {
+    let (mut receiver, mut stream) = idle();
+    let mut callback = receiver.callbacks.pop().expect("callback");
+    let start = Instant::now();
+    let read = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(SIGNAL_AFTER);
+            assert!(callback(&Samples::Float32(&[0.25, -0.25]), 0));
+        });
+        // One pair arrives for eight places: a read must not wait to fill them.
+        stream.read_run(
+            &receiver,
+            &mut [Complex::default(); 8],
+            Duration::from_secs(2),
+        )
     });
-    assert_eq!(result.expect("delivery"), ReadOutcome::from_count(1));
-}
-
-#[test]
-fn consumer_exit_ends_the_wait() {
-    let mut source = idle();
-    let callback = source
-        .test_receiver
-        .as_mut()
-        .expect("device")
-        .callbacks
-        .pop();
-    let result = during_wait(&mut source, move || drop(callback));
-    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+    assert_eq!(read.expect("delivery"), 1);
+    assert!(start.elapsed() < SIGNAL_AFTER + TOLERANCE);
 }
 
 #[test]
 fn reader_failure_is_seen_within_one_wait() {
-    let mut source = idle();
+    let (mut receiver, mut stream) = idle();
     // The consumer still owns its sender. Only the driver's streaming
     // flag can reveal the failed USB reader at the timeout.
-    source.test_receiver.as_mut().expect("receiver").stopped = true;
+    receiver.stopped = true;
     let wait = Duration::from_millis(60);
     let start = Instant::now();
-    let result = source.read_samples(&mut [Complex::default()], wait);
+    let result = stream.read_run(&receiver, &mut [Complex::default()], wait);
     assert!(matches!(result, Err(SourceError::ReadFailed(_))));
-    assert!(start.elapsed() < wait + Duration::from_millis(250));
+    assert!(start.elapsed() < wait + TOLERANCE);
 }

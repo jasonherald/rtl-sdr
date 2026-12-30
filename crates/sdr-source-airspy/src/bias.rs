@@ -47,19 +47,17 @@ impl<D: BiasDevice> Session<D> {
         }
     }
 
-    /// Wrap the claimed handle immediately. A failed named open must never
-    /// be retried through the wildcard path.
+    /// Wrap the claimed handle immediately. The opener is asked once, for
+    /// exactly this selection: a failed named open must never be retried
+    /// as first available.
     pub fn open(
         serial: Option<u64>,
-        first: impl FnOnce() -> Result<D, SourceError>,
-        verified: impl FnOnce(u64) -> Result<D, SourceError>,
+        open: impl FnOnce(Option<u64>) -> Result<D, SourceError>,
     ) -> Result<Self, SourceError> {
-        let device = match serial {
-            Some(0) => return Err(SourceError::OpenFailed("Invalid zero Airspy serial".into())),
-            Some(sn) => verified(sn)?,
-            None => first()?,
-        };
-        Ok(Self::new(device, serial))
+        if serial == Some(0) {
+            return Err(SourceError::OpenFailed("Invalid zero Airspy serial".into()));
+        }
+        Ok(Self::new(open(serial)?, serial))
     }
 
     /// Program tune and gain in standby. Confirm OFF before starting

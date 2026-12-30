@@ -16,7 +16,7 @@ type Callback = Box<dyn FnMut(&Samples<'_>, u64) -> bool + Send>;
 /// Keep retired callbacks callable to inject completions even later
 /// than the real `stop_rx` worker join would allow.
 #[derive(Default)]
-pub(crate) struct Mock {
+struct Mock {
     callbacks: Vec<Callback>,
     events: RefCell<Vec<&'static str>>,
     changes: Vec<Setting>,
@@ -135,120 +135,51 @@ const TARGETS: [(Setting, Setting); 3] = [
     (Setting::RateIndex(1), Setting::RateIndex(0)),
 ];
 
-fn live_adapter() -> AirspySource {
+/// The stream state that the adapter keeps, with the mock in place of the
+/// driver's handle. A source can hold only a `Device`, so these tests make
+/// the adapter's calls on the stream and on the session themselves.
+fn live_adapter() -> (Mock, AirspySource) {
     let (receiver, stream) = pending();
-    AirspySource {
+    let source = AirspySource {
         losses: Arc::clone(&stream.as_ref().expect("started").losses),
-        test_receiver: Some(receiver),
         stream,
-        sample_rates: vec![10_000_000.0, 2_500_000.0],
         ..AirspySource::new()
-    }
+    };
+    (receiver, source)
+}
+
+/// What `AirspySource::read_samples` does with its session, without a wait.
+fn read_now(
+    source: &mut AirspySource,
+    receiver: &Mock,
+    output: &mut [Complex],
+) -> Result<usize, SourceError> {
+    let stream = source.stream.as_mut().ok_or(SourceError::NotRunning)?;
+    stream.read_run(receiver, output, Duration::ZERO)
+}
+
+/// What `AirspySource::stop` does with its session.
+fn stop(source: &mut AirspySource, receiver: Mock) -> Result<(), SourceError> {
+    source.finish_session(Some(Session::new(receiver, None)))
 }
 
 #[test]
 fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
     for driver_exited in [true, false] {
-        let mut source = live_adapter();
+        let (mut device, mut slot) = pending();
         if driver_exited {
-            source.test_receiver.as_mut().expect("receiver").stopped = true;
+            device.stopped = true;
         } else {
-            source
-                .stream
-                .as_ref()
+            slot.as_ref()
                 .expect("stream")
                 .dead
                 .store(true, Ordering::Release);
         }
+        let (unchanged, _) = TARGETS[0];
         assert!(matches!(
-            source.tune(100_000_000.0),
+            Stream::change(&mut slot, &mut device, unchanged, unchanged),
             Err(SourceError::NotRunning)
         ));
-        assert!(matches!(
-            source.read_samples(&mut [Complex::default()], std::time::Duration::ZERO),
-            Err(SourceError::NotRunning)
-        ));
+        assert!(slot.is_none());
     }
-}
-
-#[test]
-fn adapter_commits_only_successful_changes_and_discards_stale_iq_on_rollback() {
-    for (kind, (old, new)) in TARGETS.into_iter().enumerate() {
-        for fail in [false, true] {
-            let mut source = live_adapter();
-            source
-                .test_receiver
-                .as_mut()
-                .expect("receiver")
-                .fail_start
-                .push_back(fail);
-            let result = match kind {
-                0 => source.tune(107_000_000.0),
-                1 => source.set_converter_offset(120_000_000.0),
-                _ => source.set_sample_rate(10_000_000.0),
-            };
-            assert_eq!(result.is_err(), fail);
-            let expected = if fail { old } else { new };
-            let hw = source
-                .hardware_freq_hz(source.frequency)
-                .expect("hardware tune");
-            let rate = source.sample_rate();
-            let receiver = source.test_receiver.as_mut().expect("receiver");
-            assert_eq!(receiver.changes.last(), Some(&expected));
-            match expected {
-                Setting::Frequency(hz) => assert_eq!(hw, hz),
-                Setting::RateIndex(index) => assert_eq!(rate, source.sample_rates[index as usize]),
-            }
-            let mut out = [Complex::default(); 8];
-            assert_eq!(
-                source
-                    .read_samples(&mut out, std::time::Duration::ZERO)
-                    .expect("no previous IQ")
-                    .sample_count(),
-                0
-            );
-            let receiver = source.test_receiver.as_mut().expect("receiver");
-            settle(receiver, source.stream.as_mut().expect("running"), false);
-            deliver(receiver, 8, -0.25);
-            assert_eq!(
-                source
-                    .read_samples(&mut out, std::time::Duration::ZERO)
-                    .expect("fresh")
-                    .sample_count(),
-                8
-            );
-            assert_eq!(out, [Complex::new(-0.5, -0.5); 8]);
-        }
-    }
-}
-
-#[test]
-fn adapter_preserves_effective_rate_and_iq_on_equivalent_requests() {
-    let mut source = live_adapter();
-    source.tune(100_000_000.0).expect("same tune");
-    source.set_converter_offset(0.0).expect("same offset");
-    source
-        .set_sample_rate(2_400_000.0)
-        .expect("same rate index");
-    assert_eq!(source.sample_rate(), 2_500_000.0);
-    let mut out = vec![Complex::default(); 65_536];
-    assert_eq!(
-        source
-            .read_samples(&mut out, std::time::Duration::ZERO)
-            .expect("partial")
-            .sample_count(),
-        65_528
-    );
-    assert_eq!(out[0], Complex::new(0.5, 0.5));
-    assert_eq!(
-        source
-            .read_samples(&mut out, std::time::Duration::ZERO)
-            .expect("queued")
-            .sample_count(),
-        65_536
-    );
-    assert_eq!(out[0], Complex::new(1.0, 1.0));
-    let receiver = source.test_receiver.expect("receiver");
-    assert_eq!(receiver.callbacks.len(), 1);
-    assert_eq!(receiver.changes, Vec::<Setting>::new());
 }

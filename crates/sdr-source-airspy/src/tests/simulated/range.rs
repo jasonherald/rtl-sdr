@@ -5,31 +5,6 @@ use super::*;
 const SHORTWAVE_HZ: f64 = 8_080_000.0;
 const SPYVERTER_HZ: f64 = 120_000_000.0;
 
-fn closed(radio: &SimulatedRadio) -> AirspySource {
-    AirspySource {
-        simulated: Some(radio.clone()),
-        ..AirspySource::new()
-    }
-}
-
-/// A receiver that is playing on `display_hz`, with an empty request log.
-fn playing(radio: &SimulatedRadio, display_hz: f64) -> Result<AirspySource, SourceError> {
-    let mut source = closed(radio);
-    source.tune(display_hz)?;
-    source.start()?;
-    receive(radio, &mut source)?;
-    radio.take_requests();
-    Ok(source)
-}
-
-/// A restart would have dropped the IQ that `playing` left unread.
-fn assert_same_stream(source: &mut AirspySource) -> Result<(), SourceError> {
-    let mut buf = [Complex::default(); 128];
-    let outcome = source.read_samples(&mut buf, Duration::ZERO)?;
-    assert_eq!(outcome.sample_count(), buf.len());
-    Ok(())
-}
-
 /// The refusal, after checking that the receiver heard nothing about it.
 fn refused(radio: &SimulatedRadio, result: Result<(), SourceError>) -> String {
     assert!(

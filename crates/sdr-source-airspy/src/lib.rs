@@ -129,6 +129,26 @@ fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
         .filter(|(_, rate)| rate.is_finite())
 }
 
+/// Opens the receiver for one Play session: the first available one for
+/// `None`, otherwise the one with this serial.
+type Opener = Box<dyn Fn(Option<u64>) -> Result<Device, SourceError> + Send>;
+
+/// The driver's open calls. They scan the USB bus and cannot find a
+/// simulated radio, so tests replace the opener and never run this.
+fn open_usb(selected: Option<u64>) -> Result<Device, SourceError> {
+    let Some(serial) = selected else {
+        return Device::open().map_err(|e| SourceError::OpenFailed(e.to_string()));
+    };
+    Device::open_verified(Some(serial))
+        .map(|(device, _)| device)
+        .map_err(|e| {
+            SourceError::OpenFailed(format!(
+                "Airspy {}: {e}. Check the Airspy Unit selection.",
+                format_device_serial(serial)
+            ))
+        })
+}
+
 /// One delivered block plus the DSP-side read offset into it.
 struct PendingBlock {
     lost: IqLoss,
@@ -140,12 +160,8 @@ struct PendingBlock {
 /// Airspy IQ source for the pipeline.
 pub struct AirspySource {
     device: Option<Session<Device>>,
-    // Inject the driver peer at discovery, or use a lower-level callback
-    // double for precise stream and control timing tests.
-    #[cfg(test)]
-    simulated: Option<libairspy_rs::test_util::SimulatedRadio>,
-    #[cfg(test)]
-    test_receiver: Option<rx::tests::Mock>,
+    /// [`open_usb`], except in tests.
+    opener: Opener,
     sample_rate: f64,
     frequency: f64,
     /// Device-reported IQ rates, snapshotted at open (f64 for the
@@ -183,10 +199,7 @@ impl AirspySource {
     pub fn new() -> Self {
         Self {
             device: None,
-            #[cfg(test)]
-            test_receiver: None,
-            #[cfg(test)]
-            simulated: None,
+            opener: Box::new(open_usb),
             device_serial: None,
             sample_rate: DEFAULT_SAMPLE_RATES[0],
             frequency: 100_000_000.0,
@@ -231,24 +244,7 @@ impl AirspySource {
     }
 
     fn open_selected(&self) -> Result<Session<Device>, SourceError> {
-        #[cfg(test)]
-        if let Some(radio) = &self.simulated {
-            return Ok(Session::new(radio.open(), None));
-        }
-        Session::open(
-            self.device_serial,
-            || Device::open().map_err(|e| SourceError::OpenFailed(e.to_string())),
-            |serial| {
-                Device::open_verified(Some(serial))
-                    .map(|(device, _)| device)
-                    .map_err(|e| {
-                        SourceError::OpenFailed(format!(
-                            "Airspy {}: {e}. Check the Airspy Unit selection.",
-                            format_device_serial(serial)
-                        ))
-                    })
-            },
-        )
+        Session::open(self.device_serial, &self.opener)
     }
 
     fn configure(&mut self, device: &mut Device, hardware_hz: u32) -> Result<u32, SourceError> {
@@ -356,10 +352,6 @@ impl AirspySource {
 
     /// Whether a tune reaches a receiver now, not at the next start.
     fn is_open(&self) -> bool {
-        #[cfg(test)]
-        if self.test_receiver.is_some() {
-            return true;
-        }
         self.device.is_some()
     }
 
@@ -370,10 +362,6 @@ impl AirspySource {
         previous: Setting,
         requested: Setting,
     ) -> Result<Option<u32>, SourceError> {
-        #[cfg(test)]
-        if let Some(receiver) = &mut self.test_receiver {
-            return Stream::change(&mut self.stream, receiver, previous, requested).map(Some);
-        }
         self.device
             .as_mut()
             .map(|session| {
@@ -459,10 +447,6 @@ impl Source for AirspySource {
     }
 
     fn stop(&mut self) -> Result<(), SourceError> {
-        #[cfg(test)]
-        if let Some(receiver) = self.test_receiver.take() {
-            return self.finish_session(Some(Session::new(receiver, self.device_serial)));
-        }
         let session = self.device.take();
         self.finish_session(session)
     }
@@ -502,7 +486,7 @@ impl Source for AirspySource {
                 "Invalid Airspy rate {rate}"
             )));
         }
-        if self.device.is_none() && self.stream.is_none() {
+        if !self.is_open() {
             // A closed source may still have the last receiver's rate table.
             self.sample_rate = rate;
             return Ok(());
@@ -531,12 +515,6 @@ impl Source for AirspySource {
         max_wait: std::time::Duration,
     ) -> Result<ReadOutcome, SourceError> {
         let stream = self.stream.as_mut().ok_or(SourceError::NotRunning)?;
-        #[cfg(test)]
-        if let Some(receiver) = &self.test_receiver {
-            return stream
-                .read_run(receiver, output, max_wait)
-                .map(ReadOutcome::from_count);
-        }
         let session = self.device.as_ref().ok_or(SourceError::NotRunning)?;
         stream
             .read_run(&session.device, output, max_wait)
