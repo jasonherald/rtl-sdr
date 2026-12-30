@@ -244,7 +244,7 @@ fn antenna_power_errors_say_why() -> Result<(), SourceError> {
     stall(&radio, Command::GpioWrite, 1);
     assert_eq!(
         text(source.set_bias_tee(true)),
-        format!("tune failed: Airspy bias-T enable failed ({STALL}), bias-T switched off")
+        format!("Airspy bias-T enable failed ({STALL}), bias-T switched off")
     );
 
     // Bias-T OFF stalls too, and again when it is retried.
@@ -254,8 +254,8 @@ fn antenna_power_errors_say_why() -> Result<(), SourceError> {
     assert_eq!(
         text(source.set_bias_tee(true)),
         format!(
-            "tune failed: Airspy bias-T enable failed ({STALL}), Airspy bias-T OFF \
-             unconfirmed after retry ({STALL}). Antenna power may still be on"
+            "Airspy bias-T enable failed ({STALL}), Airspy bias-T OFF unconfirmed after retry \
+             ({STALL}). Antenna power may still be on"
         )
     );
     Ok(())

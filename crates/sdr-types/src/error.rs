@@ -110,6 +110,15 @@ impl std::fmt::Display for OutOfTunerRange {
     }
 }
 
+/// What is known about antenna power after a bias-T request failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerState {
+    /// A request to switch power off was acknowledged after the failure.
+    Off,
+    /// No request confirmed the state. Power may still be on.
+    Unknown,
+}
+
 /// Errors from source modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -125,6 +134,11 @@ pub enum SourceError {
     StartCleanupFailed { start: String, cleanup: String },
     #[error("tune failed: {0}")]
     TuneFailed(String),
+    /// A bias-T request failed. `cause` is the receiver's own account of
+    /// the failure and is the whole text. `state` is for the code that
+    /// shows the switch: it must not show power as off unless it is.
+    #[error("{cause}")]
+    AntennaPower { state: PowerState, cause: String },
     /// The frequency is outside the receiver's tuning range. Nothing was
     /// sent to the receiver. A running receiver keeps its tune and its
     /// stream, and a receiver that was starting stays closed.
@@ -279,6 +293,19 @@ mod tests {
             range: AIRSPY,
         })
         .to_string()
+    }
+
+    /// The receiver's account is the whole text. A second prefix such
+    /// as "tune failed" would name the wrong operation.
+    #[test]
+    fn an_antenna_power_failure_reads_as_the_receivers_account_alone() {
+        for state in [PowerState::Off, PowerState::Unknown] {
+            let error = SourceError::AntennaPower {
+                state,
+                cause: "bias-T enable failed (endpoint stalled)".to_owned(),
+            };
+            assert_eq!(error.to_string(), "bias-T enable failed (endpoint stalled)");
+        }
     }
 
     #[test]

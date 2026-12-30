@@ -136,7 +136,7 @@ const FAILED_STEPS: [FailedStep; 5] = [
         command: Command::GpioWrite,
         // Bias-T OFF is retried once before the start gives up.
         failures: 2,
-        is_expected: |e| matches!(e, SourceError::TuneFailed(why) if why.contains("OFF unconfirmed")),
+        is_expected: |e| matches!(e, SourceError::AntennaPower { state: PowerState::Unknown, cause } if cause.contains("OFF unconfirmed")),
     },
     FailedStep {
         command: Command::ReceiverMode,

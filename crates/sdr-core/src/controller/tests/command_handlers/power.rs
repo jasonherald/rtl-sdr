@@ -2,6 +2,8 @@ use super::*;
 use crate::messages::{AirspyUnit, BiasTeeStatus};
 use std::sync::{Arc, Mutex};
 
+mod failures;
+
 fn status(rx: &mpsc::Receiver<DspToUi>) -> BiasTeeStatus {
     rx.try_iter()
         .filter_map(|msg| match msg {
@@ -141,38 +143,6 @@ fn first_available_requires_the_current_live_session_and_rejects_queued_toggles(
     bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(*next.lock().unwrap(), [false]);
     assert_eq!(status(&rx).enabled, Some(false));
-}
-
-#[test]
-fn rejected_bias_write_is_unconfirmed_and_off_still_revokes_replay() {
-    let (tx, rx) = mpsc::channel();
-    let mut state = DspState::new(tx.clone()).unwrap();
-    state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(1);
-    state.source = Some(Box::new(RecordingSource {
-        bias_error: Some("GPIO stalled"),
-        stop_error: Some("bias-T OFF unconfirmed"),
-        ..Default::default()
-    }));
-    state.running = true;
-    bias::opened(&mut state, &tx);
-    let receiver = status(&rx);
-    bias::toggle(&mut state, &tx, &receiver, true);
-    assert_eq!(status(&rx).enabled, None);
-    assert!(state.bias.preferences.airspy.is_empty());
-    state.bias.preferences.airspy.insert(1);
-    bias::toggle(&mut state, &tx, &receiver, false);
-    assert!(state.bias.preferences.airspy.is_empty());
-    assert!(
-        rx.try_iter()
-            .any(|msg| matches!(msg, DspToUi::Error(e) if e.contains("GPIO stalled")))
-    );
-    stop_source(&mut state, &tx);
-    assert!(state.source.is_none());
-    assert!(
-        rx.try_iter()
-            .any(|msg| matches!(msg, DspToUi::ReceiverReleaseFailed(e) if e.contains("OFF unconfirmed") && e.contains("Airspy 00000000000000")))
-    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ use super::*;
 use libairspy_rs::stream::MAX_RX_BACKLOG_BLOCKS;
 use libairspy_rs::test_util::{SimulatedRadio, VendorRequest};
 use libairspy_rs::{TransferError, commands::Command};
+use sdr_types::PowerState;
 use std::time::{Duration, Instant};
 
 mod between_requests;

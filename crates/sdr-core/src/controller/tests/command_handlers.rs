@@ -37,7 +37,8 @@ struct RecordingSource {
     start_error: Option<sdr_types::SourceError>,
     gain_error: Option<sdr_types::SourceError>,
     rtl_serial: Option<&'static str>,
-    bias_error: Option<&'static str>,
+    /// Fail every bias-T request, leaving antenna power in this state.
+    bias_error: Option<(sdr_types::PowerState, &'static str)>,
     stop_error: Option<&'static str>,
     reject_tune: bool,
     /// Refuse every tune as outside the tuner's range.
@@ -140,8 +141,11 @@ impl Source for RecordingSource {
     }
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), sdr_types::SourceError> {
         self.bias.lock().unwrap().push(enabled);
-        if let Some(error) = self.bias_error {
-            return Err(sdr_types::SourceError::TuneFailed(error.into()));
+        if let Some((state, cause)) = self.bias_error {
+            return Err(sdr_types::SourceError::AntennaPower {
+                state,
+                cause: cause.into(),
+            });
         }
         Ok(())
     }
