@@ -57,8 +57,11 @@ fn live_switches_replay_separate_agc_and_gain_preferences() {
     assert!(state.running);
     assert!(state.radio.if_chain().software_agc_enabled());
     source::airspy_pre_start_settings(&state, &mut source).unwrap();
-    assert_eq!(*source.gain_modes.lock().unwrap(), [true, false, true]);
-    assert_eq!(*source.gains.lock().unwrap(), [0, 149, 210]);
+    // Each Airspy replay is one edit. The RTL-SDR takes its mode and its
+    // gain in two calls.
+    let calls = source.gain_calls();
+    assert_eq!(calls.profiles(), [(true, 0), (true, 210)]);
+    assert_eq!(calls.separate(), (vec![false], vec![149]));
     assert_eq!(
         replies(&rx),
         [(1, AirspyGain { step: 21, ..airspy }, GainOutcome::Accepted)]
@@ -73,8 +76,7 @@ fn rejected_hardware_agc_keeps_software_agc_and_retries_the_complete_profile() {
         gain_error: Some(SourceError::InvalidParameter("USB stall, restored".into())),
         ..Default::default()
     };
-    let modes = source.gain_modes.clone();
-    let gains = source.gains.clone();
+    let calls = source.gain_calls();
     state.source = Some(Box::new(source));
     state.running = true;
     let hardware = GainEdit::Agc(AgcType::Hardware);
@@ -86,8 +88,8 @@ fn rejected_hardware_agc_keeps_software_agc_and_retries_the_complete_profile() {
     assert!(state.radio.if_chain().software_agc_enabled());
     handle_command(&mut state, &tx, request(3, hardware));
     assert!(!state.radio.if_chain().software_agc_enabled());
-    assert_eq!(*modes.lock().unwrap(), [false, true, false]);
-    assert_eq!(*gains.lock().unwrap(), [140, 0, 0]);
+    assert_eq!(calls.profiles(), [(false, 140), (true, 0), (false, 0)]);
+    assert_eq!(calls.separate(), (vec![], vec![]));
     let prev = AirspyGain::default();
     let zero = AirspyGain { step: 0, ..prev };
     let auto = AirspyGain {
@@ -184,7 +186,7 @@ fn assert_recovery_events(events: &[DspToUi]) {
 fn independent_agc_commands_can_enable_both_until_the_panel_selects_one() {
     let (mut state, tx, rx) = setup();
     let source = RecordingSource::default();
-    let modes = source.gain_modes.clone();
+    let calls = source.gain_calls();
     state.running = true;
     state.source = Some(Box::new(source));
     handle_command(&mut state, &tx, UiToDsp::SetSoftwareAgc(false));
@@ -193,14 +195,18 @@ fn independent_agc_commands_can_enable_both_until_the_panel_selects_one() {
     handle_command(&mut state, &tx, UiToDsp::SetSoftwareAgc(true));
     assert!(state.radio.if_chain().software_agc_enabled());
     assert_eq!(state.gain.airspy.agc, AgcType::Hardware);
-    assert_eq!(*modes.lock().unwrap(), [false]);
+    assert_eq!(calls.profiles(), [(false, 140)]);
     handle_command(&mut state, &tx, UiToDsp::SetAgc(false));
     assert!(state.radio.if_chain().software_agc_enabled());
     assert_eq!(state.gain.airspy.agc, AgcType::Software);
     handle_command(&mut state, &tx, UiToDsp::SetAgc(true));
     handle_command(&mut state, &tx, UiToDsp::SetGainByIndex(9));
     assert!(state.radio.if_chain().software_agc_enabled());
-    assert_eq!(*modes.lock().unwrap(), [false, true, false, false]);
+    assert_eq!(
+        calls.profiles(),
+        [(false, 140), (true, 140), (false, 140), (false, 90)]
+    );
+    assert_eq!(calls.separate(), (vec![], vec![]));
     handle_command(
         &mut state,
         &tx,
@@ -232,7 +238,7 @@ fn restore_seeds_a_closed_controller_but_never_replaces_a_retained_or_live_sourc
     assert_eq!(state.gain.airspy, saved);
     assert!(!state.radio.if_chain().software_agc_enabled());
     let source = RecordingSource::default();
-    let gains = source.gains.clone();
+    let calls = source.gain_calls();
     state.source = Some(Box::new(source));
     for running in [false, true] {
         state.running = running;
@@ -250,7 +256,8 @@ fn restore_seeds_a_closed_controller_but_never_replaces_a_retained_or_live_sourc
         assert!(state.rtl.tuner_agc_auto);
         assert_eq!(state.rtl.tuner_gain_tenths_db, 149);
     }
-    assert!(gains.lock().unwrap().is_empty());
+    assert_eq!(calls.profiles(), []);
+    assert_eq!(calls.separate(), (vec![], vec![]));
 }
 
 #[test]
@@ -263,7 +270,7 @@ fn idle_edits_seed_play_but_stopped_handles_and_wrong_sources_reject_them() {
     };
     let mut source = RecordingSource::default();
     source::airspy_pre_start_settings(&state, &mut source).unwrap();
-    let gains = source.gains.clone();
+    let calls = source.gain_calls();
     state.source = Some(Box::new(source));
     handle_command(&mut state, &tx, request(2, GainEdit::Step(7)));
     state.source_type = SourceType::RtlSdr;
@@ -281,7 +288,8 @@ fn idle_edits_seed_play_but_stopped_handles_and_wrong_sources_reject_them() {
             (3, saved, GainOutcome::Rejected),
         ]
     );
-    assert_eq!(*gains.lock().unwrap(), [90]);
+    assert_eq!(calls.profiles(), [(true, 90)]);
+    assert_eq!(calls.separate(), (vec![], vec![]));
     assert_eq!(state.gain.airspy, saved);
     assert!(!state.rtl.tuner_agc_auto);
 }
@@ -293,7 +301,7 @@ fn recalled_profile_is_validated_and_applied_as_a_single_edit() {
         gain_error: Some(SourceError::InvalidParameter("restored".into())),
         ..Default::default()
     };
-    let gains = source.gains.clone();
+    let calls = source.gain_calls();
     state.source = Some(Box::new(source));
     state.running = true;
     let saved = AirspyGain {
@@ -316,5 +324,8 @@ fn recalled_profile_is_validated_and_applied_as_a_single_edit() {
             (3, saved, GainOutcome::Accepted)
         ]
     );
-    assert_eq!(*gains.lock().unwrap(), [210, 210]);
+    // Step 22 is refused before it reaches the receiver. Each of the two
+    // others is one edit of mode and gain together.
+    assert_eq!(calls.profiles(), [(false, 210), (false, 210)]);
+    assert_eq!(calls.separate(), (vec![], vec![]));
 }

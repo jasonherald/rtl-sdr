@@ -66,6 +66,9 @@ impl Source for RtlReceiver {
         }
         Ok(n)
     }
+    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+        Ok(())
+    }
 }
 
 pub(super) fn rig(failure: Option<SourceError>, stale: bool) -> Rig {

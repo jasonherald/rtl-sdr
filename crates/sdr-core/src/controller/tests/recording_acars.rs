@@ -53,6 +53,15 @@ impl Source for RecordingSource {
         self.calls.push(format!("set_gain({gain_tenths})"));
         Ok(())
     }
+    fn set_gain_profile(
+        &mut self,
+        manual: bool,
+        gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
+        self.calls
+            .push(format!("set_gain_profile({manual}, {gain_tenths})"));
+        Ok(())
+    }
 }
 
 /// #703 — gain mode, gain and RTL AGC must reach the source BEFORE
@@ -507,6 +516,13 @@ impl Source for MiniLikeSource {
         Ok(())
     }
     fn tune(&mut self, _frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
+        Ok(())
+    }
+    fn set_gain_profile(
+        &mut self,
+        _manual: bool,
+        _gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
         Ok(())
     }
 }

@@ -641,3 +641,17 @@ fn immediate_tune_only_updates_replay_after_a_live_control_write() {
         f64::from(PASS).to_bits()
     );
 }
+
+/// One edit of mode and gain is two commands on the wire. Before the
+/// connection both are recorded for replay.
+#[test]
+fn set_gain_profile_records_the_mode_and_the_gain() {
+    const GAIN_TENTHS: i32 = 197;
+    let mut src = RtlTcpSource::new("127.0.0.1", UNUSED_TEST_PORT);
+    src.set_gain_profile(true, GAIN_TENTHS).unwrap();
+    assert_eq!(src.shared.last_gain_mode.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        src.shared.last_tuner_gain.load(Ordering::Relaxed),
+        GAIN_TENTHS.cast_unsigned()
+    );
+}

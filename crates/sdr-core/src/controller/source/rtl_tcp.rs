@@ -117,10 +117,14 @@ fn rebuild_rtl_tcp_source(
         let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {e}")));
         return;
     }
-    if let Some(mut old) = state.source.take()
-        && let Err(e) = old.stop()
-    {
-        tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
+    if let Some(mut old) = state.source.take() {
+        if let Err(e) = old.stop() {
+            tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
+        }
+        // The stop has joined the client's reader, so its count is final.
+        // The session and an open WAV go on with the next client.
+        let now = (state.clock)();
+        state.iq_loss.carry(old.iq_loss(), dsp_tx, now);
     }
     state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
     if let Err(e) = source.start() {

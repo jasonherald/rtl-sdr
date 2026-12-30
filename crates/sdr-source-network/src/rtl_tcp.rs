@@ -82,7 +82,7 @@ const BACKOFF_SCHEDULE_SECS: &[u64] = &[1, 2, 5, 10, 30];
 /// samples; stale ones are useless). 4 MiB ≈ 0.7 s of I/Q at 3.2 Msps,
 /// which is plenty of slack for a momentarily slow consumer without
 /// letting a wedged consumer OOM the process.
-const RX_BUFFER_SOFT_CAP_BYTES: usize = 4 * 1024 * 1024;
+pub const RX_BUFFER_SOFT_CAP_BYTES: usize = 4 * 1024 * 1024;
 
 /// How often the manager thread checks the shutdown flag while waiting
 /// on an outstanding blocking connect. `TcpStream::connect_timeout`
@@ -102,6 +102,9 @@ const RECV_CHUNK_BYTES: usize = 64 * 1024;
 /// named value for both the offset and the divisor so the two can't
 /// drift apart. Per `CodeRabbit` round 1 on PR #882.
 pub(in crate::rtl_tcp) const IQ_U8_ZERO_OFFSET: f32 = 127.5;
+
+/// Bytes of one 8-bit I/Q pair on the wire and in the receive buffer.
+pub(in crate::rtl_tcp) const BYTES_PER_IQ_PAIR: u64 = 2;
 
 /// Upper-16-bit field of a `SetIfGain` param is the 1-based IF stage;
 /// the lower 16 bits carry the gain (tenths of dB). Mirrors the server's
@@ -425,6 +428,13 @@ pub struct RtlTcpSource {
 
     shared: Arc<SharedState>,
     manager: Option<JoinHandle<()>>,
+
+    /// The buffer's drop count at the last read that returned samples.
+    /// The buffer drops its oldest bytes, so those samples followed every
+    /// drop counted until then. Only a read changes this: a count taken
+    /// after a read then names the loss before its samples, whatever the
+    /// pump does in between.
+    read_dropped_bytes: u64,
 }
 
 /// State shared between the public API (main thread) and the background
@@ -445,8 +455,10 @@ struct SharedState {
     rx_buf: Mutex<VecDeque<u8>>,
     rx_ready: std::sync::Condvar,
 
-    /// Running count of bytes dropped to keep `rx_buf` under its cap,
-    /// for observability / UI "consumer too slow" indicators.
+    /// Running count of bytes dropped to keep `rx_buf` under its cap.
+    /// Always even, and changed only while `rx_buf` is locked, so a
+    /// reader that holds the lock sees the count that belongs to the
+    /// bytes in the buffer. `Source::iq_loss` reports it in pairs.
     rx_dropped_bytes: AtomicU64,
 
     /// Edge-trigger flag for the overflow warn log. Set when we drop
@@ -562,6 +574,7 @@ impl RtlTcpSource {
             config,
             shared: Arc::new(SharedState::new()),
             manager: None,
+            read_dropped_bytes: 0,
         }
     }
 
@@ -603,6 +616,10 @@ impl RtlTcpSource {
         let shared = self.shared.clone();
         let config = self.config.clone();
 
+        // `Source::iq_loss` keeps a count through a stop, until the next
+        // start. No pump runs here, so nothing else touches the counter.
+        self.shared.rx_dropped_bytes.store(0, Ordering::Relaxed);
+        self.read_dropped_bytes = 0;
         self.shared.shutdown.store(false, Ordering::SeqCst);
         let handle = thread::Builder::new()
             .name("rtl_tcp-client".into())

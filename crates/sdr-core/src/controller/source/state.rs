@@ -74,6 +74,13 @@ impl Rates {
     }
 }
 
+/// Default host of the network IQ source.
+const DEFAULT_NETWORK_SOURCE_HOST: &str = "127.0.0.1";
+
+/// Default port of the network IQ source. The default of the network audio
+/// sink, [`crate::DEFAULT_NETWORK_SINK_PORT`], mirrors it.
+const DEFAULT_NETWORK_SOURCE_PORT: u16 = 1234;
+
 /// Address of the network IQ source.
 pub(in crate::controller) struct Network {
     pub(in crate::controller) host: String,
@@ -85,8 +92,8 @@ impl Network {
     /// The state of a new engine.
     pub(in crate::controller) fn new() -> Self {
         Self {
-            host: "127.0.0.1".to_string(),
-            port: 1234,
+            host: DEFAULT_NETWORK_SOURCE_HOST.to_string(),
+            port: DEFAULT_NETWORK_SOURCE_PORT,
             protocol: sdr_types::Protocol::TcpClient,
         }
     }

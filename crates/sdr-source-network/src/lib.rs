@@ -463,6 +463,11 @@ impl Source for NetworkSource {
         Ok(())
     }
 
+    /// No tuner, so there is no gain to set.
+    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+        Ok(())
+    }
+
     fn tune_now(&mut self, _frequency_hz: f64) -> Result<(), SourceError> {
         Err(SourceError::TuneFailed(
             "A raw IQ stream cannot retune the receiver".into(),
@@ -500,6 +505,14 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
+
+    /// A raw IQ stream has no tuner and keeps no gain. A gain edit is
+    /// accepted, as its two halves are.
+    #[test]
+    fn a_gain_profile_is_accepted_without_a_tuner() {
+        let mut source = NetworkSource::new("127.0.0.1", 0, Protocol::Udp);
+        source.set_gain_profile(true, 149).expect("accepted");
+    }
 
     #[test]
     fn test_convert_int16() {

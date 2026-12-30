@@ -175,6 +175,11 @@ impl Source for FileSource {
         Ok(())
     }
 
+    /// No tuner, so there is no gain to set.
+    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+        Ok(())
+    }
+
     fn tune_now(&mut self, _frequency_hz: f64) -> Result<(), SourceError> {
         Err(SourceError::TuneFailed(
             "File playback cannot retune the receiver".into(),
@@ -234,6 +239,14 @@ mod tests {
         let source = FileSource::new(std::path::Path::new("test.wav"));
         assert_eq!(source.name(), "File");
         assert!((source.sample_rate() - 0.0).abs() < f64::EPSILON);
+    }
+
+    /// A recording has no tuner and keeps no gain. A gain edit is
+    /// accepted, as its two halves are.
+    #[test]
+    fn a_gain_profile_is_accepted_without_a_tuner() {
+        let mut source = FileSource::new(std::path::Path::new("test.wav"));
+        source.set_gain_profile(true, 149).expect("accepted");
     }
 
     #[test]
