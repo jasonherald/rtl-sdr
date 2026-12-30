@@ -17,7 +17,11 @@ const R2_RATES: &[f64] = &[2_500_000.0, 10_000_000.0];
 
 #[test]
 fn convert_samples_pairs_interleaved_iq_at_pipeline_fullscale() {
-    // Driver fullscale ±0.5 maps to pipeline fullscale ±1.0.
+    // A full-scale tone leaves the driver's IQ conversion with magnitude
+    // 0.5, and the pipeline's fullscale is 1.0. The driver's simulated
+    // radio cannot send a tone, so this pins the scaling alone. The
+    // conversion itself is pinned to the C code by the driver's test
+    // `matches_c_golden_vectors_bit_for_bit` (`iqconverter_float.rs`).
     let raw = [0.5_f32, -0.5, 0.25, -0.25];
     let mut out = [Complex::new(0.0, 0.0); 4];
     let n = convert_samples(&raw, &mut out);

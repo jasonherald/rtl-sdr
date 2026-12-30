@@ -6,7 +6,7 @@ fn dsp_state_creates_successfully() {
     let state = DspState::new(dsp_tx).unwrap();
     assert!(!state.running);
     assert!(state.source.is_none());
-    assert_eq!(state.iq_buf.len(), IQ_PAIRS_PER_READ);
+    assert_eq!(state.iq_buf.len(), IQ_READ_PAIRS);
     assert_eq!(state.fft_buf.len(), DEFAULT_FFT_SIZE);
     // VFO starts as None (created on device open).
     assert!(state.vfo.is_none());

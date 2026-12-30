@@ -1,6 +1,7 @@
 //! Source-panel row wiring: device/rate/source-type selection and
-//! RTL-SDR frontend toggles (DC block, bias-T, converter offset,
-//! sampling mode, IQ inversion, decimation). Split out of
+//! the frontend rows (DC block, bias-T, converter offset, sampling
+//! mode, IQ inversion, decimation). Bias-T and the converter offset
+//! serve the Airspy as well as the RTL-SDR. Split out of
 //! `window/source.rs` per the Codacy large-file gate (#846).
 //! AGC-related rows live in `rows/agc.rs`; network / `rtl_tcp`-client
 //! rows and Airspy unit selection live in `rows/network.rs`.

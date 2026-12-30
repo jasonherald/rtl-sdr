@@ -13,9 +13,10 @@
 //!
 //! The device streams `Float32Iq`, so a delivered block is already
 //! interleaved `[i0, q0, i1, q1, ..]` f32 — [`convert_samples`] pairs
-//! the values into [`Complex`] and rescales the driver's ±0.5
-//! fullscale to the pipeline's ±1.0 convention (see
-//! [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step is needed.
+//! the values into [`Complex`] and rescales them to the pipeline's
+//! ±1.0 fullscale convention, because a full-scale tone arrives with
+//! magnitude 0.5 (see [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step
+//! is needed.
 
 mod bias;
 mod bridge;
@@ -75,13 +76,21 @@ const RATE_MATCH_TOLERANCE_HZ: f64 = 0.5;
 /// What [`Source::name`] and a refused tune call this receiver.
 const RECEIVER_NAME: &str = "Airspy";
 
-/// Airspy `Float32Iq` fullscale reciprocal. The driver's float
-/// output is `int12 / 4096` (C `SAMPLE_SCALE = 1/(1 << (15 -
-/// SAMPLE_SHIFT))`), so a rail-to-rail ADC swing spans ±0.5 —
-/// measured empirically against `airspy_rx -t 0` captures during the
-/// #848 bring-up. The pipeline's fullscale convention is ±1.0 (RTL's
-/// `(u8 − 127.4)/128`), so scale by 2 at conversion; without this the
-/// input sits 6 dB low and every display/squelch expectation shifts.
+/// Scales the driver's IQ output to the pipeline's fullscale.
+///
+/// The driver scales a 12-bit ADC sample to ±1.0. Its conversion from
+/// real samples to IQ (a shift by a quarter of the real rate, then a
+/// half-band filter) keeps one of the two sidebands of a real tone,
+/// which halves the tone's amplitude. A full-scale tone therefore
+/// arrives here with magnitude 0.5: measured on the driver's converter
+/// (0.50 across its passband) and seen in `airspy_rx -t 0` captures
+/// during the #848 bring-up. The pipeline's fullscale convention is
+/// ±1.0 (RTL's `(u8 − 127.4)/128`), so scale by 2 at conversion.
+/// Without this the input sits 6 dB low and every display and squelch
+/// level shifts.
+///
+/// The factor is for the IQ sample types only. A real sample type has
+/// both sidebands, is not halved, and must not be scaled by it.
 pub const FLOAT32_FULLSCALE_SCALE: f32 = 2.0;
 
 /// Convert one interleaved `Float32Iq` block into [`Complex`]
@@ -107,10 +116,10 @@ pub fn linearity_step_from_tenths(gain_tenths: i32) -> u8 {
     u8::try_from(step.clamp(0, i32::from(LINEARITY_GAIN_STEPS - 1))).unwrap_or(0)
 }
 
-/// Pick the supported rate closest to `requested`. The UI's persisted
-/// rate may predate the device snapshot (or belong to the RTL rate
-/// table until the Source-panel work in issue #848 phase 3 lands), so
-/// a mismatch clamps with a warning instead of failing `start()`.
+/// Pick the supported rate closest to `requested`. The requested rate
+/// need not be in this unit's table (a rate saved on an R2 and now
+/// played on a Mini, for example), so a mismatch clamps with a warning
+/// instead of failing `start()`.
 pub fn nearest_supported_rate(supported: &[f64], requested: f64) -> Option<f64> {
     nearest_rate_entry(supported, requested).map(|(_, rate)| rate)
 }
@@ -260,8 +269,9 @@ impl AirspySource {
             "AirspySource::start: device opened, firmware rate table snapshotted"
         );
 
-        // Clamp the requested rate to the firmware table (a persisted
-        // RTL-era rate must not fail Play — see `nearest_rate_entry`).
+        // Clamp the requested rate to the firmware table (a rate that
+        // is not in this unit's table must not fail Play — see
+        // `nearest_supported_rate`).
         let (index, rate) = nearest_rate_entry(&self.sample_rates, self.sample_rate)
             .ok_or_else(|| SourceError::OpenFailed("empty firmware rate table".into()))?;
         if (rate - self.sample_rate).abs() > RATE_MATCH_TOLERANCE_HZ {

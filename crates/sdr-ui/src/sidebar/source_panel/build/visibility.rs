@@ -41,17 +41,20 @@ struct SourceVisibilityRows<'a> {
 /// drift as rows evolve. Per `CodeRabbit` round 1 on PR #559.
 ///
 /// Policy:
-/// - **Tune controls** (sample rate, gain, AGC, PPM): visible
-///   for local RTL-SDR USB AND remote `rtl_tcp` — both route
-///   through the `Source` trait's `set_gain` / `set_gain_mode` /
-///   `set_ppm_correction` hooks, and `RtlTcpSource` forwards
-///   them as wire commands.
-/// - **Bias tee, direct sampling, offset tuning**: visible only
-///   for local RTL-SDR USB. The `rtl_tcp` wire protocol exposes
-///   equivalents but this panel doesn't surface them today (the
-///   server-side panel has its own bias-T toggle); the `Source`
-///   trait defaults silently drop these commands on
-///   file/network sources.
+/// - **Tune controls** (sample rate, gain, AGC, converter offset):
+///   visible for local RTL-SDR USB, remote `rtl_tcp` and Airspy. All
+///   three route through the `Source` trait's hooks, and
+///   `RtlTcpSource` forwards them as wire commands.
+/// - **PPM**: visible for RTL-SDR and `rtl_tcp` only. An Airspy has no
+///   correction to set.
+/// - **Bias tee**: visible for the two USB receivers, RTL-SDR and
+///   Airspy. The `rtl_tcp` wire protocol exposes an equivalent, but
+///   this panel doesn't surface it today (the server-side panel has
+///   its own bias-T toggle).
+/// - **Airspy unit**: visible only for Airspy.
+/// - **Direct sampling, offset tuning**: visible only for local
+///   RTL-SDR USB. The `Source` trait defaults silently drop these
+///   commands on file/network sources.
 /// - **Hostname / port**: visible for raw-IQ Network AND
 ///   `rtl_tcp` — both dial a host:port. **Protocol** (TCP / UDP)
 ///   only applies to raw Network — `rtl_tcp` always rides on
