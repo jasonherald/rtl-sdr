@@ -1,5 +1,5 @@
-//! The driver counts the blocks it had no room for, and reports the count
-//! with the next block that it takes.
+//! The driver counts the blocks it had no room for. It reports the count
+//! with the next block that it takes, and the total of the run at the join.
 use super::*;
 use crate::bias::BiasDevice;
 use crate::rx::Receiver;
@@ -9,7 +9,8 @@ use std::sync::mpsc;
 const FLOOD_BLOCKS: usize = 64;
 
 #[test]
-fn driver_overrun_is_reported_with_the_next_block() -> Result<(), SourceError> {
+fn driver_overrun_is_reported_with_the_next_block_and_in_the_total_of_the_run()
+-> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();
     let mut device = radio.open();
     let (holding, held) = mpsc::channel();
@@ -39,6 +40,11 @@ fn driver_overrun_is_reported_with_the_next_block() -> Result<(), SourceError> {
     // block from `queue_blocks` back until the driver has room for it.
     radio.queue_blocks(1);
     let lost = std::iter::from_fn(|| reports.recv_timeout(WAIT).ok()).find(|&lost| lost > 0);
-    assert!(lost.is_some(), "no block reported the overrun");
-    device.stop().map_err(SourceError::ReadFailed)
+    let lost = lost.expect("a block that reports the overrun");
+    assert_eq!(device.end().dropped_samples, None, "known only at the join");
+    device.stop().map_err(SourceError::ReadFailed)?;
+    // The total of the run includes what the blocks reported.
+    let total = device.end().dropped_samples.expect("joined");
+    assert!(total >= lost, "{total} < {lost}");
+    Ok(())
 }

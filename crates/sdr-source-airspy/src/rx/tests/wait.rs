@@ -42,10 +42,11 @@ fn reader_failure_is_seen_within_one_wait() {
     let (mut receiver, mut stream) = idle();
     // The consumer still owns its sender. Only the driver's streaming
     // flag can reveal the failed USB reader at the timeout.
-    receiver.stopped = true;
+    receiver.ending = Ending::of(RxStopReason::Transfer(TransferError::Stall));
+    receiver.end_run();
     let wait = Duration::from_millis(60);
     let start = Instant::now();
     let result = stream.read_run(&receiver, &mut [Complex::default()], wait);
-    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+    assert!(matches!(result, Err(SourceError::ReadFailed(why)) if why.contains("stalled")));
     assert!(start.elapsed() < wait + TOLERANCE);
 }

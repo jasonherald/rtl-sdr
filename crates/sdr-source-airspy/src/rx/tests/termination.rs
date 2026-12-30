@@ -1,71 +1,96 @@
 //! Lifecycle coverage using the callback and control mock, without USB.
 use super::*;
-use crate::diagnostics::End;
-use libairspy_rs::{RxStopReason, TransferError};
 
-fn stalled() -> End {
-    End {
-        reason: Some(RxStopReason::Transfer(TransferError::Stall)),
-        ..Default::default()
-    }
-}
-
+/// The driver records why a stream ended before it reports that the stream
+/// is not running, so no real stream stops without a reason. The endings
+/// that it can produce are in `tests/simulated/outcomes.rs`. These texts
+/// are what the adapter says if a driver ever stops without one, and this
+/// is the only test of them.
 #[test]
-fn airspy_empty_live_queue_waits_but_a_missing_worker_or_report_fails() {
-    for disconnected in [true, false] {
-        let mut device = Mock::default();
-        let mut stream = Stream::start(&mut device, 2_500_000).expect("start");
-        let mut out = [Complex::default()];
-        assert_eq!(
-            stream
-                .read_run(&device, &mut out, Duration::ZERO)
-                .expect("live queue"),
-            0
-        );
-        assert!(!stream.reported);
-        if disconnected {
-            device.callbacks.clear();
-        } else {
-            device.stopped = true;
-        }
-        let error = stream
-            .read_run(&device, &mut out, Duration::ZERO)
-            .expect_err("terminated RX");
-        assert!(
-            matches!(error, SourceError::ReadFailed(why) if why.contains("without a termination report"))
-        );
-        assert!(stream.reported);
-    }
+fn defensive_fallbacks_name_a_stop_that_the_driver_did_not_explain() {
+    let (old, new) = TARGETS[0];
+
+    // A read. An empty queue on a live stream only waits.
+    let (mut device, mut stream) = started();
+    let mut out = [Complex::default()];
+    let live = stream.read_run(&device, &mut out, Duration::ZERO);
+    assert_eq!(live.expect("live queue"), 0);
+    assert!(!stream.reported);
+    device.unexplained_stop = true;
+    let error = stream
+        .read_run(&device, &mut out, Duration::ZERO)
+        .expect_err("stopped");
+    assert!(
+        matches!(&error, SourceError::ReadFailed(why) if why.contains("without a termination report")),
+        "{error}"
+    );
+    assert!(stream.reported);
+
+    // A restart, and the restart of its rollback.
+    let (mut device, mut slot) = pending();
+    device.unexplained_stop = true;
+    let error = Stream::change(&mut slot, &mut device, old, new).expect_err("stopped");
+    assert!(
+        matches!(&error, SourceError::TuneRestoreFailed { tune, restore }
+            if tune.contains("ended during restart") && restore.contains("ended during restart")),
+        "{error}"
+    );
+
+    // A start.
+    let device = Mock {
+        unexplained_stop: true,
+        ..Mock::default()
+    };
+    let error = Session::new(device, None)
+        .start(false, |_| Ok(2_500_000), Stream::start)
+        .err()
+        .expect("stopped");
+    assert!(
+        error.to_string().contains("stopped during startup"),
+        "{error}"
+    );
 }
+
+/// More reads than `live_adapter` leaves blocks unread.
+const QUEUED_READS: usize = 4;
 
 #[test]
 fn airspy_dead_callback_never_delivers_stale_partial_iq() {
     let (mut receiver, mut source) = live_adapter();
     assert!(!receiver.callbacks[0](&Samples::Int16(&[1, 2]), 0));
+    // The driver records a callback stop once the callback has returned.
+    // This read comes first.
+    receiver.ending = Ending::of(RxStopReason::Callback);
     let err =
         read_now(&mut source, &receiver, &mut [Complex::default()]).expect_err("terminated RX");
     assert!(matches!(err, SourceError::ReadFailed(why) if why.contains("sample format")));
+    // The read has reported the end, so the stop does not repeat it.
     stop(&mut source, receiver).expect("clean stop");
 }
 
 #[test]
 fn airspy_failed_restart_and_failed_rollback_leave_no_stream() {
+    let unplugged = Ending::of(RxStopReason::Transfer(TransferError::Disconnected));
     for immediate_exit in [true, false] {
         let (mut device, mut slot) = pending();
-        device.stopped = immediate_exit;
-        if !immediate_exit {
+        if immediate_exit {
+            // The restart and the restart of the rollback both lose the
+            // receiver as soon as they have started.
+            device.dies_at_start = Some(unplugged);
+        } else {
             device.fail_start.extend([true, true]);
         }
         let (old, new) = TARGETS[0];
         let err = Stream::change(&mut slot, &mut device, old, new).expect_err("terminated RX");
         let expected = if immediate_exit {
-            "ended during restart".to_owned()
+            "disconnected"
         } else {
-            SourceError::NotRunning.to_string()
+            "start_rx"
         };
         assert!(
-            matches!(err, SourceError::TuneRestoreFailed { tune, restore }
-            if tune.contains(&expected) && restore.contains(&expected))
+            matches!(&err, SourceError::TuneRestoreFailed { tune, restore }
+                if tune.contains(expected) && restore.contains(expected)),
+            "{err}"
         );
         assert_eq!(device.changes, [new, old]);
         assert!(slot.is_none());
@@ -77,7 +102,7 @@ fn airspy_stop_keeps_final_queue_loss_and_clears_gain_even_on_failed_finish() {
     for failed_stop in [false, true] {
         let (mut receiver, mut source) = live_adapter();
         source.gain.confirmed = Some(source.gain.preference);
-        receiver.failed_stop = failed_stop;
+        receiver.ending.off_failures = usize::from(failed_stop);
         // One block remains queued in live_adapter. Fill all other slots
         // before Mock::stop injects a final one-pair callback.
         for _ in 1..BLOCK_CHANNEL_BOUND {
@@ -107,17 +132,20 @@ fn airspy_stop_reports_only_unread_failures_and_always_reports_cleanup() {
     for read_first in [false, true] {
         for failed_stop in [false, true] {
             let (mut receiver, mut source) = live_adapter();
-            receiver.report = stalled();
-            receiver.failed_stop = failed_stop;
+            // The reader stalls. Its own OFF request and the owner's both
+            // fail, or neither does.
+            receiver.ending = Ending {
+                off_failures: if failed_stop { 2 } else { 0 },
+                ..Ending::of(RxStopReason::Transfer(TransferError::Stall))
+            };
+            receiver.end_run();
             if read_first {
-                source
-                    .stream
-                    .as_ref()
-                    .expect("running stream")
-                    .dead
-                    .store(true, Ordering::Release);
-                let error = read_now(&mut source, &receiver, &mut [Complex::default()])
-                    .expect_err("terminated RX");
+                // What was queued is still delivered. The read after it
+                // reports the failure.
+                let mut out = vec![Complex::default(); 65_536];
+                let error = (0..QUEUED_READS)
+                    .find_map(|_| read_now(&mut source, &receiver, &mut out).err())
+                    .expect("terminated RX");
                 assert!(error.to_string().contains("stalled"));
             }
             let result = stop(&mut source, receiver);
