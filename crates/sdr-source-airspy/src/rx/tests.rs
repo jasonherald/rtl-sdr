@@ -76,6 +76,15 @@ enum Phase {
     Ended,
 }
 
+/// The block that races the owner's stop.
+#[derive(Default, Clone, Copy)]
+enum Late {
+    #[default]
+    Float32,
+    /// 16-bit samples, as from a driver at fault.
+    Int16,
+}
+
 /// What a receiver-OFF request that failed returns.
 fn off_refused() -> Error {
     TransferError::Fault.into()
@@ -91,6 +100,7 @@ struct Mock {
     fail_write: VecDeque<bool>,
     fail_start: VecDeque<bool>,
     failed_on: bool,
+    late: Late,
     /// How the run in progress ends: at the owner's stop, or before it when
     /// the test calls `end_run`. The stop that joins the run takes it, and
     /// leaves only the OFF failures that are still to come.
@@ -163,7 +173,10 @@ impl BiasDevice for Mock {
     fn stop(&mut self) -> Result<(), Error> {
         self.events.borrow_mut().push("stop");
         if let Some(callback) = self.callbacks.last_mut() {
-            callback(&Samples::Float32(&[-1.0, -1.0]), 0);
+            match self.late {
+                Late::Float32 => callback(&Samples::Float32(&[-1.0, -1.0]), 0),
+                Late::Int16 => callback(&Samples::Int16(&[-1, -1]), 0),
+            };
         }
         if self.phase == Phase::Live && self.ending.reason != RxStopReason::Requested {
             // The failure is found at the stop.
@@ -185,6 +198,7 @@ impl BiasDevice for Mock {
         self.phase = Phase::Joined;
         self.report = End {
             reason: Some(ending.reason),
+            halt: None,
             worker_panicked: ending.panicked(),
             off_error: self.off_error.clone(),
             drain_timed_out: ending.drain_timed_out,
@@ -224,7 +238,35 @@ impl Receiver for Mock {
     }
     fn select_rate(&mut self, index: u32) -> Result<u32, Error> {
         self.written(Setting::RateIndex(index))?;
-        Ok(if index == 0 { 10_000_000 } else { 2_500_000 })
+        Ok(rate_of(index))
+    }
+}
+
+/// The mock's rate table, in the order in which the R2 lists its rates.
+fn rate_of(index: u32) -> u32 {
+    if index == 0 { 10_000_000 } else { 2_500_000 }
+}
+
+impl Request {
+    /// A tune without a converter, for the tests of this crate: the
+    /// frequency on display is the tuner's.
+    pub(crate) fn direct(tuner_hz: u32) -> Self {
+        Self::Frequency {
+            tuner_hz,
+            display_hz: f64::from(tuner_hz),
+        }
+    }
+}
+
+/// The request that sends `setting`, as a user without a converter makes
+/// it.
+fn asked(setting: Setting) -> Request {
+    match setting {
+        Setting::Frequency(tuner_hz) => Request::direct(tuner_hz),
+        Setting::RateIndex(index) => Request::Rate {
+            index,
+            hz: f64::from(rate_of(index)),
+        },
     }
 }
 
@@ -326,23 +368,24 @@ fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
     let (mut device, mut slot) = pending();
     device.ending = Ending::of(RxStopReason::Transfer(TransferError::Stall));
     device.end_run();
-    let error = Stream::change(&mut slot, &mut device, unchanged, unchanged).expect_err("ended");
+    let error = Stream::change(&mut slot, &mut device, asked(unchanged), asked(unchanged))
+        .expect_err("ended");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, .. } if tune.contains("stalled")),
         "{error}"
     );
     assert!(slot.is_none());
 
-    // The callback has refused a block, and the driver has not recorded
-    // that yet.
+    // The callback has refused a block for its format, and the driver has
+    // not recorded that yet. The tune says why all the same.
     let (mut device, mut slot) = pending();
-    slot.as_ref()
-        .expect("stream")
-        .dead
-        .store(true, Ordering::Release);
-    assert!(matches!(
-        Stream::change(&mut slot, &mut device, unchanged, unchanged),
-        Err(SourceError::NotRunning)
-    ));
+    assert!(!device.callbacks[0](&Samples::Int16(&[1, 2]), 0));
+    let error = Stream::change(&mut slot, &mut device, asked(unchanged), asked(unchanged))
+        .expect_err("ended");
+    assert!(
+        matches!(&error, SourceError::TuneRestoreFailed { tune, .. }
+            if tune == "Airspy RX ended. unexpected sample format"),
+        "{error}"
+    );
     assert!(slot.is_none());
 }

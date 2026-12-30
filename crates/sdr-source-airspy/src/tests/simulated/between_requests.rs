@@ -5,7 +5,7 @@
 use super::*;
 use crate::bias::{BiasDevice, Session};
 use crate::diagnostics::End;
-use crate::rx::{Receiver, Setting, Stream};
+use crate::rx::{Receiver, Request, Stream};
 use libairspy_rs::{Device, Error, conversion::Samples};
 
 const RATE: u32 = 2_500_000;
@@ -99,8 +99,8 @@ fn rollback_does_not_write_the_previous_setting_to_a_receiver_that_did_not_stop(
     let error = Stream::change(
         &mut slot,
         &mut device,
-        Setting::Frequency(PREVIOUS_HZ),
-        Setting::Frequency(REQUESTED_HZ),
+        Request::direct(PREVIOUS_HZ),
+        Request::direct(REQUESTED_HZ),
     )
     .expect_err("RX did not start");
     assert!(

@@ -15,7 +15,7 @@ fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
         ..Ending::of(RxStopReason::Transfer(TransferError::Stall))
     };
     let error = Session::new(device, None)
-        .finish(true, None)
+        .finish(true, None, None)
         .expect_err("unconfirmed stop")
         .to_string();
     for detail in [
@@ -72,7 +72,7 @@ fn worker_panic_with_acknowledged_off_is_a_receiver_failure() {
                     "{case}: {read:?}"
                 );
             }
-            let (why, cleanup) = crate::diagnostics::join(&mut device, None);
+            let (why, cleanup) = crate::diagnostics::join(&mut device, None, None);
             assert_eq!(cleanup, Ok(()), "{case}");
             let why = why.expect("panicked");
             assert_eq!(why.matches("panicked").count(), 1, "{case}: {why}");
@@ -81,7 +81,7 @@ fn worker_panic_with_acknowledged_off_is_a_receiver_failure() {
 
         let (device, _stream) = panicking(reason, 0);
         let error = Session::new(device, None)
-            .finish(true, None)
+            .finish(true, None, None)
             .expect_err("panicked");
         assert!(
             matches!(&error, SourceError::RxTerminated(why)
@@ -101,13 +101,13 @@ fn worker_panic_after_a_failed_off_request_asks_once_more() {
         for off_failures in [1, 2] {
             let case = format!("{reason:?}, {off_failures} failed OFF");
             let (mut device, _stream) = panicking(reason, off_failures);
-            let (_, cleanup) = crate::diagnostics::join(&mut device, None);
+            let (_, cleanup) = crate::diagnostics::join(&mut device, None, None);
             assert_eq!(cleanup, Ok(()), "{case}");
             assert_eq!(stops(&device), 2, "{case}");
 
             let (device, _stream) = panicking(reason, off_failures);
             let error = Session::new(device, None)
-                .finish(true, None)
+                .finish(true, None, None)
                 .expect_err("panicked");
             assert!(
                 matches!(&error, SourceError::RxTerminated(why) if why.contains(named)),
@@ -124,7 +124,7 @@ fn worker_panic_with_failed_off_reports_both() {
         // adapter sends to find out.
         let (device, _stream) = panicking(reason, 3);
         let error = Session::new(device, None)
-            .finish(true, None)
+            .finish(true, None, None)
             .expect_err("panicked, and OFF unconfirmed");
         assert!(
             matches!(&error, SourceError::ReadFailed(why)
@@ -145,7 +145,7 @@ fn a_retune_that_meets_a_worker_panic_reports_the_panic_alone() {
     for (reason, named) in PANICS {
         let (mut device, stream) = panicking(reason, 0);
         let mut slot = Some(stream);
-        let error = Stream::change(&mut slot, &mut device, previous, requested)
+        let error = Stream::change(&mut slot, &mut device, asked(previous), asked(requested))
             .expect_err("the run has ended");
         assert!(
             matches!(&error, SourceError::TuneRestoreFailed { restore, .. }
@@ -172,7 +172,7 @@ fn airspy_queue_loss_spans_retunes_but_a_new_session_starts_clean() {
     let totals = Arc::clone(&stream.losses);
     let mut slot = Some(stream);
     let (previous, next) = TARGETS[0];
-    Stream::change(&mut slot, &mut device, previous, next).expect("retune");
+    Stream::change(&mut slot, &mut device, asked(previous), asked(next)).expect("retune");
     // Mock::stop also simulates one final callback racing the join.
     assert_eq!(
         totals.snapshot().total(),

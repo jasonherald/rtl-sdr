@@ -2,7 +2,7 @@
 //! the callback on a thread of its own, as the driver runs it.
 use super::*;
 use crate::IqLoss;
-use std::sync::atomic::AtomicU16;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 /// A liveness bound. Nothing waits this long unless it is broken.
 const WAIT: Duration = Duration::from_secs(30);
@@ -166,7 +166,7 @@ fn gate_queue_and_loss_totals_hold_while_the_callback_runs_at_full_speed() {
     // Every loss that a block reported was counted as it came, so the join
     // adds only what the driver lost after the last block.
     receiver.ending.dropped = Some(reported + LOST_AFTER_THE_LAST_BLOCK);
-    let (cause, cleanup) = crate::diagnostics::join(&mut receiver, Some(&stream.losses));
+    let (cause, cleanup) = crate::diagnostics::join(&mut receiver, Some(&stream.losses), None);
     assert_eq!((cause, cleanup), (None, Ok(())));
     let totals = stream.losses.snapshot();
     assert_eq!(totals.unplaced_driver, LOST_AFTER_THE_LAST_BLOCK);

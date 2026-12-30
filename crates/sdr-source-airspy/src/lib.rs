@@ -26,10 +26,10 @@ mod gain;
 mod rx;
 
 use bias::Session;
-use bridge::{Counters, bridge_transfer};
+use bridge::{Counters, Halt, bridge_transfer};
 pub use failure::ScanError;
 use failure::{Failure, Step};
-use rx::{Setting, Stream};
+use rx::{Request, Stream};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -84,7 +84,8 @@ const BLOCK_CHANNEL_BOUND: usize = 16;
 /// two distinct table entries. Per CR round 1 on PR #850.
 const RATE_MATCH_TOLERANCE_HZ: f64 = 0.5;
 
-/// What [`Source::name`] and a refused tune call this receiver.
+/// What [`Source::name`] and a tune outside the tuner's range call this
+/// receiver.
 const RECEIVER_NAME: &str = "Airspy";
 
 /// Scales the driver's IQ output to the pipeline's fullscale.
@@ -284,11 +285,12 @@ impl AirspySource {
     ) -> Result<(), SourceError> {
         // Keep the channel connected until stop_rx has requested stop and
         // joined. Otherwise a racing callback can turn Stop into a failure.
-        let report = self
-            .stream
-            .as_ref()
-            .is_some_and(|stream| !stream.reported());
-        let result = session.map_or(Ok(()), |session| session.finish(report, Some(&self.losses)));
+        let stream = self.stream.as_ref();
+        let report = stream.is_some_and(|stream| !stream.reported());
+        let halt = stream.map(Stream::halt_record);
+        let result = session.map_or(Ok(()), |session| {
+            session.finish(report, halt, Some(&self.losses))
+        });
         self.stream = None;
         self.gain.confirmed = None;
         result
@@ -345,6 +347,15 @@ impl AirspySource {
     /// converter offset. See [`Self::translated_hz`].
     fn hardware_freq_hz(&self, display_hz: f64) -> Result<u32, SourceError> {
         Self::translated_hz(display_hz, self.converter_offset_hz)
+    }
+
+    /// The frequency in force, as the request that put it in force. A
+    /// change of it names this one as the previous setting.
+    fn tuned(&self) -> Result<Request, SourceError> {
+        Ok(Request::Frequency {
+            tuner_hz: self.hardware_freq_hz(self.frequency)?,
+            display_hz: self.frequency,
+        })
     }
 
     fn out_of_range(display_hz: f64, offset_hz: f64) -> SourceError {
@@ -413,8 +424,8 @@ impl AirspySource {
     /// stores the request for standby configuration on the next start.
     fn change_if_open(
         &mut self,
-        previous: Setting,
-        requested: Setting,
+        previous: Request,
+        requested: Request,
     ) -> Result<Option<u32>, SourceError> {
         self.device
             .as_mut()
@@ -432,8 +443,11 @@ impl AirspySource {
         } else {
             Self::translated_hz(display_hz, offset_hz)?
         };
-        let previous = self.hardware_freq_hz(self.frequency)?;
-        self.change_if_open(Setting::Frequency(previous), Setting::Frequency(target))?;
+        let requested = Request::Frequency {
+            tuner_hz: target,
+            display_hz,
+        };
+        self.change_if_open(self.tuned()?, requested)?;
         self.frequency = display_hz;
         self.converter_offset_hz = offset_hz;
         Ok(())
@@ -522,8 +536,11 @@ impl Source for AirspySource {
     }
 
     fn tune_fresh(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
-        let previous = Setting::Frequency(self.hardware_freq_hz(self.frequency)?);
-        let next = Setting::Frequency(Self::tunable_hz(frequency_hz, self.converter_offset_hz)?);
+        let previous = self.tuned()?;
+        let next = Request::Frequency {
+            tuner_hz: Self::tunable_hz(frequency_hz, self.converter_offset_hz)?,
+            display_hz: frequency_hz,
+        };
         let session = self.device.as_mut().ok_or(SourceError::NotRunning)?;
         Stream::change_fresh(&mut self.stream, &mut session.device, previous, next)?;
         self.frequency = frequency_hz;
@@ -557,12 +574,12 @@ impl Source for AirspySource {
             self.sample_rate = rate;
             return Ok(());
         }
-        let index = |hz| {
+        let entry = |hz| {
             nearest_rate_entry(&self.sample_rates, hz)
-                .map(|(index, _)| Setting::RateIndex(index))
+                .map(|(index, hz)| Request::Rate { index, hz })
                 .ok_or_else(|| SourceError::InvalidParameter("empty rate table".into()))
         };
-        let applied = self.change_if_open(index(self.sample_rate)?, index(rate)?)?;
+        let applied = self.change_if_open(entry(self.sample_rate)?, entry(rate)?)?;
         self.sample_rate = f64::from(applied.ok_or(SourceError::NotRunning)?);
         Ok(())
     }

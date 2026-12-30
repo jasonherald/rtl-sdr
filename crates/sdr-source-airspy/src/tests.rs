@@ -180,7 +180,10 @@ fn bridge_delivers_float32_blocks_in_order() {
     let (tx, rx) = std::sync::mpsc::sync_channel::<PendingBlock>(4);
     let dropped = Counters::default();
     let block = [0.1_f32, 0.2, 0.3, 0.4];
-    assert!(bridge_transfer(&tx, &Samples::Float32(&block), 0, &dropped));
+    assert_eq!(
+        bridge_transfer(&tx, &Samples::Float32(&block), 0, &dropped),
+        Ok(())
+    );
     assert_eq!(rx.recv().expect("block delivered").samples, block.to_vec());
     assert_eq!(dropped.snapshot().total().bridge, 0);
 }
@@ -188,22 +191,18 @@ fn bridge_delivers_float32_blocks_in_order() {
 #[test]
 fn bridge_drops_block_and_counts_when_channel_full() {
     // Bound of 1, prefilled: the DSP is "behind". The bridge must
-    // drop (keep streaming = true) and count, never block the
-    // driver's consumer thread.
+    // drop the block, keep the run going (`Ok`) and count, never block
+    // the driver's consumer thread.
     let (tx, rx) = std::sync::mpsc::sync_channel::<PendingBlock>(1);
     let dropped = Counters::default();
-    assert!(bridge_transfer(
-        &tx,
-        &Samples::Float32(&[1.0, 2.0]),
-        0,
-        &dropped
-    ));
-    assert!(bridge_transfer(
-        &tx,
-        &Samples::Float32(&[3.0, 4.0]),
-        0,
-        &dropped
-    ));
+    assert_eq!(
+        bridge_transfer(&tx, &Samples::Float32(&[1.0, 2.0]), 0, &dropped),
+        Ok(())
+    );
+    assert_eq!(
+        bridge_transfer(&tx, &Samples::Float32(&[3.0, 4.0]), 0, &dropped),
+        Ok(())
+    );
     assert_eq!(dropped.snapshot().total().bridge, 1);
     // The first block survived; the second was dropped.
     assert_eq!(rx.recv().expect("first block").samples, vec![1.0, 2.0]);
@@ -215,12 +214,10 @@ fn bridge_stops_stream_when_receiver_gone() {
     let (tx, rx) = std::sync::mpsc::sync_channel::<PendingBlock>(4);
     drop(rx);
     let dropped = Counters::default();
-    assert!(!bridge_transfer(
-        &tx,
-        &Samples::Float32(&[1.0, 2.0]),
-        0,
-        &dropped
-    ));
+    assert_eq!(
+        bridge_transfer(&tx, &Samples::Float32(&[1.0, 2.0]), 0, &dropped),
+        Err(Halt::ReaderGone)
+    );
 }
 
 #[test]
@@ -231,12 +228,10 @@ fn bridge_rejects_non_float32_blocks() {
     let (tx, _rx) = std::sync::mpsc::sync_channel::<PendingBlock>(4);
     let dropped = Counters::default();
     let int_block = [1_i16, 2, 3, 4];
-    assert!(!bridge_transfer(
-        &tx,
-        &Samples::Int16(&int_block),
-        0,
-        &dropped
-    ));
+    assert_eq!(
+        bridge_transfer(&tx, &Samples::Int16(&int_block), 0, &dropped),
+        Err(Halt::SampleFormat)
+    );
 }
 
 #[test]
@@ -245,12 +240,10 @@ fn bridge_driver_drop_report_does_not_stop_stream() {
     // must continue and the block still delivers.
     let (tx, rx) = std::sync::mpsc::sync_channel::<PendingBlock>(4);
     let dropped = Counters::default();
-    assert!(bridge_transfer(
-        &tx,
-        &Samples::Float32(&[5.0, 6.0]),
-        123,
-        &dropped
-    ));
+    assert_eq!(
+        bridge_transfer(&tx, &Samples::Float32(&[5.0, 6.0]), 123, &dropped),
+        Ok(())
+    );
     assert_eq!(rx.recv().expect("delivered").samples, vec![5.0, 6.0]);
     assert_eq!(dropped.snapshot().total().driver, 123);
     assert_eq!(dropped.snapshot().total().bridge, 0);

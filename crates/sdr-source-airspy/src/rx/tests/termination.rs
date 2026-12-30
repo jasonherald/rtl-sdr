@@ -29,7 +29,8 @@ fn defensive_fallbacks_name_a_stop_that_the_driver_did_not_explain() {
     // A restart, and the restart of its rollback.
     let (mut device, mut slot) = pending();
     device.unexplained_stop = true;
-    let error = Stream::change(&mut slot, &mut device, old, new).expect_err("stopped");
+    let error =
+        Stream::change(&mut slot, &mut device, asked(old), asked(new)).expect_err("stopped");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, restore }
             if tune.contains("ended during restart") && restore.contains("ended during restart")),
@@ -55,17 +56,53 @@ fn defensive_fallbacks_name_a_stop_that_the_driver_did_not_explain() {
 const QUEUED_READS: usize = 4;
 
 #[test]
-fn airspy_dead_callback_never_delivers_stale_partial_iq() {
+fn airspy_halted_callback_never_delivers_stale_partial_iq() {
     let (mut receiver, mut source) = live_adapter();
     assert!(!receiver.callbacks[0](&Samples::Int16(&[1, 2]), 0));
     // The driver records a callback stop once the callback has returned.
-    // This read comes first.
+    // This read comes first, and says what a read after it says
+    // (`tests/simulated/format.rs`).
     receiver.ending = Ending::of(RxStopReason::Callback);
     let err =
         read_now(&mut source, &receiver, &mut [Complex::default()]).expect_err("terminated RX");
-    assert!(matches!(err, SourceError::ReadFailed(why) if why.contains("sample format")));
+    assert!(
+        matches!(&err, SourceError::ReadFailed(why)
+            if why == "Airspy RX ended. unexpected sample format"),
+        "{err}"
+    );
     // The read has reported the end, so the stop does not repeat it.
     stop(&mut source, receiver).expect("clean stop");
+}
+
+/// The callback can still run while the owner stops the run. A block of
+/// the wrong format that arrives then ends the run as one that arrives
+/// earlier does, and reads the same. The driver keeps the first reason
+/// that it records, which is the callback's stop or the owner's,
+/// whichever of the two threads gets there first.
+#[test]
+fn a_format_halt_during_the_stop_or_the_pause_is_still_named() {
+    const FORMAT: &str = "Airspy RX ended. unexpected sample format";
+    for recorded_first in [RxStopReason::Callback, RxStopReason::Requested] {
+        let racing = || {
+            let (mut receiver, source) = live_adapter();
+            receiver.late = Late::Int16;
+            receiver.ending = Ending::of(recorded_first);
+            (receiver, source)
+        };
+
+        let (receiver, mut source) = racing();
+        let err = stop(&mut source, receiver).expect_err("ended RX");
+        assert_eq!(err.to_string(), FORMAT, "{recorded_first:?}");
+
+        let (mut receiver, mut source) = racing();
+        let (old, new) = TARGETS[0];
+        let err = Stream::change(&mut source.stream, &mut receiver, asked(old), asked(new))
+            .expect_err("ended RX");
+        assert!(
+            matches!(&err, SourceError::TuneRestoreFailed { restore, .. } if restore == FORMAT),
+            "{recorded_first:?}: {err}"
+        );
+    }
 }
 
 #[test]
@@ -81,7 +118,8 @@ fn airspy_failed_restart_and_failed_rollback_leave_no_stream() {
             device.fail_start.extend([true, true]);
         }
         let (old, new) = TARGETS[0];
-        let err = Stream::change(&mut slot, &mut device, old, new).expect_err("terminated RX");
+        let err = Stream::change(&mut slot, &mut device, asked(old), asked(new))
+            .expect_err("terminated RX");
         let expected = if immediate_exit {
             "disconnected"
         } else {
