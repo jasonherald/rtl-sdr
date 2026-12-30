@@ -9,6 +9,7 @@
 use libairspy_rs::conversion::Samples;
 
 use super::*;
+pub(crate) mod logged;
 mod simulated;
 
 /// Fixture rates mirroring the R2 firmware table (IQ, Hz).

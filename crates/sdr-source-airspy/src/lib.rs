@@ -391,7 +391,13 @@ impl AirspySource {
 ///
 /// The search of the USB bus failed. Nothing was opened.
 pub fn list_device_serials() -> Result<Vec<u64>, ScanError> {
-    libairspy_rs::list_devices().map_err(|error| {
+    scanned(libairspy_rs::list_devices())
+}
+
+/// What a unit scan found. A failure reads in plain words, so the
+/// driver's own text goes to the log.
+fn scanned(scan: Result<Vec<u64>, libairspy_rs::Error>) -> Result<Vec<u64>, ScanError> {
+    scan.map_err(|error| {
         tracing::warn!(%error, "Airspy unit scan failed");
         ScanError(error)
     })

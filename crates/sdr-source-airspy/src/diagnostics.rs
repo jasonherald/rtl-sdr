@@ -261,6 +261,33 @@ mod tests {
         );
     }
 
+    /// The report has both causes in plain words. The errors as the
+    /// driver made them are in the log.
+    #[test]
+    fn an_unconfirmed_receiver_off_keeps_both_errors_in_the_log() {
+        let end = End {
+            off_error: Some(TransferError::Stall.into()),
+            ..End::default()
+        };
+        let (report, lines) =
+            crate::tests::logged::logged(|| end.cleanup(Err(TransferError::Fault.into())));
+        assert_eq!(
+            report,
+            Err(
+                "receiver OFF unconfirmed (hardware fault or protocol violation). first OFF \
+                 failure (endpoint stalled)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            lines,
+            [
+                "WARN message=Airspy receiver OFF unconfirmed error=Transfer(Fault) \
+              first=Some(Transfer(Stall))"
+            ]
+        );
+    }
+
     /// The driver's own OFF request can fail with a transfer error, or
     /// with a length that does not match. The owner's stop can also report
     /// a worker panic instead.
