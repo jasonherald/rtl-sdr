@@ -7,8 +7,8 @@ use super::{
     RtlTcpConnectionState, RxVfo, Source, SourceType, WefaxHandoff, acars_lock_rate_hz,
     acars_lock_rejects_geometry_change, apply_acars_geometry, bias, cleanup, cluster, gain,
     handle_set_acars_enabled, handle_set_orbcomm_enabled, iq_recording_rejects_rate_change, mpsc,
-    orbcomm_lock_rejects_geometry_change, radio, reset_wefax_decoder, scanner, stop_source,
-    stop_transcription,
+    orbcomm_lock_rejects_geometry_change, radio, reset_wefax_decoder, restore_pre_lock_geometry,
+    scanner, stop_source, stop_transcription,
 };
 use crate::messages::{AirspyUnit, SatelliteTuneError};
 
@@ -36,10 +36,10 @@ pub(super) use settings::{
     handle_set_rtl_agc,
 };
 pub(super) use signal_path::{
-    auto_decimation_ratio, handle_set_dc_blocking, handle_set_fft_enabled, handle_set_fft_rate,
-    handle_set_fft_size, handle_set_iq_correction, handle_set_iq_inversion,
-    handle_set_window_function, on_tune_change, rebuild_frontend, rebuild_vfo_echoing,
-    report_rate_and_span, vfo_reachable_offset_hz,
+    LockDecimation, PriorDecimation, auto_decimation_ratio, handle_set_dc_blocking,
+    handle_set_fft_enabled, handle_set_fft_rate, handle_set_fft_size, handle_set_iq_correction,
+    handle_set_iq_inversion, handle_set_window_function, on_tune_change, rebuild_frontend,
+    rebuild_vfo_echoing, report_rate_and_span, vfo_reachable_offset_hz,
 };
 pub(super) use start::{handle_start, handle_stop};
 use start::{send_start_epilogue, start_audio_sink};

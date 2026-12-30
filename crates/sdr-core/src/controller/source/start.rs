@@ -1,8 +1,9 @@
 //! Play and Stop.
 
 use super::{
-    AudioSinkType, DspState, DspToUi, NetworkSinkStatus, Source, acars_lock_rate_hz,
-    apply_acars_geometry, mpsc, open_source, report_rate_and_span, stop_source,
+    AudioSinkType, DspState, DspToUi, LockDecimation, NetworkSinkStatus, Source,
+    acars_lock_rate_hz, apply_acars_geometry, mpsc, open_source, report_rate_and_span,
+    restore_pre_lock_geometry, stop_source,
 };
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
@@ -136,7 +137,7 @@ fn reassert_acars_geometry_post_start(
             dsp_tx,
             acars_rate,
             acars_center,
-            crate::acars_airband_lock::ACARS_FRONTEND_DECIM,
+            LockDecimation::Forced(crate::acars_airband_lock::ACARS_FRONTEND_DECIM),
         ) {
             Ok(()) => {
                 state.acars.bank = None;
@@ -195,21 +196,7 @@ fn acars_reassert_failed(
     tracing::error!("ACARS geometry reassert failed post-Start: {err}");
     let snapshot_clone = state.acars.pre_lock.clone();
     let live_restore = match &snapshot_clone {
-        Some(snap) => {
-            // Restore the pre-engage offset BEFORE
-            // the geometry rebuild so `rebuild_vfo`
-            // clamps it against the restored rate
-            // and echoes the applied value once
-            // (#699, CR round 3 on PR #787).
-            state.channel.vfo_offset = snap.vfo_offset_hz;
-            apply_acars_geometry(
-                state,
-                dsp_tx,
-                snap.source_rate_hz,
-                snap.center_freq_hz,
-                snap.frontend_decim,
-            )
-        }
+        Some(snap) => restore_pre_lock_geometry(state, dsp_tx, snap),
         None => Ok(()),
     };
 

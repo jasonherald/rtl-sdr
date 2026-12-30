@@ -19,8 +19,10 @@ const R2_FULL_RATE_HZ: f64 = 10_000_000.0;
 const R2_LOW_RATE_HZ: f64 = 2_500_000.0;
 /// The aeronautical VHF band. Every ACARS region is centred inside it.
 const AIRBAND_HZ: std::ops::Range<f64> = 118_000_000.0..137_000_000.0;
-/// The decimation the user chose before switching either decoder on.
-const USER_DECIMATION: u32 = 32;
+/// The decimation the user chose before switching either decoder on. Play
+/// chooses 32 for WFM at the R2's full rate, so a release that worked the
+/// ratio out again would not give this one back.
+const USER_DECIMATION: u32 = 8;
 /// Both locks run the frontend undecimated.
 const LOCKED_DECIMATION: u32 = 1;
 /// Middle of the Orbcomm downlink band: a full-rate span around it holds
@@ -239,7 +241,10 @@ fn acars_engage_refused_while_orbcomm_engaged() {
         (R2_FULL_RATE_HZ, LOCKED_DECIMATION),
         "Orbcomm keeps the receiver"
     );
-    assert_eq!(state.orbcomm.pre_decim, Some(USER_DECIMATION));
+    assert_eq!(
+        state.orbcomm.pre_decim.map(|prior| prior.ratio),
+        Some(USER_DECIMATION)
+    );
     assert!(state.orbcomm.enabled && state.orbcomm.bank.is_some());
 }
 
@@ -495,4 +500,109 @@ fn a_release_that_cannot_restore_locks_again_at_the_rate_the_lock_chose() {
     );
     assert!(state.acars.pre_lock.is_some() && state.acars.bank.is_some());
     assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
+}
+
+/// Whether the VFO is tuned a quarter of the frontend's rate above the
+/// centre: a carrier there, four samples to a turn, then passes it.
+fn vfo_passes_a_quarter_rate_carrier(state: &mut DspState) -> bool {
+    const SAMPLES: usize = 65_536;
+    const PASSED: f32 = 0.9;
+    let turn = [
+        Complex::new(1.0, 0.0),
+        Complex::new(0.0, 1.0),
+        Complex::new(-1.0, 0.0),
+        Complex::new(0.0, -1.0),
+    ];
+    let input: Vec<Complex> = turn.iter().copied().cycle().take(SAMPLES).collect();
+    let mut output = vec![Complex::default(); SAMPLES];
+    let vfo = state.channel.vfo.as_mut().unwrap();
+    let count = vfo.process(&input, &mut output).unwrap();
+    count > 0
+        && output[count / 2..count]
+            .iter()
+            .all(|s| s.amplitude() > PASSED)
+}
+
+/// The lock can run at a lower rate than the user's, where the user's
+/// offset is out of reach and the VFO clamps it. The release puts the
+/// offset back before it rebuilds the VFO, so the VFO is tuned to the
+/// user's own again, and not only said to be (#699).
+#[test]
+fn an_acars_release_puts_back_the_offset_the_lock_had_to_clamp() {
+    const FAR_OFFSET_HZ: f64 = R2_FULL_RATE_HZ / 4.0;
+    let (mut state, tx, rx) = r2_playing();
+    european(&mut state, &tx);
+    for command in [
+        UiToDsp::SetDecimation(LOCKED_DECIMATION),
+        UiToDsp::SetVfoOffset(FAR_OFFSET_HZ),
+    ] {
+        handle_command(&mut state, &tx, command);
+    }
+    let events = drain(&rx);
+    assert_eq!(state.channel.vfo_offset, FAR_OFFSET_HZ, "{events:?}");
+    assert!(vfo_passes_a_quarter_rate_carrier(&mut state));
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));
+    let events = drain(&rx);
+    assert_eq!(state.sample_rate, R2_LOW_RATE_HZ, "{events:?}");
+    assert!(
+        state.channel.vfo_offset < FAR_OFFSET_HZ,
+        "the lock's span cannot reach the offset: {events:?}"
+    );
+
+    handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(false));
+
+    let events = drain(&rx);
+    assert_eq!(state.channel.vfo_offset, FAR_OFFSET_HZ, "{events:?}");
+    assert_eq!(geometry(&state), (R2_FULL_RATE_HZ, LOCKED_DECIMATION));
+    assert!(vfo_passes_a_quarter_rate_carrier(&mut state), "{events:?}");
+}
+
+/// How many Orbcomm channels the decoder gets, built as its first block
+/// builds it: from the frontend's output rate and the tuned centre.
+fn orbcomm_channels_in_span(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) -> usize {
+    orbcomm_decode_tap(
+        &mut state.orbcomm.bank,
+        &mut state.orbcomm.init_failed,
+        &mut state.orbcomm.geometry,
+        state.frontend.effective_sample_rate(),
+        state.center_freq,
+        &[],
+        &mut Vec::new(),
+        tx,
+    );
+    let bank = state.orbcomm.bank.as_ref();
+    bank.map_or(0, |bank| bank.stats().iter().filter(|c| c.in_span).count())
+}
+
+/// Decode switched on before Play. Play chose
+/// the automatic decimation for the opened rate over the lock's, so the
+/// decoder got 78 kHz in NFM (no channel, "bank init failed") and 312 kHz
+/// in WFM (two channels of nine, no error) until Decode was switched off
+/// and on (#901).
+#[test]
+fn orbcomm_enabled_before_play_keeps_decimation_1() {
+    for mode in [sdr_types::DemodMode::Nfm, sdr_types::DemodMode::Wfm] {
+        for rate_hz in R2_RATES_HZ {
+            let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
+            for command in [
+                rate_request(1, rate_hz),
+                UiToDsp::SetDemodMode(mode),
+                tune_request(ORBCOMM_BAND_CENTER_HZ),
+                UiToDsp::SetOrbcommEnabled(true),
+                UiToDsp::Start,
+            ] {
+                handle_command(&mut state, &tx, command);
+            }
+            let events = drain(&rx);
+            let case = format!("{mode:?} at {rate_hz} Hz: {events:?}");
+            assert!(state.orbcomm.enabled && state.running, "{case}");
+            assert_eq!(geometry(&state), (rate_hz, LOCKED_DECIMATION), "{case}");
+            assert_eq!(
+                orbcomm_channels_in_span(&mut state, &tx),
+                sdr_orbcomm::ORBCOMM_CHANNELS_HZ.len(),
+                "{case}"
+            );
+            handle_command(&mut state, &tx, UiToDsp::Stop);
+        }
+    }
 }

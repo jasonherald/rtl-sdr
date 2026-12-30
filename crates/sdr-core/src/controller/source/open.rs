@@ -372,10 +372,14 @@ pub(in crate::controller) fn open_source(
     // Sync sample rate from the source (file sources have fixed rates).
     state.sample_rate = source.sample_rate();
 
-    // Auto-adjust decimation for the source's actual sample rate.
+    // Auto-adjust decimation for the source's actual sample rate. An
+    // Orbcomm lock armed before Play holds the ratio at 1, because its
+    // decoder needs the whole span, and its release chooses the ratio
+    // for this rate (#901). ACARS puts its own ratio back after the
+    // start.
     let if_rate = state.radio.demod_config().if_sample_rate;
     let auto_decim = auto_decimation_ratio(state.sample_rate, if_rate);
-    if auto_decim != state.frontend.decim_ratio() {
+    if state.orbcomm.pre_decim.is_none() && auto_decim != state.frontend.decim_ratio() {
         tracing::info!(auto_decim, "auto-adjusting decimation for source rate");
         let _ = state.frontend.set_decimation(auto_decim);
     }
@@ -388,7 +392,7 @@ pub(in crate::controller) fn open_source(
         return Err(e);
     }
     // A fresh open can clamp the preference to this unit's table.
-    // Geometry snapshots and refused edits need the actual raw rate.
+    // A decoder lock's snapshot needs the rate the unit runs at.
     if state.source_type == SourceType::Airspy {
         state.rates.configured = state.sample_rate;
         state.gain.reopen_required = false;

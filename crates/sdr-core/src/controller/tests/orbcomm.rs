@@ -152,7 +152,7 @@ fn enable_forces_decim_1_and_saves_prior() {
         "engage must force frontend decimation to 1"
     );
     assert_eq!(
-        state.orbcomm.pre_decim,
+        state.orbcomm.pre_decim.map(|prior| prior.ratio),
         Some(prior_decim),
         "engage must save the pre-engage decimation for disable to restore"
     );

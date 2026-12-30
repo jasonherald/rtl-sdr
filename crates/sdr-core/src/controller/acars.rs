@@ -3,9 +3,10 @@
 
 mod state;
 
+use super::source::{LockDecimation, PriorDecimation};
 use super::{
-    ACARS_NETWORK_DEFAULT_ADDR, AcarsOutputs, DspState, DspToUi, Source, mpsc, on_tune_change,
-    rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
+    ACARS_NETWORK_DEFAULT_ADDR, AcarsOutputs, DspState, DspToUi, Source, SourceType, mpsc,
+    on_tune_change, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
 };
 pub(super) use state::State;
 
@@ -103,11 +104,12 @@ pub(super) fn acars_decode_tap(
     });
 }
 
-/// Apply a `(source_rate, center, frontend_decim)` triple to
+/// Apply a source rate, a centre and a frontend decimation to
 /// the controller's DSP graph in the same order `UiToDsp::SetSampleRate`
 /// uses: update `rates.configured` (so re-opens see the locked
-/// rate), retune the live source (rate then center), force frontend
-/// decimation, then rebuild the frontend + VFO. Returns `Err` on the
+/// rate), retune the live source (rate then center), set the frontend
+/// decimation that `decimation` gives at the rate the source then runs
+/// at, then rebuild the frontend + VFO. Returns `Err` on the
 /// first failure WITHOUT rolling back — the caller is responsible for
 /// invoking `apply_acars_geometry` again with the prior values.
 ///
@@ -120,7 +122,7 @@ pub(super) fn apply_acars_geometry(
     dsp_tx: &mpsc::Sender<DspToUi>,
     target_source_rate_hz: f64,
     target_center_hz: f64,
-    target_frontend_decim: u32,
+    decimation: LockDecimation,
 ) -> Result<(), crate::acars_airband_lock::AcarsEnableError> {
     use crate::acars_airband_lock::AcarsEnableError;
 
@@ -131,9 +133,15 @@ pub(super) fn apply_acars_geometry(
         source
             .set_sample_rate(target_source_rate_hz)
             .map_err(|e| AcarsEnableError::SourceRetuneFailed(e.to_string()))?;
-        // Read back actual hardware rate (may differ from
-        // requested due to PLL rounding on RTL-SDR).
+        // Read back the rate the source runs at. An RTL-SDR reports the
+        // rate it was asked for.
         state.sample_rate = source.sample_rate();
+        // An Airspy clamps a rate it does not have to its own table.
+        // The next snapshot reads `rates.configured`, so there it
+        // follows the rate the unit runs at, as after an open.
+        if state.source_type == SourceType::Airspy {
+            state.rates.configured = state.sample_rate;
+        }
         source
             .tune(target_center_hz)
             .map_err(|e| AcarsEnableError::SourceRetuneFailed(e.to_string()))?;
@@ -141,9 +149,11 @@ pub(super) fn apply_acars_geometry(
         state.sample_rate = target_source_rate_hz;
     }
 
+    // Chosen now that the rate the receiver gave is known.
+    let if_rate_hz = state.radio.demod_config().if_sample_rate;
     state
         .frontend
-        .set_decimation(target_frontend_decim)
+        .set_decimation(decimation.ratio_at(state.sample_rate, if_rate_hz))
         .map_err(|e| AcarsEnableError::FrontendDecimFailed(e.to_string()))?;
 
     rebuild_frontend(state).map_err(AcarsEnableError::FrontendRebuildFailed)?;
@@ -163,6 +173,34 @@ pub(super) fn apply_acars_geometry(
     // all end here, and each one can change the source rate (#1060).
     report_rate_and_span(state, dsp_tx);
     Ok(())
+}
+
+/// Put the receiver back to the tuning from before the lock. The release,
+/// the rollback of a failed engage and the restore after a failed start
+/// all come through here, so the three cannot differ.
+///
+/// The offset goes back first, so the rebuild clamps it against the
+/// restored rate and echoes the applied value once (#699). The decimation
+/// goes back only at the rate it was chosen for: a receiver that gives
+/// another rate gets the automatic ratio for that rate (#1075).
+pub(super) fn restore_pre_lock_geometry(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    snapshot: &crate::acars_airband_lock::PreLockSnapshot,
+) -> Result<(), crate::acars_airband_lock::AcarsEnableError> {
+    let restore = crate::acars_airband_lock::disengage(snapshot);
+    state.channel.vfo_offset = restore.target_vfo_offset_hz;
+    let prior = PriorDecimation {
+        ratio: snapshot.frontend_decim,
+        of_rate_hz: restore.target_source_rate_hz,
+    };
+    apply_acars_geometry(
+        state,
+        dsp_tx,
+        restore.target_source_rate_hz,
+        restore.target_center_hz,
+        LockDecimation::Restored(prior),
+    )
 }
 
 /// Result from `handle_set_acars_enabled` and friends, telling
@@ -249,16 +287,8 @@ pub(super) fn handle_acars_engage_failure(
 ) -> AcarsHandlerOutcome {
     use crate::messages::DspToUi;
 
-    // Attempt rollback to snapshot tuning. Restore the offset first so
-    // the rebuild clamps + echoes it against the restored rate (#699).
-    state.channel.vfo_offset = snapshot.vfo_offset_hz;
-    let rollback = apply_acars_geometry(
-        state,
-        dsp_tx,
-        snapshot.source_rate_hz,
-        snapshot.center_freq_hz,
-        snapshot.frontend_decim,
-    );
+    // Attempt rollback to snapshot tuning.
+    let rollback = restore_pre_lock_geometry(state, dsp_tx, snapshot);
 
     if let Err(ref rollback_err) = rollback {
         tracing::error!("ACARS engage rollback ALSO failed: {rollback_err}");
@@ -565,10 +595,10 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
 }
 
 /// Snapshot the user's PRIOR source geometry for the engage plan.
-/// `rates.configured` (not `sample_rate`) is the right field:
-/// it's the rate the user explicitly set, before any hardware
-/// rounding from `source.sample_rate()` — restoring it on disengage
-/// means a subsequent re-open uses the user's intended rate.
+/// `rates.configured` (not `sample_rate`) is the right field: it is the
+/// rate that the next open asks for. An Airspy is the exception. Its
+/// `rates.configured` follows the rate the unit runs at, and its next
+/// open asks for the rate the user saved, `rates.airspy_hz`.
 fn current_source_state(state: &DspState) -> crate::acars_airband_lock::CurrentSourceState {
     crate::acars_airband_lock::CurrentSourceState {
         source_rate_hz: state.rates.configured,
@@ -629,7 +659,7 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
         dsp_tx,
         plan.target_source_rate_hz,
         plan.target_center_hz,
-        plan.target_frontend_decim,
+        LockDecimation::Forced(plan.target_frontend_decim),
     ) {
         tracing::warn!("ACARS engage geometry-apply failed: {err}");
         return handle_acars_engage_failure(state, dsp_tx, &plan.snapshot, err);
@@ -682,7 +712,7 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
 /// bank down only after the restore lands. Split out per CR on
 /// PR #841.
 fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHandlerOutcome {
-    use crate::acars_airband_lock::{AcarsEnableError, disengage};
+    use crate::acars_airband_lock::AcarsEnableError;
 
     // Refuse a user-initiated disengage while an IQ recording is
     // open: the restore puts the source back at the pre-lock rate
@@ -701,12 +731,6 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(false)));
         return AcarsHandlerOutcome::Normal;
     };
-    let restore = disengage(&snapshot);
-    // Restore the pre-engage offset BEFORE the geometry rebuild so
-    // `rebuild_vfo` clamps it against the restored rate and echoes
-    // the applied value once (#699, CR round 3 on PR #787).
-    state.channel.vfo_offset = restore.target_vfo_offset_hz;
-
     // Try the restore FIRST, BEFORE tearing down the bank.
     // If `apply_acars_geometry` fails mid-flight, the
     // controller may already be partially mutated toward
@@ -716,13 +740,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // UI knows the disengage didn't take. CR round 3 on
     // PR #584: don't drop the bank until the restore
     // path actually succeeds.
-    if let Err(err) = apply_acars_geometry(
-        state,
-        dsp_tx,
-        restore.target_source_rate_hz,
-        restore.target_center_hz,
-        restore.target_frontend_decim,
-    ) {
+    if let Err(err) = restore_pre_lock_geometry(state, dsp_tx, &snapshot) {
         return disengage_restore_failed(state, dsp_tx, snapshot, err);
     }
 
@@ -770,7 +788,7 @@ fn disengage_restore_failed(
         dsp_tx,
         acars_rate,
         acars_center,
-        crate::acars_airband_lock::ACARS_FRONTEND_DECIM,
+        LockDecimation::Forced(crate::acars_airband_lock::ACARS_FRONTEND_DECIM),
     );
     if let Err(relock_err) = &relock {
         tracing::error!("ACARS disengage best-effort re-lock ALSO failed: {relock_err}");

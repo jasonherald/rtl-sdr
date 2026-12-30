@@ -251,8 +251,8 @@ impl AcarsRegion {
 pub const ACARS_STATS_EMIT_INTERVAL_MS: u64 = 1_000;
 
 /// Pre-lock config snapshot. Captured on `SetAcarsEnabled(true)`,
-/// applied verbatim on `SetAcarsEnabled(false)` to restore the
-/// user's prior tuning.
+/// applied on `SetAcarsEnabled(false)` to restore the user's prior
+/// tuning.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreLockSnapshot {
     /// Source sample rate before the lock engaged (Hz).
@@ -265,10 +265,10 @@ pub struct PreLockSnapshot {
     /// source-type-change auto-disable to verify the user
     /// is restoring to the same kind of source.
     pub source_type: SourceType,
-    /// Frontend decimation ratio prior to engage. Restored
-    /// verbatim on disengage; the controller's auto-decim
-    /// logic re-derives a fresh value if the user toggles
-    /// the demod mode after disengage.
+    /// Frontend decimation ratio prior to engage, chosen for
+    /// `source_rate_hz`. The controller puts it back on disengage
+    /// if the receiver gives that rate again, which keeps a manual
+    /// choice. At another rate it uses the automatic ratio (#1075).
     pub frontend_decim: u32,
 }
 
@@ -371,7 +371,6 @@ pub struct DisengagePlan {
     pub target_source_rate_hz: f64,
     pub target_center_hz: f64,
     pub target_vfo_offset_hz: f64,
-    pub target_frontend_decim: u32,
 }
 
 /// True for source types the ACARS airband lock can drive: local
@@ -435,13 +434,15 @@ pub fn engage(
 
 /// Compute the changes that release the airband lock and
 /// restore the user's prior config. Pure.
+///
+/// The decimation is not in the plan: which ratio goes back depends on
+/// the rate the receiver gives, which only the controller sees.
 #[must_use]
 pub fn disengage(snapshot: &PreLockSnapshot) -> DisengagePlan {
     DisengagePlan {
         target_source_rate_hz: snapshot.source_rate_hz,
         target_center_hz: snapshot.center_freq_hz,
         target_vfo_offset_hz: snapshot.vfo_offset_hz,
-        target_frontend_decim: snapshot.frontend_decim,
     }
 }
 
@@ -584,7 +585,6 @@ mod tests {
         let restore = disengage(&plan.snapshot);
         assert_eq!(restore.target_source_rate_hz, 1_024_000.0);
         assert_eq!(restore.target_center_hz, 162_550_000.0);
-        assert_eq!(restore.target_frontend_decim, 4);
         assert_eq!(restore.target_vfo_offset_hz, -25_000.0);
     }
 
@@ -595,7 +595,6 @@ mod tests {
         let restore = disengage(&plan.snapshot);
         assert_eq!(restore.target_source_rate_hz, original.source_rate_hz);
         assert_eq!(restore.target_center_hz, original.center_freq_hz);
-        assert_eq!(restore.target_frontend_decim, original.frontend_decim);
         assert_eq!(restore.target_vfo_offset_hz, original.vfo_offset_hz);
     }
 
