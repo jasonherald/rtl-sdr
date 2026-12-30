@@ -216,7 +216,7 @@ fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
 fn a_consumer_panic_is_a_receiver_failure_unless_receiver_off_stays_unconfirmed()
 -> Result<(), SourceError> {
     const PANICKED: &str = "Airspy RX ended. sample consumer panicked";
-    const OFF_FAILED: &str = "AIRSPY_ERROR_LIBUSB (-1000): hardware fault or protocol violation";
+    const OFF_FAILED: &str = "hardware fault or protocol violation";
     let panic = OUTCOMES.iter().find(|outcome| outcome.panics());
     let panic = panic.expect("an outcome with a panic");
     let at_stop = |fail_off| -> Result<String, SourceError> {

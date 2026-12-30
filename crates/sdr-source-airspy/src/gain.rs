@@ -2,7 +2,7 @@
 //! when the driver returns an error, including a failed mode change.
 
 use super::bias::{BiasDevice, Session};
-use super::failure::Failure;
+use super::failure::{Failure, plain};
 use super::{Device, FIRST_TIME_LINEARITY_STEP, SourceError};
 use libairspy_rs::Error;
 
@@ -26,14 +26,15 @@ impl GainDevice for Device {
     }
 }
 
-/// The request of a preset that failed, with the driver's error.
+/// The request of a preset that failed, with the driver's error. Its
+/// `Display` names the request and says why in plain words.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ProgramError {
-    #[error("linearity step {step}: {error}")]
+    #[error("linearity step {step}: {}", plain(.error))]
     Linearity { step: u8, error: Error },
-    #[error("LNA AGC: {0}")]
+    #[error("LNA AGC: {}", plain(.0))]
     LnaAgc(Error),
-    #[error("mixer AGC: {0}")]
+    #[error("mixer AGC: {}", plain(.0))]
     MixerAgc(Error),
 }
 

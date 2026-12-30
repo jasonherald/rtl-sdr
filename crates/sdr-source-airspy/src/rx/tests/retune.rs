@@ -59,12 +59,14 @@ fn same_hardware_target_preserves_the_partial_block_and_queue() {
 /// failure. One whose restart stalled is reported as a failed start.
 fn names_the_failed_step(error: &SourceError, target: Setting, write: bool) -> bool {
     match (error, target) {
-        (SourceError::OpenFailed(why), _) => !write && why.starts_with("start_rx: "),
+        (SourceError::OpenFailed(why), _) => {
+            !write && why.starts_with("Could not start reception: ")
+        }
         (SourceError::TuneFailed(why), Setting::Frequency(hz)) => {
             write && why.starts_with(&format!("Airspy {hz} Hz: "))
         }
-        (SourceError::InvalidParameter(why), Setting::RateIndex(index)) => {
-            write && why.starts_with(&format!("Airspy rate index {index}: "))
+        (SourceError::InvalidParameter(why), Setting::RateIndex(_)) => {
+            write && why.starts_with("Could not set the sample rate: ")
         }
         _ => false,
     }

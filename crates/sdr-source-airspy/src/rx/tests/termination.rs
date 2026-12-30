@@ -85,7 +85,7 @@ fn airspy_failed_restart_and_failed_rollback_leave_no_stream() {
         let expected = if immediate_exit {
             "disconnected"
         } else {
-            "start_rx"
+            "Could not start reception"
         };
         assert!(
             matches!(&err, SourceError::TuneRestoreFailed { tune, restore }

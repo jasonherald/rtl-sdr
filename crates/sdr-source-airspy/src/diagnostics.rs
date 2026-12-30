@@ -1,7 +1,7 @@
 //! RX termination describes the first failure. Only the result of `stop_rx`
 //! can confirm receiver OFF, and worker diagnostics can arrive during join.
 
-use super::{Counters, bias::BiasDevice};
+use super::{Counters, bias::BiasDevice, failure::plain};
 use libairspy_rs::{Error, RxRetryCause, RxStopReason, RxTermination, TransferError};
 
 #[derive(Clone, Default)]
@@ -70,11 +70,14 @@ impl End {
             issues.push("USB cancellation timed out".into());
         }
         if let Err(error) = off {
-            issues.push(format!("receiver OFF unconfirmed ({error})"));
+            // The report says why in plain words. The errors as the
+            // driver made them go to the log.
+            tracing::warn!(?error, first = ?self.off_error, "Airspy receiver OFF unconfirmed");
+            issues.push(format!("receiver OFF unconfirmed ({})", plain(&error)));
             if let Some(first) = &self.off_error
                 && !same_failure(first, &error)
             {
-                issues.push(format!("first OFF failure ({first})"));
+                issues.push(format!("first OFF failure ({})", plain(first)));
             }
         } else if let Some(first) = &self.off_error {
             // A successful owner retry confirms OFF even though the first

@@ -141,7 +141,7 @@ const FAILED_STEPS: [FailedStep; 5] = [
     FailedStep {
         command: Command::ReceiverMode,
         failures: 1,
-        is_expected: |e| matches!(e, SourceError::OpenFailed(why) if why.contains("start_rx")),
+        is_expected: |e| matches!(e, SourceError::OpenFailed(why) if why.contains("Could not start reception")),
     },
 ];
 
