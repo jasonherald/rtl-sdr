@@ -266,11 +266,11 @@ fn converter_offset_shifts_hardware_tune_only() {
 #[test]
 fn a_source_that_was_never_tuned_is_on_100_mhz_inside_the_tuner_range() {
     let source = AirspySource::new();
+    // The check that a start makes: the tuner's range, not only whether
+    // the frequency is a `u32`.
+    let reached = AirspySource::tunable_hz(source.frequency, source.converter_offset_hz);
+    assert_eq!(reached.ok(), Some(100_000_000));
     assert_eq!(source.frequency, 100_000_000.0);
-    assert_eq!(
-        source.hardware_freq_hz(source.frequency).expect("in range"),
-        100_000_000
-    );
 }
 
 #[test]
