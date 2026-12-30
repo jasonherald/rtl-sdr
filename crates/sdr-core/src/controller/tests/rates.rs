@@ -4,6 +4,8 @@ use super::*;
 
 const MINI_LOW: f64 = 3_000_000.0;
 const MINI_HIGH: f64 = 6_000_000.0;
+const R2_LOW: f64 = 2_500_000.0;
+const R2_HIGH: f64 = 10_000_000.0;
 
 fn setup() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     let (tx, rx) = mpsc::channel();
@@ -209,6 +211,77 @@ fn airspy_source_switch_releases_orbcomm_before_applying_the_new_rate() {
         );
         handle_command(&mut state, &tx, UiToDsp::Stop);
     }
+}
+
+/// Stopped, with the Airspy selected and `airspy_hz` as its saved rate.
+/// The events so far are drained.
+fn airspy_selected(airspy_hz: u32) -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
+    let (mut state, tx, rx) = setup();
+    for command in [
+        UiToDsp::RestoreSampleRates {
+            rtl_hz: 2_400_000.0,
+            airspy_hz,
+        },
+        select_source(1, SourceType::Airspy),
+    ] {
+        handle_command(&mut state, &tx, command);
+    }
+    let _ = drain(&rx);
+    (state, tx, rx)
+}
+
+/// A launch replays "no decimation" before Play, and Play then chooses the
+/// ratio for the mode. The status bar kept the rate from before Play
+/// (#1064).
+#[test]
+fn start_publishes_the_effective_rate_after_auto_decimation() {
+    let (mut state, tx, rx) = airspy_selected(2_500_000);
+    state.source_factory = Some(|_| {
+        Box::new(MiniLikeSource {
+            rate: R2_LOW,
+            rates: &[R2_LOW, R2_HIGH],
+        })
+    });
+    for command in [
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Nfm),
+        UiToDsp::SetDecimation(1),
+    ] {
+        handle_command(&mut state, &tx, command);
+    }
+    let _ = drain(&rx);
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    assert_eq!(state.sample_rate, R2_LOW);
+    assert_eq!(rates_reported(&drain(&rx)), [R2_LOW / 32.0]);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+/// A Mini has no 2.5 Msps and opens at 3 Msps. The status bar kept a
+/// value derived from the rate that was asked for (#1064).
+#[test]
+fn start_publishes_the_rate_the_source_clamped_to() {
+    let (mut state, tx, rx) = airspy_selected(2_500_000);
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    assert_eq!(state.sample_rate, MINI_LOW);
+    // The app starts in WFM, which leaves 3 Msps at an eighth.
+    assert_eq!(rates_reported(&drain(&rx)), [MINI_LOW / 8.0]);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+/// The restart after a live switch reports the rate as a start does, and
+/// no second time.
+#[test]
+fn a_live_source_switch_publishes_the_effective_rate_once() {
+    let (mut state, tx, rx) = mini_playing();
+
+    handle_command(&mut state, &tx, select_source(2, SourceType::Network));
+
+    assert_eq!(state.sample_rate, 2_400_000.0);
+    assert_eq!(rates_reported(&drain(&rx)), [2_400_000.0 / 8.0]);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
 }
 
 /// A Mini playing at its high rate, with the start-up events drained.

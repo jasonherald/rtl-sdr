@@ -175,9 +175,6 @@ fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
             // PR #351.
             start_audio_sink(state, dsp_tx);
             state.running = true;
-            let _ = dsp_tx.send(DspToUi::SampleRateChanged(
-                state.frontend.effective_sample_rate(),
-            ));
             send_start_epilogue(state, dsp_tx);
         }
         Err(e) => {

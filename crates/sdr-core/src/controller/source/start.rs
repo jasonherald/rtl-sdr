@@ -2,7 +2,7 @@
 
 use super::{
     AudioSinkType, DspState, DspToUi, NetworkSinkStatus, Source, acars_lock_rate_hz,
-    apply_acars_geometry, mpsc, open_source, stop_source,
+    apply_acars_geometry, mpsc, open_source, report_rate_and_span, stop_source,
 };
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
@@ -262,19 +262,15 @@ fn acars_reassert_failed(
     true
 }
 
-/// Start-success epilogue for [`handle_start`]: display bandwidth,
-/// device name, and the gain table. Split out per the 50-NLOC gate
-/// (#816 PR B).
+/// What every successful start tells the UI, Play and the restart after a
+/// source switch alike: the effective rate and the spectrum span, the
+/// device name, the gain table and the rate list.
+///
+/// The open adopts the rate that the source settled on and chooses the
+/// decimation for the mode, and says neither. Without the report here the
+/// status bar keeps the rate from before the start (#1064).
 pub(super) fn send_start_epilogue(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    // Send display bandwidth (raw sample rate) so
-    // the spectrum display shows the full tuner
-    // bandwidth. The FFT is computed on the pre-
-    // decimation stream (see
-    // `crates/sdr-pipeline/src/iq_frontend.rs:156`),
-    // so bins span `sample_rate()`, not
-    // `effective_sample_rate()`.
-    let _ = dsp_tx.send(DspToUi::DisplayBandwidth(state.frontend.sample_rate()));
-
+    report_rate_and_span(state, dsp_tx);
     send_started_device_info(state, dsp_tx);
 }
 
