@@ -160,3 +160,30 @@ fn a_failed_rtl_bias_request_is_never_shown_as_off() {
         Some(DspToUi::BiasTeeStatus(status)) if status.enabled.is_none()
     ));
 }
+
+/// A dongle without a serial of its own is switched off while it is still
+/// held. The user reads that this was refused, and why.
+#[test]
+fn a_refused_release_of_an_unidentified_rtl_sdr_says_each_thing_once() {
+    const CAUSE: &str = "RTL-SDR bias-T request failed (USB error: Pipe error)";
+    let (tx, rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).expect("a controller");
+    state.source_type = SourceType::RtlSdr;
+    attach(
+        &mut state,
+        &tx,
+        RecordingSource {
+            bias_error: Some((PowerState::Unknown, CAUSE)),
+            ..Default::default()
+        },
+    );
+    assert_eq!(status(&rx).rtl_serial, None);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    let warnings = rx.try_iter().filter_map(|msg| match msg {
+        DspToUi::ReceiverReleaseFailed(text) | DspToUi::Error(text) => Some(text),
+        _ => None,
+    });
+    let warning = format!("Unidentified RTL-SDR shutdown failed. Bias-T OFF unconfirmed. {CAUSE}");
+    assert_eq!(warnings.collect::<Vec<_>>(), [warning]);
+    assert!(state.source.is_none());
+}
