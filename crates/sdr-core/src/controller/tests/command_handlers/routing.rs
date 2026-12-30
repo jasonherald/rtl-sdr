@@ -14,7 +14,7 @@ const ROUTED_PPM: i32 = 7;
 fn one_command_from_each_group_reaches_its_handler() {
     let (tx, _events) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
-    state.lrpt_image = Some(sdr_radio::lrpt_image::LrptImage::new());
+    state.lrpt.image = Some(sdr_radio::lrpt_image::LrptImage::new());
     let (reply, _report) = mpsc::channel();
 
     handle_command(&mut state, &tx, UiToDsp::Shutdown(reply));
@@ -32,19 +32,19 @@ fn one_command_from_each_group_reaches_its_handler() {
 
     assert!(state.shutdown_reply.is_some(), "source group");
     assert_eq!(
-        state.file_path,
+        state.file.path,
         std::path::Path::new(ROUTED_FILE),
         "device group"
     );
-    assert_eq!(state.ppm_correction, ROUTED_PPM, "tuner group");
+    assert_eq!(state.rtl.ppm_correction, ROUTED_PPM, "tuner group");
     assert!(state.radio.if_chain().squelch_active(), "signal group");
     assert!(
         (state.volume - ROUTED_VOLUME).abs() < f32::EPSILON,
         "output group"
     );
-    assert!(state.lrpt_image.is_none(), "imaging group");
-    assert!(state.scanner.is_enabled(), "scan group");
-    assert_eq!(state.acars_region, AcarsRegion::Europe, "decoder group");
+    assert!(state.lrpt.image.is_none(), "imaging group");
+    assert!(state.scan.scanner.is_enabled(), "scan group");
+    assert_eq!(state.acars.region, AcarsRegion::Europe, "decoder group");
 }
 
 /// Squelch level that differs from the default.
@@ -102,11 +102,13 @@ fn receiver_settings_are_kept_for_the_next_start() {
     ] {
         handle_command(&mut state, &tx, cmd);
     }
-    assert_eq!(state.network_host, ROUTED_HOST);
-    assert_eq!(state.network_port, ROUTED_PORT);
-    assert_eq!(state.network_protocol, sdr_types::Protocol::Udp);
-    assert!(state.offset_tuning_enabled && state.rtl_agc_enabled && state.invert_iq);
-    assert!((state.fft_rate - ROUTED_FFT_RATE).abs() < f64::EPSILON);
+    assert_eq!(state.network.host, ROUTED_HOST);
+    assert_eq!(state.network.port, ROUTED_PORT);
+    assert_eq!(state.network.protocol, sdr_types::Protocol::Udp);
+    assert!(
+        state.rtl.offset_tuning_enabled && state.rtl.agc_enabled && state.conditioning.invert_iq
+    );
+    assert!((state.fft.rate - ROUTED_FFT_RATE).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -115,10 +117,10 @@ fn sstv_image_handle_attaches_and_detaches() {
     let image = sdr_radio::sstv_image::SstvImage::new();
 
     handle_command(&mut state, &tx, UiToDsp::SetSstvImage(image.handle()));
-    assert!(state.sstv_image.is_some());
+    assert!(state.sstv.image.is_some());
 
     handle_command(&mut state, &tx, UiToDsp::ClearSstvImage);
-    assert!(state.sstv_image.is_none());
+    assert!(state.sstv.image.is_none());
 }
 
 #[test]
@@ -127,7 +129,7 @@ fn audio_device_choice_is_remembered_without_an_error() {
 
     handle_command(&mut state, &tx, UiToDsp::SetAudioDevice(ROUTED_NODE.into()));
 
-    assert_eq!(state.audio_device_uid, ROUTED_NODE);
+    assert_eq!(state.sink.device_uid, ROUTED_NODE);
     assert!(
         events
             .try_iter()

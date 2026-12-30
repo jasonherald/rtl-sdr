@@ -6,7 +6,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     let (tx, _rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(42));
     state.bias.preferences.airspy.insert(airspy_serial(42));
     handle_command(&mut state, &tx, tune_request(100_000_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(-120_000_000.0));
@@ -92,8 +92,8 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
     state.center_freq = 130_000_000.0;
-    state.vfo_offset = -750.0;
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.channel.vfo_offset = -750.0;
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
     let replies = drain(&rx);
     assert!(replies.iter().any(|event| matches!(
@@ -113,7 +113,7 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
             .any(|event| matches!(event, DspToUi::TuneResult { result: Ok(()), .. }))
     );
     assert_eq!(state.center_freq, 130_000_000.0);
-    assert_eq!(state.vfo_offset, -750.0);
+    assert_eq!(state.channel.vfo_offset, -750.0);
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
     state.center_freq = 100_000_000.0;
-    state.vfo_offset = 500.0;
+    state.channel.vfo_offset = 500.0;
     state.running = true;
     state.source = Some(Box::new(RecordingSource {
         reject_tune: true,
@@ -131,7 +131,7 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
     assert!(state.running && state.source.is_some());
     assert_eq!(state.center_freq, 100_000_000.0);
-    assert_eq!(state.vfo_offset, 500.0);
+    assert_eq!(state.channel.vfo_offset, 500.0);
     assert!(rx.try_iter().any(|msg| matches!(
         msg,
         DspToUi::TuneResult {
@@ -156,7 +156,7 @@ fn failed_restore_stops_airspy_without_committing_the_change() {
         let mut state = DspState::new(tx.clone()).unwrap();
         state.source_type = SourceType::Airspy;
         state.center_freq = 100_000_000.0;
-        state.configured_sample_rate = 2_500_000.0;
+        state.rates.configured = 2_500_000.0;
         state.sample_rate = 2_500_000.0;
         state.running = true;
         state.source = Some(Box::new(RecordingSource {
@@ -180,14 +180,14 @@ fn matching_applied_rate_keeps_the_frontend_and_existing_decimation() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.configured_sample_rate = 2_500_000.0;
+    state.rates.configured = 2_500_000.0;
     state.sample_rate = 2_500_000.0;
     state.frontend.set_decimation(1).unwrap();
     state.source = Some(Box::new(RecordingSource::default()));
     state.running = true;
     handle_command(&mut state, &tx, rate_request(1, 2_400_000.0));
     assert_eq!(state.sample_rate, 2_500_000.0);
-    assert_eq!(state.configured_sample_rate, state.sample_rate);
+    assert_eq!(state.rates.configured, state.sample_rate);
     assert_eq!(state.frontend.decim_ratio(), 1);
     assert!(
         !rx.try_iter()
@@ -201,7 +201,7 @@ fn failed_live_rate_write_keeps_rx_running_and_the_accepted_rate_for_next_play()
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
     state.sample_rate = 2_500_000.0;
-    state.configured_sample_rate = state.sample_rate;
+    state.rates.configured = state.sample_rate;
     state.running = true;
     state.source = Some(Box::new(RecordingSource {
         rate_error: Some("USB stalled"),
@@ -214,7 +214,7 @@ fn failed_live_rate_write_keeps_rx_running_and_the_accepted_rate_for_next_play()
     );
     assert!(state.running && state.source.is_some());
     assert_eq!(state.sample_rate, 2_500_000.0);
-    assert_eq!(state.configured_sample_rate, state.sample_rate);
+    assert_eq!(state.rates.configured, state.sample_rate);
     assert!(rx.try_iter().any(|event| matches!(
         event,
         DspToUi::AirspyRateResult {
@@ -225,9 +225,9 @@ fn failed_live_rate_write_keeps_rx_running_and_the_accepted_rate_for_next_play()
         }
     )));
     handle_command(&mut state, &tx, rate_request(2, f64::NAN));
-    assert_eq!(state.configured_sample_rate, state.sample_rate);
+    assert_eq!(state.rates.configured, state.sample_rate);
     handle_command(&mut state, &tx, UiToDsp::Stop);
-    assert_eq!(state.configured_sample_rate, 2_500_000.0);
+    assert_eq!(state.rates.configured, 2_500_000.0);
     state.source_factory = Some(|_| Box::new(RecordingSource::default()));
     source::open_source(&mut state, &tx).unwrap();
     assert_eq!(state.sample_rate, 2_500_000.0);

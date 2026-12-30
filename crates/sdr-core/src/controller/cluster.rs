@@ -41,7 +41,7 @@ struct Bookmarks {
 
 /// Only the panel subscriber has a display that follows the visited windows.
 pub(super) fn panel_center(state: &DspState) -> Option<u64> {
-    let session = state.cluster.as_ref()?;
+    let session = state.scan.cluster.as_ref()?;
     match &session.scan {
         Scan::Bookmarks(b) => b.events.is_panel().then(|| b.rotation.visit().2),
         Scan::Range(search) => Some(search.center()),
@@ -51,6 +51,7 @@ pub(super) fn panel_center(state: &DspState) -> Option<u64> {
 /// Consumers without a cluster axis stay on the parked manual center.
 pub(super) fn on_manual_center(state: &DspState) -> bool {
     state
+        .scan
         .cluster
         .as_ref()
         .is_none_or(|s| s.home.to_bits() == state.center_freq.to_bits())
@@ -152,11 +153,12 @@ fn begin(
         reset_manual_path(state);
         return;
     }
-    state.audio_buf.clear();
+    state.bufs.audio.clear();
     state
-        .audio_buf
-        .reserve(rotation.max_frames_per_read(state.iq_buf.len()));
-    state.cluster = Some(Session {
+        .bufs
+        .audio
+        .reserve(rotation.max_frames_per_read(state.bufs.iq.len()));
+    state.scan.cluster = Some(Session {
         scan: Scan::Bookmarks(Box::new(Bookmarks {
             rotation,
             base: 0,
@@ -184,7 +186,7 @@ pub(super) fn retire(state: &mut DspState) {
 }
 
 fn abandon(state: &mut DspState, event: ClusterEvent) {
-    if let Some(session) = state.cluster.take() {
+    if let Some(session) = state.scan.cluster.take() {
         state.center_freq = session.home;
         session.finish(state, event);
         reset_manual_path(state);
@@ -239,7 +241,7 @@ pub(super) fn frontend_failed(
     tx: &mpsc::Sender<DspToUi>,
     error: &sdr_types::DspError,
 ) {
-    if state.cluster.is_some() {
+    if state.scan.cluster.is_some() {
         let _ = finish(
             state,
             tx,
@@ -253,7 +255,7 @@ fn finish(
     tx: &mpsc::Sender<DspToUi>,
     event: ClusterEvent,
 ) -> Result<(), String> {
-    if let Some(session) = state.cluster.take() {
+    if let Some(session) = state.scan.cluster.take() {
         let result = restore(state, tx, session.home);
         session.finish(
             state,
@@ -270,8 +272,8 @@ fn finish(
 
 fn reset_manual_path(state: &mut DspState) {
     state.frontend.reset_stream();
-    state.audio_buf.clear();
-    if let Some(vfo) = &mut state.vfo {
+    state.bufs.audio.clear();
+    if let Some(vfo) = &mut state.channel.vfo {
         vfo.reset();
     }
     state.radio.af_chain_mut().reset_squelch_history();
@@ -280,7 +282,7 @@ fn reset_manual_path(state: &mut DspState) {
 
 pub(super) fn range_active(state: &DspState) -> bool {
     matches!(
-        state.cluster.as_ref().map(|s| &s.scan),
+        state.scan.cluster.as_ref().map(|s| &s.scan),
         Some(Scan::Range(_))
     )
 }
@@ -291,9 +293,9 @@ pub(super) fn manual_tune(
     freq: f64,
 ) -> Result<(), String> {
     // Keep cleanup during a fatal write from announcing a successful stop.
-    let session = state.cluster.take();
+    let session = state.scan.cluster.take();
     let result = confirm_stream(state, tx, freq, true);
-    state.cluster = session;
+    state.scan.cluster = session;
     match result {
         Ok(_) => {
             retire(state);
@@ -314,7 +316,7 @@ pub(super) fn before_command(
     tx: &mpsc::Sender<DspToUi>,
     cmd: &UiToDsp,
 ) -> Option<bool> {
-    let session = state.cluster.as_mut()?;
+    let session = state.scan.cluster.as_mut()?;
     let panel = match &mut session.scan {
         // Bookmark edits never change the range snapshot. An explicit
         // manual tune transfers ownership directly after acknowledgement.
@@ -406,7 +408,7 @@ impl Session {
         let skip = count.min(self.settle);
         self.settle -= skip;
         let input = &processed[skip..];
-        state.audio_buf.clear();
+        state.bufs.audio.clear();
         if self.settle > 0 {
             return Ok(());
         }
@@ -448,12 +450,12 @@ impl Bookmarks {
                 block.end_sample += self.base;
                 status = send_speech(&mut self.speech, self.end, &block);
                 self.end = block.end_sample;
-                state.audio_buf.extend_from_slice(block.audio);
+                state.bufs.audio.extend_from_slice(block.audio);
             })
             .map_err(|e| e.to_string())?;
         status?;
-        if !state.audio_buf.is_empty() {
-            audio::play(state, tx, state.audio_buf.len());
+        if !state.bufs.audio.is_empty() {
+            audio::play(state, tx, state.bufs.audio.len());
         }
         if advance {
             let (marker, visit) = enter(state, tx, &self.rotation)?;
@@ -490,13 +492,13 @@ fn send_speech(
 }
 
 pub(super) fn process(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, count: usize) {
-    let Some(mut session) = state.cluster.take() else {
+    let Some(mut session) = state.scan.cluster.take() else {
         return;
     };
-    let processed = std::mem::take(&mut state.processed_buf);
+    let processed = std::mem::take(&mut state.bufs.processed);
     let result = session.push(state, tx, &processed[..count]);
-    state.processed_buf = processed;
-    state.cluster = Some(session);
+    state.bufs.processed = processed;
+    state.scan.cluster = Some(session);
     if let Err(error) = result {
         let _ = finish(state, tx, ClusterEvent::Failed(error));
     }

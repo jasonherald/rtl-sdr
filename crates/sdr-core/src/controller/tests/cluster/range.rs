@@ -94,7 +94,7 @@ fn acquire(rig: &mut Rig, events: &RangeEvents, input: Input) -> RangeHit {
 #[test]
 fn one_window_discards_old_iq_and_wraps_without_rewriting_the_tuner() {
     for mut rig in receivers() {
-        assert!(rig.state.scanner_channels.is_empty());
+        assert!(rig.state.scan.channels.is_empty());
         for _ in 0..50 {
             rig.input.send(Input::Upper).unwrap();
         }
@@ -110,7 +110,10 @@ fn one_window_discards_old_iq_and_wraps_without_rewriting_the_tuner() {
             rig.tunes.try_iter().collect::<Vec<_>>(),
             [f64::from(CENTER)]
         );
-        assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+        assert_eq!(
+            rig.state.channel.vfo_offset.to_bits(),
+            MANUAL_OFFSET.to_bits()
+        );
         assert!(matches!(
             events.try_recv().unwrap().kind,
             Event::HitEnded { .. }
@@ -135,7 +138,7 @@ fn only_confirmed_visits_are_advertised_and_failed_hops_return_home() {
             .send(SourceError::TuneFailed("no lock".into()))
             .unwrap();
         read(&mut rig, 14, Input::Quiet);
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert!(rig.state.running);
         assert_eq!(
             rig.tunes.try_iter().collect::<Vec<_>>(),
@@ -213,7 +216,7 @@ fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
     assert!(!interrupted && last_open < end);
     assert!(*active > 30 * READ_LEN as u64 && *active < *end - hit.start_sample);
     assert!(peak.is_some_and(|p| p.is_finite() && p < 0.0));
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
     let new = acquire(&mut rig, &events, Input::Upper);
     assert_ne!(new.target, hit.target);
     assert!(!std::sync::Arc::ptr_eq(&new.transcript, &hit.transcript));
@@ -228,15 +231,15 @@ fn range_search_wraps_and_stops_without_retaining_audio_or_old_visits() {
     for mut rig in receivers() {
         rig.command(UiToDsp::SetFftEnabled(false));
         let events = start(&mut rig, wide());
-        let capacity = rig.state.audio_buf.capacity();
+        let capacity = rig.state.bufs.audio.capacity();
         let mut visits = 1;
         for _ in 0..READ_LIMIT {
             rig.read(Input::Quiet);
             rig.ui.try_iter().for_each(drop);
             rig.tunes.try_iter().for_each(drop);
             assert!(rig.state.scanner_active());
-            assert_eq!(rig.state.audio_buf.capacity(), capacity);
-            assert!(rig.state.transcript_owner.is_none());
+            assert_eq!(rig.state.bufs.audio.capacity(), capacity);
+            assert!(rig.state.transcription.owner.is_none());
             assert!(events.take_progress().is_none());
             for event in events.try_iter() {
                 match event.kind {
@@ -296,7 +299,7 @@ fn sequential_scanning_is_refused_while_range_search_runs() {
         )),
         "{replies:?}"
     );
-    assert!(!rig.state.scanner.is_enabled());
+    assert!(!rig.state.scan.scanner.is_enabled());
     assert!(
         crate::controller::cluster::range_active(&rig.state),
         "the search keeps the receiver"

@@ -38,7 +38,7 @@ fn airspy_with_failing_bias(
 ) -> DspState {
     let mut dsp = DspState::new(tx.clone()).unwrap();
     dsp.source_type = SourceType::Airspy;
-    dsp.airspy_unit = AirspyUnit::Serial(airspy_serial(FAILING_UNIT));
+    dsp.airspy.unit = AirspyUnit::Serial(airspy_serial(FAILING_UNIT));
     dsp.source = Some(Box::new(RecordingSource {
         bias_error: Some((state, cause)),
         stop_error: Some("bias-T OFF unconfirmed"),

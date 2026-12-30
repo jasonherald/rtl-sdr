@@ -48,7 +48,8 @@ impl Rig {
                 );
                 assert_eq!(
                     self.state
-                        .transcript_owner
+                        .transcription
+                        .owner
                         .as_ref()
                         .map(|owner| owner.frequency_hz),
                     Some(bookmark(expected).key.frequency_hz)
@@ -80,7 +81,7 @@ fn panel_uses_confirmed_nfm_ownership_for_pre_volume_asr_and_manual_return() {
     rig.read(Input::Upper);
     assert!(matches!(worker.try_recv(), Ok(SquelchOpened)));
     assert!(matches!(worker.try_recv(), Ok(Samples(pcm)) if pcm.iter().any(|s| s.abs()>PCM_FLOOR)));
-    assert!(rig.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+    assert!(rig.state.bufs.audio.iter().all(|s| *s == Stereo::default()));
     for _ in 0..MAX_PROBE_READS {
         rig.read(Input::Quiet);
     }
@@ -107,7 +108,7 @@ fn panel_uses_confirmed_nfm_ownership_for_pre_volume_asr_and_manual_return() {
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
     assert_eq!(rig.state.radio.current_mode(), DemodMode::Wfm);
     assert_eq!(rig.tunes.try_iter().count(), 1);
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
 }
 
 #[test]
@@ -138,16 +139,16 @@ fn mid_call_attachment_and_backpressure_cannot_mix_visits() {
     rig.read(Input::Upper);
     assert!(matches!(worker.try_recv(), Ok(Samples(_))));
     rig.command(UiToDsp::DisableTranscription);
-    assert!(rig.state.cluster.is_some());
+    assert!(rig.state.scan.cluster.is_some());
     rig.command(UiToDsp::LockoutScannerChannel(bookmark(OFFSET).key));
-    assert!(rig.state.scanner.is_locked_out(&bookmark(OFFSET).key));
+    assert!(rig.state.scan.scanner.is_locked_out(&bookmark(OFFSET).key));
     assert!(matches!(
         rig.statuses().as_slice(),
         [ClusterStatus::Owner(None), ClusterStatus::Window { .. }]
     ));
     rig.confirm_call(Input::Lower, -OFFSET);
     rig.command(UiToDsp::LockoutScannerChannel(bookmark(-OFFSET).key));
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(
         rig.ui
             .try_iter()
@@ -168,8 +169,8 @@ fn mixed_list_falls_back_as_a_whole_but_never_after_a_failed_tune() {
     assert!(
         matches!(rig.statuses().as_slice(), [ClusterStatus::Sequential(reason)] if reason.contains("NFM"))
     );
-    assert!(rig.state.scanner.is_enabled());
-    assert_eq!(rig.state.scanner_channels.len(), 2);
+    assert!(rig.state.scan.scanner.is_enabled());
+    assert_eq!(rig.state.scan.channels.len(), 2);
     // No attempted hardware confirmation. Only the normal first
     // Sequential hop may have reached the deferred tune interface.
     assert!(rig.tunes.try_recv().is_err());
@@ -177,7 +178,7 @@ fn mixed_list_falls_back_as_a_whole_but_never_after_a_failed_tune() {
         hops.try_iter().collect::<Vec<_>>(),
         [f64::from(CENTER.strict_add_signed(-OFFSET))]
     );
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
 
     let mut rig = Rig::new(Some(SourceError::TuneFailed("refused".into())));
     rig.bookmarks(vec![bookmark(OFFSET)]);
@@ -200,7 +201,7 @@ fn stale_panel_source_and_capture_conflicts_leave_the_receiver_alone() {
         rig.statuses().as_slice(),
         [ClusterStatus::Failed(_)]
     ));
-    rig.state.orbcomm_enabled = true;
+    rig.state.orbcomm.enabled = true;
     rig.bookmarks(vec![bookmark(OFFSET)]);
     assert!(matches!(
         rig.statuses().as_slice(),
@@ -228,7 +229,7 @@ fn edits_replan_after_retiring_the_previous_owner_and_tag_frames_at_the_new_cent
             }
         ]
     ));
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
     rig.command(UiToDsp::UpdateScannerChannels(vec![bookmark(4_000_000)]));
     let visits = rig.statuses();
     assert!(matches!(
@@ -275,15 +276,15 @@ fn a_manual_boundary_delayed_by_a_full_queue_retries_when_the_scan_is_silent() {
     rig.command(UiToDsp::EnableTranscription(tx));
     rig.read(Input::Quiet);
     rig.bookmarks(vec![bookmark(-OFFSET)]);
-    assert!(rig.state.transcript_boundary_pending);
+    assert!(rig.state.transcription.boundary_pending);
     assert!(matches!(worker.try_recv(), Ok(Samples(_))));
     for _ in 0..MAX_PROBE_READS {
         rig.read(Input::Quiet);
     }
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
-    assert!(!rig.state.transcript_boundary_pending);
+    assert!(!rig.state.transcription.boundary_pending);
     assert!(worker.try_recv().is_err());
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
 }
 
 #[test]
@@ -357,7 +358,7 @@ fn rejected_first_window_keeps_the_audio_recording() {
         rig.statuses().as_slice(),
         [ClusterStatus::Failed(_)]
     ));
-    assert!(rig.state.audio_writer.is_some());
+    assert!(rig.state.recording.audio_writer.is_some());
     assert!(!rig.state.scanner_active());
     rig.command(UiToDsp::StopAudioRecording);
 }

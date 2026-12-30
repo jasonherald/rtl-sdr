@@ -25,7 +25,7 @@ fn sink_swap_while_stopped_emits_inactive_only() {
     // Nothing is on the wire yet — the panel must not misreport a
     // not-yet-bound sink as Active.
     assert_eq!(network_statuses(&rx), vec![NetworkSinkStatus::Inactive]);
-    assert!(!state.audio_sink_offline);
+    assert!(!state.sink.offline);
 }
 
 #[test]
@@ -33,10 +33,10 @@ fn sink_swap_while_running_success_emits_active_and_clears_latch() {
     let (dsp_tx, rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     state.running = true;
-    state.audio_sink_offline = true; // stale latch from a prior failure
-    "127.0.0.1".clone_into(&mut state.network_sink_host);
-    state.network_sink_port = 0; // ephemeral bind always succeeds
-    state.network_sink_protocol = sdr_types::Protocol::TcpClient;
+    state.sink.offline = true; // stale latch from a prior failure
+    "127.0.0.1".clone_into(&mut state.sink.network_host);
+    state.sink.network_port = 0; // ephemeral bind always succeeds
+    state.sink.network_protocol = sdr_types::Protocol::TcpClient;
     handle_command(
         &mut state,
         &dsp_tx,
@@ -48,7 +48,7 @@ fn sink_swap_while_running_success_emits_active_and_clears_latch() {
         "{statuses:?}"
     );
     assert!(
-        !state.audio_sink_offline,
+        !state.sink.offline,
         "successful start must clear the offline latch"
     );
 }
@@ -63,9 +63,9 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
     let (dsp_tx, rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     state.running = true;
-    "127.0.0.1".clone_into(&mut state.network_sink_host);
-    state.network_sink_port = port;
-    state.network_sink_protocol = sdr_types::Protocol::TcpClient;
+    "127.0.0.1".clone_into(&mut state.sink.network_host);
+    state.sink.network_port = port;
+    state.sink.network_protocol = sdr_types::Protocol::TcpClient;
     handle_command(
         &mut state,
         &dsp_tx,
@@ -77,7 +77,7 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
         "{statuses:?}"
     );
     assert!(
-        state.audio_sink_offline,
+        state.sink.offline,
         "failed start must latch the write path off"
     );
     drop(blocker);

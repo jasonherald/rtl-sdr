@@ -65,10 +65,10 @@ fn rtl_sdr_pre_start_settings_dispatch_gain_before_start() {
     const PERSISTED_DIRECT_SAMPLING: i32 = 2;
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx).unwrap();
-    state.tuner_agc_auto = false;
-    state.tuner_gain_tenths_db = PERSISTED_GAIN_TENTHS_DB;
-    state.rtl_agc_enabled = true;
-    state.direct_sampling_mode = PERSISTED_DIRECT_SAMPLING;
+    state.rtl.tuner_agc_auto = false;
+    state.rtl.tuner_gain_tenths_db = PERSISTED_GAIN_TENTHS_DB;
+    state.rtl.agc_enabled = true;
+    state.rtl.direct_sampling_mode = PERSISTED_DIRECT_SAMPLING;
 
     let mut source = RecordingSource::default();
     rtl_sdr_pre_start_settings(&state, &mut source);
@@ -141,13 +141,13 @@ fn set_sample_rate_is_rejected_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let wav = temp_wav("rate-mutex");
-    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
-    let before = state.configured_sample_rate;
+    state.recording.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
+    let before = state.rates.configured;
     let _ = drain(&dsp_rx);
 
     handle_command(&mut state, &dsp_tx, rate_request(1, NEW_RATE_HZ));
 
-    assert!((state.configured_sample_rate - before).abs() < f64::EPSILON);
+    assert!((state.rates.configured - before).abs() < f64::EPSILON);
     let events = drain(&dsp_rx);
     assert!(
         events
@@ -155,7 +155,7 @@ fn set_sample_rate_is_rejected_while_iq_recording() {
             .any(|e| matches!(e, DspToUi::Error(m) if m.to_lowercase().contains("recording"))),
         "expected a recording-mutex error, got {events:?}"
     );
-    state.iq_writer = None;
+    state.recording.iq_writer = None;
 }
 
 /// #695 — with no source there is no IQ flowing and `state.sample_rate`
@@ -170,7 +170,10 @@ fn start_iq_recording_requires_a_running_source() {
 
     handle_command(&mut state, &dsp_tx, UiToDsp::StartIqRecording(wav.path()));
 
-    assert!(state.iq_writer.is_none(), "no writer without a source");
+    assert!(
+        state.recording.iq_writer.is_none(),
+        "no writer without a source"
+    );
     let events = drain(&dsp_rx);
     assert!(
         events.iter().any(|e| matches!(e, DspToUi::Error(_))),
@@ -190,12 +193,12 @@ fn acars_engage_is_rejected_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let wav = temp_wav("acars-mutex");
-    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
+    state.recording.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
     let _ = drain(&dsp_rx);
 
     let _ = handle_set_acars_enabled(&mut state, true, &dsp_tx);
 
-    assert!(state.acars_pre_lock.is_none(), "must not engage");
+    assert!(state.acars.pre_lock.is_none(), "must not engage");
     let events = drain(&dsp_rx);
     assert!(
         events.iter().any(|e| matches!(
@@ -206,7 +209,7 @@ fn acars_engage_is_rejected_while_iq_recording() {
         )),
         "expected AcarsEnabledChanged(Err(IqRecordingActive)), got {events:?}"
     );
-    state.iq_writer = None;
+    state.recording.iq_writer = None;
 }
 
 /// #695 (CR round 3) — a user-initiated ACARS disengage restores the
@@ -216,13 +219,13 @@ fn acars_disengage_is_rejected_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let wav = temp_wav("acars-disengage-mutex");
-    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.recording.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     let _ = drain(&dsp_rx);
 
     let _ = handle_set_acars_enabled(&mut state, false, &dsp_tx);
 
-    assert!(state.acars_pre_lock.is_some(), "must stay engaged");
+    assert!(state.acars.pre_lock.is_some(), "must stay engaged");
     let events = drain(&dsp_rx);
     assert!(
         events.iter().any(|e| matches!(
@@ -233,7 +236,7 @@ fn acars_disengage_is_rejected_while_iq_recording() {
         )),
         "expected AcarsEnabledChanged(Err(IqRecordingActive)), got {events:?}"
     );
-    state.iq_writer = None;
+    state.recording.iq_writer = None;
 }
 
 /// #695 (CR round 3) — `cleanup()` is the forced teardown path: it
@@ -244,14 +247,17 @@ fn cleanup_disengages_acars_even_while_iq_recording() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let wav = temp_wav("acars-cleanup");
-    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.recording.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     let _ = drain(&dsp_rx);
 
     cleanup(&mut state, &dsp_tx);
 
-    assert!(state.iq_writer.is_none(), "cleanup finalizes the recording");
-    assert!(state.acars_pre_lock.is_none(), "cleanup disengages ACARS");
+    assert!(
+        state.recording.iq_writer.is_none(),
+        "cleanup finalizes the recording"
+    );
+    assert!(state.acars.pre_lock.is_none(), "cleanup disengages ACARS");
     let events = drain(&dsp_rx);
     assert!(
         !events.iter().any(|e| matches!(
@@ -284,8 +290,8 @@ fn source_type_switch_while_iq_recording_defers_acars_teardown_to_cleanup() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let wav = temp_wav("acars-source-switch");
-    state.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.recording.iq_writer = Some(WavWriter::new(&wav.path(), 2_400_000, IQ_CHANNELS).unwrap());
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     state.running = true;
     let _ = drain(&dsp_rx);
 
@@ -303,8 +309,11 @@ fn source_type_switch_while_iq_recording_defers_acars_teardown_to_cleanup() {
         )),
         "source switch must not report a recording-mutex failure, got {events:?}"
     );
-    assert!(state.acars_pre_lock.is_none(), "ACARS torn down by cleanup");
-    assert!(state.iq_writer.is_none(), "recording stopped by cleanup");
+    assert!(state.acars.pre_lock.is_none(), "ACARS torn down by cleanup");
+    assert!(
+        state.recording.iq_writer.is_none(),
+        "recording stopped by cleanup"
+    );
     assert!(
         events
             .iter()
@@ -407,13 +416,13 @@ fn acars_tap_records_init_failure_on_invalid_channel_list() {
 fn source_switch_while_engaged_tears_down_on_type_change() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.acars_pre_lock = Some(test_pre_lock_snapshot());
+    state.acars.pre_lock = Some(test_pre_lock_snapshot());
     let _ = drain(&dsp_rx);
 
     // Same-type dispatch (snapshot is RtlSdr): lock survives.
     handle_command(&mut state, &dsp_tx, select_source(1, SourceType::RtlSdr));
     assert!(
-        state.acars_pre_lock.is_some(),
+        state.acars.pre_lock.is_some(),
         "same-type dispatch must not tear ACARS down"
     );
 
@@ -421,7 +430,7 @@ fn source_switch_while_engaged_tears_down_on_type_change() {
     // snapshot can't restore faithfully, so the lock tears down.
     handle_command(&mut state, &dsp_tx, select_source(1, SourceType::Airspy));
     assert!(
-        state.acars_pre_lock.is_none(),
+        state.acars.pre_lock.is_none(),
         "cross-type switch must tear ACARS down"
     );
 }
@@ -517,10 +526,10 @@ fn engage_on_a_mini(source_type: SourceType) -> f64 {
     let _ = handle_set_acars_enabled(&mut state, true, &dsp_tx);
 
     assert!(
-        state.acars_pre_lock.is_some(),
+        state.acars.pre_lock.is_some(),
         "engaged on the Mini-like source"
     );
-    assert!(state.acars_bank.is_some(), "bank pre-built at engage");
+    assert!(state.acars.bank.is_some(), "bank pre-built at engage");
     state.sample_rate
 }
 

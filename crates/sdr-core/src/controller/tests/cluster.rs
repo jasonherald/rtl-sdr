@@ -239,7 +239,7 @@ impl Rig {
         state.source_type = SourceType::Airspy;
         state.sample_rate = f64::from(RATE);
         state.center_freq = f64::from(CENTER);
-        state.vfo_offset = MANUAL_OFFSET;
+        state.channel.vfo_offset = MANUAL_OFFSET;
         state.frontend = IqFrontend::new(
             state.sample_rate,
             1,
@@ -249,11 +249,11 @@ impl Rig {
         )
         .unwrap();
         state.radio.set_mode(DemodMode::Nfm).unwrap();
-        state.bandwidth = BANDWIDTH;
+        state.channel.bandwidth = BANDWIDTH;
         rebuild_vfo(&mut state).unwrap();
         state.radio.set_squelch(GATE_DB);
         state.radio.set_squelch_enabled(true);
-        state.audio_sink_offline = true;
+        state.sink.offline = true;
         state.running = true;
         let fft = SharedFftBuffer::new(state.frontend.fft_size());
         Self {
@@ -328,7 +328,13 @@ impl Rig {
         let owner = (0..MAX_PROBE_READS).find_map(|_| {
             self.read(input);
             // A carrier already present on tune still needs full verification.
-            assert!(self.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+            assert!(
+                self.state
+                    .bufs
+                    .audio
+                    .iter()
+                    .all(|s| *s == Stereo::default())
+            );
             assert!(matches!(
                 output.speech.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
@@ -343,9 +349,9 @@ fn assert_packet(rig: &Rig, packet: &ClusterSpeech, index: usize, slider: f32) {
     assert_eq!(packet.channel_index, index);
     assert_eq!(packet.samples.end - packet.samples.start, READ_LEN as u64);
     assert!(packet.audio.iter().any(|s| s.l.abs() > PCM_FLOOR));
-    assert_eq!(packet.audio.len(), rig.state.audio_buf.len());
+    assert_eq!(packet.audio.len(), rig.state.bufs.audio.len());
     let volume = slider * slider;
-    for (speaker, raw) in rig.state.audio_buf.iter().zip(&packet.audio) {
+    for (speaker, raw) in rig.state.bufs.audio.iter().zip(&packet.audio) {
         assert_eq!(speaker.l.to_bits(), (raw.l * volume).to_bits());
         assert_eq!(speaker.r.to_bits(), (raw.r * volume).to_bits());
     }

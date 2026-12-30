@@ -20,15 +20,12 @@ use std::time::Duration;
 
 use sdr_dsp::apt::{AptDecoder, AptLine, READY_QUEUE_CAP};
 use sdr_dsp::channel::RxVfo;
-use sdr_dsp::wefax::{WefaxDecoder, WefaxLine, WefaxPresenceDetector, WefaxState};
+use sdr_dsp::wefax::{WefaxDecoder, WefaxLine};
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_pipeline::source_manager::{ReadOutcome, Source};
 use sdr_radio::lrpt_decoder::{LrptDecoder, LrptDownlink};
 
-use crate::sink_slot::{
-    AudioSinkSlot, AudioSinkType, DEFAULT_NETWORK_SINK_HOST, DEFAULT_NETWORK_SINK_PORT,
-    DEFAULT_NETWORK_SINK_PROTOCOL, NetworkSinkStatus,
-};
+use crate::sink_slot::{AudioSinkSlot, AudioSinkType, NetworkSinkStatus};
 use sdr_radio::RadioModule;
 // `AudioSink` and `NetworkSink` are no longer used directly here —
 // both live behind `AudioSinkSlot` (see `crate::sink_slot`) so the
@@ -148,7 +145,7 @@ fn dsp_thread_main(
     };
 
     // Only this thread scans the real USB bus for Airspy units.
-    state.unit_scan = unit_scan::UnitScan::connected();
+    state.airspy.unit_scan = unit_scan::UnitScan::connected();
 
     run_controller(&mut state, &dsp_tx, &ui_rx, &fft_shared);
 }
@@ -165,7 +162,7 @@ fn run_controller(
         // A finished rtl_tcp manager cannot deliver any more IQ. Leave
         // the session available for an explicit retry, stop or takeover.
         let waiting_for_retry =
-            state.source_type == SourceType::RtlTcp && state.last_rtl_tcp_state.needs_user_action();
+            state.source_type == SourceType::RtlTcp && state.rtl_tcp.last_state.needs_user_action();
         let cmd = if state.running && !waiting_for_retry {
             match ui_rx.try_recv() {
                 Ok(cmd) => cmd,
@@ -193,7 +190,7 @@ fn run_controller(
     }
     if let Some(reply) = state.shutdown_reply.take() {
         let mut report = state.bias.take_shutdown_report();
-        report.airspy_rate_hz = state.airspy_rate_hz;
+        report.airspy_rate_hz = state.rates.airspy_hz;
         report.airspy_gain = state.gain.last_accepted;
         let _ = reply.send(report);
     }
@@ -262,6 +259,8 @@ use wefax::wefax_decode_tap;
 // Only the unit tests drive these helpers from the controller-root scope;
 // production callers live inside their own modules.
 #[cfg(test)]
+use sdr_dsp::wefax::WefaxState;
+#[cfg(test)]
 use source::{rebuild_vfo, rtl_sdr_pre_start_settings};
 #[cfg(test)]
 use sstv::handle_sstv_event;
@@ -280,47 +279,17 @@ enum WefaxHandoff {
 
 /// Mutable state owned by the DSP thread.
 ///
-/// This is a god-struct that holds every piece of DSP-thread state by
-/// design — the DSP thread owns everything exclusively. The
-/// `struct_excessive_bools` lint triggers at 4 bools (`running`,
-/// `dc_blocking`, `invert_iq`, `scanner_muted`); splitting them
-/// into an enum state machine would be a significant refactor for
-/// zero runtime benefit, so suppress locally.
-#[allow(clippy::struct_excessive_bools)]
+/// It holds every piece of DSP-thread state by design: the DSP thread
+/// owns everything exclusively. Each feature keeps its own fields in a
+/// struct of its module (`state.sink`, `state.scan`, `state.acars`, …);
+/// the fields declared here directly are the signal chain and what
+/// several features read.
 struct DspState {
     source: Option<Box<dyn Source>>,
     frontend: IqFrontend,
     radio: RadioModule,
-    audio_sink: AudioSinkSlot,
-    /// Which sink variant is currently active. Mirror of
-    /// `audio_sink.kind()` kept on the state so handlers can
-    /// branch on type without matching the enum every time. Per
-    /// issue #247.
-    audio_sink_type: AudioSinkType,
-    /// Last user-picked local audio device UID (`PipeWire` node
-    /// name on Linux, `AudioDevice` UID on macOS). Empty string =
-    /// system default. Persisted across sink-type swaps so a
-    /// Network → Local switch reapplies the user's prior device
-    /// pick instead of falling back to default.
-    audio_device_uid: String,
-    /// Network sink hostname. Defaults to `localhost` to match
-    /// the GTK source-network panel's defaults so switching to
-    /// the network sink without an explicit configure step still
-    /// produces a usable bind.
-    network_sink_host: String,
-    /// Network sink port. Defaults to `1234` matching the
-    /// existing IQ source-network port default.
-    network_sink_port: u16,
-    /// Network sink protocol. Defaults to TCP server.
-    network_sink_protocol: sdr_types::Protocol,
-    /// Latched after a terminal `write_samples` failure
-    /// (`SinkError::Disconnected` / `NotRunning`) so the next
-    /// audio block doesn't re-fire the same warning + status
-    /// event. Cleared on every successful `audio_sink.start()`
-    /// — which means a sink-type swap, a network reconfig
-    /// rebuild, or a fresh engine `Start` all rearm the path.
-    /// Per `CodeRabbit` round 2 on PR #351.
-    audio_sink_offline: bool,
+    /// Where the audio goes: the sink in use, and the settings of both kinds of sink.
+    sink: audio::Sink,
     running: bool,
     /// Set by the terminal command. Only the controller loop replies, after cleanup.
     shutdown_reply: Option<mpsc::Sender<crate::messages::ShutdownReport>>,
@@ -328,512 +297,89 @@ struct DspState {
     sample_rate: f64,
     volume: f32,
 
-    // Persisted frontend settings (restored after rebuild)
-    dc_blocking: bool,
-    /// IQ-imbalance correction engaged (independent of `dc_blocking`; #692).
-    iq_correction: bool,
-    invert_iq: bool,
-    window_fn: FftWindow,
-    fft_rate: f64,
-    /// Master FFT compute gate. Mirrors `IqFrontend::fft_enabled` and
-    /// is reapplied to any newly-built frontend so a frontend rebuild
-    /// (e.g. on source switch / decimation change) doesn't silently
-    /// resume the waterfall when the user had it toggled off. Driven
-    /// by `UiToDsp::SetFftEnabled` (#646 / #647).
-    fft_enabled: bool,
-    /// Current channel bandwidth (persisted so VFO rebuilds use it, not mode default).
-    bandwidth: f64,
-
-    // RxVFO — frequency translation + resampling + channel filter
-    vfo: Option<RxVfo>,
-    vfo_buf: Vec<Complex>,
-    vfo_offset: f64,
+    /// IQ conditioning that the user chose, applied again to every rebuilt front end.
+    conditioning: source::Conditioning,
+    /// FFT settings that the user chose, applied again to every rebuilt front end.
+    fft: source::Fft,
+    /// The channel being received: its VFO, where it sits in the span, and its bandwidth.
+    channel: source::Channel,
 
     // Source type and configuration
-    /// Rate used on the next open, including any temporary geometry lock.
-    configured_sample_rate: f64,
-    /// Keep preferences on the controller thread so a quick switch away
-    /// and back observes the last accepted edit even before GTK handles it.
-    airspy_rate_hz: Option<f64>,
-    rtl_rate_hz: f64,
+    /// The sample rate of the next open, and the rate chosen for each kind of receiver.
+    rates: source::Rates,
     source_id: crate::messages::SourceSelectionId,
     #[cfg(test)]
     source_factory: Option<fn(SourceType) -> Box<dyn Source>>,
     source_type: SourceType,
-    network_host: String,
-    network_port: u16,
-    network_protocol: sdr_types::Protocol,
-    /// Role the `rtl_tcp` client requests in its `ClientHello`.
-    /// Default `Role::Control` matches the pre-#392 single-
-    /// client flow every legacy client assumes; UI flips this
-    /// to `Role::Listen` when the user picks the Listen option
-    /// in the connection-role combo row. Per #396.
-    rtl_tcp_requested_role: sdr_server_rtltcp::extension::Role,
-    /// Pre-shared key (#394) to send eagerly on `rtl_tcp`
-    /// connect. `None` disables the auth gate; `Some(bytes)`
-    /// activates the eager-auth path. Per #396.
-    rtl_tcp_auth_key: Option<Vec<u8>>,
-    file_path: std::path::PathBuf,
-    /// Loop-on-EOF flag for the file playback source. Default
-    /// `false` (stop at EOF). Updated by `UiToDsp::SetFileLooping`
-    /// and applied both to the currently-running source (if any)
-    /// and to the newly-opened source when the source is rebuilt
-    /// from a path or source-type change. Per issue #236.
-    file_looping: bool,
+    /// Address of the network IQ source.
+    network: source::Network,
+    /// The `rtl_tcp` client: what it asks of the server, and its last reported connection state.
+    rtl_tcp: source::RtlTcp,
+    /// The file playback source: its path and whether it loops.
+    file: source::File,
     /// Power preferences and acknowledgements for the current USB session.
     bias: bias::Power,
-    /// Lists the connected Airspy units on a thread of its own.
-    unit_scan: unit_scan::UnitScan,
+    /// The Airspy units that are connected, and the one to open next.
+    airspy: source::Airspy,
     /// Upconverter offset in Hz — replayed to the source on every
     /// open so the setting survives stop/start (#848 phase 4).
     converter_offset_hz: f64,
-    /// Selection for the next Airspy open.
-    airspy_unit: crate::messages::AirspyUnit,
-    /// RTL-SDR direct-sampling mode (0 = disabled, 1 = I, 2 = Q).
-    direct_sampling_mode: i32,
-    /// RTL-SDR tuner offset-tuning toggle (E4000-only, harmless
-    /// no-op on other tuners). Per issue `#551`.
-    offset_tuning_enabled: bool,
-    /// RTL2832U digital AGC (separate from the tuner AGC tracked
-    /// by `tuner_agc_auto`). Per issue `#551`.
-    rtl_agc_enabled: bool,
-    /// Tuner gain mode — `true` = automatic (AGC), `false` =
-    /// manual (caller-supplied gain). Per issue `#551`.
-    tuner_agc_auto: bool,
+    /// Settings of an RTL-SDR, replayed to the source on every open.
+    rtl: source::Rtl,
     gain: gain::Preferences,
-    /// Manual tuner gain in tenths of a dB (librtlsdr units).
-    /// Only meaningful when `tuner_agc_auto` is `false` — applied
-    /// unconditionally on replay because librtlsdr ignores it
-    /// while AGC is on. Per issue `#551`.
-    tuner_gain_tenths_db: i32,
-    /// Manual gain index for `UiToDsp::SetGainByIndex` (FFI-side
-    /// alternative to `tuner_gain_tenths_db`). `None` until the
-    /// caller has explicitly chosen one — replay skipped while
-    /// `None`. Per issue `#551`.
-    tuner_gain_index: Option<u32>,
-    /// Clock PPM correction. Per issue `#551`.
-    ppm_correction: i32,
 
-    // Pre-allocated buffers
-    iq_buf: Vec<Complex>,
-    processed_buf: Vec<Complex>,
-    fft_buf: Vec<f32>,
-    audio_buf: Vec<Stereo>,
-
-    // Recording state
-    audio_writer: Option<WavWriter>,
-    iq_writer: Option<WavWriter>,
+    /// Buffers that every block reuses.
+    bufs: iq_block::Buffers,
+    /// The WAV writers of the audio and IQ recordings that are running.
+    recording: audio::Recording,
     iq_loss: iq_loss::Status,
     /// The time as the loss status sees it.
     clock: iq_loss::Clock,
+    /// The transcription tap: its channel to the worker and what it has sent.
+    transcription: transcription::State,
+    /// The generic audio tap: its channel and its decimation phase.
+    audio_tap: audio::Tap,
+    /// Both scan modes: the sequential scanner, a Cluster session, and what they share.
+    scan: scanner::State,
+    /// The last state of the CTCSS and voice-squelch gates that the UI was told.
+    gates: radio::Gates,
+    /// Counters and the deadline of the periodic diagnostic log.
+    diag: iq_block::Diagnostics,
 
-    /// Transcription audio tap — when Some, audio is copied to this channel.
-    transcription_tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,
-    /// Current confirmed visit, retained if transcription starts mid-call.
-    transcript_owner: sdr_transcription::TranscriptOwner,
-    transcript_boundary_pending: bool,
-    /// At least one PCM block reached the worker since the last boundary.
-    transcript_pcm_sent: bool,
-
-    /// Generic audio tap — when Some, post-demod audio is downsampled
-    /// to 16 kHz mono f32 and dropped into this channel. Distinct
-    /// from `transcription_tx` so embedders can receive
-    /// recognizer-ready samples without pulling in the
-    /// sdr-transcription dependency.
-    audio_tap_tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>>,
-
-    /// Decimation phase carried across `stereo_48k_to_mono_16k`
-    /// calls on the audio tap path. Without it, successive DSP
-    /// blocks whose lengths aren't multiples of 3 would produce
-    /// duplicate / dropped samples at block boundaries. Reset on
-    /// `EnableAudioTap` so a fresh session starts at phase 0. Per
-    /// `CodeRabbit` round 1 on PR #349.
-    audio_tap_phase: usize,
-
-    /// Last known squelch gate state, used by the SCANNER edge detector
-    /// to emit one `ScannerEvent::SquelchEdge` per transition instead
-    /// of one per audio chunk. Initialized to `Closed` (matches
-    /// `IfChain`'s initial closed state). Reset on tune / mode /
-    /// bandwidth boundaries so a fresh open at the new channel always
-    /// emits an Open edge. Per `CodeRabbit` round 1 on PR #558 — the
-    /// scanner ↔ transcription mutex removal exposed that the same
-    /// field used to be reset by `EnableTranscription` /
-    /// `DisableTranscription`, which now perturbs the scanner's edge
-    /// detection. The transcription tap has its own
-    /// `transcription_squelch_was_open` tracker below.
-    scanner_squelch: sdr_scanner::SquelchState,
-
-    /// Last known squelch gate state, used by the TRANSCRIPTION audio
-    /// tap to decide when to emit `TranscriptionInput::SquelchOpened`
-    /// / `SquelchClosed` edge messages. Independent of
-    /// `scanner_squelch` so toggling the transcription tap (which
-    /// resets this tracker) doesn't fire a spurious scanner edge on
-    /// the next block. Per `CodeRabbit` round 1 on PR #558.
-    transcription_squelch_was_open: bool,
-
-    /// Last observed CTCSS sustained-gate state, used to emit
-    /// `DspToUi::CtcssSustainedChanged` only on edges so the UI
-    /// status indicator can subscribe without the channel being
-    /// flooded at detector-window rate. Initialized to `false` to
-    /// match the detector's initial closed state.
-    ctcss_was_sustained: bool,
-
-    /// Diagnostic: total stereo frames handed to the audio sink
-    /// since the last `Start`. Paired with `diag_log_at` to emit
-    /// a periodic `info` log so we can confirm the pipeline is
-    /// actually producing audio without flooding the log every
-    /// DSP block.
-    audio_frames_written: u64,
-    /// Diagnostic: total IQ samples read from the source since
-    /// the last `Start`. Logged alongside `audio_frames_written`
-    /// so the ratio (expected: `source_sample_rate /
-    /// audio_sample_rate`) makes USB-vs-DSP bottlenecks visible.
-    iq_samples_read: u64,
-    /// Next wall-clock deadline for the periodic diagnostic log.
-    diag_log_at: std::time::Instant,
-
-    /// Most recent warning about a pending channel change or squelch edge.
-    transcription_full_warn_at: std::time::Instant,
-    /// Count of warnings suppressed by the throttle since the
-    /// last emitted warning. Logged alongside the next warn so
-    /// the operator can see how bad the backpressure burst was
-    /// rather than "one per second forever" obscuring the
-    /// magnitude.
-    transcription_full_suppressed: u32,
-
-    /// Last observed voice-squelch open state. Mirrors the CTCSS
-    /// tracker pattern — we only emit edge events, and the UI
-    /// status indicator subscribes to those. The initial value
-    /// intentionally starts as `true` to match the `Off` default
-    /// (gate permanently open); the first real edge fires when
-    /// the user picks Syllabic or Snr and the fresh detector
-    /// reports closed.
-    voice_squelch_was_open: bool,
-
-    /// Last emitted `rtl_tcp` connection state. Edge-filters the
-    /// `DspToUi::RtlTcpConnectionState` emissions so we don't
-    /// flood the channel at poll cadence when the state is static
-    /// (Connected for a long session, Retrying between attempts,
-    /// etc.). Initialized to `Disconnected` — matches the initial
-    /// UI render and the state of a freshly-constructed
-    /// `RtlTcpSource` before its first `start()`.
-    last_rtl_tcp_state: RtlTcpConnectionState,
-    /// Next wall-clock deadline for polling the active source's
-    /// connection state. We poll at ~2 Hz (500 ms) rather than on
-    /// every IQ block because the underlying state is a
-    /// `Mutex<ConnectionState>` lock — cheap but not free, and the
-    /// UI cadence doesn't need sub-second resolution to render the
-    /// "Connecting… / Connected / Retrying in N s" text.
-    rtl_tcp_poll_at: std::time::Instant,
-
-    /// Scanner state machine. Fed sample ticks + squelch edges
-    /// from the IQ loop + UI command events from `handle_command`.
-    /// Emitted commands are applied inline via
-    /// `apply_scanner_commands`.
-    scanner: sdr_scanner::Scanner,
-    cluster: Option<cluster::Session>,
-    last_range_session: Option<u64>,
-    /// Cache of the last-pushed `ScannerChannel` list — read by
-    /// `emit_scanner_active_channel` when building the
-    /// `DspToUi::ScannerActiveChannelChanged` payload, since the
-    /// scanner itself emits only the `ChannelKey` and the UI
-    /// payload needs the full freq/demod/bandwidth/name tuple.
-    scanner_channels: Vec<sdr_scanner::ScannerChannel>,
-    /// Scanner-driven audio mute flag. Set by
-    /// `ScannerCommand::MuteAudio(true)` during Retuning /
-    /// Dwelling / Hanging phases, cleared on Listening entry.
-    /// When `true`, the audio-sink write path fills `audio_buf`
-    /// with silence in-place so the user hears nothing during
-    /// retune / no-activity windows while the DSP chain still
-    /// runs (squelch edges still fire → scanner state machine
-    /// stays live).
-    scanner_muted: bool,
-    /// Ignore carrier reports from the old tune until a hop succeeds.
-    scanner_retune_failed: bool,
-
-    /// NOAA APT decoder, lazily constructed on first use. Fed
-    /// from the post-`radio.process` audio path when the active
-    /// demod mode is NFM (the only mode the APT 2400 Hz subcarrier
-    /// rides through cleanly). Audio output rate is 48 kHz which
-    /// is well above the decoder's 10.6 kHz input-rate floor.
-    ///
-    /// `None` means "not yet built" — built once, kept across
-    /// demod-mode toggles so re-entering NFM during a pass picks
-    /// up where it left off rather than restarting decoder state.
-    /// Per epic #468 / ticket #482.
-    apt_decoder: Option<AptDecoder>,
-    /// Pre-allocated mono downmix buffer for the APT decoder
-    /// input. Reused across DSP blocks; resized in place each
-    /// call so we don't alloc inside the hot loop.
-    apt_mono_buf: Vec<f32>,
-    /// Pre-allocated output buffer for `AptDecoder::process`. Sized
-    /// to match the decoder's internal queue cap (8 lines per the
-    /// `AptDecoder` docs); the decoder won't emit more than this in
-    /// a single call.
-    apt_lines_buf: Vec<AptLine>,
-    /// Most recent audio sample rate that `AptDecoder::new` rejected
-    /// (or `None` if every prior init succeeded / hasn't been tried).
-    /// Guards against the audio-block hot loop retrying — and
-    /// log-spamming — on a rate the decoder will never accept (e.g.
-    /// a future audio-rate change to something below the 4800 Hz
-    /// Nyquist floor). Cleared in `cleanup` alongside the decoder
-    /// reset so a fresh source restart always gets one fresh
-    /// init attempt.
-    apt_init_failed_at_rate: Option<u32>,
-    /// Meteor-M LRPT decoder driver. Lazy-init when the demod
-    /// mode first switches to `DemodMode::Lrpt`; teardown in
-    /// `cleanup` (per-source-stop). The driver owns
-    /// `LrptDemod` + `LrptPipeline` + the per-APID line-
-    /// watermark map; the shared `LrptImage` handle is wired
-    /// in from the UI side via `UiToDsp::SetLrptImage` so the
-    /// live viewer reads from the same buffer this driver
-    /// pushes lines into. Per epic #469 task 7.
-    lrpt_decoder: Option<LrptDecoder>,
-    /// Shared image handle the LRPT decoder pushes scan lines
-    /// into. `None` until the UI side wires it via
-    /// `UiToDsp::SetLrptImage`; in that case the controller
-    /// simply doesn't run the LRPT tap (auto-record will set
-    /// it at AOS, manual LRPT-mode use without a viewer is a
-    /// silent-but-harmless state).
-    lrpt_image: Option<sdr_radio::lrpt_image::LrptImage>,
-    /// One-shot guard: set to `true` when `LrptDecoder::new`
-    /// fails, so subsequent `lrpt_decode_tap` calls return
-    /// early instead of retrying init (and warn-logging) on
-    /// every IQ chunk. Cleared in `cleanup` so a fresh `Start`
-    /// gets a fresh attempt. Mirrors `apt_init_failed_at_rate`
-    /// — without this, a sustained init failure would spam the
-    /// log at the IQ block rate (~100 Hz) until source-stop.
-    /// Per `CodeRabbit` round 12 on PR #543.
-    lrpt_init_failed: bool,
-    /// Downlink profile the LRPT decoder should be built with on
-    /// the next lazy-init. Set by `UiToDsp::SetLrptDownlink` from
-    /// the wiring layer (which knows the current satellite from
-    /// the `KnownSatellite` catalog). Manual reception starts with
-    /// the same differential OQPSK profile as M2-3 and M2-4. A
-    /// change here drops the existing decoder so the next IQ chunk
-    /// re-inits with the new profile. Per #662 / #730.
-    lrpt_downlink: LrptDownlink,
-    /// ISS SSTV decoder. Lazy-init on first `sstv_decode_tap` call
-    /// at the `RadioModule`'s current audio sample rate (typically
-    /// 48 kHz). The decoder internally resamples to `11_025` Hz, so
-    /// any rate within `slowrx`'s accepted range is fine.
-    /// `None` means "not yet built" — built once, kept across demod
-    /// toggles so re-entering NFM during a pass picks up where it
-    /// left off. Per epic #472.
-    sstv_decoder: Option<slowrx::SstvDecoder>,
-    /// Pre-allocated mono downmix buffer for the SSTV decoder input.
-    /// Reused across DSP blocks, resized in place each call so we
-    /// don't alloc inside the hot loop. Mirrors `apt_mono_buf`.
-    sstv_mono_buf: Vec<f32>,
-    /// Per-SSTV-pass statistics. Reset between passes by
-    /// `reset_imaging_decoders`, which also logs a summary line so
-    /// a `grep "SSTV pass summary"` of the log shows whether each
-    /// pass produced imagery, partial frames, or just VIS detections
-    /// without complete images. Important for duty-cycled events
-    /// like ARISS Series 32 where a pass might yield 1-3 complete
-    /// images out of 3-4 detected VIS bursts. Per #648.
-    sstv_pass_stats: SstvPassStats,
-    /// Mode of the most recent SSTV VIS the decoder identified, kept for
-    /// the app's lifetime (NOT reset between passes). Applied as the
-    /// decoder's lost-VIS fallback (`SstvDecoder::set_fallback_mode`): if
-    /// a fade wipes out a later header's VIS bits, the image still
-    /// decodes in this mode. `None` until a VIS has been seen, so the
-    /// fallback never guesses.
-    sstv_last_vis_mode: Option<slowrx::SstvMode>,
-    /// Most recent audio sample rate that `SstvDecoder::new` rejected,
-    /// or `None` if every prior init succeeded / hasn't been tried.
-    /// Guards against the audio-block hot loop retrying on a rate the
-    /// decoder will never accept. Cleared in `cleanup` alongside the
-    /// decoder reset so a fresh source restart gets one fresh attempt.
-    /// Mirrors `apt_init_failed_at_rate`. Per epic #472.
-    sstv_init_failed_at_rate: Option<u32>,
-    /// Shared SSTV image handle. `None` until the UI side wires it
-    /// via `UiToDsp::SetSstvImage`; when `None` the tap runs but
-    /// lines are discarded (manual NFM use without a viewer is
-    /// silent-but-harmless). Set at AOS by the auto-record wiring;
-    /// cleared at LOS by `UiToDsp::ClearSstvImage`. Per epic #472.
-    sstv_image: Option<sdr_radio::sstv_image::SstvImageHandle>,
-    /// HF radiofax (WEFAX) decoder. Lazy-init on first
-    /// `wefax_decode_tap` call at the `RadioModule`'s current audio
-    /// sample rate (typically 48 kHz). `None` means "not yet
-    /// built" — built once, kept across demod-mode toggles so
-    /// re-entering WEFAX mode during a session picks up where it
-    /// left off. Mirrors `sstv_decoder`. Issue #877.
-    wefax_decoder: Option<WefaxDecoder>,
-    wefax_handoff: Option<WefaxHandoff>,
-    /// Pre-allocated mono downmix buffer for the WEFAX decoder
-    /// input. Reused across DSP blocks, resized in place each call
-    /// so we don't alloc inside the hot loop. Mirrors
-    /// `sstv_mono_buf` / `apt_mono_buf`.
-    wefax_mono_buf: Vec<f32>,
-    /// Pre-allocated output buffer for `WefaxDecoder::process`.
-    /// Sized on first successful init. Mirrors `apt_lines_buf`.
-    wefax_lines_buf: Vec<WefaxLine>,
-    /// Most recent audio sample rate that `WefaxDecoder::new`
-    /// rejected, or `None` if every prior init succeeded / hasn't
-    /// been tried. Guards against the audio-block hot loop
-    /// retrying (and warn-logging) on a rate the decoder will
-    /// never accept. Mirrors `sstv_init_failed_at_rate` /
-    /// `apt_init_failed_at_rate`. Issue #877.
-    wefax_init_failed_at_rate: Option<u32>,
-    /// Shared WEFAX image handle. `None` until the UI side wires
-    /// it via `UiToDsp::SetWefaxImage`; when `None` the decode tap
-    /// still runs (so decoder state is preserved) but line writes
-    /// and chart-complete sends are silently skipped. Mirrors
-    /// `sstv_image`. Issue #877.
-    wefax_image: Option<sdr_radio::wefax_image::WefaxImageHandle>,
-    /// Last `WefaxState` reported to the UI. Used to edge-detect
-    /// phase transitions (Idle / Phasing / Imaging / Stopped) so
-    /// `DspToUi::WefaxState` is only sent on change rather than on
-    /// every audio block. Issue #877.
-    wefax_last_state: Option<WefaxState>,
-    /// Fax-subcarrier presence detector, fed the same pre-gate mono
-    /// buffer as `wefax_decoder`. Lazy-init alongside the decoder
-    /// (same audio sample rate) so the two never disagree on rate.
-    /// `None` means "not yet built". Per #913.
-    wefax_presence: Option<WefaxPresenceDetector>,
-    /// FM acquisition or imaging has confirmed this channel. A fade
-    /// clears the carrier reading, but only a decoder reset starts a
-    /// new scan candidate.
-    wefax_channel_confirmed: bool,
-    /// Last presence value reported to the UI. Used to edge-detect
-    /// `DspToUi::WefaxPresence` sends, mirroring `wefax_last_state`.
-    /// Per #913.
-    wefax_presence_last: Option<bool>,
-    /// Live ACARS bank. May be temporarily `None` while ACARS
-    /// is still engaged — specifically, the `Start` path
-    /// invalidates this so `acars_decode_tap`'s lazy-init can
-    /// rebuild at the live streaming rate (which differs from
-    /// the engage-time rate when the device rounds). Use
-    /// **`acars_pre_lock.is_some()` as the canonical "ACARS
-    /// engaged" signal**; `acars_bank.is_some()` is only
-    /// meaningful where the bank object itself is needed
-    /// (per-block stats emission, lazy-init self-check inside
-    /// the tap). Per CR rounds 4-5 on PR #584.
-    acars_bank: Option<sdr_acars::ChannelBank>,
-    /// Snapshot of the prior source config taken at engage.
-    /// Used by disengage to restore the user's tuning.
-    /// (Consumer lands in T7 `handle_set_acars_enabled`.)
-    acars_pre_lock: Option<crate::acars_airband_lock::PreLockSnapshot>,
-    /// One-shot guard: a previous `ChannelBank::new` failed.
-    /// Mirrors `lrpt_init_failed` — prevents warn-spam on
-    /// every subsequent IQ block. Cleared on source-stop.
-    /// (Consumer lands in T6 `acars_decode_tap`.)
-    acars_init_failed: bool,
-    /// Last `DspToUi::AcarsChannelStats` emission timestamp.
-    /// Throttles stats emission to ~1 Hz per spec.
-    /// (Consumer lands in T8 stats-throttle in `process_iq_block`.)
-    acars_stats_emitted_at: std::time::Instant,
-    /// Region selecting which ACARS channel set the airband
-    /// lock tunes to (issue #581). Defaults to US-6 — the
-    /// only region available pre-#581. Set by the UI via
-    /// `UiToDsp::SetAcarsRegion` before engage; read at
-    /// engage time to pick channels + center.
-    acars_region: crate::acars_airband_lock::AcarsRegion,
-    /// Output-writer bundle: bounded `mpsc` channel to a
-    /// dedicated writer thread that owns the JSONL file +
-    /// UDP socket. Shared `Arc<RwLock<AcarsWriterConfig>>`
-    /// holds the runtime-mutable jsonl path / network addr /
-    /// station ID; the DSP thread calls `try_send` per
-    /// decoded message. Issues #578 + #596.
-    acars_outputs: AcarsOutputs,
-    /// Most-recent user-set JSONL destination, preserved across
-    /// disable/enable toggles so re-enabling restores the user's
-    /// previously-chosen path rather than the default. Mirrors
-    /// what would otherwise live in `AcarsWriterConfig.jsonl_path`
-    /// but separated so the writer's `Some/None` "is enabled"
-    /// semantics stay clean. CR round 2 on PR #598.
-    acars_last_user_jsonl_path: Option<std::path::PathBuf>,
-    /// Same pattern as `acars_last_user_jsonl_path` for the
-    /// UDP feeder. CR round 2 on PR #598.
-    acars_last_user_network_addr: Option<String>,
-    /// Live Orbcomm bank. Unlike `acars_bank`, this never has a
-    /// Start-path invalidation window to work around. `None` means
-    /// "not yet built at the current geometry" (lazy-init pending,
-    /// torn down by `cleanup()` on source stop, or dropped by the
-    /// tap's own self-check when `orbcomm_geometry` goes stale).
-    /// Issue #865.
-    orbcomm_bank: Option<sdr_orbcomm::ChannelBank>,
-    /// One-shot guard: a previous `ChannelBank::new` failed AT THE
-    /// GEOMETRY RECORDED IN `orbcomm_geometry`. Mirrors
-    /// `acars_init_failed` / `lrpt_init_failed` — prevents warn-spam
-    /// on every subsequent IQ block at that same geometry. Cleared
-    /// by `cleanup()`, by `SetOrbcommEnabled`, and by the tap's own
-    /// self-check the moment the live geometry no longer matches
-    /// `orbcomm_geometry` (a geometry change may make a previously
-    /// failing attempt succeed). Issue #865.
-    orbcomm_init_failed: bool,
-    /// `(source_rate_hz, center_hz)` the CURRENT `orbcomm_bank` /
-    /// `orbcomm_init_failed` state was last attempted at — success
-    /// or failure. `None` before the first attempt (or after
-    /// `cleanup()` / `SetOrbcommEnabled` resets it). `orbcomm_decode_tap`
-    /// compares this against its live `(source_rate_hz, center_hz)`
-    /// arguments on every call and self-rebuilds on a mismatch — a
-    /// safety net for retunes and any other geometry drift that
-    /// happens while enabled (`handle_tune`, `handle_set_sample_rate`,
-    /// etc. need no invalidation clear of their own). Issue #865,
-    /// CR round 1.
-    orbcomm_geometry: Option<(f64, f64)>,
-    /// Frontend decimation ratio saved when Orbcomm forced it to 1
-    /// (see `orbcomm_enabled`'s doc). `Some(ratio)` is the CANONICAL
-    /// "Orbcomm is engaged" signal — mirrors `acars_pre_lock` — and
-    /// is what a disable / `cleanup()` restores the frontend to.
-    /// `None` when not engaged. Issue #865, CR round 3 (smoke-test
-    /// fix).
-    orbcomm_pre_decim: Option<u32>,
-    /// User-facing enable flag. Gates whether `process_iq_block`
-    /// calls `orbcomm_decode_tap` at all. The actual on/off state
-    /// (unlike `acars_region`, a config preference).
-    ///
-    /// Unlike ACARS, Orbcomm doesn't force source rate/center — but
-    /// it DOES force frontend decimation to 1 while enabled, the way
-    /// ACARS's engage path does (mirrored, not the full airband
-    /// lock): the tap reads the post-frontend-decimation buffer at
-    /// `frontend.effective_sample_rate()`, and a narrow-mode
-    /// decimation both shrinks the tapped span below any Orbcomm
-    /// channel's bandwidth and can produce a rate `plan_resampling`
-    /// can't plan. `handle_set_orbcomm_enabled`'s engage path saves
-    /// the prior decimation into `orbcomm_pre_decim` and forces 1;
-    /// disable / `cleanup()` restores it. Engage is refused while the
-    /// scanner is running (it mutates decimation directly), and the
-    /// scanner refuses to enable while this is `true` — symmetric
-    /// mutual exclusion, mirroring ACARS's own scanner guards.
-    /// `cleanup()` force-clears this to `false` on every source stop,
-    /// with an `OrbcommEnabledChanged(false)` ack, so the UI toggle
-    /// can't stay latched on across a Stop. Issue #865, CR rounds 2-3.
-    orbcomm_enabled: bool,
-    /// Last `DspToUi::OrbcommChannelStats` emission timestamp.
-    /// `None` until the first emission (so the first eligible
-    /// block emits immediately rather than waiting a full
-    /// interval). Throttles emission to ~1 Hz, matching ACARS.
-    /// Issue #865.
-    orbcomm_stats_emitted_at: Option<std::time::Instant>,
-    /// Reusable scratch buffer for `orbcomm_decode_tap`'s output
-    /// events — avoids a per-block `Vec` allocation. Cleared at
-    /// the top of every tap call. Issue #865.
-    orbcomm_events_buf: Vec<sdr_orbcomm::OrbcommEvent>,
+    /// NOAA APT decode tap: its decoder and scratch buffers.
+    apt: apt::State,
+    /// Meteor-M LRPT decode tap: its decoder, image handle and downlink.
+    lrpt: lrpt::State,
+    /// ISS SSTV decode tap: its decoder, image handle and pass statistics.
+    sstv: sstv::State,
+    /// HF radiofax (WEFAX) decode tap: its decoder, image handle and presence check.
+    wefax: wefax::State,
+    /// ACARS: the channel bank, the airband lock and the outputs.
+    acars: acars::State,
+    /// Orbcomm decode tap: the channel bank and what it was built for.
+    orbcomm: orbcomm::State,
 }
 
 impl DspState {
     /// Both scan modes own the receiver, including a paused sequential scan.
     fn scanner_active(&self) -> bool {
-        self.scanner.is_enabled() || self.cluster.is_some()
+        self.scan.scanner.is_enabled() || self.scan.cluster.is_some()
     }
 
-    // One flat struct literal initializing every controller field —
-    // splitting it would need Default impls the DSP members can't
-    // provide.
-    #[allow(clippy::too_many_lines)]
-    fn new(dsp_tx: mpsc::Sender<DspToUi>) -> Result<Self, String> {
-        let frontend = IqFrontend::new(
+    /// The front end of a new engine, before a source says its real rate.
+    fn default_frontend() -> Result<IqFrontend, String> {
+        IqFrontend::new(
             DEFAULT_SAMPLE_RATE,
             DEFAULT_DECIMATION,
             DEFAULT_FFT_SIZE,
             FftWindow::Nuttall,
             true, // DC blocking on by default
         )
-        .map_err(|e| format!("IqFrontend init: {e}"))?;
+        .map_err(|e| format!("IqFrontend init: {e}"))
+    }
 
+    fn new(dsp_tx: mpsc::Sender<DspToUi>) -> Result<Self, String> {
+        let frontend = Self::default_frontend()?;
         let radio =
             RadioModule::with_default_rate().map_err(|e| format!("RadioModule init: {e}"))?;
         let initial_bandwidth = radio.demod_config().default_bandwidth;
@@ -845,129 +391,43 @@ impl DspState {
             source: None,
             frontend,
             radio,
-            audio_sink: AudioSinkSlot::local_default(),
-            audio_sink_type: AudioSinkType::Local,
-            audio_device_uid: String::new(),
-            network_sink_host: DEFAULT_NETWORK_SINK_HOST.to_string(),
-            network_sink_port: DEFAULT_NETWORK_SINK_PORT,
-            network_sink_protocol: DEFAULT_NETWORK_SINK_PROTOCOL,
-            audio_sink_offline: false,
+            sink: audio::Sink::new(),
             running: false,
             shutdown_reply: None,
             center_freq: DEFAULT_CENTER_FREQ,
             sample_rate: DEFAULT_SAMPLE_RATE,
-            configured_sample_rate: DEFAULT_SAMPLE_RATE,
-            airspy_rate_hz: None,
-            rtl_rate_hz: DEFAULT_SAMPLE_RATE,
+            rates: source::Rates::new(),
             source_id: crate::messages::SourceSelectionId::default(),
             #[cfg(test)]
             source_factory: None,
             volume: 1.0,
-            dc_blocking: true,
-            iq_correction: false,
-            invert_iq: false,
-            window_fn: FftWindow::Nuttall,
-            fft_rate: DEFAULT_FFT_RATE,
-            // Default-on so existing setup paths that don't explicitly
-            // toggle the gate keep historical behavior. UI is the only
-            // caller that turns this off (Display sidebar toggle for
-            // #646; window-minimize handler for #647).
-            fft_enabled: true,
-            bandwidth: initial_bandwidth,
-            vfo: None,
-            vfo_buf: Vec::new(),
-            vfo_offset: 0.0,
+            conditioning: source::Conditioning::new(),
+            fft: source::Fft::new(),
+            channel: source::Channel::new(initial_bandwidth),
             source_type: SourceType::RtlSdr,
-            network_host: "127.0.0.1".to_string(),
-            network_port: 1234,
-            network_protocol: sdr_types::Protocol::TcpClient,
-            rtl_tcp_requested_role: sdr_server_rtltcp::extension::Role::Control,
-            rtl_tcp_auth_key: None,
-            file_path: std::path::PathBuf::new(),
-            file_looping: false,
+            network: source::Network::new(),
+            rtl_tcp: source::RtlTcp::new(),
+            file: source::File::new(),
             bias: bias::Power::new(),
-            unit_scan: unit_scan::UnitScan::unavailable(),
+            airspy: source::Airspy::new(),
             converter_offset_hz: 0.0,
-            airspy_unit: crate::messages::AirspyUnit::default(),
-            direct_sampling_mode: 0,
-            offset_tuning_enabled: false,
-            rtl_agc_enabled: false,
-            tuner_agc_auto: false,
+            rtl: source::Rtl::new(),
             gain: gain::Preferences::default(),
-            tuner_gain_tenths_db: 0,
-            tuner_gain_index: None,
-            ppm_correction: 0,
-            iq_buf: vec![Complex::default(); IQ_READ_PAIRS],
-            processed_buf: vec![Complex::default(); IQ_READ_PAIRS],
-            fft_buf: vec![0.0; DEFAULT_FFT_SIZE],
-            audio_buf: Vec::new(),
-            audio_writer: None,
-            iq_writer: None,
+            bufs: iq_block::Buffers::new(),
+            recording: audio::Recording::new(),
             iq_loss: iq_loss::Status::default(),
             clock: std::time::Instant::now,
-            transcription_tx: None,
-            transcript_owner: None,
-            transcript_boundary_pending: false,
-            transcript_pcm_sent: false,
-            audio_tap_tx: None,
-            audio_tap_phase: 0,
-            scanner_squelch: sdr_scanner::SquelchState::Closed,
-            transcription_squelch_was_open: false,
-            ctcss_was_sustained: false,
-            voice_squelch_was_open: true,
-            audio_frames_written: 0,
-            iq_samples_read: 0,
-            diag_log_at: std::time::Instant::now(),
-            transcription_full_warn_at: std::time::Instant::now(),
-            transcription_full_suppressed: 0,
-            last_rtl_tcp_state: RtlTcpConnectionState::Disconnected,
-            rtl_tcp_poll_at: std::time::Instant::now(),
-            scanner: sdr_scanner::Scanner::new(),
-            cluster: None,
-            last_range_session: None,
-            scanner_channels: Vec::new(),
-            scanner_muted: false,
-            scanner_retune_failed: false,
-            apt_decoder: None,
-            apt_mono_buf: Vec::new(),
-            apt_lines_buf: Vec::new(),
-            apt_init_failed_at_rate: None,
-            lrpt_decoder: None,
-            lrpt_image: None,
-            lrpt_init_failed: false,
-            lrpt_downlink: LrptDownlink::METEOR_M2,
-            sstv_decoder: None,
-            sstv_mono_buf: Vec::new(),
-            sstv_init_failed_at_rate: None,
-            sstv_pass_stats: SstvPassStats::default(),
-            sstv_last_vis_mode: None,
-            sstv_image: None,
-            wefax_decoder: None,
-            wefax_handoff: None,
-            wefax_mono_buf: Vec::new(),
-            wefax_lines_buf: Vec::new(),
-            wefax_init_failed_at_rate: None,
-            wefax_image: None,
-            wefax_last_state: None,
-            wefax_presence: None,
-            wefax_channel_confirmed: false,
-            wefax_presence_last: None,
-            acars_bank: None,
-            acars_pre_lock: None,
-            acars_init_failed: false,
-            acars_stats_emitted_at: std::time::Instant::now(),
-            acars_region: crate::acars_airband_lock::AcarsRegion::default(),
-            acars_outputs: AcarsOutputs::new(dsp_tx)
-                .map_err(|e| format!("ACARS output writer thread: {e}"))?,
-            acars_last_user_jsonl_path: None,
-            acars_last_user_network_addr: None,
-            orbcomm_bank: None,
-            orbcomm_init_failed: false,
-            orbcomm_geometry: None,
-            orbcomm_pre_decim: None,
-            orbcomm_enabled: false,
-            orbcomm_stats_emitted_at: None,
-            orbcomm_events_buf: Vec::new(),
+            transcription: transcription::State::new(),
+            audio_tap: audio::Tap::new(),
+            scan: scanner::State::new(),
+            gates: radio::Gates::new(),
+            diag: iq_block::Diagnostics::new(),
+            apt: apt::State::default(),
+            lrpt: lrpt::State::default(),
+            sstv: sstv::State::default(),
+            wefax: wefax::State::default(),
+            acars: acars::State::new(dsp_tx)?,
+            orbcomm: orbcomm::State::default(),
         })
     }
 }

@@ -56,8 +56,11 @@ fn away(rig: &mut Rig) -> Output {
 
 fn assert_home(rig: &Rig) {
     assert_eq!(rig.state.center_freq.to_bits(), f64::from(CENTER).to_bits());
-    assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
-    assert!(rig.state.cluster.is_none());
+    assert_eq!(
+        rig.state.channel.vfo_offset.to_bits(),
+        MANUAL_OFFSET.to_bits()
+    );
+    assert!(rig.state.scan.cluster.is_none());
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -75,7 +78,7 @@ fn dwell_only_uses_longest_member_restarts_settling_and_wraps() {
                 rig.read(Input::Upper);
                 assert!(rig.tunes.try_recv().is_err());
                 assert!(out.events.try_recv().is_err());
-                assert!(rig.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+                assert!(rig.state.bufs.audio.iter().all(|s| *s == Stereo::default()));
             }
             rig.read(Input::Upper);
             assert_eq!(out.events.try_recv(), Ok(visit(index)));
@@ -118,7 +121,7 @@ fn confirmed_call_and_hang_hold_the_window_then_speech_uses_original_bookmark_in
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(SECOND)));
         for _ in 0..3 {
             rig.read(Input::Upper);
-            assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
+            assert_eq!(rig.state.bufs.audio, [] as [Stereo; 0]);
         }
         rig.acquire(&out, Input::Lower, 2);
         rig.read(Input::Lower);
@@ -195,7 +198,9 @@ fn failed_manual_restore_stops_playback_and_prevents_recording_the_wrong_window(
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
         assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
         assert!(!rig.state.running && rig.state.source.is_none());
-        assert!(rig.state.iq_writer.is_none() && rig.state.audio_writer.is_none());
+        assert!(
+            rig.state.recording.iq_writer.is_none() && rig.state.recording.audio_writer.is_none()
+        );
         let messages: Vec<_> = rig.ui.try_iter().collect();
         assert!(
             messages
@@ -239,7 +244,7 @@ fn recording_while_away_checks_the_path_then_commits_only_after_return() {
         let mut rig = Rig::new(None);
         let out = away(&mut rig);
         rig.command(start(dir.path().join("missing/blocked.wav")));
-        assert!(rig.state.cluster.is_some() && rig.tunes.try_recv().is_err());
+        assert!(rig.state.scan.cluster.is_some() && rig.tunes.try_recv().is_err());
         assert!(out.events.try_recv().is_err());
         rig.command(start(path.clone()));
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
@@ -301,7 +306,7 @@ fn satellite_takeover_or_source_stop_never_issues_an_extra_tune() {
             rig.command(UiToDsp::TrySatelliteTune(pass));
             assert_eq!(rig.tunes.try_recv(), Ok(pass));
             assert_eq!(rig.state.center_freq.to_bits(), pass.to_bits());
-            assert_eq!(rig.state.vfo_offset.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(rig.state.channel.vfo_offset.to_bits(), 0.0_f64.to_bits());
         } else {
             rig.command(UiToDsp::Stop);
             assert!(!rig.state.running);
@@ -331,7 +336,7 @@ fn failed_satellite_handoff_after_an_airspy_restart_releases_audio_and_returns_h
             .try_iter()
             .any(|e| matches!(e, DspToUi::SatelliteTuneResult(Err(_))))
     );
-    assert!(rig.state.running && rig.state.wefax_handoff.is_none());
+    assert!(rig.state.running && rig.state.wefax.handoff.is_none());
     assert_home(&rig);
 }
 

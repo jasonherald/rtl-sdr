@@ -84,14 +84,14 @@ fn route_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToD
 fn tune(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, id: u64, freq_hz: f64) {
     source::handle_tune(state, dsp_tx, id, freq_hz);
     radio::publish_squelch_status(state, dsp_tx);
-    let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
+    let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.channel.vfo_offset));
 }
 
 /// Handle `UiToDsp::SetVfoOffset`.
 fn set_vfo_offset(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, offset: f64) {
     source::handle_set_vfo_offset(state, dsp_tx, offset);
     radio::publish_squelch_status(state, dsp_tx);
-    let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.vfo_offset));
+    let _ = dsp_tx.send(DspToUi::VfoOffsetChanged(state.channel.vfo_offset));
 }
 
 /// Handle `UiToDsp::SetConverterOffset`.

@@ -2,6 +2,76 @@
 
 use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span};
 
+/// What the engine keeps for the Orbcomm decode tap.
+#[derive(Default)]
+pub(super) struct State {
+    /// Live Orbcomm bank. Unlike `acars.bank`, this never has a
+    /// Start-path invalidation window to work around. `None` means
+    /// "not yet built at the current geometry" (lazy-init pending,
+    /// torn down by `cleanup()` on source stop, or dropped by the
+    /// tap's own self-check when `orbcomm.geometry` goes stale).
+    /// Issue #865.
+    pub(super) bank: Option<sdr_orbcomm::ChannelBank>,
+    /// One-shot guard: a previous `ChannelBank::new` failed AT THE
+    /// GEOMETRY RECORDED IN `orbcomm.geometry`. Mirrors
+    /// `acars.init_failed` / `lrpt.init_failed` — prevents warn-spam
+    /// on every subsequent IQ block at that same geometry. Cleared
+    /// by `cleanup()`, by `SetOrbcommEnabled`, and by the tap's own
+    /// self-check the moment the live geometry no longer matches
+    /// `orbcomm.geometry` (a geometry change may make a previously
+    /// failing attempt succeed). Issue #865.
+    pub(super) init_failed: bool,
+    /// `(source_rate_hz, center_hz)` the CURRENT `orbcomm.bank` /
+    /// `orbcomm.init_failed` state was last attempted at — success
+    /// or failure. `None` before the first attempt (or after
+    /// `cleanup()` / `SetOrbcommEnabled` resets it). `orbcomm_decode_tap`
+    /// compares this against its live `(source_rate_hz, center_hz)`
+    /// arguments on every call and self-rebuilds on a mismatch — a
+    /// safety net for retunes and any other geometry drift that
+    /// happens while enabled (`handle_tune`, `handle_set_sample_rate`,
+    /// etc. need no invalidation clear of their own). Issue #865,
+    /// CR round 1.
+    pub(super) geometry: Option<(f64, f64)>,
+    /// Frontend decimation ratio saved when Orbcomm forced it to 1
+    /// (see `orbcomm.enabled`'s doc). `Some(ratio)` is the CANONICAL
+    /// "Orbcomm is engaged" signal — mirrors `acars.pre_lock` — and
+    /// is what a disable / `cleanup()` restores the frontend to.
+    /// `None` when not engaged. Issue #865, CR round 3 (smoke-test
+    /// fix).
+    pub(super) pre_decim: Option<u32>,
+    /// User-facing enable flag. Gates whether `process_iq_block`
+    /// calls `orbcomm_decode_tap` at all. The actual on/off state
+    /// (unlike `acars.region`, a config preference).
+    ///
+    /// Unlike ACARS, Orbcomm doesn't force source rate/center — but
+    /// it DOES force frontend decimation to 1 while enabled, the way
+    /// ACARS's engage path does (mirrored, not the full airband
+    /// lock): the tap reads the post-frontend-decimation buffer at
+    /// `frontend.effective_sample_rate()`, and a narrow-mode
+    /// decimation both shrinks the tapped span below any Orbcomm
+    /// channel's bandwidth and can produce a rate `plan_resampling`
+    /// can't plan. `handle_set_orbcomm_enabled`'s engage path saves
+    /// the prior decimation into `orbcomm.pre_decim` and forces 1;
+    /// disable / `cleanup()` restores it. Engage is refused while the
+    /// scanner is running (it mutates decimation directly), and the
+    /// scanner refuses to enable while this is `true` — symmetric
+    /// mutual exclusion, mirroring ACARS's own scanner guards.
+    /// `cleanup()` force-clears this to `false` on every source stop,
+    /// with an `OrbcommEnabledChanged(false)` ack, so the UI toggle
+    /// can't stay latched on across a Stop. Issue #865, CR rounds 2-3.
+    pub(super) enabled: bool,
+    /// Last `DspToUi::OrbcommChannelStats` emission timestamp.
+    /// `None` until the first emission (so the first eligible
+    /// block emits immediately rather than waiting a full
+    /// interval). Throttles emission to ~1 Hz, matching ACARS.
+    /// Issue #865.
+    pub(super) stats_emitted_at: Option<std::time::Instant>,
+    /// Reusable scratch buffer for `orbcomm_decode_tap`'s output
+    /// events — avoids a per-block `Vec` allocation. Cleared at
+    /// the top of every tap call. Issue #865.
+    pub(super) events_buf: Vec<sdr_orbcomm::OrbcommEvent>,
+}
+
 /// Orbcomm channel-bank stats emission throttle. Same cadence as
 /// `crate::acars_airband_lock::ACARS_STATS_EMIT_INTERVAL_MS` — kept
 /// as a local constant rather than reused directly because that one
@@ -169,9 +239,9 @@ fn ensure_orbcomm_bank(
 /// different trigger without this). Mirrors
 /// `acars_lock_rejects_geometry_change` exactly — same shape, same
 /// one-shot `DspToUi::Error` wording style — keyed on
-/// `orbcomm_pre_decim.is_some()` (the canonical "Orbcomm has forced
-/// decim=1" signal, mirroring `acars_pre_lock`) instead of
-/// `acars_pre_lock`.
+/// `orbcomm.pre_decim.is_some()` (the canonical "Orbcomm has forced
+/// decim=1" signal, mirroring `acars.pre_lock`) instead of
+/// `acars.pre_lock`.
 ///
 /// # Which commands, and why not all of ACARS's list
 ///
@@ -201,7 +271,7 @@ pub(super) fn orbcomm_lock_rejects_geometry_change(
     dsp_tx: &mpsc::Sender<DspToUi>,
     cmd_label: &str,
 ) -> bool {
-    if state.orbcomm_pre_decim.is_some() {
+    if state.orbcomm.pre_decim.is_some() {
         tracing::warn!(
             cmd = cmd_label,
             "Orbcomm decim lock active: ignoring {cmd_label} command"
@@ -222,8 +292,8 @@ pub(super) fn orbcomm_lock_rejects_geometry_change(
 /// surface: forcing frontend decimation to 1 can be refused or fail.
 ///
 /// Also the routing point [`super::cleanup`] uses to force the
-/// toggle off on source stop (issue #865, CR round 2) — `orbcomm_enabled`
-/// is the actual on/off state (unlike `acars_region`, a config
+/// toggle off on source stop (issue #865, CR round 2) — `orbcomm.enabled`
+/// is the actual on/off state (unlike `acars.region`, a config
 /// preference that legitimately persists across a stop), so leaving
 /// it set across `cleanup()` would strand the UI toggle latched on
 /// with no live tap behind it, and (CR round 3) would leave the
@@ -244,13 +314,13 @@ pub(super) fn handle_set_orbcomm_enabled(
 /// shown, or `None` when nothing else holds the receiver. The reasons
 /// are in the docs of [`engage_orbcomm`].
 fn engage_refusal(state: &DspState) -> Option<&'static str> {
-    if state.wefax_handoff.is_some() {
+    if state.wefax.handoff.is_some() {
         return Some("Orbcomm cannot engage until the satellite pass returns the receiver");
     }
     if state.scanner_active() {
         return Some("Orbcomm enable ignored: the scanner is running. Disable the scanner first.");
     }
-    if state.acars_pre_lock.is_some() {
+    if state.acars.pre_lock.is_some() {
         return Some("Orbcomm enable ignored: ACARS is on. Turn ACARS off first.");
     }
     None
@@ -298,7 +368,7 @@ fn engage_refusal(state: &DspState) -> Option<&'static str> {
 fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // Idempotent: already engaged. Re-ack with current state — mirrors
     // ACARS's `engage_refusal` idempotent-reack path.
-    if state.orbcomm_pre_decim.is_some() {
+    if state.orbcomm.pre_decim.is_some() {
         let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(true));
         return;
     }
@@ -316,7 +386,7 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // [`force_orbcomm_decim`] mutates in steps: `set_decimation(1)`
         // commits on the live frontend before the frontend/VFO rebuilds
         // run, so a failure in a LATER step leaves the frontend pinned at
-        // 1 — and `state.orbcomm_pre_decim` is only set on the success
+        // 1 — and `state.orbcomm.pre_decim` is only set on the success
         // path below, so nothing would remain that could ever restore the
         // user's ratio. Roll it back here (issue #865, CR round 1 on PR
         // #871). Best effort: if the rollback itself fails, the ratio has
@@ -334,11 +404,11 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    state.orbcomm_pre_decim = Some(prior_decim);
-    state.orbcomm_enabled = true;
-    state.orbcomm_bank = None;
-    state.orbcomm_init_failed = false;
-    state.orbcomm_geometry = None;
+    state.orbcomm.pre_decim = Some(prior_decim);
+    state.orbcomm.enabled = true;
+    state.orbcomm.bank = None;
+    state.orbcomm.init_failed = false;
+    state.orbcomm.geometry = None;
     tracing::info!(
         prior_decim,
         "Orbcomm engaged: frontend decimation forced to 1"
@@ -353,14 +423,14 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 ///
 /// Called both from the `SetOrbcommEnabled(false)` dispatch and from
 /// `cleanup()` (source stop) — the restore is a pure `state.frontend`
-/// / `state.vfo` rebuild that never touches `state.source`, so it has
+/// / `state.channel.vfo` rebuild that never touches `state.source`, so it has
 /// no ordering dependency on whether the source is still open. ACARS
 /// runs its own equivalent (`apply_acars_geometry`) before
 /// `source.stop()` for a different reason (it retunes the LIVE
 /// source's rate/center), which doesn't apply here — Orbcomm only
 /// ever forces decimation.
 fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    if let Some(prior_decim) = state.orbcomm_pre_decim.take()
+    if let Some(prior_decim) = state.orbcomm.pre_decim.take()
         && let Err(e) = force_orbcomm_decim(state, dsp_tx, prior_decim)
     {
         // Best-effort: the frontend may now sit at whatever decim the
@@ -375,10 +445,10 @@ fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
             "Orbcomm disable: could not restore the prior decimation ({prior_decim}): {e}"
         )));
     }
-    state.orbcomm_enabled = false;
-    state.orbcomm_bank = None;
-    state.orbcomm_init_failed = false;
-    state.orbcomm_geometry = None;
+    state.orbcomm.enabled = false;
+    state.orbcomm.bank = None;
+    state.orbcomm.init_failed = false;
+    state.orbcomm.geometry = None;
     tracing::info!("Orbcomm disengaged");
     let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(false));
 }

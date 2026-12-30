@@ -5,11 +5,103 @@ use super::{
     IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, apply_scanner_commands, iq_loss,
     mpsc, stop_transcription,
 };
+use crate::sink_slot::{
+    DEFAULT_NETWORK_SINK_HOST, DEFAULT_NETWORK_SINK_PORT, DEFAULT_NETWORK_SINK_PROTOCOL,
+};
 use sdr_types::{Protocol, SinkError};
+
+/// Where the audio goes: the sink in use, and the settings of both kinds of sink.
+pub(super) struct Sink {
+    pub(super) slot: AudioSinkSlot,
+    /// Which sink variant is currently active. Mirror of
+    /// `sink.slot.kind()` kept on the state so handlers can
+    /// branch on type without matching the enum every time. Per
+    /// issue #247.
+    pub(super) kind: AudioSinkType,
+    /// Last user-picked local audio device UID (`PipeWire` node
+    /// name on Linux, `AudioDevice` UID on macOS). Empty string =
+    /// system default. Persisted across sink-type swaps so a
+    /// Network → Local switch reapplies the user's prior device
+    /// pick instead of falling back to default.
+    pub(super) device_uid: String,
+    /// Network sink hostname. Defaults to `localhost` to match
+    /// the GTK source-network panel's defaults so switching to
+    /// the network sink without an explicit configure step still
+    /// produces a usable bind.
+    pub(super) network_host: String,
+    /// Network sink port. Defaults to `1234` matching the
+    /// existing IQ source-network port default.
+    pub(super) network_port: u16,
+    /// Network sink protocol. Defaults to TCP server.
+    pub(super) network_protocol: sdr_types::Protocol,
+    /// Latched after a terminal `write_samples` failure
+    /// (`SinkError::Disconnected` / `NotRunning`) so the next
+    /// audio block doesn't re-fire the same warning + status
+    /// event. Cleared on every successful `sink.slot.start()`
+    /// — which means a sink-type swap, a network reconfig
+    /// rebuild, or a fresh engine `Start` all rearm the path.
+    /// Per `CodeRabbit` round 2 on PR #351.
+    pub(super) offline: bool,
+}
+
+impl Sink {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            slot: AudioSinkSlot::local_default(),
+            kind: AudioSinkType::Local,
+            device_uid: String::new(),
+            network_host: DEFAULT_NETWORK_SINK_HOST.to_string(),
+            network_port: DEFAULT_NETWORK_SINK_PORT,
+            network_protocol: DEFAULT_NETWORK_SINK_PROTOCOL,
+            offline: false,
+        }
+    }
+}
+
+/// The WAV writers of the audio and IQ recordings that are running.
+pub(super) struct Recording {
+    pub(super) audio_writer: Option<WavWriter>,
+    pub(super) iq_writer: Option<WavWriter>,
+}
+
+impl Recording {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            audio_writer: None,
+            iq_writer: None,
+        }
+    }
+}
+
+/// The generic audio tap: its channel and its decimation phase.
+pub(super) struct Tap {
+    /// Generic audio tap — when Some, post-demod audio is downsampled
+    /// to 16 kHz mono f32 and dropped into this channel. Distinct
+    /// from `transcription.tx` so embedders can receive
+    /// recognizer-ready samples without pulling in the
+    /// sdr-transcription dependency.
+    pub(super) tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>>,
+    /// Decimation phase carried across `stereo_48k_to_mono_16k`
+    /// calls on the audio tap path. Without it, successive DSP
+    /// blocks whose lengths aren't multiples of 3 would produce
+    /// duplicate / dropped samples at block boundaries. Reset on
+    /// `EnableAudioTap` so a fresh session starts at phase 0. Per
+    /// `CodeRabbit` round 1 on PR #349.
+    pub(super) phase: usize,
+}
+
+impl Tap {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self { tx: None, phase: 0 }
+    }
+}
 
 /// Is audio or IQ recording currently active?
 pub(super) fn recording_active(state: &DspState) -> bool {
-    state.audio_writer.is_some() || state.iq_writer.is_some()
+    state.recording.audio_writer.is_some() || state.recording.iq_writer.is_some()
 }
 
 /// Stop any active recording. Returns `true` if anything was
@@ -18,7 +110,7 @@ pub(super) fn recording_active(state: &DspState) -> bool {
 /// with nothing to stop).
 pub(super) fn stop_any_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> bool {
     let mut stopped = false;
-    if state.audio_writer.take().is_some() {
+    if state.recording.audio_writer.take().is_some() {
         let _ = dsp_tx.send(DspToUi::AudioRecordingStopped);
         stopped = true;
     }
@@ -47,7 +139,7 @@ pub(super) fn iq_recording_rejects_rate_change(
     dsp_tx: &mpsc::Sender<crate::messages::DspToUi>,
     cmd_label: &str,
 ) -> bool {
-    if state.iq_writer.is_some() {
+    if state.recording.iq_writer.is_some() {
         tracing::warn!(
             cmd = cmd_label,
             "IQ recording in progress: ignoring {cmd_label} command"
@@ -92,7 +184,7 @@ pub(super) fn handle_set_audio_sink_type(
     new_type: AudioSinkType,
 ) {
     tracing::info!(?new_type, "set audio sink type");
-    if state.audio_sink_type == new_type {
+    if state.sink.kind == new_type {
         return;
     }
     // Snapshot the previous type so the post-swap
@@ -100,29 +192,29 @@ pub(super) fn handle_set_audio_sink_type(
     // away from network" event even when the
     // replacement local sink fails to start. Per
     // CodeRabbit round 2 on PR #351.
-    let prev_type = state.audio_sink_type;
+    let prev_type = state.sink.kind;
     // Stop the current sink so it releases its underlying
     // resource (audio device handle / socket) before we
     // construct the replacement.
-    if let Err(e) = state.audio_sink.stop() {
+    if let Err(e) = state.sink.slot.stop() {
         tracing::warn!("audio sink stop during type swap failed: {e}");
     }
     // Build the new sink.
-    state.audio_sink = match new_type {
+    state.sink.slot = match new_type {
         AudioSinkType::Local => AudioSinkSlot::local_default(),
         AudioSinkType::Network => AudioSinkSlot::network(
-            &state.network_sink_host,
-            state.network_sink_port,
-            state.network_sink_protocol,
+            &state.sink.network_host,
+            state.sink.network_port,
+            state.sink.network_protocol,
         ),
     };
-    state.audio_sink_type = new_type;
+    state.sink.kind = new_type;
     // Re-apply the persisted local-device pick so the
     // post-swap Local sink routes to the user's last
     // choice instead of the system default. No-op for
     // Network.
     if matches!(new_type, AudioSinkType::Local)
-        && let Err(e) = state.audio_sink.set_target(&state.audio_device_uid)
+        && let Err(e) = state.sink.slot.set_target(&state.sink.device_uid)
     {
         tracing::warn!("post-swap set_target failed: {e}");
     }
@@ -146,18 +238,18 @@ fn start_swapped_sink(
     // events must reflect REAL lifecycle, not just the
     // user's selected type.
     if state.running {
-        match state.audio_sink.start() {
+        match state.sink.slot.start() {
             Ok(()) => {
                 // Successful start clears the offline
                 // latch so the audio write path resumes.
-                state.audio_sink_offline = false;
+                state.sink.offline = false;
                 if matches!(new_type, AudioSinkType::Network) {
                     let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Active {
                         endpoint: format!(
                             "{}:{}",
-                            state.network_sink_host, state.network_sink_port
+                            state.sink.network_host, state.sink.network_port
                         ),
-                        protocol: state.network_sink_protocol,
+                        protocol: state.sink.network_protocol,
                     }));
                 } else {
                     // Switched away from network → that
@@ -171,7 +263,7 @@ fn start_swapped_sink(
                 // Latch so the next DSP block doesn't re-fire
                 // the same terminal error against a stopped
                 // sink. Per CodeRabbit round 6 on PR #351.
-                state.audio_sink_offline = true;
+                state.sink.offline = true;
                 tracing::warn!("audio sink start after type swap failed: {e}");
                 if matches!(new_type, AudioSinkType::Network) {
                     let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Error {
@@ -213,24 +305,24 @@ pub(super) fn handle_set_network_sink_config(
     tracing::info!(%hostname, port, ?protocol, "set network sink config");
     // Persist on state so a future SetAudioSinkType swap
     // picks the new values up.
-    hostname.clone_into(&mut state.network_sink_host);
-    state.network_sink_port = port;
-    state.network_sink_protocol = protocol;
+    hostname.clone_into(&mut state.sink.network_host);
+    state.sink.network_port = port;
+    state.sink.network_protocol = protocol;
     // If the network sink is currently selected, rebuild
     // it inline so the new endpoint takes effect now.
     // Status events fire only on the real start
     // outcome (Active on success, Error on failure,
     // Inactive when the engine isn't running yet) — per
     // CodeRabbit round 1 on PR #351.
-    if matches!(state.audio_sink_type, AudioSinkType::Network) {
-        if let Err(e) = state.audio_sink.stop() {
+    if matches!(state.sink.kind, AudioSinkType::Network) {
+        if let Err(e) = state.sink.slot.stop() {
             tracing::warn!("network sink stop during reconfig failed: {e}");
         }
-        state.audio_sink = AudioSinkSlot::network(hostname, port, protocol);
+        state.sink.slot = AudioSinkSlot::network(hostname, port, protocol);
         if state.running {
-            match state.audio_sink.start() {
+            match state.sink.slot.start() {
                 Ok(()) => {
-                    state.audio_sink_offline = false;
+                    state.sink.offline = false;
                     let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Active {
                         endpoint: format!("{hostname}:{port}"),
                         protocol,
@@ -238,7 +330,7 @@ pub(super) fn handle_set_network_sink_config(
                 }
                 Err(e) => {
                     // Latch — per CodeRabbit round 6 on PR #351.
-                    state.audio_sink_offline = true;
+                    state.sink.offline = true;
                     tracing::warn!("network sink restart after reconfig failed: {e}");
                     let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Error {
                         message: format!("{e}"),
@@ -276,7 +368,7 @@ pub(super) fn handle_start_audio_recording(
             // today, matching the existing DisableTranscription
             // path. UI-switch resync is a known follow-up.
             stop_transcription(state);
-            state.audio_writer = Some(writer);
+            state.recording.audio_writer = Some(writer);
             let _ = dsp_tx.send(DspToUi::AudioRecordingStarted(path));
         }
         Err(e) => {
@@ -323,7 +415,7 @@ pub(super) fn handle_start_iq_recording(
             state
                 .iq_loss
                 .begin(state.source.as_ref().and_then(|source| source.iq_loss()));
-            state.iq_writer = Some(writer);
+            state.recording.iq_writer = Some(writer);
             let _ = dsp_tx.send(DspToUi::IqRecordingStarted(path));
         }
         Err(e) => {
@@ -344,13 +436,13 @@ pub(super) fn handle_enable_audio_tap(
     // transcription tap above so embedders receive
     // recognizer-ready samples without pulling in the
     // sdr-transcription dep.
-    state.audio_tap_tx = Some(tx);
+    state.audio_tap.tx = Some(tx);
     // Reset the decimation phase so a new tap session starts
     // at clean 3:1 alignment — otherwise a stale phase from
     // a previous session (disabled, then re-enabled) would
     // desynchronize the 16 kHz timebase until the phase
     // wraps.
-    state.audio_tap_phase = 0;
+    state.audio_tap.phase = 0;
     tracing::info!("audio tap enabled");
 }
 
@@ -379,6 +471,7 @@ fn recording_writer(
     };
     if scanning {
         let cmds = state
+            .scan
             .scanner
             .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
         apply_scanner_commands(state, dsp_tx, cmds);
@@ -392,7 +485,7 @@ fn recording_writer(
 /// Handler for `UiToDsp::DisableAudioTap`, delegated from
 /// `handle_command` (CR on PR #842).
 pub(super) fn handle_disable_audio_tap(state: &mut DspState) {
-    state.audio_tap_tx = None;
+    state.audio_tap.tx = None;
     tracing::info!("audio tap disabled");
 }
 
@@ -401,7 +494,7 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
     // Apply volume with perceptual (power-law) scaling.
     // Quadratic curve maps the linear slider to perceived loudness.
     let vol = state.volume * state.volume;
-    for s in &mut state.audio_buf[..audio_count] {
+    for s in &mut state.bufs.audio[..audio_count] {
         s.l *= vol;
         s.r *= vol;
     }
@@ -413,13 +506,14 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
     // silence the PCM that reaches the audio device.
     // No allocation per block; `slice.fill` overwrites
     // existing contents.
-    if state.scanner_muted {
-        state.audio_buf[..audio_count].fill(sdr_types::Stereo::default());
+    if state.scan.muted {
+        state.bufs.audio[..audio_count].fill(sdr_types::Stereo::default());
     }
 
     // Send to the selected audio sink.
     if audio_count > 0 {
-        state.audio_frames_written = state
+        state.diag.audio_frames_written = state
+            .diag
             .audio_frames_written
             .saturating_add(audio_count as u64);
     }
@@ -434,10 +528,11 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
     // ~50 events/sec of log noise + UI churn.
     // Per `CodeRabbit` round 2 on PR #351.
     // Cleared on the next successful start.
-    if !state.audio_sink_offline
+    if !state.sink.offline
         && let Err(e) = state
-            .audio_sink
-            .write_samples(&state.audio_buf[..audio_count])
+            .sink
+            .slot
+            .write_samples(&state.bufs.audio[..audio_count])
     {
         handle_sink_error(state, dsp_tx, &e);
     }
@@ -447,14 +542,14 @@ fn handle_sink_error(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &S
     // Terminal failures: surface to UI once and stop the sink.
     if matches!(e, SinkError::Disconnected | SinkError::NotRunning) {
         tracing::warn!(
-            sink_type = ?state.audio_sink_type,
+            sink_type = ?state.sink.kind,
             "audio sink died: {e}"
         );
         // Distinct event for the network sink so the
         // settings panel's status row can update
         // independently of the toast for local
         // device failures. Per issue #247.
-        if matches!(state.audio_sink_type, AudioSinkType::Network) {
+        if matches!(state.sink.kind, AudioSinkType::Network) {
             let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Error {
                 message: format!("{e}"),
             }));
@@ -463,11 +558,11 @@ fn handle_sink_error(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &S
                 "Audio output lost — restart playback".to_string(),
             ));
         }
-        let _ = state.audio_sink.stop();
+        let _ = state.sink.slot.stop();
         // Latch — see the docstring on
-        // `audio_sink_offline` for the
+        // `sink.offline` for the
         // full one-shot rationale.
-        state.audio_sink_offline = true;
+        state.sink.offline = true;
     } else {
         tracing::debug!("audio write: {e}");
     }
@@ -490,8 +585,8 @@ pub(super) fn handle_set_audio_device(
     // sink-type swap can re-apply the user's pick
     // instead of falling back to the system default.
     // Per issue #247.
-    node_name.clone_into(&mut state.audio_device_uid);
-    if let Err(e) = state.audio_sink.set_target(node_name) {
+    node_name.clone_into(&mut state.sink.device_uid);
+    if let Err(e) = state.sink.slot.set_target(node_name) {
         tracing::warn!("audio device switch failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Audio device switch failed: {e}")));
     }
@@ -505,7 +600,7 @@ pub(super) fn handle_start_satellite_audio_recording(
 ) {
     // A fatal read can queue SourceStopped behind the tune ack.
     // Check ownership before opening a file or touching other taps.
-    if state.wefax_handoff.is_some() && state.running && state.source.is_some() {
+    if state.wefax.handoff.is_some() && state.running && state.source.is_some() {
         handle_start_audio_recording(state, dsp_tx, path);
     }
 }
@@ -514,7 +609,7 @@ pub(super) fn handle_start_satellite_audio_recording(
 pub(super) fn handle_stop_audio_recording(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     tracing::info!("stop audio recording");
     // Drop the writer — `Drop` finalizes the WAV header.
-    state.audio_writer = None;
+    state.recording.audio_writer = None;
     let _ = dsp_tx.send(DspToUi::AudioRecordingStopped);
 }
 

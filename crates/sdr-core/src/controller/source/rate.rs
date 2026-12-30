@@ -18,7 +18,7 @@ pub(in crate::controller) fn handle_set_sample_rate(
     // that preference for the next source switch even when a recording
     // blocks the live change. The current stream keeps its accepted rate.
     if state.source_type != SourceType::Airspy && rate.is_finite() && rate > 0.0 {
-        state.rtl_rate_hz = rate;
+        state.rates.rtl_hz = rate;
     }
     let accepted = try_set_sample_rate(state, dsp_tx, rate);
     if state.source_type == SourceType::Airspy {
@@ -47,7 +47,7 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     // Preserve the existing RTL retry on Stop/Play after a driver failure.
     // A recording or geometry refusal above must leave this value alone.
     if !airspy {
-        state.configured_sample_rate = rate;
+        state.rates.configured = rate;
     }
     let applied = if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
@@ -62,8 +62,8 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
         rate
     };
     if airspy {
-        state.airspy_rate_hz = Some(applied);
-        state.configured_sample_rate = applied;
+        state.rates.airspy_hz = Some(applied);
+        state.rates.configured = applied;
         // Rounding to the active firmware entry leaves RX intact.
         if state.source.is_some() && applied.to_bits() == state.sample_rate.to_bits() {
             return true;
@@ -148,7 +148,7 @@ pub(in crate::controller) fn handle_restore_sample_rates(
     airspy_hz: u32,
 ) {
     if !state.running && rtl_hz.is_finite() && rtl_hz > 0.0 && airspy_hz > 0 {
-        state.rtl_rate_hz = rtl_hz;
-        state.airspy_rate_hz = Some(f64::from(airspy_hz));
+        state.rates.rtl_hz = rtl_hz;
+        state.rates.airspy_hz = Some(f64::from(airspy_hz));
     }
 }

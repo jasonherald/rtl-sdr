@@ -49,7 +49,7 @@ pub(super) fn start(
 pub(super) fn stop(rig: &mut Rig, session: u64) {
     rig.command(UiToDsp::RangeSearch(Command::Stop { session }));
     assert!(!rig.state.scanner_active());
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
 }
 
 pub(super) fn start_pair(rig: &mut Rig) -> RangeEvents {

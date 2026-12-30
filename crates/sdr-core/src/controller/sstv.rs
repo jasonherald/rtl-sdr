@@ -4,6 +4,51 @@
 use super::{DspState, DspToUi, mpsc};
 use crate::messages::SstvImageStart;
 
+/// What the engine keeps for the ISS SSTV decode tap.
+#[derive(Default)]
+pub(super) struct State {
+    /// ISS SSTV decoder. Lazy-init on first `sstv_decode_tap` call
+    /// at the `RadioModule`'s current audio sample rate (typically
+    /// 48 kHz). The decoder internally resamples to `11_025` Hz, so
+    /// any rate within `slowrx`'s accepted range is fine.
+    /// `None` means "not yet built" — built once, kept across demod
+    /// toggles so re-entering NFM during a pass picks up where it
+    /// left off. Per epic #472.
+    pub(super) decoder: Option<slowrx::SstvDecoder>,
+    /// Pre-allocated mono downmix buffer for the SSTV decoder input.
+    /// Reused across DSP blocks, resized in place each call so we
+    /// don't alloc inside the hot loop. Mirrors `apt.mono_buf`.
+    pub(super) mono_buf: Vec<f32>,
+    /// Per-SSTV-pass statistics. Reset between passes by
+    /// `reset_imaging_decoders`, which also logs a summary line so
+    /// a `grep "SSTV pass summary"` of the log shows whether each
+    /// pass produced imagery, partial frames, or just VIS detections
+    /// without complete images. Important for duty-cycled events
+    /// like ARISS Series 32 where a pass might yield 1-3 complete
+    /// images out of 3-4 detected VIS bursts. Per #648.
+    pub(super) pass_stats: SstvPassStats,
+    /// Mode of the most recent SSTV VIS the decoder identified, kept for
+    /// the app's lifetime (NOT reset between passes). Applied as the
+    /// decoder's lost-VIS fallback (`SstvDecoder::set_fallback_mode`): if
+    /// a fade wipes out a later header's VIS bits, the image still
+    /// decodes in this mode. `None` until a VIS has been seen, so the
+    /// fallback never guesses.
+    pub(super) last_vis_mode: Option<slowrx::SstvMode>,
+    /// Most recent audio sample rate that `SstvDecoder::new` rejected,
+    /// or `None` if every prior init succeeded / hasn't been tried.
+    /// Guards against the audio-block hot loop retrying on a rate the
+    /// decoder will never accept. Cleared in `cleanup` alongside the
+    /// decoder reset so a fresh source restart gets one fresh attempt.
+    /// Mirrors `apt.init_failed_at_rate`. Per epic #472.
+    pub(super) init_failed_at_rate: Option<u32>,
+    /// Shared SSTV image handle. `None` until the UI side wires it
+    /// via `UiToDsp::SetSstvImage`; when `None` the tap runs but
+    /// lines are discarded (manual NFM use without a viewer is
+    /// silent-but-harmless). Set at AOS by the auto-record wiring;
+    /// cleared at LOS by `UiToDsp::ClearSstvImage`. Per epic #472.
+    pub(super) image: Option<sdr_radio::sstv_image::SstvImageHandle>,
+}
+
 /// Per-SSTV-pass diagnostic counters. Reset between passes by
 /// [`reset_imaging_decoders`] (which logs a summary first). Lets
 /// a post-pass log analysis answer:
@@ -119,40 +164,40 @@ pub(super) fn sstv_decode_tap(
 ) {
     // Lazy-init. Audio rate comes from `RadioModule::audio_sample_rate`
     // (typically 48 kHz, well within slowrx's accepted range).
-    if state.sstv_decoder.is_none() {
+    if state.sstv.decoder.is_none() {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let rate_hz = state.radio.audio_sample_rate() as u32;
         // Guard against retry-spamming the warn log on a rate the
-        // decoder will reject. Mirrors `apt_init_failed_at_rate`.
-        if state.sstv_init_failed_at_rate == Some(rate_hz) {
+        // decoder will reject. Mirrors `apt.init_failed_at_rate`.
+        if state.sstv.init_failed_at_rate == Some(rate_hz) {
             return;
         }
-        match sdr_radio::sstv_decoder::new_decoder(rate_hz, state.sstv_last_vis_mode) {
+        match sdr_radio::sstv_decoder::new_decoder(rate_hz, state.sstv.last_vis_mode) {
             Ok(decoder) => {
                 tracing::info!("SSTV decoder initialised at {rate_hz} Hz");
-                state.sstv_decoder = Some(decoder);
-                state.sstv_init_failed_at_rate = None;
+                state.sstv.decoder = Some(decoder);
+                state.sstv.init_failed_at_rate = None;
             }
             Err(e) => {
                 tracing::warn!("SSTV decoder init failed at {rate_hz} Hz: {e}");
-                state.sstv_init_failed_at_rate = Some(rate_hz);
+                state.sstv.init_failed_at_rate = Some(rate_hz);
                 return;
             }
         }
     }
-    let Some(decoder) = state.sstv_decoder.as_mut() else {
+    let Some(decoder) = state.sstv.decoder.as_mut() else {
         return;
     };
 
     // Mono downmix. SSTV is mono — averaging L+R is equivalent to
-    // either channel for FM-demodulated audio. Mirrors `apt_mono_buf`.
+    // either channel for FM-demodulated audio. Mirrors `apt.mono_buf`.
     // Pre-gate audio for the same reason as the APT tap (#734).
-    super::audio::downmix_pre_gate_mono(&state.radio, audio_count, &mut state.sstv_mono_buf);
+    super::audio::downmix_pre_gate_mono(&state.radio, audio_count, &mut state.sstv.mono_buf);
 
     // `SstvDecoder::process` returns a `Vec<SstvEvent>` — iterate and
     // dispatch. `SstvEvent` is `#[non_exhaustive]`, so a wildcard arm
     // handles future mode additions without a compile break.
-    for event in decoder.process(&state.sstv_mono_buf) {
+    for event in decoder.process(&state.sstv.mono_buf) {
         handle_sstv_event(state, dsp_tx, event);
     }
 }
@@ -169,7 +214,7 @@ pub(super) fn handle_sstv_event(
     // counters tell us at LOS how many VIS were detected, how
     // many images completed, and how many lines decoded across
     // all (complete + partial) images. Per #648.
-    state.sstv_pass_stats.record_event(&event);
+    state.sstv.pass_stats.record_event(&event);
     match event {
         slowrx::SstvEvent::VisDetected {
             mode,
@@ -249,7 +294,7 @@ fn on_sstv_line_decoded(
     line_index: u32,
     pixels: &[[u8; 3]],
 ) {
-    if let Some(ref handle) = state.sstv_image {
+    if let Some(ref handle) = state.sstv.image {
         sdr_radio::sstv_decoder::write_decoded_line(handle, mode, line_index, pixels);
     }
     let _ = dsp_tx.send(DspToUi::SstvLineDecoded(line_index));
@@ -275,8 +320,8 @@ fn on_vis_detected(
     // pass and later ones: a station keeps its mode through an event, so
     // if a fade later wipes out a header's VIS bits, the decoder can
     // still start that image in this mode instead of losing it.
-    state.sstv_last_vis_mode = Some(mode);
-    if let Some(decoder) = state.sstv_decoder.as_mut() {
+    state.sstv.last_vis_mode = Some(mode);
+    if let Some(decoder) = state.sstv.decoder.as_mut() {
         decoder.set_fallback_mode(Some(mode));
     }
     start_sstv_image(state, dsp_tx, mode, SstvImageStart::Vis);
@@ -296,7 +341,7 @@ fn start_sstv_image(
     mode: slowrx::SstvMode,
     start: SstvImageStart,
 ) {
-    if let Some(handle) = state.sstv_image.as_ref() {
+    if let Some(handle) = state.sstv.image.as_ref() {
         handle.discard_in_flight();
     }
     // `&'static str` because the slowrx mode name list is bounded and
@@ -327,7 +372,8 @@ fn handle_sstv_image_complete(
     // layer to save at LOS. If no handle is wired, fall
     // back to the slowrx-owned `image` directly.
     let completed = state
-        .sstv_image
+        .sstv
+        .image
         .as_ref()
         .and_then(sdr_radio::sstv_image::SstvImageHandle::take_completed);
     if sync_quality.looks_like_noise() {
@@ -335,7 +381,7 @@ fn handle_sstv_image_complete(
             sync_quality = sync_quality.value(),
             "SSTV image looks like noise — not saving it"
         );
-        state.sstv_pass_stats.noise_images_dropped += 1;
+        state.sstv.pass_stats.noise_images_dropped += 1;
         return;
     }
     // Keep the handle's frame identity through GTK delivery. The slowrx
@@ -402,7 +448,7 @@ pub(super) fn handle_set_sstv_image(
     handle: sdr_radio::sstv_image::SstvImageHandle,
 ) {
     tracing::info!("SSTV image handle attached — decoder tap will push lines");
-    state.sstv_image = Some(handle);
+    state.sstv.image = Some(handle);
     // Decoder state intentionally NOT dropped here —
     // same contract as `SetLrptImage`. The handle is
     // a long-lived singleton; re-attaching is a no-op
@@ -413,7 +459,7 @@ pub(super) fn handle_set_sstv_image(
 /// Handle `UiToDsp::ClearSstvImage`.
 pub(super) fn handle_clear_sstv_image(state: &mut DspState) {
     tracing::info!("SSTV image handle cleared — line writes silently discarded");
-    state.sstv_image = None;
+    state.sstv.image = None;
     // Decoder stays alive — mirrors `ClearLrptImage`.
     // Per epic #472.
 }

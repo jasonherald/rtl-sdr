@@ -34,7 +34,7 @@ impl Signal {
     // Check ownership on every read, including any period after the first
     // audible hit. An off-grid negative control must never acquire an owner.
     pub(super) fn check_owner(self, state: &DspState) {
-        if let Some(owner) = &state.transcript_owner {
+        if let Some(owner) = &state.transcription.owner {
             let hz = self.expected().expect("owner on an off-grid control");
             assert_eq!(owner.frequency_hz, u64::from(CENTER.strict_add_signed(hz)));
         }

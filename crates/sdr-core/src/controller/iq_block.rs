@@ -4,21 +4,70 @@
 use std::ops::ControlFlow;
 
 use super::{
-    Complex, DIAG_LOG_INTERVAL, DspState, DspToUi, ORBCOMM_STATS_INTERVAL, ReadOutcome,
-    SOURCE_READ_WAIT, SharedFftBuffer, SourceType, Stereo, VFO_OUTPUT_PADDING, acars_decode_tap,
-    apt_decode_tap, audio, cluster, iq_loss, lrpt_decode_tap, mpsc, orbcomm_decode_tap,
-    poll_rtl_tcp_connection_state, radio, recording_write_error_message, scanner,
-    scanner_carrier_present, sstv_decode_tap, stop_source, transcription, wefax_decode_tap,
+    Complex, DEFAULT_FFT_SIZE, DIAG_LOG_INTERVAL, DspState, DspToUi, IQ_READ_PAIRS,
+    ORBCOMM_STATS_INTERVAL, ReadOutcome, SOURCE_READ_WAIT, SharedFftBuffer, SourceType, Stereo,
+    VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, cluster, iq_loss, lrpt_decode_tap,
+    mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state, radio, recording_write_error_message,
+    scanner, scanner_carrier_present, sstv_decode_tap, stop_source, transcription,
+    wefax_decode_tap,
 };
 use sdr_pipeline::source_manager::IqLossSnapshot;
 
 mod post_demod;
 mod taps;
 
+/// Buffers that every block reuses.
+pub(super) struct Buffers {
+    pub(super) iq: Vec<Complex>,
+    pub(super) processed: Vec<Complex>,
+    pub(super) fft: Vec<f32>,
+    pub(super) audio: Vec<Stereo>,
+}
+
+impl Buffers {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            iq: vec![Complex::default(); IQ_READ_PAIRS],
+            processed: vec![Complex::default(); IQ_READ_PAIRS],
+            fft: vec![0.0; DEFAULT_FFT_SIZE],
+            audio: Vec::new(),
+        }
+    }
+}
+
+/// Counters and the deadline of the periodic diagnostic log.
+pub(super) struct Diagnostics {
+    /// Diagnostic: total stereo frames handed to the audio sink
+    /// since the last `Start`. Paired with `diag.log_at` to emit
+    /// a periodic `info` log so we can confirm the pipeline is
+    /// actually producing audio without flooding the log every
+    /// DSP block.
+    pub(super) audio_frames_written: u64,
+    /// Diagnostic: total IQ samples read from the source since
+    /// the last `Start`. Logged alongside `diag.audio_frames_written`
+    /// so the ratio (expected: `source_sample_rate /
+    /// audio_sample_rate`) makes USB-vs-DSP bottlenecks visible.
+    pub(super) iq_samples_read: u64,
+    /// Next wall-clock deadline for the periodic diagnostic log.
+    pub(super) log_at: std::time::Instant,
+}
+
+impl Diagnostics {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            audio_frames_written: 0,
+            iq_samples_read: 0,
+            log_at: std::time::Instant::now(),
+        }
+    }
+}
+
 /// What one read produced.
 #[derive(Clone, Copy)]
 struct IqBlock {
-    /// Samples now in `state.iq_buf`.
+    /// Samples now in `state.bufs.iq`.
     count: usize,
     /// The source's loss counters at this read, when it reports them.
     loss: Option<IqLossSnapshot>,
@@ -48,7 +97,7 @@ pub(super) fn process_iq_block(
     let Some(processed_count) = run_frontend(state, dsp_tx, fft_shared, iq_count) else {
         return;
     };
-    if state.cluster.is_some() {
+    if state.scan.cluster.is_some() {
         // The cluster path consumes full-width IQ and owns this
         // interval exclusively, including all silent probes.
         cluster::process(state, dsp_tx, processed_count);
@@ -62,7 +111,7 @@ pub(super) fn process_iq_block(
     scanner::sample_tick(state, dsp_tx, iq_count);
 }
 
-/// Read one block into `state.iq_buf`. `None` when there is nothing to
+/// Read one block into `state.bufs.iq`. `None` when there is nothing to
 /// process: no source, an idle read, the end of the stream, or an error.
 fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<IqBlock> {
     if state.source.is_none() {
@@ -78,7 +127,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
         return None;
     };
 
-    match source.read_samples(&mut state.iq_buf[..read_len], SOURCE_READ_WAIT) {
+    match source.read_samples(&mut state.bufs.iq[..read_len], SOURCE_READ_WAIT) {
         Ok(ReadOutcome::Idle) => {
             let now = (state.clock)();
             if state.iq_loss.status_due(now) {
@@ -96,7 +145,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
             let loss = source.iq_loss();
             state.iq_loss.observe(loss, dsp_tx, false, (state.clock)());
             let n = count.get();
-            state.iq_samples_read = state.iq_samples_read.saturating_add(n as u64);
+            state.diag.iq_samples_read = state.diag.iq_samples_read.saturating_add(n as u64);
             log_pipeline_rates(state);
             Some(IqBlock { count: n, loss })
         }
@@ -116,30 +165,30 @@ fn log_pipeline_rates(state: &mut DspState) {
     // drops below the configured source rate, USB is
     // starved; if audio drops below IQ/ratio, the DSP
     // chain is behind.
-    if state.diag_log_at.elapsed() >= DIAG_LOG_INTERVAL {
-        let elapsed = state.diag_log_at.elapsed().as_secs_f64().max(f64::EPSILON);
+    if state.diag.log_at.elapsed() >= DIAG_LOG_INTERVAL {
+        let elapsed = state.diag.log_at.elapsed().as_secs_f64().max(f64::EPSILON);
         #[allow(
             clippy::cast_precision_loss,
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss
         )]
-        let iq_rate_sps = (state.iq_samples_read as f64 / elapsed).round() as u64;
+        let iq_rate_sps = (state.diag.iq_samples_read as f64 / elapsed).round() as u64;
         #[allow(
             clippy::cast_precision_loss,
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss
         )]
-        let audio_rate_fps = (state.audio_frames_written as f64 / elapsed).round() as u64;
+        let audio_rate_fps = (state.diag.audio_frames_written as f64 / elapsed).round() as u64;
         tracing::info!(
-            iq_samples = state.iq_samples_read,
+            iq_samples = state.diag.iq_samples_read,
             iq_rate_sps,
-            audio_frames = state.audio_frames_written,
+            audio_frames = state.diag.audio_frames_written,
             audio_rate_fps,
             "pipeline rates"
         );
-        state.iq_samples_read = 0;
-        state.audio_frames_written = 0;
-        state.diag_log_at = std::time::Instant::now();
+        state.diag.iq_samples_read = 0;
+        state.diag.audio_frames_written = 0;
+        state.diag.log_at = std::time::Instant::now();
     }
 }
 
@@ -154,7 +203,7 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
         .and_then(|source| source.rtl_tcp_connection_state())
         .is_some_and(|s| s.needs_user_action())
     {
-        state.rtl_tcp_poll_at = std::time::Instant::now();
+        state.rtl_tcp.poll_at = std::time::Instant::now();
         poll_rtl_tcp_connection_state(state, dsp_tx);
         return;
     }
@@ -176,8 +225,8 @@ fn record_iq(
     loss: Option<IqLossSnapshot>,
 ) {
     // Write raw IQ samples to recording file (before any processing).
-    if let Some(writer) = &mut state.iq_writer {
-        match writer.write_iq(&state.iq_buf[..iq_count]) {
+    if let Some(writer) = &mut state.recording.iq_writer {
+        match writer.write_iq(&state.bufs.iq[..iq_count]) {
             Ok(()) => state.iq_loss.written(loss),
             Err(e) => {
                 tracing::warn!("IQ recording write error: {e}");
@@ -192,7 +241,7 @@ fn record_iq(
 }
 
 /// Process through IQ frontend (decimation, DC blocking, FFT). Returns
-/// the number of samples now in `state.processed_buf`, or `None` when the
+/// the number of samples now in `state.bufs.processed`, or `None` when the
 /// frontend failed.
 fn run_frontend(
     state: &mut DspState,
@@ -201,9 +250,9 @@ fn run_frontend(
     iq_count: usize,
 ) -> Option<usize> {
     match state.frontend.process(
-        &state.iq_buf[..iq_count],
-        &mut state.processed_buf,
-        &mut state.fft_buf,
+        &state.bufs.iq[..iq_count],
+        &mut state.bufs.processed,
+        &mut state.bufs.fft,
     ) {
         Ok((processed_count, fft_ready)) => {
             if fft_ready {
@@ -225,7 +274,7 @@ fn publish_fft(state: &mut DspState, fft_shared: &SharedFftBuffer) {
     let cluster_center_hz = cluster::panel_center(state);
     if cluster_center_hz.is_some() || cluster::on_manual_center(state) {
         fft_shared.write_frame(
-            &state.fft_buf,
+            &state.bufs.fft,
             crate::fft_buffer::FftGeometry {
                 source_id: state.source_id,
                 local_tuner: matches!(state.source_type, SourceType::Airspy | SourceType::RtlSdr),
@@ -236,7 +285,7 @@ fn publish_fft(state: &mut DspState, fft_shared: &SharedFftBuffer) {
             },
         );
     }
-    state.fft_buf.fill(0.0);
+    state.bufs.fft.fill(0.0);
 }
 
 /// Run the decoder taps, the VFO and the demodulator over one frontend
@@ -250,9 +299,9 @@ fn demodulate(
     taps::orbcomm(state, dsp_tx, processed_count);
 
     let radio_input = match run_vfo(state, processed_count) {
-        Ok(Some(vfo_count)) => &state.vfo_buf[..vfo_count],
+        Ok(Some(vfo_count)) => &state.channel.vfo_buf[..vfo_count],
         // No VFO configured — pass frontend output directly (fallback).
-        Ok(None) => &state.processed_buf[..processed_count],
+        Ok(None) => &state.bufs.processed[..processed_count],
         Err(e) => {
             tracing::warn!("VFO processing error: {e}");
             return ControlFlow::Break(());
@@ -270,18 +319,18 @@ fn demodulate(
     // the live viewer reads from.
     if state.radio.current_mode() == sdr_types::DemodMode::Lrpt {
         lrpt_decode_tap(
-            &mut state.lrpt_decoder,
-            state.lrpt_image.as_ref(),
+            &mut state.lrpt.decoder,
+            state.lrpt.image.as_ref(),
             radio_input,
-            &mut state.lrpt_init_failed,
-            state.lrpt_downlink,
+            &mut state.lrpt.init_failed,
+            state.lrpt.downlink,
         );
     }
 
     // Process through radio module for audio output.
     let max_out = state.radio.max_output_samples(radio_input.len());
-    state.audio_buf.resize(max_out, Stereo::default());
-    match state.radio.process(radio_input, &mut state.audio_buf) {
+    state.bufs.audio.resize(max_out, Stereo::default());
+    match state.radio.process(radio_input, &mut state.bufs.audio) {
         Ok(audio_count) => post_demod::audio_block(state, dsp_tx, audio_count),
         Err(e) => {
             tracing::warn!("radio processing error: {e}");
@@ -291,13 +340,13 @@ fn demodulate(
 }
 
 /// Pass through `RxVfo`: frequency translate, resample, channel filter.
-/// `Ok(Some(n))`: `n` samples are in `state.vfo_buf`. `Ok(None)`: no VFO
+/// `Ok(Some(n))`: `n` samples are in `state.channel.vfo_buf`. `Ok(None)`: no VFO
 /// is configured.
 fn run_vfo(
     state: &mut DspState,
     processed_count: usize,
 ) -> Result<Option<usize>, sdr_types::DspError> {
-    let Some(vfo) = &mut state.vfo else {
+    let Some(vfo) = &mut state.channel.vfo else {
         return Ok(None);
     };
     // Size VFO output buffer generously for resampling expansion.
@@ -309,8 +358,14 @@ fn run_vfo(
     )]
     let ratio = (demod_cfg.if_sample_rate / state.frontend.effective_sample_rate()).ceil() as usize;
     let vfo_out_size = processed_count * ratio.max(1) + VFO_OUTPUT_PADDING;
-    state.vfo_buf.resize(vfo_out_size, Complex::default());
+    state
+        .channel
+        .vfo_buf
+        .resize(vfo_out_size, Complex::default());
 
-    vfo.process(&state.processed_buf[..processed_count], &mut state.vfo_buf)
-        .map(Some)
+    vfo.process(
+        &state.bufs.processed[..processed_count],
+        &mut state.channel.vfo_buf,
+    )
+    .map(Some)
 }

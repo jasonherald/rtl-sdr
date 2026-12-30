@@ -25,7 +25,7 @@ fn accept_receiver(listener: &TcpListener, state: &DspState) -> TcpStream {
     let (mut peer, _) = wait_until(|| listener.accept().ok());
     peer.set_nonblocking(false).unwrap();
     peer.set_read_timeout(Some(TIMEOUT)).unwrap();
-    let extension = if state.rtl_tcp_requested_role == Role::Listen {
+    let extension = if state.rtl_tcp.requested_role == Role::Listen {
         let mut buf = [0; CLIENT_HELLO_LEN];
         peer.read_exact(&mut buf).unwrap();
         let hello = ClientHello::from_bytes(&buf).expect("listener hello");
@@ -74,10 +74,10 @@ fn passive_open_and_retry_ignore_an_inapplicable_converter() {
     let mut state = DspState::new(tx.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    state.network_host = "127.0.0.1".into();
-    state.network_port = listener.local_addr().unwrap().port();
+    state.network.host = "127.0.0.1".into();
+    state.network.port = listener.local_addr().unwrap().port();
     state.source_type = SourceType::RtlTcp;
-    state.rtl_tcp_requested_role = Role::Listen;
+    state.rtl_tcp.requested_role = Role::Listen;
     state.center_freq = 4_235_000.0;
     state.converter_offset_hz = -20_000_000.0;
     source::open_source(&mut state, &tx).unwrap();
@@ -150,8 +150,8 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     let mut state = DspState::new(tx.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    state.network_host = "127.0.0.1".into();
-    state.network_port = listener.local_addr().unwrap().port();
+    state.network.host = "127.0.0.1".into();
+    state.network.port = listener.local_addr().unwrap().port();
     state.source_type = SourceType::RtlTcp;
     state.center_freq = f64::from(RF);
     handle_command(
@@ -168,11 +168,14 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     // A spectrum click only moves the digital VFO. A subsequent 1 Hz
     // nudge on the dial must be the very next command on the wire.
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
-    assert_eq!(state.center_freq + state.vfo_offset, f64::from(RF + 500));
+    assert_eq!(
+        state.center_freq + state.channel.vfo_offset,
+        f64::from(RF + 500)
+    );
     handle_command(&mut state, &tx, tune_request(f64::from(RF + 501)));
     expect_tune(&mut peer, RF + 501 + OFFSET);
     assert_eq!(state.center_freq, f64::from(RF + 501));
-    assert_eq!(state.vfo_offset, 0.0);
+    assert_eq!(state.channel.vfo_offset, 0.0);
 
     handle_command(&mut state, &tx, UiToDsp::RetryRtlTcpNow);
     let mut peer = accept_receiver(&listener, &state);
@@ -224,7 +227,7 @@ fn queue_return_during_outage(tx: &mpsc::Sender<DspToUi>, state: &mut DspState) 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    state.network_port = port;
+    state.network.port = port;
     state.source_type = SourceType::RtlTcp;
     let mut source = sdr_source_network::RtlTcpSource::new("127.0.0.1", port);
     source.start().unwrap();
@@ -278,7 +281,7 @@ fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
         drain(&rx).as_slice(),
         [DspToUi::SatelliteTuneResult(Ok(()))]
     ));
-    assert!(state.running && state.wefax_handoff.is_some());
+    assert!(state.running && state.wefax.handoff.is_some());
     assert_eq!(state.center_freq, f64::from(PASS));
     let mut peer = accept_receiver(&listener, &state);
     expect_tune(&mut peer, ORIGINAL);
@@ -286,6 +289,6 @@ fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
     expect_tune(&mut peer, ORIGINAL);
     assert!(matches!(rx.try_recv(), Ok(DspToUi::SatelliteTuneRestored)));
     assert_eq!(state.center_freq, f64::from(ORIGINAL));
-    assert!(state.running && state.wefax_handoff.is_none());
+    assert!(state.running && state.wefax.handoff.is_none());
     stop_source(&mut state, &tx);
 }

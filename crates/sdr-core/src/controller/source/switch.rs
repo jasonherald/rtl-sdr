@@ -35,23 +35,24 @@ pub(in crate::controller) fn handle_set_source_type(
     // Live switches release the previous source's decimation lock in
     // cleanup. A stopped receiver can also have Orbcomm armed. Release
     // it before changing geometry, but keep a same-source lock intact.
-    if state.source_type != source_type && state.orbcomm_pre_decim.is_some() {
+    if state.source_type != source_type && state.orbcomm.pre_decim.is_some() {
         super::handle_set_orbcomm_enabled(state, dsp_tx, false);
     }
     state.source_type = source_type;
     super::gain::select_software_agc(state);
     // Choose the new source's preference before it opens. A follow-up
     // setter would start at the previous rate and interrupt RX again.
-    if state.acars_pre_lock.is_none() && state.orbcomm_pre_decim.is_none() {
-        state.configured_sample_rate = if source_type == SourceType::Airspy {
+    if state.acars.pre_lock.is_none() && state.orbcomm.pre_decim.is_none() {
+        state.rates.configured = if source_type == SourceType::Airspy {
             state
-                .airspy_rate_hz
+                .rates
+                .airspy_hz
                 .unwrap_or(sdr_source_airspy::DEFAULT_SAMPLE_RATES[0])
         } else {
-            state.rtl_rate_hz
+            state.rates.rtl_hz
         };
         if !was_running {
-            state.sample_rate = state.configured_sample_rate;
+            state.sample_rate = state.rates.configured;
             apply_rate_to_frontend(state, dsp_tx);
         }
     }
@@ -76,11 +77,11 @@ fn clear_stale_rtl_tcp_status(
 ) {
     if source_type != SourceType::RtlTcp
         && !matches!(
-            state.last_rtl_tcp_state,
+            state.rtl_tcp.last_state,
             RtlTcpConnectionState::Disconnected
         )
     {
-        state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
+        state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
         let _ = dsp_tx.send(DspToUi::RtlTcpConnectionState(
             RtlTcpConnectionState::Disconnected,
         ));
@@ -97,7 +98,7 @@ fn auto_disable_acars_for_source_switch(
     source_type: SourceType,
 ) -> AcarsHandlerOutcome {
     // ACARS source-type gate (epic #474). MUST run BEFORE
-    // cleanup() — cleanup() drops state.acars_bank, which
+    // cleanup() — cleanup() drops state.acars.bank, which
     // would make the `is_some()` check below trivially
     // false and skip the synthetic disengage entirely
     // (CR round 2 on PR #584). Running first means the
@@ -106,11 +107,11 @@ fn auto_disable_acars_for_source_switch(
     // values, drop the bank, and emit the
     // AcarsEnabledChanged(Ok(false)) ack the UI is
     // waiting on. cleanup() then stops the source as
-    // usual; the post-cleanup acars_bank=None becomes a
+    // usual; the post-cleanup acars.bank=None becomes a
     // harmless re-set since handle_set_acars_enabled
     // already cleared it.
-    // Use `acars_pre_lock.is_some()` (the canonical
-    // "ACARS engaged" signal), NOT `acars_bank.is_some()`.
+    // Use `acars.pre_lock.is_some()` (the canonical
+    // "ACARS engaged" signal), NOT `acars.bank.is_some()`.
     // The Start path intentionally invalidates the bank
     // for the lazy-rebuild window — bank can be None
     // while ACARS is still engaged. CR round 5 on PR #584.
@@ -120,7 +121,7 @@ fn auto_disable_acars_for_source_switch(
     // user-path disengage would be refused by the recording mutex
     // (#695) and emit a misleading failure for a switch that is
     // about to succeed.
-    let defer_to_cleanup = state.iq_writer.is_some() && state.running;
+    let defer_to_cleanup = state.recording.iq_writer.is_some() && state.running;
     // Identity-based, not capability-based: even a switch between two
     // ACARS-capable USB sources tears the lock down, because the
     // pre-lock snapshot belongs to the OLD hardware — restoring its
@@ -129,7 +130,8 @@ fn auto_disable_acars_for_source_switch(
     // user's state. Re-engaging on the new source takes one click
     // and snapshots correctly. Per review round 1 on PR #860.
     if state
-        .acars_pre_lock
+        .acars
+        .pre_lock
         .as_ref()
         .is_some_and(|snap| snap.source_type != source_type)
         && !defer_to_cleanup

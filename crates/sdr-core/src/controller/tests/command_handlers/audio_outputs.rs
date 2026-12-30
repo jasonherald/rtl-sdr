@@ -41,7 +41,7 @@ fn a_full_audio_tap_queue_drops_blocks_and_keeps_the_tap_open() {
     }
 
     assert_eq!(speech.try_iter().count(), FULL_TAP_QUEUE);
-    assert!(state.audio_tap_tx.is_some());
+    assert!(state.audio_tap.tx.is_some());
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn a_dropped_audio_tap_receiver_closes_the_tap() {
 
     read_block(&mut state, &tx);
 
-    assert!(state.audio_tap_tx.is_none());
+    assert!(state.audio_tap.tx.is_none());
 }
 
 /// A device that accepts the open and refuses every write, like a disk
@@ -69,7 +69,7 @@ const RECORDING_CHANNELS: u16 = 2;
 #[test]
 fn a_refused_audio_recording_write_ends_the_recording_once() {
     let (mut state, tx, rx) = playing();
-    state.audio_writer = Some(
+    state.recording.audio_writer = Some(
         WavWriter::new(
             std::path::Path::new(ALWAYS_FULL_DEVICE),
             RECORDING_RATE_HZ,
@@ -91,6 +91,6 @@ fn a_refused_audio_recording_write_ends_the_recording_once() {
         .iter()
         .filter(|event| matches!(event, DspToUi::Error(m) if m == "Audio recording write failed"))
         .count();
-    assert!(state.audio_writer.is_none());
+    assert!(state.recording.audio_writer.is_none());
     assert_eq!((stopped, failures), (1, 1), "{events:?}");
 }

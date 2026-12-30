@@ -83,11 +83,11 @@ impl Drop for Receiver {
 
 fn read(rig: &mut Rig) -> u64 {
     // Keep the periodic diagnostics from clearing this individual read.
-    rig.state.diag_log_at = Instant::now();
-    rig.state.iq_samples_read = 0;
+    rig.state.diag.log_at = Instant::now();
+    rig.state.diag.iq_samples_read = 0;
     process_iq_block(&mut rig.state, &rig.tx, &rig.fft);
     assert!(rig.state.running, "receiver stream stopped");
-    rig.state.iq_samples_read
+    rig.state.diag.iq_samples_read
 }
 
 fn warm_up(rig: &mut Rig) -> Result<(), SourceError> {

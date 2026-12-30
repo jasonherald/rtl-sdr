@@ -179,7 +179,7 @@ fn playing() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
 fn read_block(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
     state.source = Some(Box::new(RecordingSource {
-        next_read: Some(Ok(ReadOutcome::from_count(state.iq_buf.len()))),
+        next_read: Some(Ok(ReadOutcome::from_count(state.bufs.iq.len()))),
         ..Default::default()
     }));
     process_iq_block(state, tx, &fft);
@@ -225,28 +225,28 @@ fn wefax_chart_in_progress() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.radio.set_mode(sdr_types::DemodMode::Wefax).unwrap();
-    state.bandwidth = state.radio.demod_config().default_bandwidth;
+    state.channel.bandwidth = state.radio.demod_config().default_bandwidth;
     state.source = Some(Box::new(RecordingSource::default()));
     state.running = true;
     state.center_freq = 4_235_000.0;
     wefax_decode_tap(&mut state, &tx, 0);
     drain(&rx);
-    state.wefax_last_state = Some(WefaxState::Imaging);
+    state.wefax.last_reported = Some(WefaxState::Imaging);
     let image = sdr_radio::wefax_image::WefaxImage::new().handle();
     image.write_line(0, 2, &[1, 2]);
-    state.wefax_image = Some(image);
+    state.wefax.image = Some(image);
     (state, tx, rx)
 }
 
 fn assert_wefax_chart(state: &DspState, active: bool) {
-    assert_eq!(state.wefax_decoder.is_some(), active);
-    assert_eq!(state.wefax_presence.is_some(), active);
+    assert_eq!(state.wefax.decoder.is_some(), active);
+    assert_eq!(state.wefax.presence.is_some(), active);
     assert_eq!(
-        state.wefax_last_state,
+        state.wefax.last_reported,
         active.then_some(WefaxState::Imaging)
     );
     assert_eq!(
-        state.wefax_image.as_ref().unwrap().snapshot().is_some(),
+        state.wefax.image.as_ref().unwrap().snapshot().is_some(),
         active
     );
 }
@@ -262,10 +262,10 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
         }));
         state.running = true;
         state.center_freq = 4_235_000.0;
-        state.vfo_offset = -850.0;
-        state.wefax_last_state = Some(WefaxState::Imaging);
+        state.channel.vfo_offset = -850.0;
+        state.wefax.last_reported = Some(WefaxState::Imaging);
         let image = sdr_radio::wefax_image::WefaxImage::new();
-        state.wefax_image = Some(image.handle());
+        state.wefax.image = Some(image.handle());
         image.handle().write_line(0, 2, &[1, 2]);
         handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
 
@@ -278,11 +278,11 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
                     crate::messages::SatelliteTuneError::Source(_)
                 ))]
             ));
-            assert!(state.wefax_handoff.is_none());
-            assert_eq!(state.wefax_last_state, Some(WefaxState::Imaging));
+            assert!(state.wefax.handoff.is_none());
+            assert_eq!(state.wefax.last_reported, Some(WefaxState::Imaging));
             assert!(image.handle().snapshot().is_some());
             assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
-            assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
+            assert!((state.channel.vfo_offset + 850.0).abs() < f64::EPSILON);
         } else {
             assert!(matches!(
                 events.as_slice(),
@@ -291,10 +291,10 @@ fn wefax_handoff_commits_the_frequency_and_discards_the_chart_only_on_success() 
                     DspToUi::SatelliteTuneResult(Ok(()))
                 ]
             ));
-            assert!(state.wefax_handoff.is_some());
+            assert!(state.wefax.handoff.is_some());
             wefax_decode_tap(&mut state, &tx, 0);
-            assert!(state.wefax_decoder.is_none());
-            assert!(state.wefax_last_state.is_none());
+            assert!(state.wefax.decoder.is_none());
+            assert!(state.wefax.last_reported.is_none());
             assert!(image.handle().snapshot().is_none());
             assert!((state.center_freq - 137_900_000.0).abs() < f64::EPSILON);
             assert_wefax_return(&mut state, &tx, &rx);
@@ -308,14 +308,14 @@ fn assert_wefax_return(
     rx: &mpsc::Receiver<DspToUi>,
 ) {
     handle_command(state, tx, UiToDsp::ResetImagingDecoders);
-    assert!(state.wefax_handoff.is_some());
+    assert!(state.wefax.handoff.is_some());
     handle_command(state, tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
     assert!(matches!(
         drain(rx).as_slice(),
         [DspToUi::SatelliteTuneRestored]
     ));
     assert!((state.center_freq - 14_230_000.0).abs() < f64::EPSILON);
-    assert!(state.wefax_handoff.is_none());
+    assert!(state.wefax.handoff.is_none());
 }
 
 #[test]
@@ -331,10 +331,10 @@ fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
         }));
         let live = sdr_radio::lrpt_image::LrptImage::new();
         live.push_line(APID, &[55; 8]);
-        let mut old = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+        let mut old = LrptDecoder::new(live.clone(), state.lrpt.downlink).unwrap();
         old.assembler_mut().place_mcu(APID, 0, 0, &[[90_u8; 8]; 8]);
-        state.lrpt_decoder = Some(old);
-        state.lrpt_image = Some(live.clone());
+        state.lrpt.decoder = Some(old);
+        state.lrpt.image = Some(live.clone());
         handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
         if initialized {
             handle_command(
@@ -345,7 +345,7 @@ fn wefax_source_loss_exports_only_rows_from_the_accepted_lrpt_pass() {
                     from_wefax: true,
                 },
             );
-            assert!(state.lrpt_decoder.is_none());
+            assert!(state.lrpt.decoder.is_none());
             live.push_line(APID, &[200; 8]);
         }
         let fft = SharedFftBuffer::new(state.frontend.fft_size());
@@ -376,7 +376,7 @@ fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
         name: "unavailable".into(),
         frequency_hz: 137_900_000,
     };
-    state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+    state.scan.channels = vec![sdr_scanner::ScannerChannel {
         key: key.clone(),
         demod_mode: sdr_types::DemodMode::Nfm,
         bandwidth: 12_500.0,
@@ -457,29 +457,29 @@ fn lrpt_failed_scanner_tune_ignores_old_carrier_until_a_successful_hop() {
     );
     handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
     let tick = |state: &mut DspState, ms| {
-        let cmds = state.scanner.handle_event(ScannerEvent::SampleTick {
+        let cmds = state.scan.scanner.handle_event(ScannerEvent::SampleTick {
             samples_consumed: ms * TEST_RATE_HZ / 1_000,
             sample_rate_hz: std::num::NonZeroU32::new(TEST_RATE_HZ).unwrap(),
         });
         apply_scanner_commands(state, &tx, cmds);
     };
-    assert!(state.scanner_retune_failed);
-    assert!(state.transcript_owner.is_none());
+    assert!(state.scan.retune_failed);
+    assert!(state.transcription.owner.is_none());
     scanner::deliver_carrier(&mut state, &tx, true);
     tick(&mut state, SETTLE_MS);
     scanner::deliver_carrier(&mut state, &tx, true);
-    assert_eq!(state.scanner.state(), ScannerState::Dwelling);
-    assert!(state.scanner_muted);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Dwelling);
+    assert!(state.scan.muted);
     state.source = Some(Box::new(RecordingSource::default()));
     tick(&mut state, DWELL_MS);
-    assert!(!state.scanner_retune_failed);
+    assert!(!state.scan.retune_failed);
     assert_eq!(
-        state.transcript_owner.as_ref().unwrap().frequency_hz,
+        state.transcription.owner.as_ref().unwrap().frequency_hz,
         channels[1].key.frequency_hz
     );
-    assert_eq!(state.scanner.state(), ScannerState::Retuning);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Retuning);
     scanner::deliver_carrier(&mut state, &tx, true);
     tick(&mut state, SETTLE_MS);
-    assert_eq!(state.scanner.state(), ScannerState::Listening);
-    assert!(!state.scanner_muted);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Listening);
+    assert!(!state.scan.muted);
 }

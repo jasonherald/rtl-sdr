@@ -13,12 +13,12 @@ fn cleanup_restores_the_pre_acars_tune_before_dropping_the_source() {
     state.source = Some(Box::new(source));
     let before_lock = test_pre_lock_snapshot();
     let restored_center_hz = before_lock.center_freq_hz;
-    state.acars_pre_lock = Some(before_lock);
+    state.acars.pre_lock = Some(before_lock);
 
     cleanup(&mut state, &dsp_tx);
 
     assert!(state.source.is_none(), "cleanup drops the source");
-    assert!(state.acars_pre_lock.is_none(), "cleanup releases the lock");
+    assert!(state.acars.pre_lock.is_none(), "cleanup releases the lock");
     assert_eq!(
         *tunes.lock().unwrap(),
         [restored_center_hz],

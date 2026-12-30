@@ -49,7 +49,13 @@ fn reply(voice: VoiceSquelchMode, audio: Modulation, tone: Option<f64>, length: 
 
 fn wait_muted(scan: &mut Visit, reads: usize) {
     let center = scan.rig.state.center_freq.to_bits();
-    let owner = scan.rig.state.transcript_owner.clone().expect("first call");
+    let owner = scan
+        .rig
+        .state
+        .transcription
+        .owner
+        .clone()
+        .expect("first call");
     for read in 1..=reads {
         read_block(&mut scan.rig);
         let state = &scan.rig.state;
@@ -59,7 +65,7 @@ fn wait_muted(scan: &mut Visit, reads: usize) {
             "retuned at read {read}"
         );
         assert!(Arc::ptr_eq(
-            state.transcript_owner.as_ref().expect("owner"),
+            state.transcription.owner.as_ref().expect("owner"),
             &owner
         ));
         assert_silence(state);

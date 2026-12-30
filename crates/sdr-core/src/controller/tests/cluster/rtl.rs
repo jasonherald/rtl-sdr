@@ -113,8 +113,8 @@ fn rtl_discards_a_backlog_then_releases_the_owner_before_post_gap_audio() {
         out.speech.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
     ));
-    assert!(rig.state.running && rig.state.cluster.is_none());
-    assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
+    assert!(rig.state.running && rig.state.scan.cluster.is_none());
+    assert_eq!(rig.state.bufs.audio, [] as [Stereo; 0]);
     assert!(rig.tunes.try_recv().is_err());
     let next = rig.start(false);
     rig.acquire(&next, Input::Upper, 1);
@@ -125,7 +125,7 @@ fn rtl_requires_a_new_segment_even_at_the_same_center() {
     let mut rig = rig(None, true);
     rig.request(|_| {}).assert_rejected();
     assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
-    assert!(rig.state.cluster.is_none() && rig.state.running);
+    assert!(rig.state.scan.cluster.is_none() && rig.state.running);
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn rtl_recovery_preserves_playback_but_failed_reader_restart_stops_it() {
     ] {
         let mut rig = rig(Some(error), false);
         rig.request(|_| {}).assert_rejected();
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert_eq!(rig.state.running, running);
         assert_eq!(rig.state.source.is_some(), running);
     }
@@ -188,14 +188,14 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
         } else {
             assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
         }
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert_eq!(rig.state.running, running);
-        assert_eq!(rig.state.wefax_handoff.is_some(), accepted);
+        assert_eq!(rig.state.wefax.handoff.is_some(), accepted);
         assert!(matches!(
             out.speech.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
-        assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
+        assert_eq!(rig.state.bufs.audio, [] as [Stereo; 0]);
         assert_satellite_reply(&rig, expected, running);
     }
 }

@@ -20,7 +20,7 @@ fn transmit(tx: &mpsc::Sender<replay::Burst>, hz: u32, tone: f64, voice: f64) {
 
 fn manual(gate: CtcssMode) -> (Rig, mpsc::Sender<replay::Burst>) {
     let (mut rig, _, signal) = receiver_at(f64::from(RATE));
-    rig.state.iq_buf.truncate(READ_LEN);
+    rig.state.bufs.iq.truncate(READ_LEN);
     rig.command(tune_request(f64::from(FIRST)));
     rig.command(UiToDsp::SetCtcssMode(gate));
     transmit(&signal, FIRST, 118.8, VOICE_HZ);
@@ -30,14 +30,14 @@ fn manual(gate: CtcssMode) -> (Rig, mpsc::Sender<replay::Burst>) {
 fn read(rig: &mut Rig, blocks: usize) {
     for _ in 0..blocks {
         read_block(rig);
-        assert!(rig.state.audio_frames_written > 0);
+        assert!(rig.state.diag.audio_frames_written > 0);
     }
 }
 
 fn assert_audible(rig: &Rig) {
-    let frames = rig.state.audio_frames_written as usize;
+    let frames = rig.state.diag.audio_frames_written as usize;
     assert!(
-        rig.state.audio_buf[..frames]
+        rig.state.bufs.audio[..frames]
             .iter()
             .any(|s| s.l.abs() > PCM_FLOOR)
     );
@@ -145,7 +145,10 @@ fn narrowing_the_span_only_closes_the_gate_when_it_moves_the_vfo() {
     rig.command(UiToDsp::SetDecimation(2));
     assert!(rig.state.radio.ctcss_sustained());
     rig.command(UiToDsp::SetDecimation(4));
-    assert_eq!(rig.state.vfo_offset.to_bits(), 25_000.0_f64.to_bits());
+    assert_eq!(
+        rig.state.channel.vfo_offset.to_bits(),
+        25_000.0_f64.to_bits()
+    );
     assert!(!rig.state.radio.ctcss_sustained());
     assert_eq!(tone_edges(&rig), [true, false]);
 }

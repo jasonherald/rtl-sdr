@@ -80,7 +80,7 @@ pub(in crate::controller) fn accept_read(
     tx: &mpsc::Sender<DspToUi>,
     loss: Option<IqLoss>,
 ) -> bool {
-    let Some(session) = &state.cluster else {
+    let Some(session) = &state.scan.cluster else {
         return true;
     };
     let continuous = match session.continuity {

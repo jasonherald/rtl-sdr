@@ -87,7 +87,7 @@ fn airspy_unit_scan_does_not_run_on_the_dsp_thread() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let (scan, probe, release) = gated(Ok(vec![UNIT]));
-    state.unit_scan = scan;
+    state.airspy.unit_scan = scan;
     handle_command(&mut state, &tx, UiToDsp::RefreshAirspyDevices);
     // The lister still waits, and the next command is handled.
     handle_command(
@@ -96,7 +96,7 @@ fn airspy_unit_scan_does_not_run_on_the_dsp_thread() {
         UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(airspy_serial(UNIT))),
     );
     assert_eq!(
-        state.airspy_unit,
+        state.airspy.unit,
         crate::messages::AirspyUnit::Serial(airspy_serial(UNIT))
     );
     assert_eq!(listed(&rx), None, "the list arrived before the scan ended");
@@ -118,7 +118,7 @@ fn airspy_unit_scan_reports_the_injected_result() {
         let (tx, rx) = mpsc::channel();
         let mut state = DspState::new(tx.clone()).unwrap();
         let listed = result.clone();
-        state.unit_scan = UnitScan::new(Arc::new(move || listed.clone()));
+        state.airspy.unit_scan = UnitScan::new(Arc::new(move || listed.clone()));
         handle_command(&mut state, &tx, UiToDsp::RefreshAirspyDevices);
         assert_eq!(answer(&rx), result);
     }

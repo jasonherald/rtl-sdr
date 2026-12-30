@@ -33,21 +33,21 @@ fn test_bank() -> sdr_orbcomm::ChannelBank {
 fn set_enabled_acks_and_clears_bank() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.orbcomm_bank = Some(test_bank());
-    state.orbcomm_init_failed = true; // Simulate a stale prior failure.
-    state.orbcomm_geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
+    state.orbcomm.bank = Some(test_bank());
+    state.orbcomm.init_failed = true; // Simulate a stale prior failure.
+    state.orbcomm.geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
     let _ = drain(&dsp_rx);
 
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
 
-    assert!(state.orbcomm_enabled, "enable must set the flag");
+    assert!(state.orbcomm.enabled, "enable must set the flag");
     assert!(
-        state.orbcomm_bank.is_none(),
+        state.orbcomm.bank.is_none(),
         "enable must clear the bank for fresh geometry pickup"
     );
-    assert!(!state.orbcomm_init_failed, "enable must clear the latch");
+    assert!(!state.orbcomm.init_failed, "enable must clear the latch");
     assert!(
-        state.orbcomm_geometry.is_none(),
+        state.orbcomm.geometry.is_none(),
         "enable must clear the tracked geometry"
     );
     let events = drain(&dsp_rx);
@@ -60,19 +60,19 @@ fn set_enabled_acks_and_clears_bank() {
 
     // Disable must ALSO clear a freshly (post-enable) rebuilt bank —
     // both directions clear, not just enable.
-    state.orbcomm_bank = Some(test_bank());
-    state.orbcomm_geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
+    state.orbcomm.bank = Some(test_bank());
+    state.orbcomm.geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
     let _ = drain(&dsp_rx);
 
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, false);
 
-    assert!(!state.orbcomm_enabled, "disable must clear the flag");
+    assert!(!state.orbcomm.enabled, "disable must clear the flag");
     assert!(
-        state.orbcomm_bank.is_none(),
+        state.orbcomm.bank.is_none(),
         "disable must clear the bank too"
     );
-    assert!(!state.orbcomm_init_failed);
-    assert!(state.orbcomm_geometry.is_none());
+    assert!(!state.orbcomm.init_failed);
+    assert!(state.orbcomm.geometry.is_none());
     let events = drain(&dsp_rx);
     assert!(
         events
@@ -82,8 +82,8 @@ fn set_enabled_acks_and_clears_bank() {
     );
 }
 
-/// Issue #865, CR round 2 — `orbcomm_enabled` is the actual on/off
-/// state (unlike `acars_region`, a config preference that legitimately
+/// Issue #865, CR round 2 — `orbcomm.enabled` is the actual on/off
+/// state (unlike `acars.region`, a config preference that legitimately
 /// persists across a stop). `cleanup()` must force it off, tear down
 /// the bank/latch/geometry, and ack `OrbcommEnabledChanged(false)` so
 /// a UI toggle left on can't survive a Stop with no live tap behind it.
@@ -99,20 +99,20 @@ fn cleanup_forces_orbcomm_enabled_off_with_ack() {
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let prior_decim = state.frontend.decim_ratio();
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
-    assert!(state.orbcomm_enabled, "test setup: orbcomm must be engaged");
+    assert!(state.orbcomm.enabled, "test setup: orbcomm must be engaged");
     assert_eq!(state.frontend.decim_ratio(), 1, "test setup: decim forced");
-    state.orbcomm_bank = Some(test_bank());
-    state.orbcomm_geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
+    state.orbcomm.bank = Some(test_bank());
+    state.orbcomm.geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
     let _ = drain(&dsp_rx);
 
     cleanup(&mut state, &dsp_tx);
 
-    assert!(!state.orbcomm_enabled, "cleanup must force the toggle off");
-    assert!(state.orbcomm_bank.is_none(), "cleanup must drop the bank");
-    assert!(!state.orbcomm_init_failed);
-    assert!(state.orbcomm_geometry.is_none());
+    assert!(!state.orbcomm.enabled, "cleanup must force the toggle off");
+    assert!(state.orbcomm.bank.is_none(), "cleanup must drop the bank");
+    assert!(!state.orbcomm.init_failed);
+    assert!(state.orbcomm.geometry.is_none());
     assert!(
-        state.orbcomm_pre_decim.is_none(),
+        state.orbcomm.pre_decim.is_none(),
         "cleanup must clear the saved decimation"
     );
     assert_eq!(
@@ -152,11 +152,11 @@ fn enable_forces_decim_1_and_saves_prior() {
         "engage must force frontend decimation to 1"
     );
     assert_eq!(
-        state.orbcomm_pre_decim,
+        state.orbcomm.pre_decim,
         Some(prior_decim),
         "engage must save the pre-engage decimation for disable to restore"
     );
-    assert!(state.orbcomm_enabled);
+    assert!(state.orbcomm.enabled);
     let events = drain(&dsp_rx);
     assert!(
         events
@@ -186,10 +186,10 @@ fn disable_restores_prior_decim() {
         "disable must restore the pre-engage decimation"
     );
     assert!(
-        state.orbcomm_pre_decim.is_none(),
+        state.orbcomm.pre_decim.is_none(),
         "disable must clear the saved decimation"
     );
-    assert!(!state.orbcomm_enabled);
+    assert!(!state.orbcomm.enabled);
     let events = drain(&dsp_rx);
     assert!(
         events
@@ -210,7 +210,7 @@ fn enable_refused_while_scanner_enabled() {
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     handle_command(&mut state, &dsp_tx, UiToDsp::SetScannerEnabled(true));
     assert!(
-        state.scanner.is_enabled(),
+        state.scan.scanner.is_enabled(),
         "test setup: scanner must be running"
     );
     let prior_decim = state.frontend.decim_ratio();
@@ -219,10 +219,10 @@ fn enable_refused_while_scanner_enabled() {
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
 
     assert!(
-        !state.orbcomm_enabled,
+        !state.orbcomm.enabled,
         "engage must be refused while the scanner runs"
     );
-    assert!(state.orbcomm_pre_decim.is_none());
+    assert!(state.orbcomm.pre_decim.is_none());
     assert_eq!(
         state.frontend.decim_ratio(),
         prior_decim,
@@ -253,13 +253,13 @@ fn scanner_enable_refused_while_orbcomm_enabled() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
-    assert!(state.orbcomm_enabled, "test setup: orbcomm must be engaged");
+    assert!(state.orbcomm.enabled, "test setup: orbcomm must be engaged");
     let _ = drain(&dsp_rx);
 
     handle_command(&mut state, &dsp_tx, UiToDsp::SetScannerEnabled(true));
 
     assert!(
-        !state.scanner.is_enabled(),
+        !state.scan.scanner.is_enabled(),
         "scanner enable must be refused while Orbcomm is active"
     );
     let events = drain(&dsp_rx);
@@ -276,7 +276,7 @@ fn scanner_enable_refused_while_orbcomm_enabled() {
 /// atomic: its `set_decimation(1)` commits on the live frontend before
 /// the frontend/VFO rebuilds run. A failure in one of those later steps
 /// used to leave the frontend pinned at decim=1 with
-/// `orbcomm_pre_decim` still `None` — nothing left anywhere that could
+/// `orbcomm.pre_decim` still `None` — nothing left anywhere that could
 /// restore the user's ratio. A refused engage must put it back.
 ///
 /// The failure is injected by zeroing `state.sample_rate`, which only
@@ -297,9 +297,9 @@ fn failed_engage_rolls_the_frontend_back_to_the_prior_decim() {
 
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
 
-    assert!(!state.orbcomm_enabled, "a failed engage must not latch on");
+    assert!(!state.orbcomm.enabled, "a failed engage must not latch on");
     assert!(
-        state.orbcomm_pre_decim.is_none(),
+        state.orbcomm.pre_decim.is_none(),
         "a failed engage must not record a saved decimation"
     );
     assert_eq!(
@@ -525,7 +525,7 @@ fn set_demod_mode_refused_while_orbcomm_enabled() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
-    assert!(state.orbcomm_enabled, "test setup: orbcomm must be engaged");
+    assert!(state.orbcomm.enabled, "test setup: orbcomm must be engaged");
     assert_eq!(state.frontend.decim_ratio(), 1, "test setup: decim forced");
     let mode_before = state.radio.current_mode();
     let _ = drain(&dsp_rx);
@@ -581,9 +581,9 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
-    assert!(state.orbcomm_enabled, "test setup: orbcomm must be engaged");
+    assert!(state.orbcomm.enabled, "test setup: orbcomm must be engaged");
     assert_eq!(state.frontend.decim_ratio(), 1, "test setup: decim forced");
-    let configured_before = state.configured_sample_rate;
+    let configured_before = state.rates.configured;
     let _ = drain(&dsp_rx);
 
     handle_command(&mut state, &dsp_tx, rate_request(1, NEW_RATE_HZ));
@@ -594,7 +594,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
         "a refused SetSampleRate must not touch decimation"
     );
     assert!(
-        (state.configured_sample_rate - configured_before).abs() < f64::EPSILON,
+        (state.rates.configured - configured_before).abs() < f64::EPSILON,
         "a refused SetSampleRate must not change the configured rate"
     );
     let events = drain(&dsp_rx);
@@ -613,7 +613,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
         "SetSampleRate must succeed after disable, got {events:?}"
     );
     assert!(
-        (state.configured_sample_rate - NEW_RATE_HZ).abs() < f64::EPSILON,
+        (state.rates.configured - NEW_RATE_HZ).abs() < f64::EPSILON,
         "SetSampleRate must actually apply after disable"
     );
 }
@@ -627,7 +627,7 @@ fn set_decimation_refused_while_orbcomm_enabled() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
-    assert!(state.orbcomm_enabled, "test setup: orbcomm must be engaged");
+    assert!(state.orbcomm.enabled, "test setup: orbcomm must be engaged");
     assert_eq!(state.frontend.decim_ratio(), 1, "test setup: decim forced");
     let _ = drain(&dsp_rx);
 

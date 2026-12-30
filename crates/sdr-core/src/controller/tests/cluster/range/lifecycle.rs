@@ -14,12 +14,12 @@ fn rejected(events: &RangeEvents) {
 #[test]
 fn capture_owners_and_unverified_settings_are_rejected_before_tuning() {
     let cases: &[fn(&mut Rig)] = &[
-        |rig| rig.state.acars_pre_lock = Some(test_pre_lock_snapshot()),
-        |rig| rig.state.orbcomm_enabled = true,
-        |rig| rig.state.wefax_handoff = Some(WefaxHandoff::Tuned),
-        |rig| rig.state.wefax_image = Some(sdr_radio::wefax_image::WefaxImage::new().handle()),
-        |rig| rig.state.sstv_image = Some(sdr_radio::sstv_image::SstvImage::new().handle()),
-        |rig| rig.state.lrpt_image = Some(sdr_radio::lrpt_image::LrptImage::new()),
+        |rig| rig.state.acars.pre_lock = Some(test_pre_lock_snapshot()),
+        |rig| rig.state.orbcomm.enabled = true,
+        |rig| rig.state.wefax.handoff = Some(WefaxHandoff::Tuned),
+        |rig| rig.state.wefax.image = Some(sdr_radio::wefax_image::WefaxImage::new().handle()),
+        |rig| rig.state.sstv.image = Some(sdr_radio::sstv_image::SstvImage::new().handle()),
+        |rig| rig.state.lrpt.image = Some(sdr_radio::lrpt_image::LrptImage::new()),
         |rig| rig.state.source_id = SourceSelectionId(8),
         |rig| rig.state.source_type = SourceType::Network,
         |rig| rig.state.sample_rate = 250_000.0,
@@ -113,7 +113,7 @@ fn manual_tune_supersedes_parked_center_and_scheduled_recording_stays_protected(
         assert_tune_reply(&drain(&rig.ui), Ok(()));
         assert_eq!(rig.tunes.try_iter().collect::<Vec<_>>(), [manual]);
         assert_eq!(rig.state.center_freq.to_bits(), manual.to_bits());
-        assert_eq!(rig.state.vfo_offset.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(rig.state.channel.vfo_offset.to_bits(), 0.0_f64.to_bits());
         assert!(matches!(events.try_recv().unwrap().kind, Event::Stopped));
     }
     let mut rig = rtl::rig(None, false);
@@ -130,7 +130,7 @@ fn manual_tune_supersedes_parked_center_and_scheduled_recording_stays_protected(
     req.center_hz = 137_900_000;
     rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
     rejected(&rx);
-    assert!(rig.state.audio_writer.is_some());
+    assert!(rig.state.recording.audio_writer.is_some());
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -156,7 +156,10 @@ fn a_failed_manual_takeover_returns_home_and_failed_restore_stops_playback() {
         );
         assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
         assert!(rig.state.running);
-        assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+        assert_eq!(
+            rig.state.channel.vfo_offset.to_bits(),
+            MANUAL_OFFSET.to_bits()
+        );
     }
     for mut rig in receivers() {
         let events = away(&mut rig);
@@ -165,7 +168,7 @@ fn a_failed_manual_takeover_returns_home_and_failed_restore_stops_playback() {
             .unwrap();
         stop(&mut rig, 1);
         assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
-        assert!(rig.state.cluster.is_none() && !rig.state.running);
+        assert!(rig.state.scan.cluster.is_none() && !rig.state.running);
         assert_eq!(rig.state.center_freq.to_bits(), f64::from(CENTER).to_bits());
     }
 }
@@ -176,13 +179,13 @@ fn gap_edit_or_lost_subscriber_retires_before_processing_more_iq() {
         let events = away(&mut rig);
         rig.read(Input::Gap);
         assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
     }
     for mut rig in receivers() {
         drop(away(&mut rig));
         rig.read(Input::Upper);
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
     }
     let mut rig = Rig::new(None);
@@ -202,7 +205,7 @@ fn range_and_bookmark_scanning_never_steal_each_others_receiver() {
     let events = begin(&mut rig, 2, pair());
     rig.command(UiToDsp::UpdateScannerChannels(vec![bookmark(OFFSET)]));
     rig.command(UiToDsp::SetScannerEnabled(true));
-    assert!(!rig.state.scanner.is_enabled());
+    assert!(!rig.state.scan.scanner.is_enabled());
     rig.request(|_| {}).assert_rejected();
     assert_eq!(
         acquire(&mut rig, &events, Input::Upper).target.frequency_hz,
@@ -274,7 +277,7 @@ fn a_delayed_confirmation_does_not_publish_early_or_claim_an_abandoned_request()
             assert!(tunes.try_recv().is_err());
         } else {
             assert_eq!(tunes.try_recv(), Ok(f64::from(CENTER)));
-            assert!(rig.state.transcript_owner.is_none());
+            assert!(rig.state.transcription.owner.is_none());
         }
     }
 }
@@ -309,7 +312,7 @@ fn converter_changes_physical_center_once_and_geometry_drift_aborts_the_visit() 
     rig.state.sample_rate = 250_000.0;
     rig.read(Input::Upper);
     assert!(matches!(events.try_recv().unwrap().kind, Event::Failed(_)));
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
 }
 
 #[test]
@@ -363,7 +366,10 @@ fn preview_reports_squelch_and_ownership_without_stealing_or_retuning() {
             rig.tunes.try_iter().collect::<Vec<_>>(),
             [f64::from(CENTER)]
         );
-        assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+        assert_eq!(
+            rig.state.channel.vfo_offset.to_bits(),
+            MANUAL_OFFSET.to_bits()
+        );
     }
 }
 
@@ -377,7 +383,10 @@ fn changed_converter_refuses_an_otherwise_valid_preview_before_taking_over() {
     rig.command(UiToDsp::StartRangeSearch(Box::new(req.with_preview(plan))));
     rejected(&events);
     assert!(rig.tunes.try_recv().is_err());
-    assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+    assert_eq!(
+        rig.state.channel.vfo_offset.to_bits(),
+        MANUAL_OFFSET.to_bits()
+    );
 }
 
 #[test]

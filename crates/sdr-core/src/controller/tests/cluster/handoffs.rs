@@ -68,7 +68,7 @@ fn competing_decoders_cannot_take_cluster_but_satellite_pass_can() {
             .any(|e| matches!(e, DspToUi::SatelliteTuneResult(Ok(()))))
     );
     assert_released(&out);
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -110,7 +110,7 @@ fn missing_receiver_rejects_the_request_without_a_session() {
     let mut rig = Rig::new(None);
     rig.state.source = None;
     rig.request(|_| {}).assert_rejected();
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -143,7 +143,7 @@ fn frontend_failure_releases_owner_and_resets_manual_audio_without_stopping_rece
     assert!(out.speech.try_recv().is_ok());
 
     // Exercise the actual frontend's BufferTooSmall error.
-    rig.state.fft_buf.clear();
+    rig.state.bufs.fft.clear();
     rig.read(Input::Upper);
     assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Owner(None)));
     assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
@@ -151,10 +151,13 @@ fn frontend_failure_releases_owner_and_resets_manual_audio_without_stopping_rece
         out.speech.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
     ));
-    assert!(rig.state.cluster.is_none());
-    assert_eq!(rig.state.audio_buf, [] as [Stereo; 0]);
+    assert!(rig.state.scan.cluster.is_none());
+    assert_eq!(rig.state.bufs.audio, [] as [Stereo; 0]);
     assert!(rig.state.running && rig.state.source.is_some());
-    assert_eq!(rig.state.vfo_offset.to_bits(), MANUAL_OFFSET.to_bits());
+    assert_eq!(
+        rig.state.channel.vfo_offset.to_bits(),
+        MANUAL_OFFSET.to_bits()
+    );
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -167,7 +170,7 @@ fn rtl_without_a_post_tune_boundary_rejects_before_touching_the_receiver() {
         matches!(out.events.try_recv(), Ok(ClusterEvent::Rejected(reason)) if reason.contains("sequential"))
     );
     assert!(rig.tunes.try_recv().is_err());
-    assert!(rig.state.cluster.is_none() && rig.state.running);
+    assert!(rig.state.scan.cluster.is_none() && rig.state.running);
 }
 
 #[test]

@@ -13,9 +13,9 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
         return;
     }
     tracing::info!("starting DSP pipeline");
-    state.audio_frames_written = 0;
-    state.iq_samples_read = 0;
-    state.diag_log_at = std::time::Instant::now();
+    state.diag.audio_frames_written = 0;
+    state.diag.iq_samples_read = 0;
+    state.diag.log_at = std::time::Instant::now();
     match open_source(state, dsp_tx) {
         Ok(()) => {
             start_audio_sink(state, dsp_tx);
@@ -34,7 +34,7 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
             tracing::error!("failed to start source: {e}");
             // A direct scheduled pass can be armed before opening the
             // source. This failure skips normal source-stop cleanup.
-            if let Some(image) = &state.lrpt_image
+            if let Some(image) = &state.lrpt.image
                 && image.awaiting_scheduled_rows()
             {
                 image.reset_decoder();
@@ -55,20 +55,20 @@ pub(super) fn start_audio_sink(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
     // error path by sink type so the network status row in
     // the UI sees a real `NetworkSinkStatus::Error` event
     // instead of a generic toast.
-    let start_result = state.audio_sink.start();
+    let start_result = state.sink.slot.start();
     // Re-arm or latch the write path based on
     // the start outcome. See the
-    // `audio_sink_offline` docstring for the
+    // `sink.offline` docstring for the
     // full one-shot rationale — failed starts
     // must latch, otherwise the next DSP block
     // would re-fire the same terminal error
     // when `write_samples` hits the stopped
     // sink. Per CodeRabbit round 6 on PR #351.
-    state.audio_sink_offline = start_result.is_err();
-    let is_network = matches!(state.audio_sink_type, AudioSinkType::Network);
+    state.sink.offline = start_result.is_err();
+    let is_network = matches!(state.sink.kind, AudioSinkType::Network);
     if let Err(e) = start_result {
         tracing::warn!(
-            sink_type = ?state.audio_sink_type,
+            sink_type = ?state.sink.kind,
             "audio sink failed to start (spectrum still works): {e}"
         );
         if is_network {
@@ -87,8 +87,8 @@ pub(super) fn start_audio_sink(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
         // actually on the wire. Per CodeRabbit round 1 on
         // PR #351.
         let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Active {
-            endpoint: format!("{}:{}", state.network_sink_host, state.network_sink_port),
-            protocol: state.network_sink_protocol,
+            endpoint: format!("{}:{}", state.sink.network_host, state.sink.network_port),
+            protocol: state.sink.network_protocol,
         }));
     }
 }
@@ -115,19 +115,19 @@ fn reassert_acars_geometry_post_start(
     // tap reads post-IqFrontend IQ at SOURCE rate
     // (decim=1). Reassert the full airband geometry
     // via `apply_acars_geometry` so frontend decim,
-    // configured_sample_rate, rebuild_frontend,
+    // rates.configured, rebuild_frontend,
     // rebuild_vfo, and on_tune_change all snap back
     // into the locked state. Then drop the bank for
     // lazy-rebuild at the now-coherent live rate.
     // Per CR rounds 4+8 on PR #584.
-    if state.acars_pre_lock.is_some() {
+    if state.acars.pre_lock.is_some() {
         // Use the active region's center, not
         // the US-6 default — for non-US regions
         // the post-Start reassert would otherwise
         // retune to the wrong source center and
         // desynchronize channel geometry. Issue
         // #581 / CR round 1 on PR #593.
-        let acars_center = state.acars_region.center_hz();
+        let acars_center = state.acars.region.center_hz();
         // The receiver is open now, so its rate table is known. A lock
         // armed before Play could not see it and held the fixed rate.
         let acars_rate = acars_lock_rate_hz(state);
@@ -139,9 +139,9 @@ fn reassert_acars_geometry_post_start(
             crate::acars_airband_lock::ACARS_FRONTEND_DECIM,
         ) {
             Ok(()) => {
-                state.acars_bank = None;
-                state.acars_init_failed = false;
-                state.acars_stats_emitted_at = std::time::Instant::now();
+                state.acars.bank = None;
+                state.acars.init_failed = false;
+                state.acars.stats_emitted_at = std::time::Instant::now();
                 // Writer thread auto-opens JSONL / UDP
                 // on the next message based on the
                 // config lock; no per-Start reopen
@@ -193,7 +193,7 @@ fn acars_reassert_failed(
     // clean re-Start path. CR round 10
     // on PR #584.
     tracing::error!("ACARS geometry reassert failed post-Start: {err}");
-    let snapshot_clone = state.acars_pre_lock.clone();
+    let snapshot_clone = state.acars.pre_lock.clone();
     let live_restore = match &snapshot_clone {
         Some(snap) => {
             // Restore the pre-engage offset BEFORE
@@ -201,7 +201,7 @@ fn acars_reassert_failed(
             // clamps it against the restored rate
             // and echoes the applied value once
             // (#699, CR round 3 on PR #787).
-            state.vfo_offset = snap.vfo_offset_hz;
+            state.channel.vfo_offset = snap.vfo_offset_hz;
             apply_acars_geometry(
                 state,
                 dsp_tx,
@@ -216,7 +216,7 @@ fn acars_reassert_failed(
     if let Err(restore_err) = &live_restore {
         // Live restore failed too. Patch
         // in-memory state from snapshot
-        // anyway so configured_sample_rate
+        // anyway so rates.configured
         // reflects user intent for the
         // post-stop re-Start, even though
         // the current live graph won't
@@ -224,16 +224,16 @@ fn acars_reassert_failed(
         // may have left those fields
         // mid-update on its way to Err.)
         if let Some(snap) = &snapshot_clone {
-            state.configured_sample_rate = snap.source_rate_hz;
+            state.rates.configured = snap.source_rate_hz;
             state.center_freq = snap.center_freq_hz;
-            state.vfo_offset = snap.vfo_offset_hz;
+            state.channel.vfo_offset = snap.vfo_offset_hz;
         }
         tracing::error!("ACARS live-graph restore ALSO failed: {restore_err}");
     }
 
-    state.acars_bank = None;
-    state.acars_init_failed = false;
-    state.acars_pre_lock = None;
+    state.acars.bank = None;
+    state.acars.init_failed = false;
+    state.acars.pre_lock = None;
     let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(err)));
     // Also send a definitive Ok(false)
     // so the UI (which preserves state
@@ -331,7 +331,7 @@ pub(in crate::controller) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Se
     // Same treatment for the generic audio tap — the DSP pipeline
     // is tearing down and any registered FFI consumer is about to
     // see a `Disconnected` on their next pull regardless.
-    state.audio_tap_tx = None;
+    state.audio_tap.tx = None;
     // `cleanup` now emits `NetworkSinkStatus::Inactive` itself
     // when the active sink was Network — same path used by the
     // file-EOF, fatal-source-error, and source-type restart

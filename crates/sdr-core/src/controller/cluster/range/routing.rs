@@ -135,7 +135,8 @@ impl Output {
         };
         transcription::set_owner(state, Some(&key));
         let transcript = state
-            .transcript_owner
+            .transcription
+            .owner
             .clone()
             .ok_or("Missing Range Search owner")?;
         self.send(
@@ -218,7 +219,7 @@ impl Output {
         }
         self.end_sample = block.end_sample;
         transcription::send_cluster(state, audible, block.audio);
-        state.audio_buf.extend_from_slice(block.audio);
+        state.bufs.audio.extend_from_slice(block.audio);
         Ok(())
     }
 }

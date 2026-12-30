@@ -12,7 +12,7 @@ fn lrpt_locked_filter_preserves_a_tone_near_the_passband_edge() {
     );
     for bw in [108_000.0, 72_000.0] {
         handle_command(&mut state, &tx, UiToDsp::SetBandwidth(bw));
-        assert!((state.bandwidth - 144_000.0).abs() < f64::EPSILON);
+        assert!((state.channel.bandwidth - 144_000.0).abs() < f64::EPSILON);
     }
     let echoes: Vec<_> = rx
         .try_iter()
@@ -34,6 +34,7 @@ fn lrpt_locked_filter_preserves_a_tone_near_the_passband_edge() {
         .collect();
     let mut output = vec![Complex::default(); tone.len()];
     let n = state
+        .channel
         .vfo
         .as_mut()
         .unwrap()
@@ -60,7 +61,7 @@ fn lrpt_scanner_obeys_fixed_bandwidth_and_nfm_stays_adjustable() {
             voice_squelch: None,
         };
         apply_scanner_commands(&mut state, &tx, vec![hop]);
-        assert!((state.bandwidth - 144_000.0).abs() < f64::EPSILON);
+        assert!((state.channel.bandwidth - 144_000.0).abs() < f64::EPSILON);
     }
     handle_command(
         &mut state,
@@ -68,7 +69,7 @@ fn lrpt_scanner_obeys_fixed_bandwidth_and_nfm_stays_adjustable() {
         UiToDsp::SetDemodMode(sdr_types::DemodMode::Nfm),
     );
     handle_command(&mut state, &tx, UiToDsp::SetBandwidth(12_000.0));
-    assert!((state.bandwidth - 12_000.0).abs() < f64::EPSILON);
+    assert!((state.channel.bandwidth - 12_000.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -86,14 +87,14 @@ fn lrpt_manual_start_uses_differential_oqpsk_without_a_scheduled_pass() {
         UiToDsp::SetLrptImage(sdr_radio::lrpt_image::LrptImage::new()),
     );
     lrpt_decode_tap(
-        &mut state.lrpt_decoder,
-        state.lrpt_image.as_ref(),
+        &mut state.lrpt.decoder,
+        state.lrpt.image.as_ref(),
         &[Complex::default(); 256],
-        &mut state.lrpt_init_failed,
-        state.lrpt_downlink,
+        &mut state.lrpt.init_failed,
+        state.lrpt.downlink,
     );
     assert_eq!(
-        state.lrpt_decoder.as_ref().map(LrptDecoder::downlink),
+        state.lrpt.decoder.as_ref().map(LrptDecoder::downlink),
         Some(LrptDownlink::new(sdr_dsp::lrpt::LrptMode::Oqpsk, true))
     );
 }
@@ -119,9 +120,9 @@ fn lrpt_modulation_change_flushes_the_pending_row_group() {
     decoder
         .assembler_mut()
         .place_mcu(APID, 0, 0, &[[200_u8; MCU_SIDE]; MCU_SIDE]);
-    state.lrpt_downlink = LrptDownlink::new(LrptMode::Oqpsk, false);
-    state.lrpt_image = Some(image.clone());
-    state.lrpt_decoder = Some(decoder);
+    state.lrpt.downlink = LrptDownlink::new(LrptMode::Oqpsk, false);
+    state.lrpt.image = Some(image.clone());
+    state.lrpt.decoder = Some(decoder);
     assert!(
         image.snapshot_channel(APID).is_none(),
         "held back until flushed"
@@ -133,7 +134,7 @@ fn lrpt_modulation_change_flushes_the_pending_row_group() {
         UiToDsp::SetLrptDownlink(LrptDownlink::new(LrptMode::Qpsk, false)),
     );
 
-    assert!(state.lrpt_decoder.is_none(), "decoder dropped for re-init");
+    assert!(state.lrpt.decoder.is_none(), "decoder dropped for re-init");
     let snap = image.snapshot_channel(APID).expect("pending group flushed");
     assert_eq!(snap.lines, MCU_SIDE);
 }
@@ -170,7 +171,7 @@ fn lrpt_scheduled_los_flushes_final_rows_once_before_reset() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let live = sdr_radio::lrpt_image::LrptImage::new();
-    let mut decoder = LrptDecoder::new(live.clone(), state.lrpt_downlink).unwrap();
+    let mut decoder = LrptDecoder::new(live.clone(), state.lrpt.downlink).unwrap();
     for id in [64, 65, 68] {
         for row in 0..GROUPS {
             for col in 0..MCUS_PER_LINE {
@@ -185,8 +186,8 @@ fn lrpt_scheduled_los_flushes_final_rows_once_before_reset() {
         live.snapshot_channel(64).unwrap().lines,
         (GROUPS - 1) * MCU_SIDE
     );
-    state.lrpt_image = Some(live.clone());
-    state.lrpt_decoder = Some(decoder);
+    state.lrpt.image = Some(live.clone());
+    state.lrpt.decoder = Some(decoder);
     handle_command(&mut state, &tx, UiToDsp::FinalizeLrptPass);
     handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
     let pass = rx
@@ -228,9 +229,9 @@ fn lrpt_profile_change_then_clear_leaves_an_empty_canvas() {
     decoder
         .assembler_mut()
         .place_mcu(APID, 0, 0, &[[200_u8; MCU_SIDE]; MCU_SIDE]);
-    state.lrpt_downlink = LrptDownlink::new(LrptMode::Oqpsk, false);
-    state.lrpt_image = Some(image.clone());
-    state.lrpt_decoder = Some(decoder);
+    state.lrpt.downlink = LrptDownlink::new(LrptMode::Oqpsk, false);
+    state.lrpt.image = Some(image.clone());
+    state.lrpt.decoder = Some(decoder);
     handle_command(
         &mut state,
         &dsp_tx,
@@ -262,17 +263,17 @@ fn lrpt_precoding_change_drops_the_decoder() {
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     let image = sdr_radio::lrpt_image::LrptImage::new();
-    state.lrpt_downlink = LrptDownlink::new(LrptMode::Oqpsk, false);
-    state.lrpt_decoder = Some(LrptDecoder::new(image.clone(), state.lrpt_downlink).unwrap());
-    state.lrpt_image = Some(image);
+    state.lrpt.downlink = LrptDownlink::new(LrptMode::Oqpsk, false);
+    state.lrpt.decoder = Some(LrptDecoder::new(image.clone(), state.lrpt.downlink).unwrap());
+    state.lrpt.image = Some(image);
     handle_command(
         &mut state,
         &dsp_tx,
         UiToDsp::SetLrptDownlink(LrptDownlink::new(LrptMode::Oqpsk, true)),
     );
-    assert!(state.lrpt_decoder.is_none(), "decoder dropped for re-init");
+    assert!(state.lrpt.decoder.is_none(), "decoder dropped for re-init");
     assert_eq!(
-        state.lrpt_downlink,
+        state.lrpt.downlink,
         LrptDownlink::new(LrptMode::Oqpsk, true)
     );
 }
@@ -285,7 +286,7 @@ fn lrpt_empty_restart_preserves_the_last_manual_pass_until_clear() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let image = sdr_radio::lrpt_image::LrptImage::new();
-    state.lrpt_image = Some(image.clone());
+    state.lrpt.image = Some(image.clone());
     image.push_line(APID, &[GREY; LINE_WIDTH]);
     stop_source(&mut state, &tx);
     let first = rx
@@ -299,9 +300,9 @@ fn lrpt_empty_restart_preserves_the_last_manual_pass_until_clear() {
     drop(first);
     for with_decoder in [false, true] {
         state.running = true;
-        state.lrpt_image = Some(image.clone());
-        state.lrpt_decoder = with_decoder.then(|| {
-            sdr_radio::lrpt_decoder::LrptDecoder::new(image.clone(), state.lrpt_downlink).unwrap()
+        state.lrpt.image = Some(image.clone());
+        state.lrpt.decoder = with_decoder.then(|| {
+            sdr_radio::lrpt_decoder::LrptDecoder::new(image.clone(), state.lrpt.downlink).unwrap()
         });
         stop_source(&mut state, &tx);
         assert!(
@@ -326,12 +327,12 @@ fn lrpt_empty_satellite_handoff_keeps_manual_pixels_out_of_the_recorder() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let image = sdr_radio::lrpt_image::LrptImage::new();
-    state.lrpt_image = Some(image.clone());
+    state.lrpt.image = Some(image.clone());
     image.push_line(APID, &[GREY; LINE_WIDTH]);
     image.retain_manual(&image.take_for_export().unwrap());
 
     for handoff in [None, Some(WefaxHandoff::Tuned)] {
-        state.wefax_handoff = handoff;
+        state.wefax.handoff = handoff;
         handle_command(
             &mut state,
             &tx,
@@ -379,7 +380,7 @@ fn lrpt_failed_scheduled_start_releases_manual_image() {
         assert_eq!(image.awaiting_scheduled_rows(), !from_wefax);
         if !from_wefax {
             state.source_type = SourceType::File;
-            state.file_path.clear();
+            state.file.path.clear();
             handle_command(&mut state, &tx, UiToDsp::Start);
             assert!(
                 rx.try_iter()
@@ -406,7 +407,7 @@ fn check_scheduled_stop(handoff: Option<WefaxHandoff>) {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     let image = sdr_radio::lrpt_image::LrptImage::new();
-    state.wefax_handoff = handoff;
+    state.wefax.handoff = handoff;
     for command in [
         UiToDsp::SetLrptDownlink(LrptDownlink::METEOR_M2),
         UiToDsp::BeginLrptPass {
@@ -426,7 +427,7 @@ fn check_scheduled_stop(handoff: Option<WefaxHandoff>) {
             _ => None,
         })
         .expect("scheduled stop");
-    assert!(state.wefax_handoff.is_none());
+    assert!(state.wefax.handoff.is_none());
     image.retain_manual(&stopped);
     assert_eq!(image.for_display().channel_apids(), [] as [u16; 0]);
     assert_eq!(stopped.channel_apids(), [APID]);
@@ -448,12 +449,12 @@ fn reset_imaging_decoders_clears_lrpt_image_without_a_decoder() {
         !image.channel_apids().is_empty(),
         "test premise: a line landed"
     );
-    state.lrpt_image = Some(image);
-    state.lrpt_decoder = None;
+    state.lrpt.image = Some(image);
+    state.lrpt.decoder = None;
 
     reset_imaging_decoders(&mut state);
 
-    let image = state.lrpt_image.as_ref().unwrap();
+    let image = state.lrpt.image.as_ref().unwrap();
     assert!(
         image.channel_apids().is_empty(),
         "stale pixels survived the between-pass reset"
@@ -471,7 +472,7 @@ fn lrpt_scanner_event_reports_the_locked_filter_only_for_the_current_mode() {
             name: "test".into(),
             frequency_hz: 137_900_000,
         };
-        state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+        state.scan.channels = vec![sdr_scanner::ScannerChannel {
             key: key.clone(),
             demod_mode: mode,
             bandwidth: 12_500.0,

@@ -42,10 +42,10 @@ pub(super) fn restore(state: &mut DspState, rtl_db: f64, rtl_agc: AgcType, airsp
             reason = "RTL gain API uses whole tenths of a dB"
         )]
         let tenths = (rtl_db * 10.0).round() as i32;
-        state.tuner_gain_tenths_db = tenths;
-        state.tuner_gain_index = None;
+        state.rtl.tuner_gain_tenths_db = tenths;
+        state.rtl.tuner_gain_index = None;
     }
-    state.tuner_agc_auto = rtl_agc == AgcType::Hardware;
+    state.rtl.tuner_agc_auto = rtl_agc == AgcType::Hardware;
     state.gain.rtl_software = rtl_agc == AgcType::Software;
     select_software_agc(state);
 }
@@ -180,7 +180,7 @@ pub(super) fn set_hardware_agc(state: &mut DspState, tx: &mpsc::Sender<DspToUi>,
         apply_edit(state, tx, Update::Hardware(enabled));
         return;
     }
-    state.tuner_agc_auto = enabled;
+    state.rtl.tuner_agc_auto = enabled;
     if let Some(source) = &mut state.source
         && let Err(error) = source.set_gain_mode(!enabled)
     {

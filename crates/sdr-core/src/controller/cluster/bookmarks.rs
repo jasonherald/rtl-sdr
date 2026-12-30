@@ -136,9 +136,10 @@ fn try_start(
     )
     .ok_or(StartError::Converter)?;
     let channels: Vec<_> = state
-        .scanner_channels
+        .scan
+        .channels
         .iter()
-        .filter(|ch| !state.scanner.is_locked_out(&ch.key))
+        .filter(|ch| !state.scan.scanner.is_locked_out(&ch.key))
         .cloned()
         .collect();
     if channels.is_empty() {

@@ -6,6 +6,61 @@ use super::{
     stop_any_recording,
 };
 
+/// Both scan modes: the sequential scanner, a Cluster session, and what they share.
+pub(super) struct State {
+    /// Scanner state machine. Fed sample ticks + squelch edges
+    /// from the IQ loop + UI command events from `handle_command`.
+    /// Emitted commands are applied inline via
+    /// `apply_scanner_commands`.
+    pub(super) scanner: sdr_scanner::Scanner,
+    pub(super) cluster: Option<cluster::Session>,
+    pub(super) last_range_session: Option<u64>,
+    /// Cache of the last-pushed `ScannerChannel` list — read by
+    /// `emit_scanner_active_channel` when building the
+    /// `DspToUi::ScannerActiveChannelChanged` payload, since the
+    /// scanner itself emits only the `ChannelKey` and the UI
+    /// payload needs the full freq/demod/bandwidth/name tuple.
+    pub(super) channels: Vec<sdr_scanner::ScannerChannel>,
+    /// Scanner-driven audio mute flag. Set by
+    /// `ScannerCommand::MuteAudio(true)` during Retuning /
+    /// Dwelling / Hanging phases, cleared on Listening entry.
+    /// When `true`, the audio-sink write path fills `bufs.audio`
+    /// with silence in-place so the user hears nothing during
+    /// retune / no-activity windows while the DSP chain still
+    /// runs (squelch edges still fire → scanner state machine
+    /// stays live).
+    pub(super) muted: bool,
+    /// Ignore carrier reports from the old tune until a hop succeeds.
+    pub(super) retune_failed: bool,
+    /// Last known squelch gate state, used by the SCANNER edge detector
+    /// to emit one `ScannerEvent::SquelchEdge` per transition instead
+    /// of one per audio chunk. Initialized to `Closed` (matches
+    /// `IfChain`'s initial closed state). Reset on tune / mode /
+    /// bandwidth boundaries so a fresh open at the new channel always
+    /// emits an Open edge. Per `CodeRabbit` round 1 on PR #558 — the
+    /// scanner ↔ transcription mutex removal exposed that the same
+    /// field used to be reset by `EnableTranscription` /
+    /// `DisableTranscription`, which now perturbs the scanner's edge
+    /// detection. The transcription tap has its own
+    /// `transcription.squelch_was_open` tracker below.
+    pub(super) squelch: sdr_scanner::SquelchState,
+}
+
+impl State {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            scanner: sdr_scanner::Scanner::new(),
+            cluster: None,
+            last_range_session: None,
+            channels: Vec::new(),
+            muted: false,
+            retune_failed: false,
+            squelch: sdr_scanner::SquelchState::Closed,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum HopFailure {
     #[error("Scanner hop rejected")]
@@ -24,8 +79,8 @@ fn calibrating(state: &DspState) -> bool {
 /// carrier decision would take over three seconds on every visit.
 /// Fit calibration into one second of IQ, then resume full reads.
 pub(super) fn iq_read_len(state: &DspState) -> usize {
-    let full = state.iq_buf.len();
-    if state.scanner.is_enabled() && !state.scanner_retune_failed && calibrating(state) {
+    let full = state.bufs.iq.len();
+    if state.scan.scanner.is_enabled() && !state.scan.retune_failed && calibrating(state) {
         let blocks = f64::from(sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let limit = (state.sample_rate / blocks) as usize;
@@ -59,8 +114,8 @@ pub(super) fn apply_scanner_commands(
                     ctcss,
                     voice_squelch,
                 ) {
-                    Ok(()) => state.scanner_retune_failed = false,
-                    Err(HopFailure::Rejected) => state.scanner_retune_failed = true,
+                    Ok(()) => state.scan.retune_failed = false,
+                    Err(HopFailure::Rejected) => state.scan.retune_failed = true,
                     Err(HopFailure::LostTune) => {
                         // Discard the rest of this hop's state and UI events.
                         handle_set_scanner_enabled(state, dsp_tx, false);
@@ -70,7 +125,7 @@ pub(super) fn apply_scanner_commands(
                 }
             }
             sdr_scanner::ScannerCommand::MuteAudio(muted) => {
-                state.scanner_muted = muted;
+                state.scan.muted = muted;
             }
             sdr_scanner::ScannerCommand::ActiveChannelChanged(key) => {
                 report_hop(state, dsp_tx, key);
@@ -94,11 +149,11 @@ fn report_hop(
     // issued in one batch. A failed hop must not advertise
     // the requested mode's bandwidth lock to GTK.
     match key {
-        Some(key) if state.scanner_retune_failed => {
+        Some(key) if state.scan.retune_failed => {
             let _ = dsp_tx.send(DspToUi::ScannerRetuneFailed(key));
         }
         key => {
-            state.scanner_retune_failed = false;
+            state.scan.retune_failed = false;
             emit_scanner_active_channel(state, dsp_tx, key);
         }
     }
@@ -198,6 +253,7 @@ fn tune_scanner_channel(
     if state.radio.current_mode() == mode {
         bandwidth = super::radio::bandwidth_for_mode(state.radio.demod_config(), requested);
         let filter = state
+            .channel
             .vfo
             .as_mut()
             .map(|vfo| vfo.prepare_bandwidth(bandwidth))
@@ -224,12 +280,12 @@ fn tune_scanner_channel(
             apply();
         }
         apply_mode();
-        state.vfo = Some(vfo);
+        state.channel.vfo = Some(vfo);
         // Audio taps cannot span demodulators or reuse the prior phase.
-        state.audio_tap_tx = None;
-        state.audio_tap_phase = 0;
+        state.audio_tap.tx = None;
+        state.audio_tap.phase = 0;
     }
-    state.bandwidth = bandwidth;
+    state.channel.bandwidth = bandwidth;
     state.radio.set_bandwidth(bandwidth);
     Ok(())
 }
@@ -238,7 +294,7 @@ fn tune_scanner_channel(
 /// up the full channel info for the given key in the cached
 /// channel list.
 ///
-/// If `key` is `Some(k)` but `k` isn't in `scanner_channels`
+/// If `key` is `Some(k)` but `k` isn't in `scan.channels`
 /// (a race between `UpdateScannerChannels` and
 /// `ActiveChannelChanged`), we degrade to the idle-shape payload
 /// (`key = None`, zeroed fields) rather than sending a non-None
@@ -263,7 +319,7 @@ pub(super) fn emit_scanner_active_channel(
 ) {
     let channel = key
         .as_ref()
-        .and_then(|k| state.scanner_channels.iter().find(|c| c.key == *k).cloned());
+        .and_then(|k| state.scan.channels.iter().find(|c| c.key == *k).cloned());
     if key.is_some() && channel.is_none() {
         tracing::warn!(
             ?key,
@@ -309,7 +365,7 @@ pub(super) fn emit_scanner_active_channel(
 /// the normal muted dwell and its timeout, ignoring those squelch edges.
 pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, open: bool) {
     use sdr_scanner::SquelchState;
-    if state.scanner_retune_failed || !state.scanner.is_enabled() {
+    if state.scan.retune_failed || !state.scan.scanner.is_enabled() {
         return;
     }
     let gated = state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off;
@@ -333,13 +389,14 @@ pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
     } else {
         SquelchState::Open
     };
-    if edge == state.scanner_squelch {
+    if edge == state.scan.squelch {
         return;
     }
     let cmds = state
+        .scan
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::SquelchEdge(edge));
-    state.scanner_squelch = edge;
+    state.scan.squelch = edge;
     apply_scanner_commands(state, dsp_tx, cmds);
 }
 
@@ -369,7 +426,7 @@ pub(super) fn handle_set_scanner_enabled(
     // apply_scanner_commands and violate the airband-lock
     // invariants the round 14-15 UiToDsp guards protect.
     // CR round 17 on PR #584.
-    if enabled && state.acars_pre_lock.is_some() {
+    if enabled && state.acars.pre_lock.is_some() {
         tracing::warn!("scanner enable rejected: ACARS airband lock is active");
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: ACARS airband lock is active. \
@@ -383,7 +440,7 @@ pub(super) fn handle_set_scanner_enabled(
     // decimation directly (this handler, on demod-mode hops), which
     // would fight the decim=1 Orbcomm forces while enabled. Issue
     // #865, CR round 3 (smoke-test fix).
-    if enabled && state.orbcomm_enabled {
+    if enabled && state.orbcomm.enabled {
         tracing::warn!("scanner enable rejected: Orbcomm decode is active");
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: Orbcomm decode is active. Disable Orbcomm first.".to_string(),
@@ -407,6 +464,7 @@ pub(super) fn handle_set_scanner_enabled(
     // Scanner ↔ transcription mutex was REMOVED — the two
     // are designed to coexist (issue #517).
     let cmds = state
+        .scan
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::SetEnabled(enabled));
     apply_scanner_commands(state, dsp_tx, cmds);
@@ -417,9 +475,9 @@ pub(super) fn handle_set_scanner_enabled(
 pub(super) fn acknowledge_stop(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     let _ = dsp_tx.send(DspToUi::ScannerStopped(crate::messages::ScannerTune {
         center_hz: state.center_freq,
-        vfo_hz: state.vfo_offset,
+        vfo_hz: state.channel.vfo_offset,
         mode: state.radio.current_mode(),
-        bandwidth: state.bandwidth,
+        bandwidth: state.channel.bandwidth,
         ctcss: state.radio.ctcss_mode(),
         ctcss_sustained: state.radio.ctcss_sustained(),
         voice_squelch: state.radio.voice_squelch_mode(),
@@ -461,8 +519,9 @@ pub(super) fn handle_update_scanner_channels(
     dsp_tx: &mpsc::Sender<DspToUi>,
     channels: Vec<sdr_scanner::ScannerChannel>,
 ) {
-    state.scanner_channels.clone_from(&channels);
+    state.scan.channels.clone_from(&channels);
     let cmds = state
+        .scan
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::ChannelsChanged(channels));
     apply_scanner_commands(state, dsp_tx, cmds);
@@ -475,6 +534,7 @@ pub(super) fn handle_lockout_scanner_channel(
     key: sdr_scanner::ChannelKey,
 ) {
     let cmds = state
+        .scan
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::LockoutChannel(key));
     apply_scanner_commands(state, dsp_tx, cmds);
@@ -487,6 +547,7 @@ pub(super) fn handle_unlock_scanner_channel(
     key: sdr_scanner::ChannelKey,
 ) {
     let cmds = state
+        .scan
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::UnlockChannel(key));
     apply_scanner_commands(state, dsp_tx, cmds);
@@ -507,6 +568,7 @@ pub(super) fn sample_tick(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
     if let Some(sample_rate_hz) = std::num::NonZeroU32::new(sample_rate_u32) {
         #[allow(clippy::cast_possible_truncation)]
         let tick_cmds = state
+            .scan
             .scanner
             .handle_event(sdr_scanner::ScannerEvent::SampleTick {
                 samples_consumed: iq_count as u32,

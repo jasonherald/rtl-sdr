@@ -33,36 +33,36 @@ pub(in crate::controller) fn rtl_sdr_pre_start_settings(state: &DspState, source
             "pre-start converter-offset dispatch failed"
         );
     }
-    if let Err(e) = source.set_direct_sampling(state.direct_sampling_mode) {
+    if let Err(e) = source.set_direct_sampling(state.rtl.direct_sampling_mode) {
         tracing::warn!(
             error = %e,
-            mode = state.direct_sampling_mode,
+            mode = state.rtl.direct_sampling_mode,
             "pre-start direct-sampling dispatch failed"
         );
     }
-    if let Err(e) = source.set_rtl_agc(state.rtl_agc_enabled) {
+    if let Err(e) = source.set_rtl_agc(state.rtl.agc_enabled) {
         tracing::warn!(
             error = %e,
-            enabled = state.rtl_agc_enabled,
+            enabled = state.rtl.agc_enabled,
             "pre-start RTL AGC dispatch failed"
         );
     }
     // Gain mode before the manual value so a switch into manual mode
     // lands at the persisted gain instead of the dongle's reset default.
-    if let Err(e) = source.set_gain_mode(!state.tuner_agc_auto) {
+    if let Err(e) = source.set_gain_mode(!state.rtl.tuner_agc_auto) {
         tracing::warn!(
             error = %e,
-            agc_auto = state.tuner_agc_auto,
+            agc_auto = state.rtl.tuner_agc_auto,
             "pre-start tuner AGC mode dispatch failed"
         );
     }
     // librtlsdr ignores the manual gain while AGC is on, so always
     // dispatch — explicit-OFF AGC + persisted gain takes effect;
     // AGC-on + persisted gain is a harmless write.
-    if let Err(e) = source.set_gain(state.tuner_gain_tenths_db) {
+    if let Err(e) = source.set_gain(state.rtl.tuner_gain_tenths_db) {
         tracing::warn!(
             error = %e,
-            gain_tenths = state.tuner_gain_tenths_db,
+            gain_tenths = state.rtl.tuner_gain_tenths_db,
             "pre-start tuner gain dispatch failed"
         );
     }
@@ -116,10 +116,10 @@ fn rtl_sdr_replay_persisted_settings(
     source: &mut dyn Source,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) {
-    if let Err(e) = source.set_ppm_correction(state.ppm_correction) {
+    if let Err(e) = source.set_ppm_correction(state.rtl.ppm_correction) {
         tracing::warn!(
             error = %e,
-            ppm = state.ppm_correction,
+            ppm = state.rtl.ppm_correction,
             "re-applying persisted PPM correction on source open failed"
         );
         let _ = dsp_tx.send(DspToUi::Error(format!("PPM correction failed: {e}")));
@@ -140,7 +140,7 @@ fn rtl_sdr_replay_persisted_settings(
     // handler at line ~1693) keeps surfacing errors so an
     // explicit user action gets explicit feedback. Per issue
     // #564.
-    if state.offset_tuning_enabled
+    if state.rtl.offset_tuning_enabled
         && let Err(e) = source.set_offset_tuning(true)
     {
         tracing::warn!(
@@ -179,7 +179,7 @@ fn replay_tuner_gain_index(
     source: &mut dyn Source,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) {
-    if let Some(index) = state.tuner_gain_index {
+    if let Some(index) = state.rtl.tuner_gain_index {
         let gains_len = source.gains().len();
         if gains_len > 0 && (index as usize) >= gains_len {
             tracing::warn!(
@@ -217,15 +217,15 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
         // before start() can claim the first available receiver.
         SourceType::Airspy => {
             let mut source = sdr_source_airspy::AirspySource::new();
-            if let AirspyUnit::Serial(serial) = state.airspy_unit {
+            if let AirspyUnit::Serial(serial) = state.airspy.unit {
                 source.set_device_serial(Some(serial));
             }
             Box::new(source)
         }
         SourceType::Network => Box::new(sdr_source_network::NetworkSource::new(
-            &state.network_host,
-            state.network_port,
-            state.network_protocol,
+            &state.network.host,
+            state.network.port,
+            state.network.protocol,
         )),
         SourceType::File => {
             // Apply the persisted loop flag to the freshly-
@@ -233,14 +233,14 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
             // change honors the latest setting — without
             // this, switching files would reset looping to
             // the constructor default. Per issue #236.
-            let mut fs = sdr_source_file::FileSource::new(&state.file_path);
-            fs.set_looping(state.file_looping);
+            let mut fs = sdr_source_file::FileSource::new(&state.file.path);
+            fs.set_looping(state.file.looping);
             Box::new(fs)
         }
         // rtl_tcp client: connects to a remote `rtl_tcp`-compatible
         // server, handshakes the 12-byte RTL0 header, and routes
         // future tune / gain / PPM messages through the 5-byte
-        // command channel. Reuses the `network_host` + `network_port`
+        // command channel. Reuses the `network.host` + `network.port`
         // config fields for address, but also threads the #396
         // `requested_role` + `auth_key` fields from state into an
         // `RtlTcpConfig` so the hello carries the user's choices.
@@ -272,13 +272,13 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
         // PR #408.
         SourceType::RtlTcp => {
             let rtl_tcp_config = sdr_source_network::rtl_tcp::RtlTcpConfig {
-                requested_role: state.rtl_tcp_requested_role,
-                auth_key: state.rtl_tcp_auth_key.clone(),
+                requested_role: state.rtl_tcp.requested_role,
+                auth_key: state.rtl_tcp.auth_key.clone(),
                 ..Default::default()
             };
             Box::new(sdr_source_network::RtlTcpSource::with_config(
-                &state.network_host,
-                state.network_port,
+                &state.network.host,
+                state.network.port,
                 rtl_tcp_config,
             ))
         }
@@ -289,10 +289,10 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
 fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
     // First available can resolve to a different board on the next Play.
     // Map the saved request afresh, even if the previous open clamped it.
-    let requested = if state.source_type == SourceType::Airspy && state.acars_pre_lock.is_none() {
-        state.airspy_rate_hz.unwrap_or(state.configured_sample_rate)
+    let requested = if state.source_type == SourceType::Airspy && state.acars.pre_lock.is_none() {
+        state.rates.airspy_hz.unwrap_or(state.rates.configured)
     } else {
-        state.configured_sample_rate
+        state.rates.configured
     };
     if let Err(e) = source.set_sample_rate(requested) {
         if state.source_type == SourceType::File {
@@ -390,13 +390,13 @@ pub(in crate::controller) fn open_source(
     // A fresh open can clamp the preference to this unit's table.
     // Geometry snapshots and refused edits need the actual raw rate.
     if state.source_type == SourceType::Airspy {
-        state.configured_sample_rate = state.sample_rate;
+        state.rates.configured = state.sample_rate;
         state.gain.reopen_required = false;
     }
     state.iq_loss.open(state.source_id, dsp_tx, (state.clock)());
     if state.source_type == SourceType::RtlTcp {
-        state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
-        state.rtl_tcp_poll_at = std::time::Instant::now();
+        state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
+        state.rtl_tcp.poll_at = std::time::Instant::now();
     }
     state.source = Some(source);
     bias::opened(state, dsp_tx);
