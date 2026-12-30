@@ -37,7 +37,7 @@ impl Visit {
         hang_ms: u32,
     ) -> Self {
         let (mut rig, _, signal) = receiver_at(f64::from(RATE));
-        rig.state.iq_buf.truncate(READ_LEN);
+        rig.state.bufs.iq.truncate(READ_LEN);
         rig.command(UiToDsp::SetVoiceSquelchMode(device));
         let (tx, transcript) = mpsc::sync_channel(512);
         rig.command(UiToDsp::EnableTranscription(tx));
@@ -80,7 +80,7 @@ impl Visit {
             self.read_muted();
             let state = &self.rig.state;
             assert!(!matches!(
-                state.scanner.state(),
+                state.scan.scanner.state(),
                 ScannerState::Listening | ScannerState::Hanging
             ));
             if state.center_freq.to_bits() != center {
@@ -278,7 +278,7 @@ fn continuous_carrier_gets_the_voice_hold_then_exactly_the_configured_hang() {
         })
         .expect("speech hold should expire");
     assert!((50..=60).contains(&closed), "closed on read {closed}");
-    assert_eq!(scan.rig.state.scanner.state(), ScannerState::Hanging);
+    assert_eq!(scan.rig.state.scan.scanner.state(), ScannerState::Hanging);
     assert_silence(&scan.rig.state);
     // Auto Break needs the post-gate tail of the same transmission.
     // No second open or unfiltered audio may accompany that tail.
@@ -305,7 +305,7 @@ fn reply(audio: Modulation) -> Visit {
     let elapsed = (1..=15)
         .find(|_| {
             read_block(&mut scan.rig);
-            scan.rig.state.scanner.state() == ScannerState::Hanging
+            scan.rig.state.scan.scanner.state() == ScannerState::Hanging
         })
         .expect("carrier dropped");
     for _ in 0..3 {

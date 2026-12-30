@@ -184,7 +184,7 @@ fn queued_unit_change_cannot_power_the_still_open_board() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(11));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(11));
     let writes = attach(&mut state, &tx, RecordingSource::default());
     handle_command(
         &mut state,
@@ -205,7 +205,7 @@ fn hot_switch_reports_failed_cleanup_even_if_the_new_source_fails_to_open() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(11));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(11));
     state.bias.preferences.airspy.insert(airspy_serial(11));
     let writes = attach(
         &mut state,
@@ -308,11 +308,11 @@ fn stop_before_off_revokes_only_the_displayed_unit_and_never_writes_to_its_repla
         .preferences
         .airspy
         .extend([42, 43].map(airspy_serial));
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(42));
     attach(&mut state, &tx, RecordingSource::default());
     let receiver = status(&rx);
     handle_command(&mut state, &tx, UiToDsp::Stop);
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(43));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(43));
     let writes = attach(&mut state, &tx, RecordingSource::default());
     handle_command(
         &mut state,
@@ -361,7 +361,7 @@ fn startup_cleanup_failure_identifies_the_receiver_and_preserves_the_start_error
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(42));
     let mut source = RecordingSource {
         start_error: Some(sdr_types::SourceError::StartCleanupFailed {
             start: "RX failed".into(),

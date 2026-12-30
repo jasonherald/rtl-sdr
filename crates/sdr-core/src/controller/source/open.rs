@@ -217,7 +217,7 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
         // before start() can claim the first available receiver.
         SourceType::Airspy => {
             let mut source = sdr_source_airspy::AirspySource::new();
-            if let AirspyUnit::Serial(serial) = state.airspy_unit {
+            if let AirspyUnit::Serial(serial) = state.airspy.unit {
                 source.set_device_serial(Some(serial));
             }
             Box::new(source)

@@ -23,14 +23,14 @@ fn retuning() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
         UiToDsp::UpdateScannerChannels(vec![channel]),
     );
     handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
-    assert_eq!(state.scanner.state(), ScannerState::Retuning);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Retuning);
     (state, tx, rx)
 }
 
 /// Run `READS` full blocks of silence through the controller.
 fn read_blocks(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
-    let full = state.iq_buf.len();
+    let full = state.bufs.iq.len();
     for _ in 0..READS {
         state.source = Some(Box::new(RecordingSource {
             next_read: Some(Ok(ReadOutcome::from_count(full))),
@@ -48,7 +48,7 @@ fn a_demodulated_block_feeds_the_scanner_tick() {
 
     read_blocks(&mut state, &tx);
 
-    assert_ne!(state.scanner.state(), ScannerState::Retuning);
+    assert_ne!(state.scan.scanner.state(), ScannerState::Retuning);
 }
 
 /// A VFO whose output cannot fit the buffer the controller sizes for it.
@@ -73,13 +73,13 @@ fn a_vfo_failure_skips_the_scanner_tick() {
     for _ in 0..READS {
         // Install the failing VFO before every read, in case the block
         // before it rebuilt the signal path.
-        state.vfo = Some(oversized_vfo(&state));
+        state.channel.vfo = Some(oversized_vfo(&state));
         state.source = Some(Box::new(RecordingSource {
-            next_read: Some(Ok(ReadOutcome::from_count(state.iq_buf.len()))),
+            next_read: Some(Ok(ReadOutcome::from_count(state.bufs.iq.len()))),
             ..Default::default()
         }));
         process_iq_block(&mut state, &tx, &fft);
     }
 
-    assert_eq!(state.scanner.state(), ScannerState::Retuning);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Retuning);
 }

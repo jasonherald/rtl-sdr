@@ -159,7 +159,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
             );
             state.rates.configured = snapshot.source_rate_hz;
             state.center_freq = snapshot.center_freq_hz;
-            state.vfo_offset = snapshot.vfo_offset_hz;
+            state.channel.vfo_offset = snapshot.vfo_offset_hz;
             // sample_rate stays at whatever apply_acars_geometry
             // last wrote (likely the airband rate from the
             // best-effort re-engage). It'll be overwritten on

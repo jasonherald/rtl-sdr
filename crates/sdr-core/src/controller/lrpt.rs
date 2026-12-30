@@ -71,7 +71,7 @@ impl Default for State {
 /// Takes the decoder + image references directly (rather than
 /// `&mut DspState`) so the call site can hold a live borrow of
 /// `radio_input` — which itself points into a separate state
-/// field (`vfo_buf` or `processed_buf`) — without violating
+/// field (`channel.vfo_buf` or `bufs.processed`) — without violating
 /// borrow-disjointness.
 pub(super) fn lrpt_decode_tap(
     decoder_slot: &mut Option<LrptDecoder>,

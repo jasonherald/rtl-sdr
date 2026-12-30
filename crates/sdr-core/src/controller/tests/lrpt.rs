@@ -12,7 +12,7 @@ fn lrpt_locked_filter_preserves_a_tone_near_the_passband_edge() {
     );
     for bw in [108_000.0, 72_000.0] {
         handle_command(&mut state, &tx, UiToDsp::SetBandwidth(bw));
-        assert!((state.bandwidth - 144_000.0).abs() < f64::EPSILON);
+        assert!((state.channel.bandwidth - 144_000.0).abs() < f64::EPSILON);
     }
     let echoes: Vec<_> = rx
         .try_iter()
@@ -34,6 +34,7 @@ fn lrpt_locked_filter_preserves_a_tone_near_the_passband_edge() {
         .collect();
     let mut output = vec![Complex::default(); tone.len()];
     let n = state
+        .channel
         .vfo
         .as_mut()
         .unwrap()
@@ -60,7 +61,7 @@ fn lrpt_scanner_obeys_fixed_bandwidth_and_nfm_stays_adjustable() {
             voice_squelch: None,
         };
         apply_scanner_commands(&mut state, &tx, vec![hop]);
-        assert!((state.bandwidth - 144_000.0).abs() < f64::EPSILON);
+        assert!((state.channel.bandwidth - 144_000.0).abs() < f64::EPSILON);
     }
     handle_command(
         &mut state,
@@ -68,7 +69,7 @@ fn lrpt_scanner_obeys_fixed_bandwidth_and_nfm_stays_adjustable() {
         UiToDsp::SetDemodMode(sdr_types::DemodMode::Nfm),
     );
     handle_command(&mut state, &tx, UiToDsp::SetBandwidth(12_000.0));
-    assert!((state.bandwidth - 12_000.0).abs() < f64::EPSILON);
+    assert!((state.channel.bandwidth - 12_000.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -471,7 +472,7 @@ fn lrpt_scanner_event_reports_the_locked_filter_only_for_the_current_mode() {
             name: "test".into(),
             frequency_hz: 137_900_000,
         };
-        state.scanner_channels = vec![sdr_scanner::ScannerChannel {
+        state.scan.channels = vec![sdr_scanner::ScannerChannel {
             key: key.clone(),
             demod_mode: mode,
             bandwidth: 12_500.0,

@@ -26,7 +26,7 @@ pub(super) fn acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, proces
             state.sample_rate,
             state.center_freq,
             state.acars.region.channels(),
-            &state.processed_buf[..processed_count],
+            &state.bufs.processed[..processed_count],
             dsp_tx,
             &state.acars.outputs,
         );
@@ -81,7 +81,7 @@ pub(super) fn orbcomm(
             &mut state.orbcomm.geometry,
             state.frontend.effective_sample_rate(),
             state.center_freq,
-            &state.processed_buf[..processed_count],
+            &state.bufs.processed[..processed_count],
             &mut state.orbcomm.events_buf,
             dsp_tx,
         );

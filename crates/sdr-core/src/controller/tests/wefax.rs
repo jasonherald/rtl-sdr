@@ -29,10 +29,10 @@ fn wefax_test_state() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToU
 fn drive_silent_audio_block(state: &mut DspState) -> usize {
     let iq_input = vec![Complex::default(); SILENT_IQ_BLOCK_LEN];
     let max_out = state.radio.max_output_samples(iq_input.len());
-    state.audio_buf.resize(max_out, Stereo::default());
+    state.bufs.audio.resize(max_out, Stereo::default());
     state
         .radio
-        .process(&iq_input, &mut state.audio_buf)
+        .process(&iq_input, &mut state.bufs.audio)
         .unwrap()
 }
 
@@ -42,9 +42,9 @@ fn wefax_center_carrier_never_signals_a_fax_to_auto_catch() {
     // At the published frequency a fixed IQ phasor becomes a 1900 Hz tone.
     let iq = vec![Complex::new(0.5, 0.0); SILENT_IQ_BLOCK_LEN];
     let max_out = state.radio.max_output_samples(iq.len());
-    state.audio_buf.resize(max_out, Stereo::default());
+    state.bufs.audio.resize(max_out, Stereo::default());
     for _ in 0..20 {
-        let count = state.radio.process(&iq, &mut state.audio_buf).unwrap();
+        let count = state.radio.process(&iq, &mut state.bufs.audio).unwrap();
         wefax_decode_tap(&mut state, &tx, count);
     }
     assert!(state.wefax.mono_buf.iter().any(|s| s.abs() > 0.01));
@@ -96,7 +96,7 @@ fn set_up_phasing_replay(state: &mut DspState, path: &std::path::Path) {
         false,
     )
     .unwrap();
-    state.iq_buf.truncate(SILENT_IQ_BLOCK_LEN);
+    state.bufs.iq.truncate(SILENT_IQ_BLOCK_LEN);
 }
 
 fn check_live_rows(events: &[DspToUi], chart: &sdr_radio::wefax_image::WefaxSnapshot) {

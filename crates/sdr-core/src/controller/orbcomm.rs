@@ -423,7 +423,7 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 ///
 /// Called both from the `SetOrbcommEnabled(false)` dispatch and from
 /// `cleanup()` (source stop) — the restore is a pure `state.frontend`
-/// / `state.vfo` rebuild that never touches `state.source`, so it has
+/// / `state.channel.vfo` rebuild that never touches `state.source`, so it has
 /// no ordering dependency on whether the source is still open. ACARS
 /// runs its own equivalent (`apply_acars_geometry`) before
 /// `source.stop()` for a different reason (it retunes the LIVE

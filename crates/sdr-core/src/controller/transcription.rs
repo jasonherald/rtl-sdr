@@ -18,7 +18,7 @@ pub(super) struct State {
     /// Last known squelch gate state, used by the TRANSCRIPTION audio
     /// tap to decide when to emit `TranscriptionInput::SquelchOpened`
     /// / `SquelchClosed` edge messages. Independent of
-    /// `scanner_squelch` so toggling the transcription tap (which
+    /// `scan.squelch` so toggling the transcription tap (which
     /// resets this tracker) doesn't fire a spurious scanner edge on
     /// the next block. Per `CodeRabbit` round 1 on PR #558.
     pub(super) squelch_was_open: bool,
@@ -81,7 +81,7 @@ pub(super) fn handle_enable_transcription(
     // offline Auto Break state machine would stay in Idle and
     // drop the entire current transmission until the next
     // open/close cycle. The SCANNER tracker
-    // (`scanner_squelch`) is intentionally NOT reset here:
+    // (`scan.squelch`) is intentionally NOT reset here:
     // doing so used to fire a spurious `ScannerEvent::SquelchEdge`
     // on the next block once the mutex was removed (the two
     // are now designed to coexist). Per CodeRabbit round 1 on
@@ -223,7 +223,7 @@ pub(super) fn send_cluster(state: &mut DspState, audible: bool, audio: &[sdr_typ
 }
 
 pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
-    let open = open && !state.scanner_muted && !state.scanner_retune_failed;
+    let open = open && !state.scan.muted && !state.scan.retune_failed;
     if !ready(
         state,
         open,
@@ -233,10 +233,10 @@ pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
     }
     // Keep the real post-close tail for Auto Break on the same channel.
     // Never feed settle transients, idle dwell or a rejected tune to ASR.
-    if state.scanner_retune_failed || (state.scanner_muted && !state.scanner.is_transcript_tail()) {
+    if state.scan.retune_failed || (state.scan.muted && !state.scan.scanner.is_transcript_tail()) {
         return;
     }
-    let samples = state.audio_buf[..count]
+    let samples = state.bufs.audio[..count]
         .iter()
         .flat_map(|s| [s.l, s.r])
         .collect();

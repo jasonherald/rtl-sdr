@@ -81,7 +81,7 @@ fn panel_uses_confirmed_nfm_ownership_for_pre_volume_asr_and_manual_return() {
     rig.read(Input::Upper);
     assert!(matches!(worker.try_recv(), Ok(SquelchOpened)));
     assert!(matches!(worker.try_recv(), Ok(Samples(pcm)) if pcm.iter().any(|s| s.abs()>PCM_FLOOR)));
-    assert!(rig.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+    assert!(rig.state.bufs.audio.iter().all(|s| *s == Stereo::default()));
     for _ in 0..MAX_PROBE_READS {
         rig.read(Input::Quiet);
     }
@@ -139,16 +139,16 @@ fn mid_call_attachment_and_backpressure_cannot_mix_visits() {
     rig.read(Input::Upper);
     assert!(matches!(worker.try_recv(), Ok(Samples(_))));
     rig.command(UiToDsp::DisableTranscription);
-    assert!(rig.state.cluster.is_some());
+    assert!(rig.state.scan.cluster.is_some());
     rig.command(UiToDsp::LockoutScannerChannel(bookmark(OFFSET).key));
-    assert!(rig.state.scanner.is_locked_out(&bookmark(OFFSET).key));
+    assert!(rig.state.scan.scanner.is_locked_out(&bookmark(OFFSET).key));
     assert!(matches!(
         rig.statuses().as_slice(),
         [ClusterStatus::Owner(None), ClusterStatus::Window { .. }]
     ));
     rig.confirm_call(Input::Lower, -OFFSET);
     rig.command(UiToDsp::LockoutScannerChannel(bookmark(-OFFSET).key));
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(
         rig.ui
             .try_iter()
@@ -169,8 +169,8 @@ fn mixed_list_falls_back_as_a_whole_but_never_after_a_failed_tune() {
     assert!(
         matches!(rig.statuses().as_slice(), [ClusterStatus::Sequential(reason)] if reason.contains("NFM"))
     );
-    assert!(rig.state.scanner.is_enabled());
-    assert_eq!(rig.state.scanner_channels.len(), 2);
+    assert!(rig.state.scan.scanner.is_enabled());
+    assert_eq!(rig.state.scan.channels.len(), 2);
     // No attempted hardware confirmation. Only the normal first
     // Sequential hop may have reached the deferred tune interface.
     assert!(rig.tunes.try_recv().is_err());
@@ -178,7 +178,7 @@ fn mixed_list_falls_back_as_a_whole_but_never_after_a_failed_tune() {
         hops.try_iter().collect::<Vec<_>>(),
         [f64::from(CENTER.strict_add_signed(-OFFSET))]
     );
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
 
     let mut rig = Rig::new(Some(SourceError::TuneFailed("refused".into())));
     rig.bookmarks(vec![bookmark(OFFSET)]);

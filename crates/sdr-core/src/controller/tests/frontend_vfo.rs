@@ -18,9 +18,9 @@ fn set_vfo_offset_is_clamped_to_half_effective_rate() {
         UiToDsp::SetVfoOffset(half * OVERSHOOT_FACTOR),
     );
     assert!(
-        (state.vfo_offset - half).abs() < f64::EPSILON,
+        (state.channel.vfo_offset - half).abs() < f64::EPSILON,
         "offset must clamp to +effective/2, got {}",
-        state.vfo_offset
+        state.channel.vfo_offset
     );
     let events = drain(&dsp_rx);
     assert!(
@@ -35,7 +35,7 @@ fn set_vfo_offset_is_clamped_to_half_effective_rate() {
         &dsp_tx,
         UiToDsp::SetVfoOffset(-half * OVERSHOOT_FACTOR),
     );
-    assert!((state.vfo_offset + half).abs() < f64::EPSILON);
+    assert!((state.channel.vfo_offset + half).abs() < f64::EPSILON);
 }
 
 /// #699 (CR round 1) — an offset that was reachable can become
@@ -50,7 +50,7 @@ fn decimation_change_reclamps_vfo_offset_and_echoes() {
     handle_command(&mut state, &dsp_tx, UiToDsp::SetDecimation(DECIM_START));
     let wide_half = state.frontend.effective_sample_rate() / 2.0;
     handle_command(&mut state, &dsp_tx, UiToDsp::SetVfoOffset(wide_half));
-    assert!((state.vfo_offset - wide_half).abs() < f64::EPSILON);
+    assert!((state.channel.vfo_offset - wide_half).abs() < f64::EPSILON);
     let _ = drain(&dsp_rx);
 
     handle_command(&mut state, &dsp_tx, UiToDsp::SetDecimation(DECIM_NARROW));
@@ -60,9 +60,9 @@ fn decimation_change_reclamps_vfo_offset_and_echoes() {
         "test premise: decimation narrowed the span"
     );
     assert!(
-        (state.vfo_offset - narrow_half).abs() < f64::EPSILON,
+        (state.channel.vfo_offset - narrow_half).abs() < f64::EPSILON,
         "offset must re-clamp to the new ±effective/2, got {}",
-        state.vfo_offset
+        state.channel.vfo_offset
     );
     let events = drain(&dsp_rx);
     assert!(
@@ -81,17 +81,17 @@ fn rebuild_vfo_failure_leaves_state_untouched() {
     let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx).unwrap();
     rebuild_vfo(&mut state).unwrap();
-    state.vfo_offset = UNREACHABLE_OFFSET_HZ;
-    state.bandwidth = 0.0; // RxVfo::new rejects a zero-width channel
+    state.channel.vfo_offset = UNREACHABLE_OFFSET_HZ;
+    state.channel.bandwidth = 0.0; // RxVfo::new rejects a zero-width channel
     assert!(
         rebuild_vfo(&mut state).is_err(),
         "test premise: rebuild fails"
     );
     assert!(
-        (state.vfo_offset - UNREACHABLE_OFFSET_HZ).abs() < f64::EPSILON,
+        (state.channel.vfo_offset - UNREACHABLE_OFFSET_HZ).abs() < f64::EPSILON,
         "a failed rebuild must not clamp the stored offset"
     );
-    assert!(state.vfo.is_some(), "the previous VFO must survive");
+    assert!(state.channel.vfo.is_some(), "the previous VFO must survive");
 }
 
 /// #692 — the IQ-correction switch must not share state with DC blocking.
@@ -173,7 +173,7 @@ fn set_demod_mode_emits_bandwidth_changed_with_mode_default() {
         UiToDsp::SetDemodMode(sdr_types::DemodMode::Am),
     );
     let expected = state.radio.demod_config().default_bandwidth;
-    assert!((state.bandwidth - expected).abs() < f64::EPSILON);
+    assert!((state.channel.bandwidth - expected).abs() < f64::EPSILON);
     let events = drain(&dsp_rx);
     assert!(
         events.iter().any(
@@ -192,12 +192,12 @@ fn tune_resets_vfo_offset_and_echoes_it() {
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     rebuild_vfo(&mut state).unwrap();
     handle_command(&mut state, &dsp_tx, UiToDsp::SetVfoOffset(50_000.0));
-    assert!((state.vfo_offset - 50_000.0).abs() < f64::EPSILON);
+    assert!((state.channel.vfo_offset - 50_000.0).abs() < f64::EPSILON);
     let _ = drain(&dsp_rx);
 
     handle_command(&mut state, &dsp_tx, tune_request(101_000_000.0));
     assert!(
-        state.vfo_offset.abs() < f64::EPSILON,
+        state.channel.vfo_offset.abs() < f64::EPSILON,
         "Tune must reset the engine VFO offset"
     );
     let events = drain(&dsp_rx);
@@ -215,7 +215,7 @@ fn rebuild_vfo_creates_vfo_and_sets_radio_rate() {
     let mut state = DspState::new(dsp_tx).unwrap();
     // Simulate what open_source does: frontend is already built at default rate.
     rebuild_vfo(&mut state).unwrap();
-    assert!(state.vfo.is_some());
+    assert!(state.channel.vfo.is_some());
 }
 
 #[test]
@@ -228,12 +228,12 @@ fn rebuild_vfo_after_mode_switch_changes_rates() {
     // Switch to WFM — IF rate 250 kHz
     state.radio.set_mode(sdr_types::DemodMode::Wfm).unwrap();
     rebuild_vfo(&mut state).unwrap();
-    assert!(state.vfo.is_some());
+    assert!(state.channel.vfo.is_some());
 
     // Switch to NFM — IF rate 50 kHz (different from WFM)
     state.radio.set_mode(sdr_types::DemodMode::Nfm).unwrap();
     rebuild_vfo(&mut state).unwrap();
-    assert!(state.vfo.is_some());
+    assert!(state.channel.vfo.is_some());
 }
 
 #[test]

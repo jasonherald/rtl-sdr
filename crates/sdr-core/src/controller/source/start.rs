@@ -201,7 +201,7 @@ fn acars_reassert_failed(
             // clamps it against the restored rate
             // and echoes the applied value once
             // (#699, CR round 3 on PR #787).
-            state.vfo_offset = snap.vfo_offset_hz;
+            state.channel.vfo_offset = snap.vfo_offset_hz;
             apply_acars_geometry(
                 state,
                 dsp_tx,
@@ -226,7 +226,7 @@ fn acars_reassert_failed(
         if let Some(snap) = &snapshot_clone {
             state.rates.configured = snap.source_rate_hz;
             state.center_freq = snap.center_freq_hz;
-            state.vfo_offset = snap.vfo_offset_hz;
+            state.channel.vfo_offset = snap.vfo_offset_hz;
         }
         tracing::error!("ACARS live-graph restore ALSO failed: {restore_err}");
     }

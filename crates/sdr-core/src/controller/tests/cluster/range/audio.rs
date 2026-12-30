@@ -22,7 +22,7 @@ fn verified_seventy_ms_opening_preserves_original_clock_gain_and_transcript() {
             call.start_sample + READ_LEN as u64
         );
         assert_eq!(call.target.frequency_hz, UPPER);
-        let speaker = rig.state.audio_buf.clone();
+        let speaker = rig.state.bufs.audio.clone();
         rig.read(Input::Upper);
         stop(&mut rig, 1);
         assert!(
@@ -62,7 +62,7 @@ fn blips_and_cancelled_verification_never_emit_calls_or_speech() {
             stop(&mut rig, 1);
         }
         assert!(rx.try_recv().is_err());
-        assert_eq!(rig.state.audio_buf.len(), 0);
+        assert_eq!(rig.state.bufs.audio.len(), 0);
         let events: Vec<_> = events.try_iter().map(|e| e.kind).collect();
         assert!(
             !events
@@ -99,7 +99,7 @@ fn feed(rig: &mut Rig, iq: &[Complex]) {
             break;
         }
         let (chunk, tail) = rest.split_at(n.min(rest.len()));
-        rig.state.processed_buf[..chunk.len()].copy_from_slice(chunk);
+        rig.state.bufs.processed[..chunk.len()].copy_from_slice(chunk);
         crate::controller::cluster::process(&mut rig.state, &rig.tx, chunk.len());
         rest = tail;
     }
@@ -196,7 +196,8 @@ fn asr_overrun_inserts_a_boundary_before_more_speech_and_worker_loss_keeps_audio
     assert!(rig.state.transcription.tx.is_none());
     assert!(
         rig.state
-            .audio_buf
+            .bufs
+            .audio
             .iter()
             .any(|frame| frame.l.abs() > PCM_FLOOR)
     );
@@ -216,8 +217,8 @@ fn a_full_queue_still_ends_the_hit_and_reports_failure() {
     assert!(
         matches!(changes.as_slice(), [.., Event::HitEnded {target, ..}, Event::Failed(reason)] if *target == hit.target && reason.contains("queue full"))
     );
-    assert!(rig.state.cluster.is_none() && rig.state.transcription.owner.is_none());
-    assert_eq!(rig.state.audio_buf.len(), 0);
+    assert!(rig.state.scan.cluster.is_none() && rig.state.transcription.owner.is_none());
+    assert_eq!(rig.state.bufs.audio.len(), 0);
 }
 
 #[test]
@@ -276,7 +277,7 @@ fn saturated_status_queue_preserves_an_accepted_lockout_before_terminal_failure(
     assert!(
         matches!(changes.as_slice(), [.., Event::HitEnded {target,..}, Event::LockedOut(UPPER), Event::Failed(reason)] if *target == hit.target && reason.contains("queue full"))
     );
-    assert!(rig.state.cluster.is_none() && rig.state.transcription.owner.is_none());
+    assert!(rig.state.scan.cluster.is_none() && rig.state.transcription.owner.is_none());
 }
 
 #[test]

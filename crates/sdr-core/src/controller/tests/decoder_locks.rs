@@ -367,7 +367,7 @@ fn an_orbcomm_release_whose_rebuild_fails_still_reports_the_committed_rate() {
     let _ = drain(&rx);
     // Only the VFO rebuild reads the bandwidth, and it cannot build a
     // channel filter with no width, so the ratio commits first.
-    state.bandwidth = 0.0;
+    state.channel.bandwidth = 0.0;
 
     handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(false));
 

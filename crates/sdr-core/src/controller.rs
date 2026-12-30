@@ -145,7 +145,7 @@ fn dsp_thread_main(
     };
 
     // Only this thread scans the real USB bus for Airspy units.
-    state.unit_scan = unit_scan::UnitScan::connected();
+    state.airspy.unit_scan = unit_scan::UnitScan::connected();
 
     run_controller(&mut state, &dsp_tx, &ui_rx, &fft_shared);
 }
@@ -279,14 +279,11 @@ enum WefaxHandoff {
 
 /// Mutable state owned by the DSP thread.
 ///
-/// This is a god-struct that holds every piece of DSP-thread state by
-/// design — the DSP thread owns everything exclusively. The
-/// `struct_excessive_bools` lint triggers at 4 bools (`running`,
-/// `scanner_muted`, `scanner_retune_failed`, `ctcss_was_sustained`,
-/// `voice_squelch_was_open`); splitting them
-/// into an enum state machine would be a significant refactor for
-/// zero runtime benefit, so suppress locally.
-#[allow(clippy::struct_excessive_bools)]
+/// It holds every piece of DSP-thread state by design: the DSP thread
+/// owns everything exclusively. Each feature keeps its own fields in a
+/// struct of its module (`state.sink`, `state.scan`, `state.acars`, …);
+/// the fields declared here directly are the signal chain and what
+/// several features read.
 struct DspState {
     source: Option<Box<dyn Source>>,
     frontend: IqFrontend,
@@ -300,18 +297,12 @@ struct DspState {
     sample_rate: f64,
     volume: f32,
 
-    // Persisted frontend settings (restored after rebuild)
     /// IQ conditioning that the user chose, applied again to every rebuilt front end.
     conditioning: source::Conditioning,
     /// FFT settings that the user chose, applied again to every rebuilt front end.
     fft: source::Fft,
-    /// Current channel bandwidth (persisted so VFO rebuilds use it, not mode default).
-    bandwidth: f64,
-
-    // RxVFO — frequency translation + resampling + channel filter
-    vfo: Option<RxVfo>,
-    vfo_buf: Vec<Complex>,
-    vfo_offset: f64,
+    /// The channel being received: its VFO, where it sits in the span, and its bandwidth.
+    channel: source::Channel,
 
     // Source type and configuration
     /// The sample rate of the next open, and the rate chosen for each kind of receiver.
@@ -328,92 +319,32 @@ struct DspState {
     file: source::File,
     /// Power preferences and acknowledgements for the current USB session.
     bias: bias::Power,
-    /// Lists the connected Airspy units on a thread of its own.
-    unit_scan: unit_scan::UnitScan,
+    /// The Airspy units that are connected, and the one to open next.
+    airspy: source::Airspy,
     /// Upconverter offset in Hz — replayed to the source on every
     /// open so the setting survives stop/start (#848 phase 4).
     converter_offset_hz: f64,
-    /// Selection for the next Airspy open.
-    airspy_unit: crate::messages::AirspyUnit,
     /// Settings of an RTL-SDR, replayed to the source on every open.
     rtl: source::Rtl,
     gain: gain::Preferences,
 
-    // Pre-allocated buffers
-    iq_buf: Vec<Complex>,
-    processed_buf: Vec<Complex>,
-    fft_buf: Vec<f32>,
-    audio_buf: Vec<Stereo>,
-
-    // Recording state
+    /// Buffers that every block reuses.
+    bufs: iq_block::Buffers,
     /// The WAV writers of the audio and IQ recordings that are running.
     recording: audio::Recording,
     iq_loss: iq_loss::Status,
     /// The time as the loss status sees it.
     clock: iq_loss::Clock,
-
     /// The transcription tap: its channel to the worker and what it has sent.
     transcription: transcription::State,
-
     /// The generic audio tap: its channel and its decimation phase.
     audio_tap: audio::Tap,
-
-    /// Last known squelch gate state, used by the SCANNER edge detector
-    /// to emit one `ScannerEvent::SquelchEdge` per transition instead
-    /// of one per audio chunk. Initialized to `Closed` (matches
-    /// `IfChain`'s initial closed state). Reset on tune / mode /
-    /// bandwidth boundaries so a fresh open at the new channel always
-    /// emits an Open edge. Per `CodeRabbit` round 1 on PR #558 — the
-    /// scanner ↔ transcription mutex removal exposed that the same
-    /// field used to be reset by `EnableTranscription` /
-    /// `DisableTranscription`, which now perturbs the scanner's edge
-    /// detection. The transcription tap has its own
-    /// `transcription.squelch_was_open` tracker below.
-    scanner_squelch: sdr_scanner::SquelchState,
-
-    /// Last observed CTCSS sustained-gate state, used to emit
-    /// `DspToUi::CtcssSustainedChanged` only on edges so the UI
-    /// status indicator can subscribe without the channel being
-    /// flooded at detector-window rate. Initialized to `false` to
-    /// match the detector's initial closed state.
-    ctcss_was_sustained: bool,
-
+    /// Both scan modes: the sequential scanner, a Cluster session, and what they share.
+    scan: scanner::State,
+    /// The last state of the CTCSS and voice-squelch gates that the UI was told.
+    gates: radio::Gates,
     /// Counters and the deadline of the periodic diagnostic log.
     diag: iq_block::Diagnostics,
-
-    /// Last observed voice-squelch open state. Mirrors the CTCSS
-    /// tracker pattern — we only emit edge events, and the UI
-    /// status indicator subscribes to those. The initial value
-    /// intentionally starts as `true` to match the `Off` default
-    /// (gate permanently open); the first real edge fires when
-    /// the user picks Syllabic or Snr and the fresh detector
-    /// reports closed.
-    voice_squelch_was_open: bool,
-
-    /// Scanner state machine. Fed sample ticks + squelch edges
-    /// from the IQ loop + UI command events from `handle_command`.
-    /// Emitted commands are applied inline via
-    /// `apply_scanner_commands`.
-    scanner: sdr_scanner::Scanner,
-    cluster: Option<cluster::Session>,
-    last_range_session: Option<u64>,
-    /// Cache of the last-pushed `ScannerChannel` list — read by
-    /// `emit_scanner_active_channel` when building the
-    /// `DspToUi::ScannerActiveChannelChanged` payload, since the
-    /// scanner itself emits only the `ChannelKey` and the UI
-    /// payload needs the full freq/demod/bandwidth/name tuple.
-    scanner_channels: Vec<sdr_scanner::ScannerChannel>,
-    /// Scanner-driven audio mute flag. Set by
-    /// `ScannerCommand::MuteAudio(true)` during Retuning /
-    /// Dwelling / Hanging phases, cleared on Listening entry.
-    /// When `true`, the audio-sink write path fills `audio_buf`
-    /// with silence in-place so the user hears nothing during
-    /// retune / no-activity windows while the DSP chain still
-    /// runs (squelch edges still fire → scanner state machine
-    /// stays live).
-    scanner_muted: bool,
-    /// Ignore carrier reports from the old tune until a hop succeeds.
-    scanner_retune_failed: bool,
 
     /// NOAA APT decode tap: its decoder and scratch buffers.
     apt: apt::State,
@@ -432,23 +363,23 @@ struct DspState {
 impl DspState {
     /// Both scan modes own the receiver, including a paused sequential scan.
     fn scanner_active(&self) -> bool {
-        self.scanner.is_enabled() || self.cluster.is_some()
+        self.scan.scanner.is_enabled() || self.scan.cluster.is_some()
     }
 
-    // One flat struct literal initializing every controller field —
-    // splitting it would need Default impls the DSP members can't
-    // provide.
-    #[allow(clippy::too_many_lines)]
-    fn new(dsp_tx: mpsc::Sender<DspToUi>) -> Result<Self, String> {
-        let frontend = IqFrontend::new(
+    /// The front end of a new engine, before a source says its real rate.
+    fn default_frontend() -> Result<IqFrontend, String> {
+        IqFrontend::new(
             DEFAULT_SAMPLE_RATE,
             DEFAULT_DECIMATION,
             DEFAULT_FFT_SIZE,
             FftWindow::Nuttall,
             true, // DC blocking on by default
         )
-        .map_err(|e| format!("IqFrontend init: {e}"))?;
+        .map_err(|e| format!("IqFrontend init: {e}"))
+    }
 
+    fn new(dsp_tx: mpsc::Sender<DspToUi>) -> Result<Self, String> {
+        let frontend = Self::default_frontend()?;
         let radio =
             RadioModule::with_default_rate().map_err(|e| format!("RadioModule init: {e}"))?;
         let initial_bandwidth = radio.demod_config().default_bandwidth;
@@ -472,39 +403,25 @@ impl DspState {
             volume: 1.0,
             conditioning: source::Conditioning::new(),
             fft: source::Fft::new(),
-            bandwidth: initial_bandwidth,
-            vfo: None,
-            vfo_buf: Vec::new(),
-            vfo_offset: 0.0,
+            channel: source::Channel::new(initial_bandwidth),
             source_type: SourceType::RtlSdr,
             network: source::Network::new(),
             rtl_tcp: source::RtlTcp::new(),
             file: source::File::new(),
             bias: bias::Power::new(),
-            unit_scan: unit_scan::UnitScan::unavailable(),
+            airspy: source::Airspy::new(),
             converter_offset_hz: 0.0,
-            airspy_unit: crate::messages::AirspyUnit::default(),
             rtl: source::Rtl::new(),
             gain: gain::Preferences::default(),
-            iq_buf: vec![Complex::default(); IQ_READ_PAIRS],
-            processed_buf: vec![Complex::default(); IQ_READ_PAIRS],
-            fft_buf: vec![0.0; DEFAULT_FFT_SIZE],
-            audio_buf: Vec::new(),
+            bufs: iq_block::Buffers::new(),
             recording: audio::Recording::new(),
             iq_loss: iq_loss::Status::default(),
             clock: std::time::Instant::now,
             transcription: transcription::State::new(),
             audio_tap: audio::Tap::new(),
-            scanner_squelch: sdr_scanner::SquelchState::Closed,
-            ctcss_was_sustained: false,
-            voice_squelch_was_open: true,
+            scan: scanner::State::new(),
+            gates: radio::Gates::new(),
             diag: iq_block::Diagnostics::new(),
-            scanner: sdr_scanner::Scanner::new(),
-            cluster: None,
-            last_range_session: None,
-            scanner_channels: Vec::new(),
-            scanner_muted: false,
-            scanner_retune_failed: false,
             apt: apt::State::default(),
             lrpt: lrpt::State::default(),
             sstv: sstv::State::default(),

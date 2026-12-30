@@ -17,7 +17,7 @@ fn airspy_wefax_live_rate_change_decimates_the_selected_rate() {
 #[test]
 fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
     let (mut state, tx, rx) = wefax_chart_in_progress();
-    state.vfo_offset = -850.0;
+    state.channel.vfo_offset = -850.0;
     state.source = Some(Box::new(RecordingSource {
         reject_tune: true,
         ..Default::default()
@@ -39,7 +39,7 @@ fn wefax_rejected_tune_keeps_chart_until_successful_retry() {
         ]
     ));
     assert!((state.center_freq - 4_235_000.0).abs() < f64::EPSILON);
-    assert!((state.vfo_offset + 850.0).abs() < f64::EPSILON);
+    assert!((state.channel.vfo_offset + 850.0).abs() < f64::EPSILON);
     assert_wefax_chart(&state, true);
 
     state.source = Some(Box::new(RecordingSource::default()));
@@ -63,10 +63,10 @@ fn wefax_tune_compares_the_frequency_after_recentering() {
     let (mut state, tx, _rx) = wefax_chart_in_progress();
     handle_command(&mut state, &tx, tune_request(4_235_000.0));
     assert_wefax_chart(&state, true);
-    state.vfo_offset = -850.0;
+    state.channel.vfo_offset = -850.0;
     handle_command(&mut state, &tx, tune_request(4_234_150.0));
     assert_wefax_chart(&state, true);
-    state.vfo_offset = -850.0;
+    state.channel.vfo_offset = -850.0;
     handle_command(&mut state, &tx, tune_request(4_234_150.0));
     assert_wefax_chart(&state, false);
 }
@@ -99,7 +99,7 @@ fn wefax_scanner_hop_resets_only_on_success() {
         let hop = sdr_scanner::ScannerCommand::Retune {
             freq_hz: 9_110_000,
             demod_mode: sdr_types::DemodMode::Wefax,
-            bandwidth: state.bandwidth,
+            bandwidth: state.channel.bandwidth,
             ctcss: None,
             voice_squelch: None,
         };

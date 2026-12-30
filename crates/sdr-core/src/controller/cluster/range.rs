@@ -104,12 +104,13 @@ fn prepare(
     request: &mut RangeRequest,
 ) -> Result<(ReceiverGeometry, ClusterConfig, RangePlan), String> {
     if state
+        .scan
         .last_range_session
         .is_some_and(|id| id >= request.session)
     {
         return Err("Range Search request expired. Start a new session".into());
     }
-    state.last_range_session = Some(request.session);
+    state.scan.last_range_session = Some(request.session);
     let receiver = inspect_range(state).map_err(|e| e.to_string())?;
     if let Some(reason) = receiver.unavailable {
         return Err(reason);
@@ -194,7 +195,7 @@ fn begin(state: &mut DspState, tx: &Tx, mut search: Box<Search>) {
     match search.enter(state, tx, None) {
         Ok(continuity) => {
             super::handoff(state, tx);
-            state.cluster = Some(Session {
+            state.scan.cluster = Some(Session {
                 home,
                 continuity,
                 scan: Scan::Range(search),
@@ -236,10 +237,11 @@ impl Search {
         if self.identify_ctcss {
             receiver.enable_ctcss_tap();
         }
-        state.audio_buf.clear();
+        state.bufs.audio.clear();
         state
-            .audio_buf
-            .reserve(receiver.max_frames_per_read(state.iq_buf.len()));
+            .bufs
+            .audio
+            .reserve(receiver.max_frames_per_read(state.bufs.iq.len()));
         self.output.check()?;
         let center = window.center_hz as f64;
         let marker = match current {
@@ -283,8 +285,8 @@ impl Search {
             })
             .map_err(|e| e.to_string())?;
         result?;
-        if !state.audio_buf.is_empty() {
-            audio::play(state, tx, state.audio_buf.len());
+        if !state.bufs.audio.is_empty() {
+            audio::play(state, tx, state.bufs.audio.len());
         }
         if status.phase == Phase::Tuning {
             return self.enter(state, tx, None).map(Some);
@@ -318,7 +320,7 @@ impl Search {
         };
         if update.retired.is_some() {
             self.output.end(state, true)?;
-            state.audio_buf.clear();
+            state.bufs.audio.clear();
         }
         let status = update.status;
         if let Command::Lockout(target) = command {
@@ -354,11 +356,11 @@ impl Search {
 }
 
 pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, command: Command) {
-    let Some(mut session) = state.cluster.take() else {
+    let Some(mut session) = state.scan.cluster.take() else {
         return;
     };
     let Scan::Range(search) = &mut session.scan else {
-        state.cluster = Some(session);
+        state.scan.cluster = Some(session);
         return;
     };
     let result = search.control(
@@ -369,7 +371,7 @@ pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, comman
         &mut session.settle,
     );
     let terminal = matches!(search.sweep.status().phase, Phase::Stopped | Phase::Empty);
-    state.cluster = Some(session);
+    state.scan.cluster = Some(session);
     if let Err(error) = result {
         let _ = super::finish(state, tx, ClusterEvent::Failed(error));
     } else if terminal {
@@ -390,7 +392,7 @@ pub(in crate::controller) fn ready_to_read(state: &mut DspState, tx: &Tx) -> boo
     let Some(Session {
         scan: Scan::Range(search),
         ..
-    }) = &state.cluster
+    }) = &state.scan.cluster
     else {
         return true;
     };

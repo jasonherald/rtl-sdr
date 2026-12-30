@@ -40,7 +40,7 @@ fn airspy_pre_start_respects_agc_auto() {
 fn airspy_replay_applies_persisted_bias_tee() {
     let (dsp_tx, rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.airspy_unit = crate::messages::AirspyUnit::Serial(airspy_serial(123));
+    state.airspy.unit = crate::messages::AirspyUnit::Serial(airspy_serial(123));
     state.bias.preferences.airspy.insert(airspy_serial(123));
     let mut source = RecordingSource::default();
     let bias = std::sync::Arc::clone(&source.bias);
@@ -90,10 +90,10 @@ fn airspy_converter_keeps_entry_click_and_one_hz_nudge_in_rf_units() {
     handle_command(&mut state, &tx, tune_request(4_235_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(500.0));
     assert_eq!(state.center_freq, 4_235_000.0);
-    assert_eq!(state.center_freq + state.vfo_offset, 4_235_500.0);
+    assert_eq!(state.center_freq + state.channel.vfo_offset, 4_235_500.0);
     handle_command(&mut state, &tx, tune_request(4_235_501.0));
     assert_eq!(state.center_freq, 4_235_501.0);
-    assert_eq!(state.vfo_offset, 0.0);
+    assert_eq!(state.channel.vfo_offset, 0.0);
     assert_eq!(state.converter_offset_hz, 120_000_000.0);
     assert!(!rx.try_iter().any(|msg| matches!(msg, DspToUi::Error(_))));
 }
@@ -165,7 +165,7 @@ fn handle_command_routes_set_airspy_device_serial() {
         UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(airspy_serial(SERIAL))),
     );
     assert_eq!(
-        state.airspy_unit,
+        state.airspy.unit,
         crate::messages::AirspyUnit::Serial(airspy_serial(SERIAL))
     );
     handle_command(
@@ -174,7 +174,7 @@ fn handle_command_routes_set_airspy_device_serial() {
         UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::FirstAvailable),
     );
     assert_eq!(
-        state.airspy_unit,
+        state.airspy.unit,
         crate::messages::AirspyUnit::FirstAvailable
     );
 }

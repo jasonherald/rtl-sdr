@@ -10,7 +10,7 @@ const SLOW_RTL_RATE: f64 = 250_000.0;
 
 fn receiver() -> (Rig, Arc<AtomicUsize>, mpsc::Sender<replay::Burst>) {
     let (mut rig, cursor, signal) = receiver_at(f64::from(RATE));
-    rig.state.iq_buf.truncate(READ_LEN);
+    rig.state.bufs.iq.truncate(READ_LEN);
     (rig, cursor, signal)
 }
 
@@ -69,7 +69,7 @@ fn replay_tone(mode: Mode, tone_hz: Option<f64>, gate: CtcssMode, expect_audio: 
             assert_silence(&rig.state);
             assert!(
                 !matches!(
-                    rig.state.scanner.state(),
+                    rig.state.scan.scanner.state(),
                     ScannerState::Listening | ScannerState::Hanging
                 ),
                 "{mode:?} held at {} ms on {tone_hz:?}",
@@ -120,7 +120,7 @@ fn both_modes_pass_a_matching_call_and_do_not_delay_ungated_audio() {
 fn slow_rtl_visit(auto: bool, tone_hz: f64) -> (bool, usize) {
     let (mut rig, cursor, signal) = receiver_at(SLOW_RTL_RATE);
     configure(&mut rig, SLOW_RTL_RATE, SourceType::RtlSdr);
-    let full = rig.state.iq_buf.len();
+    let full = rig.state.bufs.iq.len();
     assert_eq!(full, 16_384);
     rig.state.radio.set_squelch_enabled(!auto);
     rig.state.radio.set_auto_squelch_enabled(auto);
@@ -156,7 +156,7 @@ fn slow_rtl_visit(auto: bool, tone_hz: f64) -> (bool, usize) {
             assert_eq!(owner, hz);
             assert!(rig.state.radio.if_chain().squelch_ready());
             assert!(rig.state.radio.ctcss_sustained());
-            assert_eq!(rig.state.scanner.state(), ScannerState::Listening);
+            assert_eq!(rig.state.scan.scanner.state(), ScannerState::Listening);
             return (true, elapsed);
         }
         assert_silence(&rig.state);
@@ -208,9 +208,9 @@ fn late_reply(mode: Mode, tone_hz: f64) -> (Rig, mpsc::Receiver<TranscriptionInp
         read_block(&mut rig);
     }
     if mode == Mode::Sequential {
-        assert_eq!(rig.state.scanner.state(), ScannerState::Hanging);
+        assert_eq!(rig.state.scan.scanner.state(), ScannerState::Hanging);
         assert!(!rig.state.radio.ctcss_sustained());
-        assert!(!rig.state.ctcss_was_sustained);
+        assert!(!rig.state.gates.ctcss_was_sustained);
     }
     signal
         .send(replay::Burst {
@@ -281,8 +281,8 @@ fn skipping_a_confirmed_tone_drops_its_dc_and_gate_history_on_the_quiet_neighbor
     for _ in 0..10 {
         read_block(&mut rig);
         assert_silence(&rig.state);
-        assert!(rig.state.scanner_muted);
+        assert!(rig.state.scan.muted);
     }
-    assert_eq!(rig.state.scanner.state(), ScannerState::Dwelling);
+    assert_eq!(rig.state.scan.scanner.state(), ScannerState::Dwelling);
     assert!(!rig.state.radio.if_chain().squelch_open());
 }

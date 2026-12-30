@@ -16,7 +16,7 @@ fn channel(name: &str) -> ChannelKey {
 fn receiver(tx: &mpsc::Sender<DspToUi>) -> DspState {
     let mut state = DspState::new(tx.clone()).unwrap();
     state.radio.set_mode(sdr_types::DemodMode::Nfm).unwrap();
-    state.audio_buf = vec![Stereo { l: 0.25, r: 0.5 }];
+    state.bufs.audio = vec![Stereo { l: 0.25, r: 0.5 }];
     state
 }
 
@@ -63,11 +63,11 @@ fn attaching_mid_call_preserves_owner_and_manual_reception_clears_it() {
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(Some(old))) if Arc::ptr_eq(&a, &old)));
     assert!(matches!(worker.try_recv(), Ok(SquelchOpened)));
     assert!(matches!(worker.try_recv(), Ok(Samples(pcm)) if pcm == [0.25, 0.5]));
-    state.scanner_muted = true;
+    state.scan.muted = true;
     send_block(&mut state, true, 1);
     assert!(matches!(worker.try_recv(), Ok(SquelchClosed)));
     assert!(worker.try_recv().is_err());
-    state.scanner_muted = false;
+    state.scan.muted = false;
     scanner::emit_scanner_active_channel(&mut state, &tx, None);
     send_block(&mut state, true, 1);
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
@@ -100,19 +100,19 @@ fn scanner_omits_settle_and_idle_audio_but_preserves_the_same_channel_tail() {
     handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(Some(a))) if a.name == "A"));
     send_block(&mut state, true, 1);
-    let cmds = state.scanner.handle_event(ScannerEvent::SampleTick {
+    let cmds = state.scan.scanner.handle_event(ScannerEvent::SampleTick {
         samples_consumed: SETTLE_MS,
         sample_rate_hz: std::num::NonZeroU32::new(1_000).unwrap(),
     });
     apply_scanner_commands(&mut state, &tx, cmds);
     send_block(&mut state, false, 1);
-    assert_eq!(state.scanner.state(), ScannerState::Dwelling);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Dwelling);
     assert!(worker.try_recv().is_err());
     scanner::deliver_carrier(&mut state, &tx, true);
     send_block(&mut state, true, 1);
     scanner::deliver_carrier(&mut state, &tx, false);
     send_block(&mut state, false, 1);
-    assert_eq!(state.scanner.state(), ScannerState::Hanging);
+    assert_eq!(state.scan.scanner.state(), ScannerState::Hanging);
     assert!(matches!(worker.try_recv(), Ok(SquelchOpened)));
     assert!(matches!(worker.try_recv(), Ok(Samples(_))));
     assert!(matches!(worker.try_recv(), Ok(SquelchClosed)));

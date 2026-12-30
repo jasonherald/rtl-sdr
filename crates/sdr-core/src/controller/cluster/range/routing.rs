@@ -219,7 +219,7 @@ impl Output {
         }
         self.end_sample = block.end_sample;
         transcription::send_cluster(state, audible, block.audio);
-        state.audio_buf.extend_from_slice(block.audio);
+        state.bufs.audio.extend_from_slice(block.audio);
         Ok(())
     }
 }

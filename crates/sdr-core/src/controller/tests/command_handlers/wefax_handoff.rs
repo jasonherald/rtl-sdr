@@ -184,8 +184,8 @@ fn wefax_pass_stops_an_existing_scanner_only_after_acceptance() {
         }));
         state.running = true;
         handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(true));
-        assert!(state.scanner.is_enabled());
+        assert!(state.scan.scanner.is_enabled());
         handle_command(&mut state, &tx, UiToDsp::TrySatelliteTune(137_900_000.0));
-        assert_eq!(state.scanner.is_enabled(), reject_tune);
+        assert_eq!(state.scan.scanner.is_enabled(), reject_tune);
     }
 }

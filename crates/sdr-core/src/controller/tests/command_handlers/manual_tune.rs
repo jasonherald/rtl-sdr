@@ -11,13 +11,13 @@ fn reject(
     let held = TuneRejection {
         requested_hz,
         center_hz: state.center_freq,
-        vfo_hz: state.vfo_offset,
+        vfo_hz: state.channel.vfo_offset,
     };
     handle_command(state, tx, tune_request(requested_hz));
     let events = drain(rx);
     assert_tune_reply(&events, Err(held));
     assert_eq!(state.center_freq.to_bits(), held.center_hz.to_bits());
-    assert_eq!(state.vfo_offset.to_bits(), held.vfo_hz.to_bits());
+    assert_eq!(state.channel.vfo_offset.to_bits(), held.vfo_hz.to_bits());
     events
 }
 
@@ -28,7 +28,7 @@ fn failed_rtl_tune_restores_and_reports_the_previous_center() {
         let mut state = DspState::new(tx.clone()).unwrap();
         state.source_type = SourceType::RtlSdr;
         state.center_freq = 100_000_000.0;
-        state.vfo_offset = 500.0;
+        state.channel.vfo_offset = 500.0;
         state.running = true;
         let source = RecordingSource {
             reject_tune: true,
@@ -66,7 +66,7 @@ fn rtl_tcp_accepts_a_queued_tune_but_refuses_an_invalid_converter_sum() {
     handle_command(&mut state, &tx, tune_request(7_000_000.0));
     assert_tune_reply(&drain(&rx), Ok(()));
     assert_eq!(state.center_freq.to_bits(), 7_000_000.0_f64.to_bits());
-    state.vfo_offset = -1_250.0;
+    state.channel.vfo_offset = -1_250.0;
     reject(&mut state, &tx, &rx, 4_200_000_000.0);
     assert!(state.running);
 }
@@ -82,7 +82,7 @@ fn rejected_tunes_leave_wefax_intact_and_airband_lock_prevents_a_write() {
         };
         let tunes = source.tunes.clone();
         state.source = Some(Box::new(source));
-        state.vfo_offset = -850.0;
+        state.channel.vfo_offset = -850.0;
         reject(&mut state, &tx, &rx, 6_340_500.0);
         assert_wefax_chart(&state, true);
         state.acars.pre_lock = Some(test_pre_lock_snapshot());

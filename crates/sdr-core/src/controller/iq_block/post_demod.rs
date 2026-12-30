@@ -38,7 +38,7 @@ pub(super) fn audio_block(
 fn publish_signal_level(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_count: usize) {
     // Compute signal level for SNR display (before volume).
     if audio_count > 0 {
-        let sum_sq: f32 = state.audio_buf[..audio_count]
+        let sum_sq: f32 = state.bufs.audio[..audio_count]
             .iter()
             .map(|s| s.l * s.l + s.r * s.r)
             .sum();
@@ -103,12 +103,12 @@ fn feed_audio_tap(state: &mut DspState, audio_count: usize) {
         // this depending on the carried phase, so
         // we truncate to the returned count
         // before sending.
-        let mono_cap = state.audio_buf[..audio_count]
+        let mono_cap = state.bufs.audio[..audio_count]
             .len()
             .div_ceil(sdr_dsp::convert::AUDIO_TAP_DECIMATION_FACTOR);
         let mut mono = vec![0.0_f32; mono_cap];
         match sdr_dsp::convert::stereo_48k_to_mono_16k(
-            &state.audio_buf[..audio_count],
+            &state.bufs.audio[..audio_count],
             &mut mono,
             &mut state.audio_tap.phase,
         ) {
@@ -163,7 +163,7 @@ fn record_audio(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_coun
     // matching the APT decoder tap (line ~2632)
     // which is also pre-volume.
     if let Some(writer) = &mut state.recording.audio_writer
-        && let Err(e) = writer.write_stereo(&state.audio_buf[..audio_count])
+        && let Err(e) = writer.write_stereo(&state.bufs.audio[..audio_count])
     {
         tracing::warn!("audio recording write error: {e}");
         state.recording.audio_writer = None;

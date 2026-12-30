@@ -5,7 +5,7 @@ use super::*;
 fn stopped_local_sink_reports_once_and_mutes_further_writes() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).expect("controller");
-    state.audio_buf.push(sdr_types::Stereo::default());
+    state.bufs.audio.push(sdr_types::Stereo::default());
     // Unstarted PipeWire sinks return NotRunning without opening a device.
     play(&mut state, &tx, 1);
     assert!(state.sink.offline);
@@ -25,7 +25,7 @@ fn network_sink_survives_transient_error_and_stops_once_on_disconnect() {
         .slot
         .start()
         .expect("ephemeral loopback listener");
-    state.audio_buf.push(sdr_types::Stereo::default());
+    state.bufs.audio.push(sdr_types::Stereo::default());
 
     handle_sink_error(
         &mut state,
@@ -39,7 +39,7 @@ fn network_sink_survives_transient_error_and_stops_once_on_disconnect() {
     handle_sink_error(&mut state, &tx, &SinkError::Disconnected);
     assert!(state.sink.offline);
     assert!(matches!(
-        state.sink.slot.write_samples(&state.audio_buf),
+        state.sink.slot.write_samples(&state.bufs.audio),
         Err(SinkError::NotRunning)
     ));
     assert!(matches!(

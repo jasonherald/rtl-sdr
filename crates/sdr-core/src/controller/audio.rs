@@ -471,6 +471,7 @@ fn recording_writer(
     };
     if scanning {
         let cmds = state
+            .scan
             .scanner
             .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
         apply_scanner_commands(state, dsp_tx, cmds);
@@ -493,7 +494,7 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
     // Apply volume with perceptual (power-law) scaling.
     // Quadratic curve maps the linear slider to perceived loudness.
     let vol = state.volume * state.volume;
-    for s in &mut state.audio_buf[..audio_count] {
+    for s in &mut state.bufs.audio[..audio_count] {
         s.l *= vol;
         s.r *= vol;
     }
@@ -505,8 +506,8 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
     // silence the PCM that reaches the audio device.
     // No allocation per block; `slice.fill` overwrites
     // existing contents.
-    if state.scanner_muted {
-        state.audio_buf[..audio_count].fill(sdr_types::Stereo::default());
+    if state.scan.muted {
+        state.bufs.audio[..audio_count].fill(sdr_types::Stereo::default());
     }
 
     // Send to the selected audio sink.
@@ -531,7 +532,7 @@ pub(super) fn play(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_c
         && let Err(e) = state
             .sink
             .slot
-            .write_samples(&state.audio_buf[..audio_count])
+            .write_samples(&state.bufs.audio[..audio_count])
     {
         handle_sink_error(state, dsp_tx, &e);
     }

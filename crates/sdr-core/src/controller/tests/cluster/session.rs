@@ -46,7 +46,7 @@ fn full_speech_queue_leaves_a_detectable_gap_without_stalling_the_speaker() {
     rig.acquire(&out, Input::Upper, 1);
     for _ in 0..3 {
         rig.read(Input::Upper);
-        assert!(rig.state.audio_buf.iter().any(|s| s.l.abs() > PCM_FLOOR));
+        assert!(rig.state.bufs.audio.iter().any(|s| s.l.abs() > PCM_FLOOR));
     }
     let first = out.speech.try_recv().unwrap();
     rig.read(Input::Upper);
@@ -55,7 +55,7 @@ fn full_speech_queue_leaves_a_detectable_gap_without_stalling_the_speaker() {
     assert_packet(&rig, &next, 1, 1.0);
     drop(out.speech);
     rig.read(Input::Upper);
-    assert!(rig.state.audio_buf.iter().any(|s| s.l.abs() > PCM_FLOOR));
+    assert!(rig.state.bufs.audio.iter().any(|s| s.l.abs() > PCM_FLOOR));
     assert!(out.events.try_recv().is_err());
 }
 
@@ -69,7 +69,7 @@ fn stopping_and_restarting_preserves_the_manual_path_and_rechecks_the_signal() {
         out.events.try_iter().collect::<Vec<_>>(),
         [ClusterEvent::Owner(None), ClusterEvent::Stopped]
     );
-    assert!(rig.state.cluster.is_none() && rig.state.running);
+    assert!(rig.state.scan.cluster.is_none() && rig.state.running);
     assert!(matches!(
         out.speech.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
@@ -94,9 +94,9 @@ fn disabled_squelch_only_dwells_on_a_continuous_carrier() {
     let out = rig.start(true);
     for _ in 0..MAX_PROBE_READS {
         rig.read(Input::Upper);
-        assert!(rig.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+        assert!(rig.state.bufs.audio.iter().all(|s| *s == Stereo::default()));
     }
-    assert_eq!(rig.state.audio_buf.len(), AUDIO_READ_FRAMES);
+    assert_eq!(rig.state.bufs.audio.len(), AUDIO_READ_FRAMES);
     assert!(matches!(
         out.events.try_recv(),
         Err(mpsc::TryRecvError::Empty)
@@ -124,7 +124,7 @@ fn stale_snapshot_unreachable_member_or_unverified_source_reject_before_tuning()
     for out in rejected {
         out.assert_rejected();
     }
-    assert!(rig.state.cluster.is_none() && rig.state.running);
+    assert!(rig.state.scan.cluster.is_none() && rig.state.running);
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -144,7 +144,7 @@ fn hardware_rejection_does_not_announce_a_session_and_failed_rollback_stops_rece
         let out = rig.request(|_| {});
         out.assert_rejected();
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert_eq!(rig.state.running, running);
         assert_eq!(rig.state.source.is_some(), running);
     }
@@ -165,7 +165,7 @@ fn source_loss_or_iq_gap_retires_the_owner_before_any_further_speech() {
             assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Stopped));
             assert!(!rig.state.running);
         }
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert!(matches!(
             out.speech.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
@@ -182,11 +182,11 @@ fn disconnected_owner_queue_blocks_later_audio_in_the_same_read() {
     // as several intervals of speech for the newly selected channel.
     for _ in 0..MAX_PROBE_READS {
         rig.read(Input::Burst);
-        if rig.state.cluster.is_none() {
+        if rig.state.scan.cluster.is_none() {
             break;
         }
     }
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(matches!(
         out.speech.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
@@ -217,7 +217,7 @@ fn another_scan_request_cannot_take_over_but_a_gate_edit_ends_the_window() {
         out.events.try_iter().collect::<Vec<_>>(),
         [ClusterEvent::Owner(None), ClusterEvent::Stopped]
     );
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(!rig.state.radio.if_chain().squelch_enabled());
     assert!(rig.tunes.try_recv().is_err());
 }

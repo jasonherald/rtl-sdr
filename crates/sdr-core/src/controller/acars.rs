@@ -12,7 +12,7 @@ pub(super) use state::State;
 /// ACARS decode tap. Mirrors `lrpt_decode_tap`'s shape: takes
 /// the bank slot, init-failed flag, current geometry, IQ
 /// buffer, and `dsp_tx` as separate parameters so the call
-/// site can hold a live borrow of `state.processed_buf`.
+/// site can hold a live borrow of `state.bufs.processed`.
 ///
 /// Lazy-init: on the first call with `bank.is_none()` and
 /// `*init_failed == false`, builds the `ChannelBank` from
@@ -152,7 +152,7 @@ pub(super) fn apply_acars_geometry(
 
     // Reset tune-dependent state. ACARS engage/disengage IS a
     // retune (forced to airband or restored to snapshot), so it
-    // must clear `scanner_squelch`, `transcription.squelch_was_open`,
+    // must clear `scan.squelch`, `transcription.squelch_was_open`,
     // and the auto-squelch floor — same contract as
     // `UiToDsp::Tune` / `SetDemodMode` / `SetBandwidth` /
     // scanner retune. Without this, the first squelch-edge on
@@ -251,7 +251,7 @@ pub(super) fn handle_acars_engage_failure(
 
     // Attempt rollback to snapshot tuning. Restore the offset first so
     // the rebuild clamps + echoes it against the restored rate (#699).
-    state.vfo_offset = snapshot.vfo_offset_hz;
+    state.channel.vfo_offset = snapshot.vfo_offset_hz;
     let rollback = apply_acars_geometry(
         state,
         dsp_tx,
@@ -268,7 +268,7 @@ pub(super) fn handle_acars_engage_failure(
         // state.
         state.rates.configured = snapshot.source_rate_hz;
         state.center_freq = snapshot.center_freq_hz;
-        state.vfo_offset = snapshot.vfo_offset_hz;
+        state.channel.vfo_offset = snapshot.vfo_offset_hz;
     }
 
     // Defensive: clear any partial ACARS session state. The
@@ -573,7 +573,7 @@ fn current_source_state(state: &DspState) -> crate::acars_airband_lock::CurrentS
     crate::acars_airband_lock::CurrentSourceState {
         source_rate_hz: state.rates.configured,
         center_freq_hz: state.center_freq,
-        vfo_offset_hz: state.vfo_offset,
+        vfo_offset_hz: state.channel.vfo_offset,
         source_type: state.source_type,
         frontend_decim: state.frontend.decim_ratio(),
         sample_rates_hz: open_source_rates(state).to_vec(),
@@ -705,7 +705,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // Restore the pre-engage offset BEFORE the geometry rebuild so
     // `rebuild_vfo` clamps it against the restored rate and echoes
     // the applied value once (#699, CR round 3 on PR #787).
-    state.vfo_offset = restore.target_vfo_offset_hz;
+    state.channel.vfo_offset = restore.target_vfo_offset_hz;
 
     // Try the restore FIRST, BEFORE tearing down the bank.
     // If `apply_acars_geometry` fails mid-flight, the
@@ -779,7 +779,7 @@ fn disengage_restore_failed(
         // teardown for next Start.
         state.rates.configured = snapshot.source_rate_hz;
         state.center_freq = snapshot.center_freq_hz;
-        state.vfo_offset = snapshot.vfo_offset_hz;
+        state.channel.vfo_offset = snapshot.vfo_offset_hz;
         // Force-clear ACARS session, ack Err + Ok(false)
         // so UI snaps the toggle off. Caller will tear
         // down the source per the TeardownNeeded contract.

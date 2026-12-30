@@ -43,7 +43,7 @@ fn one_command_from_each_group_reaches_its_handler() {
         "output group"
     );
     assert!(state.lrpt.image.is_none(), "imaging group");
-    assert!(state.scanner.is_enabled(), "scan group");
+    assert!(state.scan.scanner.is_enabled(), "scan group");
     assert_eq!(state.acars.region, AcarsRegion::Europe, "decoder group");
 }
 

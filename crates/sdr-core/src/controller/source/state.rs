@@ -1,10 +1,11 @@
 //! Settings that the engine keeps between sources: they are chosen while
 //! any source is selected and applied when a source of their kind is opened.
 
+use sdr_dsp::channel::RxVfo;
 use sdr_pipeline::iq_frontend::FftWindow;
-use sdr_types::RtlTcpConnectionState;
+use sdr_types::{Complex, RtlTcpConnectionState};
 
-use crate::controller::{DEFAULT_FFT_RATE, DEFAULT_SAMPLE_RATE};
+use crate::controller::{DEFAULT_FFT_RATE, DEFAULT_SAMPLE_RATE, unit_scan};
 
 /// IQ conditioning that the user chose, applied again to every rebuilt front end.
 pub(in crate::controller) struct Conditioning {
@@ -191,6 +192,46 @@ impl Rtl {
             tuner_gain_tenths_db: 0,
             tuner_gain_index: None,
             ppm_correction: 0,
+        }
+    }
+}
+
+/// The channel being received: its VFO, where it sits in the span, and its bandwidth.
+pub(in crate::controller) struct Channel {
+    /// Current channel bandwidth (persisted so VFO rebuilds use it, not mode default).
+    pub(in crate::controller) bandwidth: f64,
+    /// Frequency translation, resampling and the channel filter.
+    pub(in crate::controller) vfo: Option<RxVfo>,
+    pub(in crate::controller) vfo_buf: Vec<Complex>,
+    pub(in crate::controller) vfo_offset: f64,
+}
+
+impl Channel {
+    /// The state of a new engine, with the bandwidth of its demodulator.
+    pub(in crate::controller) fn new(bandwidth: f64) -> Self {
+        Self {
+            bandwidth,
+            vfo: None,
+            vfo_buf: Vec::new(),
+            vfo_offset: 0.0,
+        }
+    }
+}
+
+/// The Airspy units that are connected, and the one to open next.
+pub(in crate::controller) struct Airspy {
+    /// Lists the connected Airspy units on a thread of its own.
+    pub(in crate::controller) unit_scan: unit_scan::UnitScan,
+    /// Selection for the next Airspy open.
+    pub(in crate::controller) unit: crate::messages::AirspyUnit,
+}
+
+impl Airspy {
+    /// The state of a new engine.
+    pub(in crate::controller) fn new() -> Self {
+        Self {
+            unit_scan: unit_scan::UnitScan::unavailable(),
+            unit: crate::messages::AirspyUnit::default(),
         }
     }
 }

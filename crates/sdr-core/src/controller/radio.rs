@@ -7,18 +7,46 @@ use super::{
 };
 use sdr_types::DemodMode;
 
+/// The last state of the CTCSS and voice-squelch gates that the UI was told.
+pub(super) struct Gates {
+    /// Last observed CTCSS sustained-gate state, used to emit
+    /// `DspToUi::CtcssSustainedChanged` only on edges so the UI
+    /// status indicator can subscribe without the channel being
+    /// flooded at detector-window rate. Initialized to `false` to
+    /// match the detector's initial closed state.
+    pub(super) ctcss_was_sustained: bool,
+    /// Last observed voice-squelch open state. Mirrors the CTCSS
+    /// tracker pattern — we only emit edge events, and the UI
+    /// status indicator subscribes to those. The initial value
+    /// intentionally starts as `true` to match the `Off` default
+    /// (gate permanently open); the first real edge fires when
+    /// the user picks Syllabic or Snr and the fresh detector
+    /// reports closed.
+    pub(super) voice_squelch_was_open: bool,
+}
+
+impl Gates {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            ctcss_was_sustained: false,
+            voice_squelch_was_open: true,
+        }
+    }
+}
+
 /// Publish detector edges after processing audio or changing station.
 /// A retune can close a gate before the next IQ block arrives.
 pub(super) fn publish_squelch_status(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     let tone = state.radio.ctcss_sustained();
-    if tone != state.ctcss_was_sustained {
+    if tone != state.gates.ctcss_was_sustained {
         let _ = dsp_tx.send(DspToUi::CtcssSustainedChanged(tone));
-        state.ctcss_was_sustained = tone;
+        state.gates.ctcss_was_sustained = tone;
     }
     let voice = state.radio.voice_squelch_open();
-    if voice != state.voice_squelch_was_open {
+    if voice != state.gates.voice_squelch_was_open {
         let _ = dsp_tx.send(DspToUi::VoiceSquelchOpenChanged(voice));
-        state.voice_squelch_was_open = voice;
+        state.gates.voice_squelch_was_open = voice;
     }
 }
 
@@ -49,7 +77,7 @@ pub(super) fn handle_set_demod_mode(
         let _ = dsp_tx.send(DspToUi::Error(format!("Mode switch failed: {e}")));
     } else {
         // Reset bandwidth to the new mode's default.
-        state.bandwidth = state.radio.demod_config().default_bandwidth;
+        state.channel.bandwidth = state.radio.demod_config().default_bandwidth;
 
         // Auto-adjust decimation for the new demod's IF rate.
         let if_rate = state.radio.demod_config().if_sample_rate;
@@ -72,7 +100,7 @@ pub(super) fn handle_set_demod_mode(
         // VFO width track the engine instead of keeping the old
         // mode's value whenever it happens to fall inside the new
         // range. Same echo `SetBandwidth` already emits. Per #697.
-        let _ = dsp_tx.send(DspToUi::BandwidthChanged(state.bandwidth));
+        let _ = dsp_tx.send(DspToUi::BandwidthChanged(state.channel.bandwidth));
 
         // Notify the UI of the mode transition (edge detection — only
         // when the mode actually changed so idempotent refreshes do not
@@ -99,7 +127,7 @@ pub(super) fn handle_set_demod_mode(
         tracing::info!(
             target: "set_demod_mode",
             applied_mode = ?mode,
-            applied_bandwidth_hz = state.bandwidth,
+            applied_bandwidth_hz = state.channel.bandwidth,
             applied_if_sample_rate = state.radio.demod_config().if_sample_rate,
             "DSP_APPLIED"
         );
@@ -135,18 +163,18 @@ fn reset_mode_session_boundaries(
     // alignment instead of carrying a stale phase
     // from before the mode switch.
     state.audio_tap.phase = 0;
-    state.scanner_squelch = sdr_scanner::SquelchState::Closed;
+    state.scan.squelch = sdr_scanner::SquelchState::Closed;
     // Mode switch rebuilds the AF chain + CTCSS
     // detector + voice squelch — edge trackers
     // must match the new closed state.
-    state.ctcss_was_sustained = false;
+    state.gates.ctcss_was_sustained = false;
     // Voice squelch reset to closed in an active
     // mode; in Off mode it's still "open" so the
     // tracker should track whatever the AF chain
     // reports after the rebuild. Simpler to just
     // snapshot it here and let the next process
     // iteration emit an edge if anything changed.
-    state.voice_squelch_was_open = state.radio.voice_squelch_open();
+    state.gates.voice_squelch_was_open = state.radio.voice_squelch_open();
     let _ = dsp_tx.send(DspToUi::DemodModeChanged(mode));
 }
 
@@ -166,16 +194,16 @@ pub(super) fn handle_set_bandwidth(
     tracing::info!(target: "set_bandwidth", requested_hz = requested, "DSP_APPLY_REQUEST");
     on_tune_change(state);
     // Update the VFO channel filter first; only persist on success.
-    if let Some(vfo) = &mut state.vfo {
+    if let Some(vfo) = &mut state.channel.vfo {
         match vfo.set_bandwidth(bw) {
-            Ok(()) => state.bandwidth = bw,
+            Ok(()) => state.channel.bandwidth = bw,
             Err(e) => {
                 tracing::warn!("VFO bandwidth update failed: {e}");
                 let _ = dsp_tx.send(DspToUi::Error(format!("Bandwidth failed: {e}")));
             }
         }
     } else {
-        state.bandwidth = bw;
+        state.channel.bandwidth = bw;
     }
     // Also pass to the radio module (some demods use it internally).
     state.radio.set_bandwidth(bw);
@@ -185,7 +213,7 @@ pub(super) fn handle_set_bandwidth(
     tracing::info!(
         target: "set_bandwidth",
         requested_hz = requested,
-        applied_hz = state.bandwidth,
+        applied_hz = state.channel.bandwidth,
         "DSP_APPLIED"
     );
     // Notify UI so widgets that initiate bandwidth changes
@@ -194,7 +222,7 @@ pub(super) fn handle_set_bandwidth(
     // panel's bandwidth spin row. The `bandwidth_row`'s
     // own `set_value` path guards against feedback loops
     // via a `suppress_notify` flag on the UI side.
-    let _ = dsp_tx.send(DspToUi::BandwidthChanged(state.bandwidth));
+    let _ = dsp_tx.send(DspToUi::BandwidthChanged(state.channel.bandwidth));
 }
 
 pub(super) fn effective_bandwidth(state: &DspState, requested: f64) -> f64 {

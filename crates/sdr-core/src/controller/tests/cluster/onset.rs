@@ -12,16 +12,22 @@ impl Rig {
                 let packet = out.speech.try_recv().expect("first verified interval");
                 assert_eq!(packet.channel_index, 0);
                 assert_eq!(packet.samples.end - packet.samples.start, READ_LEN as u64);
-                assert_eq!(self.state.audio_buf.len(), 4 * AUDIO_READ_FRAMES);
+                assert_eq!(self.state.bufs.audio.len(), 4 * AUDIO_READ_FRAMES);
                 assert_eq!(
-                    &self.state.audio_buf[..AUDIO_READ_FRAMES],
+                    &self.state.bufs.audio[..AUDIO_READ_FRAMES],
                     packet.audio.as_slice()
                 );
                 assert!(packet.audio.iter().any(|s| s.l.abs() > PCM_FLOOR));
                 heard = true;
                 break;
             }
-            assert!(self.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+            assert!(
+                self.state
+                    .bufs
+                    .audio
+                    .iter()
+                    .all(|s| *s == Stereo::default())
+            );
             assert!(out.speech.try_recv().is_err());
         }
         assert!(heard, "fresh call failed to confirm");
@@ -37,7 +43,7 @@ fn verified_pre_roll_is_in_order_and_matches_pre_volume_speech() {
         out.events.try_recv(),
         Ok(ClusterEvent::Started { .. })
     ));
-    let capacity = rig.state.audio_buf.capacity();
+    let capacity = rig.state.bufs.audio.capacity();
     rig.command(UiToDsp::SetVolume(0.5));
     for _ in 0..10 {
         rig.read(Input::Quiet);
@@ -46,7 +52,7 @@ fn verified_pre_roll_is_in_order_and_matches_pre_volume_speech() {
         rig.read(Input::Upper);
         assert!(packets.try_recv().is_err());
         assert!(out.events.try_recv().is_err());
-        assert!(rig.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+        assert!(rig.state.bufs.audio.iter().all(|s| *s == Stereo::default()));
     }
     rig.read(Input::Upper);
     assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Owner(Some(1))));
@@ -57,9 +63,9 @@ fn verified_pre_roll_is_in_order_and_matches_pre_volume_speech() {
         if count == 1 {
             rig.read(Input::Upper);
         }
-        assert_eq!(rig.state.audio_buf.capacity(), capacity);
-        assert_eq!(rig.state.audio_buf.len(), count * AUDIO_READ_FRAMES);
-        for chunk in rig.state.audio_buf.as_chunks::<AUDIO_READ_FRAMES>().0 {
+        assert_eq!(rig.state.bufs.audio.capacity(), capacity);
+        assert_eq!(rig.state.bufs.audio.len(), count * AUDIO_READ_FRAMES);
+        for chunk in rig.state.bufs.audio.as_chunks::<AUDIO_READ_FRAMES>().0 {
             let packet = packets.try_recv().expect("one packet per interval");
             assert_eq!(packet.channel_index, 1);
             assert_eq!(packet.samples, next..next + READ_LEN as u64);
@@ -93,13 +99,13 @@ fn stopping_or_losing_iq_during_confirmation_discards_the_opening() {
             rig.command(UiToDsp::SetScannerEnabled(false));
             assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Stopped));
         }
-        assert!(rig.state.cluster.is_none());
+        assert!(rig.state.scan.cluster.is_none());
         assert!(out.events.try_recv().is_err());
         assert_eq!(out.speech.try_iter().count(), 0);
         let next = rig.start(false);
         for _ in 0..10 {
             rig.read(Input::Quiet);
-            assert!(rig.state.audio_buf.iter().all(|s| *s == Stereo::default()));
+            assert!(rig.state.bufs.audio.iter().all(|s| *s == Stereo::default()));
         }
         assert!(next.events.try_recv().is_err());
         assert!(next.speech.try_recv().is_err());

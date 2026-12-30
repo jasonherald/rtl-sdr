@@ -43,7 +43,7 @@ pub(super) use signal_path::{
 };
 pub(super) use start::{handle_start, handle_stop};
 use start::{send_start_epilogue, start_audio_sink};
-pub(super) use state::{Conditioning, Fft, File, Network, Rates, Rtl, RtlTcp};
+pub(super) use state::{Airspy, Channel, Conditioning, Fft, File, Network, Rates, Rtl, RtlTcp};
 pub(super) use switch::handle_set_source_type;
 pub(super) use tune::{
     commit_center_tune, handle_satellite_restore, handle_satellite_tune,

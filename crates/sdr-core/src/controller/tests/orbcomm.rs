@@ -210,7 +210,7 @@ fn enable_refused_while_scanner_enabled() {
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     handle_command(&mut state, &dsp_tx, UiToDsp::SetScannerEnabled(true));
     assert!(
-        state.scanner.is_enabled(),
+        state.scan.scanner.is_enabled(),
         "test setup: scanner must be running"
     );
     let prior_decim = state.frontend.decim_ratio();
@@ -259,7 +259,7 @@ fn scanner_enable_refused_while_orbcomm_enabled() {
     handle_command(&mut state, &dsp_tx, UiToDsp::SetScannerEnabled(true));
 
     assert!(
-        !state.scanner.is_enabled(),
+        !state.scan.scanner.is_enabled(),
         "scanner enable must be refused while Orbcomm is active"
     );
     let events = drain(&dsp_rx);

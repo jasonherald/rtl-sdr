@@ -6,7 +6,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     let (tx, _rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
+    state.airspy.unit = AirspyUnit::Serial(airspy_serial(42));
     state.bias.preferences.airspy.insert(airspy_serial(42));
     handle_command(&mut state, &tx, tune_request(100_000_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(-120_000_000.0));
@@ -92,7 +92,7 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
     state.center_freq = 130_000_000.0;
-    state.vfo_offset = -750.0;
+    state.channel.vfo_offset = -750.0;
     state.acars.pre_lock = Some(test_pre_lock_snapshot());
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
     let replies = drain(&rx);
@@ -113,7 +113,7 @@ fn airspy_tune_refused_by_airband_lock_reports_the_held_tune() {
             .any(|event| matches!(event, DspToUi::TuneResult { result: Ok(()), .. }))
     );
     assert_eq!(state.center_freq, 130_000_000.0);
-    assert_eq!(state.vfo_offset, -750.0);
+    assert_eq!(state.channel.vfo_offset, -750.0);
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
     state.center_freq = 100_000_000.0;
-    state.vfo_offset = 500.0;
+    state.channel.vfo_offset = 500.0;
     state.running = true;
     state.source = Some(Box::new(RecordingSource {
         reject_tune: true,
@@ -131,7 +131,7 @@ fn rejected_manual_tune_keeps_the_previous_center_and_vfo() {
     handle_command(&mut state, &tx, tune_request(107_000_000.0));
     assert!(state.running && state.source.is_some());
     assert_eq!(state.center_freq, 100_000_000.0);
-    assert_eq!(state.vfo_offset, 500.0);
+    assert_eq!(state.channel.vfo_offset, 500.0);
     assert!(rx.try_iter().any(|msg| matches!(
         msg,
         DspToUi::TuneResult {

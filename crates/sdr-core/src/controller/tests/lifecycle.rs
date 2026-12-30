@@ -6,11 +6,11 @@ fn dsp_state_creates_successfully() {
     let state = DspState::new(dsp_tx).unwrap();
     assert!(!state.running);
     assert!(state.source.is_none());
-    assert_eq!(state.iq_buf.len(), IQ_READ_PAIRS);
-    assert_eq!(state.fft_buf.len(), DEFAULT_FFT_SIZE);
+    assert_eq!(state.bufs.iq.len(), IQ_READ_PAIRS);
+    assert_eq!(state.bufs.fft.len(), DEFAULT_FFT_SIZE);
     // VFO starts as None (created on device open).
-    assert!(state.vfo.is_none());
-    assert!((state.vfo_offset - 0.0).abs() < f64::EPSILON);
+    assert!(state.channel.vfo.is_none());
+    assert!((state.channel.vfo_offset - 0.0).abs() < f64::EPSILON);
 }
 
 #[test]

@@ -66,7 +66,7 @@ pub(in crate::controller) fn handle_refresh_airspy_devices(
     state: &DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) {
-    state.unit_scan.request(dsp_tx);
+    state.airspy.unit_scan.request(dsp_tx);
 }
 
 /// Handler for `UiToDsp::SetDirectSampling`, extracted from `handle_command`
@@ -189,7 +189,7 @@ pub(in crate::controller) fn handle_set_airspy_unit(
     dsp_tx: &mpsc::Sender<DspToUi>,
     unit: AirspyUnit,
 ) {
-    state.airspy_unit = unit;
+    state.airspy.unit = unit;
     if state.source_type == SourceType::Airspy {
         bias::selection_changed(state, dsp_tx);
     }

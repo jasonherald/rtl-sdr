@@ -67,13 +67,13 @@ impl Power {
 /// Configure intent before RX. `AirspySource` verifies the board before
 /// applying it. A corrupt saved selection must never open a wildcard.
 pub(super) fn prepare_airspy(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
-    if state.airspy_unit == AirspyUnit::Invalid {
+    if state.airspy.unit == AirspyUnit::Invalid {
         return Err(
             "Invalid saved Airspy serial. Choose an Airspy Unit or First available.".into(),
         );
     }
     source
-        .set_bias_tee(state.bias.requested(state.airspy_unit))
+        .set_bias_tee(state.bias.requested(state.airspy.unit))
         .map_err(|e| e.to_string())
 }
 
@@ -83,8 +83,8 @@ pub(super) fn opened(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
     };
     match state.source_type {
         SourceType::Airspy => {
-            state.bias.live_unit = Some(state.airspy_unit);
-            state.bias.airspy_enabled = Some(state.bias.requested(state.airspy_unit));
+            state.bias.live_unit = Some(state.airspy.unit);
+            state.bias.airspy_enabled = Some(state.bias.requested(state.airspy.unit));
         }
         SourceType::RtlSdr => {
             let enabled = state.bias.select_rtl(source.rtl_serial());
@@ -119,13 +119,13 @@ fn publish(state: &DspState, tx: &mpsc::Sender<DspToUi>) {
     let enabled = match state.source_type {
         SourceType::RtlSdr => power.rtl_enabled,
         SourceType::Airspy if power.live_unit.is_some() => power.airspy_enabled,
-        SourceType::Airspy => Some(power.requested(state.airspy_unit)),
+        SourceType::Airspy => Some(power.requested(state.airspy.unit)),
         _ => return,
     };
     let _ = tx.send(DspToUi::BiasTeeStatus(BiasTeeStatus {
         generation: power.generation,
         source: state.source_type,
-        unit: power.live_unit.unwrap_or(state.airspy_unit),
+        unit: power.live_unit.unwrap_or(state.airspy.unit),
         live: state.source.is_some(),
         rtl_serial: power.rtl_target.clone(),
         enabled,
@@ -195,7 +195,7 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
 }
 
 fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
-    let unit = state.airspy_unit;
+    let unit = state.airspy.unit;
     let result = match (state.source.as_mut(), unit) {
         (Some(source), _) if state.bias.live_unit == Some(unit) => source.set_bias_tee(enabled),
         (None, AirspyUnit::Serial(_)) => Ok(()),
@@ -223,7 +223,7 @@ fn matches_session(state: &DspState, receiver: &BiasTeeStatus) -> bool {
         return false;
     }
     match state.source_type {
-        SourceType::Airspy => receiver.unit == state.bias.live_unit.unwrap_or(state.airspy_unit),
+        SourceType::Airspy => receiver.unit == state.bias.live_unit.unwrap_or(state.airspy.unit),
         SourceType::RtlSdr => receiver.rtl_serial == state.bias.rtl_target,
         _ => false,
     }
@@ -301,7 +301,7 @@ pub(super) fn receiver_label(state: &DspState) -> String {
     if state.source_type != SourceType::Airspy {
         return format!("{:?}", state.source_type);
     }
-    match state.bias.live_unit.unwrap_or(state.airspy_unit) {
+    match state.bias.live_unit.unwrap_or(state.airspy.unit) {
         AirspyUnit::Serial(sn) => format!("Airspy {sn:016X}"),
         _ => format!(
             "Airspy (First available, session {})",

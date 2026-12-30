@@ -85,7 +85,7 @@ fn configure(rig: &mut Rig, rate: f64, device: SourceType) {
     let state = &mut rig.state;
     state.sample_rate = rate;
     state.source_type = device;
-    state.vfo_offset = 0.0;
+    state.channel.vfo_offset = 0.0;
     let ratio = auto_decimation_ratio(rate, state.radio.demod_config().if_sample_rate);
     state.frontend = IqFrontend::new(rate, ratio, DEFAULT_FFT_SIZE, FftWindow::Nuttall, true)
         .expect("valid comparison frontend geometry");
@@ -166,8 +166,11 @@ fn start_scan(rig: &mut Rig, mode: Mode, channels: Vec<ScannerChannel>) {
             priority_interruption: false,
         },
     });
-    assert_eq!(rig.state.cluster.is_some(), mode == Mode::Cluster);
-    assert_eq!(rig.state.scanner.is_enabled(), mode == Mode::Sequential);
+    assert_eq!(rig.state.scan.cluster.is_some(), mode == Mode::Cluster);
+    assert_eq!(
+        rig.state.scan.scanner.is_enabled(),
+        mode == Mode::Sequential
+    );
 }
 
 // Linux scheduler time charged to this DSP test thread, excluding sleeps.
@@ -192,7 +195,7 @@ struct Measurement {
 // Check the final PCM directly, including sub-threshold samples and both
 // channels. A missing discovery or transcript owner cannot prove silence.
 fn assert_silence(state: &DspState) {
-    let written = &state.audio_buf[..state.diag.audio_frames_written as usize];
+    let written = &state.bufs.audio[..state.diag.audio_frames_written as usize];
     assert!(
         written.iter().all(|s| *s == sdr_types::Stereo::default()),
         "unexpected nonzero PCM in a negative control"
@@ -203,7 +206,7 @@ fn assert_silence(state: &DspState) {
 // The timestamp is when the block is ready for the sink (end of the read).
 fn audible_owner(state: &DspState) -> Option<u64> {
     let frames = state.diag.audio_frames_written as usize;
-    if !state.audio_buf[..frames]
+    if !state.bufs.audio[..frames]
         .iter()
         .any(|s| s.l.abs().max(s.r.abs()) > PCM_FLOOR)
     {
@@ -309,7 +312,7 @@ fn capture(
             assert_silence(&rig.state);
         } else if scene == Scene::Short {
             let n = rig.state.diag.audio_frames_written as usize;
-            result.active_frames += rig.state.audio_buf[..n]
+            result.active_frames += rig.state.bufs.audio[..n]
                 .iter()
                 .filter(|s| s.l.abs().max(s.r.abs()) > PCM_FLOOR)
                 .count();

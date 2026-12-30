@@ -29,7 +29,7 @@ fn reject_tune(state: &DspState, tx: &mpsc::Sender<DspToUi>, id: u64, freq: f64)
         result: Err(crate::messages::TuneRejection {
             requested_hz: freq,
             center_hz: state.center_freq,
-            vfo_hz: state.vfo_offset,
+            vfo_hz: state.channel.vfo_offset,
         }),
     });
 }
@@ -208,7 +208,7 @@ fn try_live_tune(
         return Err(SatelliteTuneError::Locked);
     }
     let source = state.source.as_mut().ok_or(SatelliteTuneError::NoSource)?;
-    if state.cluster.is_some() && state.source_type == SourceType::RtlSdr {
+    if state.scan.cluster.is_some() && state.source_type == SourceType::RtlSdr {
         // A rejected hardware write may restore the old frequency with a
         // new stream. A previously confirmed call cannot cross that gap.
         let before = source.read_segment();
@@ -221,7 +221,7 @@ fn try_live_tune(
     } else if let Err(error) = source.tune_now(freq) {
         // A rejected Airspy handoff may have restarted the stream
         // at the previous center. Its loss counters can be unchanged.
-        if state.cluster.is_some() {
+        if state.scan.cluster.is_some() {
             super::cluster::interrupted(state, dsp_tx, &error)?;
         }
         return Err(error.into());
@@ -229,7 +229,7 @@ fn try_live_tune(
     super::cluster::retire(state);
     // Manual WEFAX can coexist with an already active scanner. Stop
     // its dwell timer before another hop can supersede the pass tune.
-    if state.scanner.is_enabled() {
+    if state.scan.scanner.is_enabled() {
         super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
     }
     // A handoff starts a new chart even if the station did not change.
@@ -255,10 +255,10 @@ pub(super) fn reset_if_retuned(state: &mut DspState, previous_hz: f64, applied_h
 /// A center tune clears the old VFO. Return whether a nonzero offset
 /// changed so automatic callers can report it separately from UI replies.
 pub(in crate::controller) fn commit_center_tune(state: &mut DspState, freq: f64) -> bool {
-    reset_if_retuned(state, state.center_freq + state.vfo_offset, freq);
+    reset_if_retuned(state, state.center_freq + state.channel.vfo_offset, freq);
     on_tune_change(state);
     if state.center_freq.to_bits() != freq.to_bits() {
-        if state.scanner.is_enabled() {
+        if state.scan.scanner.is_enabled() {
             // After a long muted probe, the DC estimate from the previous
             // carrier can open the next bookmark past its 30 ms settle.
             state.frontend.reset_stream();
@@ -271,11 +271,11 @@ pub(in crate::controller) fn commit_center_tune(state: &mut DspState, freq: f64)
     // round 1) — `orbcomm_decode_tap` self-checks its tracked
     // geometry against the live `state.center_freq` every call and
     // rebuilds on a mismatch.
-    if state.vfo_offset == 0.0 {
+    if state.channel.vfo_offset == 0.0 {
         return false;
     }
-    state.vfo_offset = 0.0;
-    if let Some(vfo) = &mut state.vfo {
+    state.channel.vfo_offset = 0.0;
+    if let Some(vfo) = &mut state.channel.vfo {
         vfo.set_offset(0.0);
     }
     true
@@ -301,7 +301,7 @@ pub(in crate::controller) fn handle_set_vfo_offset(
     // range at a glance.
     let raw_rate = state.frontend.sample_rate();
     let effective_rate = state.frontend.effective_sample_rate();
-    let vfo_exists = state.vfo.is_some();
+    let vfo_exists = state.channel.vfo.is_some();
     // The spectrum spans the RAW rate but the VFO mixes at the
     // post-decimation rate: an offset beyond ±effective/2
     // wraps (`hz_to_rads` aliases it) and the user hears a
@@ -326,9 +326,9 @@ pub(in crate::controller) fn handle_set_vfo_offset(
         vfo_exists,
         "set VFO offset"
     );
-    reset_if_retuned(state, state.vfo_offset, offset);
-    state.vfo_offset = offset;
-    if let Some(vfo) = &mut state.vfo {
+    reset_if_retuned(state, state.channel.vfo_offset, offset);
+    state.channel.vfo_offset = offset;
+    if let Some(vfo) = &mut state.channel.vfo {
         vfo.set_offset(offset);
     }
 }

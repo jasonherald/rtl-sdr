@@ -27,7 +27,7 @@ fn start_visit(rate: f64, read_len: usize, onset: Option<usize>, mode: Mode, noi
         SourceType::RtlSdr
     };
     configure(&mut rig, rate, device);
-    rig.state.iq_buf.truncate(read_len);
+    rig.state.bufs.iq.truncate(read_len);
     rig.command(UiToDsp::SetSquelchEnabled(false));
     rig.command(UiToDsp::SetAutoSquelch(true));
     let (tx, transcript) = mpsc::sync_channel(512);
@@ -70,7 +70,7 @@ fn manual_reception_closes_on_noise_after_startup_and_retune() {
     let rate = 250_000.0;
     let (mut rig, _, _signal) = receiver_with_noise(rate, 0.018);
     configure(&mut rig, rate, SourceType::RtlSdr);
-    rig.state.iq_buf.truncate(2500);
+    rig.state.bufs.iq.truncate(2500);
     rig.command(UiToDsp::SetAutoSquelch(true));
     for hz in [CENTER, CENTER.strict_add_signed(AWAY)] {
         rig.command(tune_request(f64::from(hz)));
@@ -106,7 +106,7 @@ fn cluster_does_not_select_stationary_noise() {
     let mut scan = noisy_visit(Mode::Cluster, None);
     for _ in 0..300 {
         read_block(&mut scan.rig);
-        assert!(scan.rig.state.cluster.is_some());
+        assert!(scan.rig.state.scan.cluster.is_some());
         assert_silence(&scan.rig.state);
         assert!(scan.rig.state.transcription.owner.is_none());
     }
@@ -157,10 +157,10 @@ impl Visit {
         read_block(&mut self.rig);
         assert!(self.cursor.load(Ordering::Relaxed) > before);
         let state = &self.rig.state;
-        assert!(state.scanner_muted);
+        assert!(state.scan.muted);
         assert_silence(state);
         assert!(matches!(
-            state.scanner.state(),
+            state.scan.scanner.state(),
             ScannerState::Retuning | ScannerState::Dwelling
         ));
         assert!(!self.rig.ui.try_iter().any(|msg| matches!(
@@ -242,13 +242,13 @@ fn a_call_during_or_just_after_calibration_can_own_audio_and_transcription() {
                     }
                 }
                 if !ready {
-                    assert!(state.scanner_muted && opens == 0 && !pcm);
+                    assert!(state.scan.muted && opens == 0 && !pcm);
                     assert_silence(state);
                 }
                 if let Some(owner) = audible_owner(state) {
                     assert_eq!(owner, hz);
                     assert!(ready && state.radio.if_chain().squelch_open());
-                    assert_eq!(state.scanner.state(), ScannerState::Listening);
+                    assert_eq!(state.scan.scanner.state(), ScannerState::Listening);
                     break;
                 }
             }
@@ -278,8 +278,8 @@ fn restarting_auto_squelch_during_a_confirmed_call_keeps_the_channel() {
         read_block(&mut scan.rig);
         let state = &scan.rig.state;
         assert_eq!(state.center_freq.to_bits(), center, "left on block {block}");
-        assert_eq!(state.scanner.state(), ScannerState::Dwelling);
-        assert!(state.scanner_muted && !state.radio.if_chain().squelch_ready());
+        assert_eq!(state.scan.scanner.state(), ScannerState::Dwelling);
+        assert!(state.scan.muted && !state.radio.if_chain().squelch_ready());
         assert_silence(state);
     }
     assert!(matches!(
@@ -288,7 +288,7 @@ fn restarting_auto_squelch_during_a_confirmed_call_keeps_the_channel() {
     ));
     read_block(&mut scan.rig);
     assert!(scan.rig.state.radio.if_chain().squelch_ready());
-    assert_eq!(scan.rig.state.scanner.state(), ScannerState::Listening);
+    assert_eq!(scan.rig.state.scan.scanner.state(), ScannerState::Listening);
     assert_eq!(audible_owner(&scan.rig.state), Some(hz));
     assert!(matches!(
         scan.transcript.try_iter().collect::<Vec<_>>().as_slice(),
@@ -308,10 +308,10 @@ fn starting_calibration_in_hang_neither_streams_noise_nor_extends_the_reply_dela
     for _ in 0..20 {
         read_block(&mut scan.rig);
     }
-    assert_eq!(scan.rig.state.scanner.state(), ScannerState::Listening);
+    assert_eq!(scan.rig.state.scan.scanner.state(), ScannerState::Listening);
     scan.rig.command(UiToDsp::SetSquelch(0.0));
     read_block(&mut scan.rig);
-    assert_eq!(scan.rig.state.scanner.state(), ScannerState::Hanging);
+    assert_eq!(scan.rig.state.scan.scanner.state(), ScannerState::Hanging);
     assert!(
         scan.transcript
             .try_iter()
@@ -350,8 +350,8 @@ fn skip_and_stop_take_effect_immediately_during_calibration() {
         scan.quiet_block();
         let before = scan.cursor.load(Ordering::Relaxed);
         scan.rig.command(UiToDsp::SetScannerEnabled(false));
-        assert!(!scan.rig.state.scanner.is_enabled());
-        assert!(!scan.rig.state.scanner_muted);
+        assert!(!scan.rig.state.scan.scanner.is_enabled());
+        assert!(!scan.rig.state.scan.muted);
         assert_eq!(scan.cursor.load(Ordering::Relaxed), before);
     }
 }

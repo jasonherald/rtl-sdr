@@ -32,7 +32,7 @@ fn signal(tones: &[f64], reads: usize) -> Vec<Complex> {
 }
 
 fn push(rig: &mut Rig, iq: &[Complex]) {
-    rig.state.processed_buf[..iq.len()].copy_from_slice(iq);
+    rig.state.bufs.processed[..iq.len()].copy_from_slice(iq);
     crate::controller::cluster::process(&mut rig.state, &rig.tx, iq.len());
 }
 
@@ -124,7 +124,7 @@ fn an_iq_gap_and_restart_cannot_join_two_short_transmissions() {
     }
     let prior = first.take_progress().expect("first call");
     rig.read(Input::Gap);
-    assert!(rig.state.cluster.is_none());
+    assert!(rig.state.scan.cluster.is_none());
     assert!(
         first
             .try_iter()
@@ -168,7 +168,7 @@ fn replay(iq: &[Complex], enabled: bool) -> Playback {
     let mut audio = Vec::new();
     for block in iq.chunks(READ_LEN) {
         push(&mut rig, block);
-        audio.push(rig.state.audio_buf.clone());
+        audio.push(rig.state.bufs.audio.clone());
     }
     let expected = if enabled {
         tone(100.0)
@@ -229,8 +229,8 @@ fn range_ctcss_cost() {
             let start = cpu_time().expect("Linux scheduler clock");
             for (index, block) in iq.chunks(READ_LEN).enumerate() {
                 push(&mut rig, block);
-                frames += rig.state.audio_buf.len();
-                if first.is_none() && rig.state.audio_buf.iter().any(|s| s.l.abs() > PCM_FLOOR) {
+                frames += rig.state.bufs.audio.len();
+                if first.is_none() && rig.state.bufs.audio.iter().any(|s| s.l.abs() > PCM_FLOOR) {
                     first = Some((index + 1) * 10);
                 }
             }

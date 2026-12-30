@@ -80,7 +80,7 @@ pub(super) fn check_engine(
     if request
         .channels
         .iter()
-        .any(|ch| state.scanner.is_locked_out(&ch.key))
+        .any(|ch| state.scan.scanner.is_locked_out(&ch.key))
     {
         return Err(StartError::LockedOut);
     }
