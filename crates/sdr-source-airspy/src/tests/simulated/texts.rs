@@ -12,6 +12,10 @@ const OTHER_HZ: u32 = 107_000_000;
 const OTHER_RATE_HZ: f64 = 10_000_000.0;
 /// Linearity step 0.
 const OTHER_STEP_TENTHS: i32 = 0;
+/// An upconverter's offset, and a shortwave frequency that it brings into
+/// the receiver's range.
+const CONVERTER_HZ: f64 = 120_000_000.0;
+const SHORTWAVE_HZ: f64 = 14_200_000.0;
 
 /// What the driver prints for a request that the radio stalled, and for
 /// one that it failed.
@@ -180,6 +184,61 @@ fn start_and_setting_errors_name_the_request_and_carry_the_drivers_text() -> Res
     Ok(())
 }
 
+/// The requests of a start before reception: the rate table, the rate and
+/// the frequency. Each one fails the start, and the receiver is released.
+#[test]
+fn configuration_errors_at_a_start_name_the_step_and_carry_the_drivers_text()
+-> Result<(), SourceError> {
+    // The rate table could not be read when the receiver was opened.
+    let radio = SimulatedRadio::r2();
+    stall(&radio, Command::GetSamplerates, 1);
+    assert_eq!(
+        text(closed(&radio).start()),
+        format!("device open failed: Airspy rate discovery: {STALL}")
+    );
+
+    let radio = SimulatedRadio::r2();
+    stall(&radio, Command::SetSamplerate, 1);
+    assert_eq!(
+        text(closed(&radio).start()),
+        format!("device open failed: select_samplerate: {STALL}")
+    );
+
+    let radio = SimulatedRadio::r2();
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(
+        text(closed(&radio).start()),
+        format!("tune failed: 100.000 MHz: {STALL}")
+    );
+
+    // With a converter, the frequency in the text is the one on display,
+    // not the one that the receiver was asked for.
+    let radio = SimulatedRadio::r2();
+    let mut source = closed(&radio);
+    source.set_converter_offset(CONVERTER_HZ)?;
+    source.tune(SHORTWAVE_HZ)?;
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(
+        text(source.start()),
+        format!("tune failed: 14.200 MHz: {STALL}")
+    );
+
+    // The frequency is not taken, and then antenna power cannot be
+    // confirmed off while the receiver is released.
+    let radio = SimulatedRadio::r2();
+    stall(&radio, Command::SetFreq, 1);
+    stall(&radio, Command::GpioWrite, 2);
+    assert_eq!(
+        text(closed(&radio).start()),
+        format!(
+            "tune failed: 100.000 MHz: {STALL}. Receiver cleanup failed. read failed: tune \
+             failed: Airspy bias-T OFF unconfirmed after retry ({STALL}). Antenna power may \
+             still be on."
+        )
+    );
+    Ok(())
+}
+
 #[test]
 fn antenna_power_errors_carry_the_drivers_text() -> Result<(), SourceError> {
     // Bias-T ON stalls, and the adapter switches power off.
@@ -239,6 +298,37 @@ fn stop_errors_carry_the_drivers_text_of_each_different_off_failure() -> Result<
     assert_eq!(
         text(source.stop()),
         format!("{UNPLUGGED} (receiver OFF unconfirmed ({FAULT}))")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stop_that_cannot_confirm_antenna_power_off_says_so() -> Result<(), SourceError> {
+    const POWER: &str = "tune failed: Airspy bias-T OFF unconfirmed after retry";
+    const WARNING: &str = "Antenna power may still be on.";
+
+    // Bias-T is on, and OFF stalls twice at the stop.
+    let radio = SimulatedRadio::r2();
+    let mut source = play(&radio, named(&radio), f64::from(PLAYING_HZ))?;
+    source.set_bias_tee(true)?;
+    stall(&radio, Command::GpioWrite, 2);
+    assert_eq!(
+        text(source.stop()),
+        format!("read failed: {POWER} ({STALL}). {WARNING}")
+    );
+
+    // Receiver OFF fails as well. The two are reported side by side.
+    let radio = SimulatedRadio::r2();
+    let mut source = play(&radio, named(&radio), f64::from(PLAYING_HZ))?;
+    source.set_bias_tee(true)?;
+    stall(&radio, Command::GpioWrite, 2);
+    radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+    assert_eq!(
+        text(source.stop()),
+        format!(
+            "read failed: {POWER} ({STALL}). {WARNING}. Airspy RX shutdown failed (receiver \
+             OFF unconfirmed ({FAULT}))"
+        )
     );
     Ok(())
 }

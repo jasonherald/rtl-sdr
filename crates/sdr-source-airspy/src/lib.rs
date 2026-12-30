@@ -20,11 +20,13 @@
 mod bias;
 mod bridge;
 mod diagnostics;
+mod failure;
 mod gain;
 mod rx;
 
 use bias::Session;
 use bridge::{Counters, bridge_transfer};
+use failure::{Failure, Step};
 use rx::{Setting, Stream};
 use std::sync::Arc;
 
@@ -68,9 +70,6 @@ const BLOCK_CHANNEL_BOUND: usize = 16;
 /// float jitter from config/UI round-trips without ever bridging
 /// two distinct table entries. Per CR round 1 on PR #850.
 const RATE_MATCH_TOLERANCE_HZ: f64 = 0.5;
-
-/// Hz → MHz divisor for user-facing frequency text.
-const HERTZ_PER_MHZ: f64 = 1_000_000.0;
 
 /// What [`Source::name`] and a refused tune call this receiver.
 const RECEIVER_NAME: &str = "Airspy";
@@ -137,16 +136,11 @@ type Opener = Box<dyn Fn(Option<u64>) -> Result<Device, SourceError> + Send>;
 /// simulated radio, so tests replace the opener and never run this.
 fn open_usb(selected: Option<u64>) -> Result<Device, SourceError> {
     let Some(serial) = selected else {
-        return Device::open().map_err(|e| SourceError::OpenFailed(e.to_string()));
+        return Device::open().map_err(|error| Failure::Open(error).into());
     };
     Device::open_verified(Some(serial))
         .map(|(device, _)| device)
-        .map_err(|e| {
-            SourceError::OpenFailed(format!(
-                "Airspy {}: {e}. Check the Airspy Unit selection.",
-                format_device_serial(serial)
-            ))
-        })
+        .map_err(|error| Failure::Select { serial, error }.into())
 }
 
 /// One delivered block plus the DSP-side read offset into it.
@@ -248,14 +242,15 @@ impl AirspySource {
     }
 
     fn configure(&mut self, device: &mut Device, hardware_hz: u32) -> Result<u32, SourceError> {
+        let failed = |step| move |error| Failure::Configure { step, error };
         // Latch Float32Iq BEFORE the rate snapshot: `try_samplerates()`
         // reports per-sample-type values (doubled for real types).
         device
             .set_sample_type(SampleType::Float32Iq)
-            .map_err(|e| SourceError::OpenFailed(format!("set_sample_type: {e}")))?;
+            .map_err(failed(Step::SampleType))?;
         self.sample_rates = device
             .try_samplerates()
-            .map_err(|e| SourceError::OpenFailed(format!("Airspy rate discovery: {e}")))?
+            .map_err(failed(Step::RateTable))?
             .into_iter()
             .map(f64::from)
             .collect::<Vec<_>>();
@@ -277,12 +272,13 @@ impl AirspySource {
         }
         let applied = device
             .select_samplerate(index)
-            .map_err(|e| SourceError::OpenFailed(format!("select_samplerate: {e}")))?;
+            .map_err(failed(Step::Rate))?;
         self.sample_rate = f64::from(applied);
 
-        device.set_freq(hardware_hz).map_err(|e| {
-            SourceError::TuneFailed(format!("{:.3} MHz: {e}", self.frequency / HERTZ_PER_MHZ))
-        })?;
+        let display_hz = self.frequency;
+        device
+            .set_freq(hardware_hz)
+            .map_err(|error| Failure::StartTune { display_hz, error })?;
 
         Ok(applied)
     }
@@ -390,7 +386,7 @@ impl AirspySource {
 /// Thin wrapper over the driver so callers (the controller) don't
 /// need a direct `libairspy_rs` dependency. Per #848 phase 5.
 pub fn list_device_serials() -> Result<Vec<u64>, SourceError> {
-    libairspy_rs::list_devices().map_err(|e| SourceError::OpenFailed(e.to_string()))
+    libairspy_rs::list_devices().map_err(|error| Failure::Scan(error).into())
 }
 
 /// Format a device serial the way `airspy_info` prints it: 16

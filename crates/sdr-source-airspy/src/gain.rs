@@ -2,6 +2,7 @@
 //! when the driver returns an error, including a failed mode change.
 
 use super::bias::{BiasDevice, Session};
+use super::failure::Failure;
 use super::{Device, FIRST_TIME_LINEARITY_STEP, SourceError};
 use libairspy_rs::Error;
 
@@ -65,9 +66,7 @@ impl Profile {
             bias,
             |device| {
                 let rate = configure(device)?;
-                self.program(device).map_err(|error| {
-                    SourceError::OpenFailed(format!("Airspy gain setup failed: {error}"))
-                })?;
+                self.program(device).map_err(Failure::GainSetup)?;
                 Ok(rate)
             },
             start_rx,
@@ -111,16 +110,11 @@ impl GainState {
             return Ok(());
         }
         if let Err(change) = request.program(device) {
-            if let Err(restore) = previous.program(device) {
+            let restore = previous.program(device);
+            if restore.is_err() {
                 self.confirmed = None;
-                return Err(SourceError::GainRestoreFailed {
-                    change: change.to_string(),
-                    restore: restore.to_string(),
-                });
             }
-            return Err(SourceError::InvalidParameter(format!(
-                "{change}. Previous Airspy gain restored"
-            )));
+            return Err(Failure::Gain { change, restore }.into());
         }
         self.preference = request;
         self.confirmed = Some(request);

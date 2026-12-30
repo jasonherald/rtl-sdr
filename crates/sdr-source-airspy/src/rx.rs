@@ -2,7 +2,8 @@
 //! changing a tune or rate, keeping the verified USB handle claimed.
 
 use super::{
-    BLOCK_CHANNEL_BOUND, Counters, PendingBlock, bias::BiasDevice, bridge_transfer, convert_samples,
+    BLOCK_CHANNEL_BOUND, Counters, PendingBlock, bias::BiasDevice, bridge_transfer,
+    convert_samples, failure::Failure,
 };
 use libairspy_rs::{Device, Error, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
 use sdr_types::{Complex, SourceError};
@@ -20,18 +21,6 @@ const INTERVALS_PER_SECOND: u32 = 100;
 pub(super) enum Setting {
     Frequency(u32),
     RateIndex(u32),
-}
-
-impl Setting {
-    /// What the source reports when the receiver did not take this setting.
-    fn refused(self, error: &Error) -> SourceError {
-        match self {
-            Self::Frequency(hz) => SourceError::TuneFailed(format!("Airspy {hz} Hz: {error}")),
-            Self::RateIndex(index) => {
-                SourceError::InvalidParameter(format!("Airspy rate index {index}: {error}"))
-            }
-        }
-    }
 }
 
 pub(super) trait Receiver: BiasDevice {
@@ -130,7 +119,7 @@ impl Stream {
             }
             keep
         });
-        started.map_err(|error| SourceError::OpenFailed(format!("start_rx: {error}")))?;
+        started.map_err(Failure::Start)?;
         // The first block of this run is stamped with the session's total,
         // not with zero. Start there, so that only loss after this point
         // moves the marker. The gate is still closed: no block is stamped
@@ -236,7 +225,7 @@ impl Stream {
     ) -> Result<Self, SourceError> {
         let applied = device
             .apply(setting, rate)
-            .map_err(|error| setting.refused(&error))?;
+            .map_err(|error| Failure::Refused { setting, error })?;
         let stream = Self::start_run(device, applied, Arc::clone(losses))?;
         if !device.streaming() {
             return Err(SourceError::ReadFailed(

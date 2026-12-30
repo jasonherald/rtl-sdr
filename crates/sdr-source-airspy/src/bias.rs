@@ -2,6 +2,7 @@
 //! the interval between configuring the receiver and starting its RX workers.
 
 use super::diagnostics::{self, End};
+use super::failure::{Failure, Unreleased};
 use libairspy_rs::{Error, device::Device};
 use sdr_types::SourceError;
 
@@ -111,31 +112,26 @@ impl<D: BiasDevice> Session<D> {
         // A failed transfer may still have changed the GPIO.
         self.needs_off = true;
         if !enabled {
-            return self.power_off();
+            return self
+                .power_off()
+                .map_err(|error| Failure::PowerOff(error).into());
         }
         if let Err(error) = self.device.bias(true) {
-            let recovery = match self.power_off() {
-                Ok(()) => "bias-T switched off".to_owned(),
-                Err(e) => e.to_string(),
-            };
-            return Err(SourceError::TuneFailed(format!(
-                "Airspy bias-T enable failed ({error}), {recovery}"
-            )));
+            let off = self.power_off();
+            return Err(Failure::PowerOn { error, off }.into());
         }
         Ok(())
     }
 
-    fn power_off(&mut self) -> Result<(), SourceError> {
+    /// Switch antenna power off, and once more if that fails. The error is
+    /// that of the second request: power is then unconfirmed.
+    fn power_off(&mut self) -> Result<(), Error> {
         if !self.needs_off {
             return Ok(());
         }
         if let Err(first) = self.device.bias(false) {
             tracing::warn!(%first, "retrying Airspy bias-T off");
-            self.device.bias(false).map_err(|error| {
-                SourceError::TuneFailed(format!(
-                    "Airspy bias-T OFF unconfirmed after retry ({error}). Antenna power may still be on."
-                ))
-            })?;
+            self.device.bias(false)?;
         }
         self.needs_off = false;
         Ok(())
@@ -154,20 +150,12 @@ impl<D: BiasDevice> Session<D> {
         // Always join, even when the GPIO request stalled or USB disappeared.
         let (cause, rx) = diagnostics::join(&mut self.device, losses);
         let cause = cause.filter(|_| report_cause);
-        let mut issues = Vec::new();
-        if let Err(error) = power {
-            issues.push(error.to_string());
-        }
-        if let Err(error) = rx {
-            issues.push(format!("Airspy RX shutdown failed ({error})"));
-        }
-        if issues.is_empty() {
-            return cause.map_or(Ok(()), |why| Err(SourceError::RxTerminated(why)));
-        }
-        if let Some(why) = cause {
-            issues.insert(0, why);
-        }
-        Err(SourceError::ReadFailed(issues.join(". ")))
+        let failure = match (Unreleased::of(power, rx), cause) {
+            (None, None) => return Ok(()),
+            (None, Some(why)) => Failure::Ended(why),
+            (Some(unreleased), cause) => Failure::Release { cause, unreleased },
+        };
+        Err(failure.into())
     }
 }
 
