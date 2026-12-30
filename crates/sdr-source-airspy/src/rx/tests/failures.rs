@@ -1,15 +1,16 @@
 use super::*;
 
 /// The reader stalls and its own OFF request fails. At the join a worker
-/// is found panicked, the cancelled transfer has not drained, and the
-/// owner's OFF request fails too. The simulated radio cannot script the
-/// late panic or the cancellation timeout.
+/// is found panicked and the cancelled transfer has not drained. The
+/// owner's OFF request fails too, and so does the one that the adapter
+/// sends to find out. The simulated radio cannot script the late panic or
+/// the cancellation timeout.
 #[test]
 fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
     let (mut device, _stream) = started();
     device.ending = Ending {
         late_panic: true,
-        off_failures: 2,
+        off_failures: 3,
         drain_timed_out: true,
         ..Ending::of(RxStopReason::Transfer(TransferError::Stall))
     };
@@ -22,44 +23,137 @@ fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
         "worker panicked",
         "cancellation timed out",
         "OFF unconfirmed",
-        "first OFF failure",
     ] {
         assert_eq!(error.matches(detail).count(), 1, "{error}");
     }
+    // All three requests failed in the same way.
+    assert!(!error.contains("first OFF failure"), "{error}");
 }
 
-/// The one stop reason that the simulated radio cannot produce. The others
-/// are in `tests/simulated/outcomes.rs`.
+/// The two worker panics, and what the user reads for each. The simulated
+/// radio cannot produce a panic of the reader. That of the consumer is
+/// also in `tests/simulated/outcomes.rs`, on the driver.
+const PANICS: [(RxStopReason, &str); 2] = [
+    (RxStopReason::ReaderPanicked, "USB reader panicked"),
+    (RxStopReason::ConsumerPanicked, "sample consumer panicked"),
+];
+
+/// A run that a worker panic ends, with this many failed receiver-OFF
+/// requests from then on.
+fn panicking(reason: RxStopReason, off_failures: usize) -> (Mock, Stream) {
+    let (mut device, stream) = started();
+    device.ending = Ending {
+        off_failures,
+        ..Ending::of(reason)
+    };
+    (device, stream)
+}
+
+/// How often the owner asked the mock to stop.
+fn stops(device: &Mock) -> usize {
+    let events = device.events.borrow();
+    events.iter().filter(|event| **event == "stop").count()
+}
+
+/// The driver's stop reports a worker panic whatever its OFF request did.
+/// No OFF request failed here, so receiver OFF is not in doubt and the
+/// stop is not repeated.
 #[test]
-fn reader_panic_is_the_cause_and_is_reported_once() {
-    for (found_at_the_stop, off_failures) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
-        let case = format!("found at the stop: {found_at_the_stop}, {off_failures} failed OFF");
-        let (mut device, mut stream) = started();
-        device.ending = Ending {
-            off_failures,
-            ..Ending::of(RxStopReason::ReaderPanicked)
-        };
-        if !found_at_the_stop {
-            device.end_run();
-            let read = stream.read_run(&device, &mut [Complex::default()], Duration::ZERO);
-            assert!(
-                matches!(&read, Err(SourceError::ReadFailed(why)) if why.contains("USB reader panicked")),
-                "{case}: {read:?}"
-            );
+fn worker_panic_with_acknowledged_off_is_a_receiver_failure() {
+    for (reason, named) in PANICS {
+        for found_at_the_stop in [false, true] {
+            let case = format!("{reason:?}, found at the stop: {found_at_the_stop}");
+            let (mut device, mut stream) = panicking(reason, 0);
+            if !found_at_the_stop {
+                device.end_run();
+                let read = stream.read_run(&device, &mut [Complex::default()], Duration::ZERO);
+                assert!(
+                    matches!(&read, Err(SourceError::ReadFailed(why)) if why.contains(named)),
+                    "{case}: {read:?}"
+                );
+            }
+            let (why, cleanup) = crate::diagnostics::join(&mut device, None);
+            assert_eq!(cleanup, Ok(()), "{case}");
+            let why = why.expect("panicked");
+            assert_eq!(why.matches("panicked").count(), 1, "{case}: {why}");
+            assert_eq!(stops(&device), 1, "{case}");
         }
-        // The driver's stop reports the panic, never a clean stop. The
-        // adapter still reads that report as an unconfirmed OFF (#1097),
-        // so this test does not look at the rest of the text.
+
+        let (device, _stream) = panicking(reason, 0);
         let error = Session::new(device, None)
             .finish(true, None)
-            .expect_err("panicked")
-            .to_string();
-        assert_eq!(
-            error.matches("USB reader panicked").count(),
-            1,
-            "{case}: {error}"
+            .expect_err("panicked");
+        assert!(
+            matches!(&error, SourceError::RxTerminated(why)
+                if why.contains(named) && why.matches("panicked").count() == 1),
+            "{reason:?}: {error}"
         );
-        assert_eq!(error.matches("panicked").count(), 1, "{case}: {error}");
+    }
+}
+
+/// An OFF request failed before the workers were joined, and the stop
+/// that reports the panic does not say whether a later one worked. The
+/// adapter asks once more, and that answer counts.
+#[test]
+fn worker_panic_after_a_failed_off_request_asks_once_more() {
+    for (reason, named) in PANICS {
+        // The run's own request fails, or that of the stop as well.
+        for off_failures in [1, 2] {
+            let case = format!("{reason:?}, {off_failures} failed OFF");
+            let (mut device, _stream) = panicking(reason, off_failures);
+            let (_, cleanup) = crate::diagnostics::join(&mut device, None);
+            assert_eq!(cleanup, Ok(()), "{case}");
+            assert_eq!(stops(&device), 2, "{case}");
+
+            let (device, _stream) = panicking(reason, off_failures);
+            let error = Session::new(device, None)
+                .finish(true, None)
+                .expect_err("panicked");
+            assert!(
+                matches!(&error, SourceError::RxTerminated(why) if why.contains(named)),
+                "{case}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn worker_panic_with_failed_off_reports_both() {
+    for (reason, named) in PANICS {
+        // The run's own request, that of the stop, and the one that the
+        // adapter sends to find out.
+        let (device, _stream) = panicking(reason, 3);
+        let error = Session::new(device, None)
+            .finish(true, None)
+            .expect_err("panicked, and OFF unconfirmed");
+        assert!(
+            matches!(&error, SourceError::ReadFailed(why)
+                if why.contains(named)
+                    && why.matches("panicked").count() == 1
+                    && why.matches("OFF unconfirmed").count() == 1
+                    && !why.contains("first OFF failure")),
+            "{reason:?}: {error}"
+        );
+    }
+}
+
+/// A retune joins the run before it changes the setting, so it can be the
+/// first to meet the panic.
+#[test]
+fn a_retune_that_meets_a_worker_panic_reports_the_panic_alone() {
+    let (previous, requested) = TARGETS[0];
+    for (reason, named) in PANICS {
+        let (mut device, stream) = panicking(reason, 0);
+        let mut slot = Some(stream);
+        let error = Stream::change(&mut slot, &mut device, previous, requested)
+            .expect_err("the run has ended");
+        assert!(
+            matches!(&error, SourceError::TuneRestoreFailed { restore, .. }
+                if restore.contains(named) && !restore.contains("OFF unconfirmed")),
+            "{reason:?}: {error}"
+        );
+        assert!(slot.is_none());
+        assert_eq!(device.changes, []);
     }
 }
 

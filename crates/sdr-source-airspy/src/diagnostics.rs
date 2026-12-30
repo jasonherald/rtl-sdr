@@ -41,8 +41,22 @@ impl End {
         Some(format!("Airspy RX ended. {message}"))
     }
 
-    /// Report independent failures discovered during teardown.
-    fn cleanup(&self, stop: Result<(), Error>) -> Result<(), String> {
+    /// What the owner's stop says about receiver OFF, or `None` if it does
+    /// not say. After a worker panic the driver's stop reports the panic,
+    /// whatever its own OFF request did. Receiver OFF is then acknowledged
+    /// if no OFF request of this run failed. If one did, a later one may
+    /// still have worked, and only another request can tell.
+    fn receiver_off(&self, stop: Result<(), Error>) -> Option<Result<(), Error>> {
+        match stop {
+            Err(Error::StreamingThread) if self.off_error.is_some() => None,
+            Err(Error::StreamingThread) => Some(Ok(())),
+            off => Some(off),
+        }
+    }
+
+    /// Report independent failures discovered during teardown. `off` is
+    /// the result of the last receiver-OFF request.
+    fn cleanup(&self, off: Result<(), Error>) -> Result<(), String> {
         let mut issues = Vec::new();
         if self.worker_panicked
             && !matches!(
@@ -55,7 +69,7 @@ impl End {
         if self.drain_timed_out {
             issues.push("USB cancellation timed out".into());
         }
-        if let Err(error) = stop {
+        if let Err(error) = off {
             issues.push(format!("receiver OFF unconfirmed ({error})"));
             if let Some(first) = &self.off_error
                 && !same_failure(first, &error)
@@ -124,7 +138,10 @@ pub(super) fn join(
     if let Some(losses) = losses {
         losses.joined(end.dropped_samples);
     }
-    (end.cause(), end.cleanup(stop))
+    // The workers are joined, so another stop is a plain receiver-OFF
+    // request, and its result is definite.
+    let off = end.receiver_off(stop).unwrap_or_else(|| device.stop());
+    (end.cause(), end.cleanup(off))
 }
 
 /// Never overwrite the final report with the next start on a retune.
@@ -202,9 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn airspy_primary_worker_panic_is_not_repeated_as_a_cleanup_error() {
-        // After a worker panic the driver's stop never returns `Ok`.
-        let stop = Error::StreamingThread.to_string();
+    fn airspy_primary_worker_panic_is_the_cause_and_not_a_cleanup_error() {
         for reason in [RxStopReason::ReaderPanicked, RxStopReason::ConsumerPanicked] {
             let end = End {
                 reason: Some(reason),
@@ -212,12 +227,35 @@ mod tests {
                 ..Default::default()
             };
             assert!(end.cause().expect("RX failed").contains("panicked"));
-            let error = end
-                .cleanup(Err(Error::StreamingThread))
-                .expect_err("panic reported");
-            assert!(!error.contains("panicked"), "{error}");
-            assert_eq!(error.matches(&stop).count(), 1, "{error}");
+            // After a worker panic the driver's stop never returns `Ok`.
+            let off = end.receiver_off(Err(Error::StreamingThread));
+            assert!(matches!(off, Some(Ok(()))), "{off:?}");
+            assert_eq!(end.cleanup(Ok(())), Ok(()));
         }
+    }
+
+    /// Only the report of a panic leaves receiver OFF open, and only if an
+    /// OFF request of the run failed. Every other result of the stop is
+    /// the result of its own OFF request.
+    #[test]
+    fn airspy_stop_that_reports_a_panic_says_nothing_about_receiver_off() {
+        let panicked = End {
+            reason: Some(RxStopReason::ConsumerPanicked),
+            worker_panicked: true,
+            off_error: Some(TransferError::Fault.into()),
+            ..Default::default()
+        };
+        assert!(panicked.receiver_off(Err(Error::StreamingThread)).is_none());
+        let off = panicked.receiver_off(Ok(()));
+        assert!(matches!(off, Some(Ok(()))), "{off:?}");
+        // The lock of the OFF request was poisoned, and OFF was not sent.
+        let off = panicked.receiver_off(Err(Error::Thread));
+        assert!(matches!(off, Some(Err(Error::Thread))), "{off:?}");
+        let off = End::default().receiver_off(Err(TransferError::Stall.into()));
+        assert!(
+            matches!(off, Some(Err(Error::Transfer(TransferError::Stall)))),
+            "{off:?}"
+        );
     }
 
     /// The driver's own OFF request can fail with a transfer error, or

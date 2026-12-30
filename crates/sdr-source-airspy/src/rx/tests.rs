@@ -92,7 +92,8 @@ struct Mock {
     fail_start: VecDeque<bool>,
     failed_on: bool,
     /// How the run in progress ends: at the owner's stop, or before it when
-    /// the test calls `end_run`. Each stop takes it.
+    /// the test calls `end_run`. The stop that joins the run takes it, and
+    /// leaves only the OFF failures that are still to come.
     ending: Ending,
     /// Every new run ends like this as soon as it has started.
     dies_at_start: Option<Ending>,
@@ -169,6 +170,9 @@ impl BiasDevice for Mock {
             return off;
         }
         let ending = std::mem::take(&mut self.ending);
+        // OFF failures that no request has met yet stay armed, as on the
+        // radio. A stop after this one is a plain OFF request.
+        self.ending.off_failures = ending.off_failures;
         self.phase = Phase::Joined;
         self.report = End {
             reason: Some(ending.reason),
