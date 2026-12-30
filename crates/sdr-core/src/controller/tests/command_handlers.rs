@@ -16,6 +16,7 @@ mod software_agc_gain;
 mod start;
 mod teardown;
 mod tuner_range;
+mod unit_scan;
 mod wefax_handoff;
 mod wefax_tune;
 mod wideband_taps;
