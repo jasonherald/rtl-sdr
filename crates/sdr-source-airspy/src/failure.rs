@@ -8,7 +8,8 @@
 //! No text ends with a full stop. The shared variants and the controller
 //! put their own separators after it.
 
-use super::format_device_serial;
+mod selection;
+
 use super::gain::ProgramError;
 use super::rx::Setting;
 use libairspy_rs::{Error, ErrorKind, SelectionError};
@@ -25,8 +26,7 @@ const RATE_REFUSED: &str = "Could not set the sample rate";
 /// starts with the C constant and its code, as in
 /// `AIRSPY_ERROR_NOT_FOUND (-5): device not found`, for people who know
 /// the C library. Wherever the adapter writes a text around a driver
-/// error, it words the error through this function. The driver's
-/// selection error is the exception: it still words itself (#1096).
+/// error, it words the error through this function.
 pub(super) fn plain(error: &Error) -> String {
     worded(error.kind(), &error.message().to_string())
 }
@@ -117,9 +117,8 @@ pub(super) enum Failure {
     /// variant says that the open failed, so the text is only the reason.
     #[error("{}", plain(.0))]
     Open(Error),
-    /// The selected unit could not be opened. The driver's selection
-    /// error still words itself here (#1096).
-    #[error("Airspy {}: {error}. Check the Airspy Unit selection", format_device_serial(*.serial))]
+    /// The selected unit could not be opened.
+    #[error("{}", selection::said(*.serial, .error))]
     Select { serial: u64, error: SelectionError },
     /// A request of the configuration at Play.
     #[error("{}: {}", .step.failed(), plain(.error))]
@@ -472,8 +471,8 @@ mod tests {
                 serial: SERIAL,
                 error: SelectionError::NoMatch,
             }),
-            "device open failed: Airspy 0123456789ABCDEF: no matching Airspy found. Check the \
-             Airspy Unit selection"
+            "device open failed: Airspy 0123456789ABCDEF is not connected. Plug it in or choose \
+             another unit"
         );
         assert_eq!(
             text(Failure::Configure {
