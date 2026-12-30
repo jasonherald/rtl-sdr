@@ -138,6 +138,10 @@ fn rejected_hop_keeps_the_previous_center_and_offset() {
             DspToUi::VfoOffsetAdjusted(_)
                 | DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
         )));
+        // The channel is NFM. The refused hop left the decimation of WFM
+        // in place, and reports no other rate (#1064).
+        let reports = rates_reported(&events);
+        assert!(reports.is_empty(), "{source:?}: {reports:?}");
     }
 }
 
