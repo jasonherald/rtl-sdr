@@ -88,12 +88,13 @@ impl Outcome {
         self.consumer == Consumer::Panics
     }
 
-    /// Whether the owner's stop returns an error. The owner's own OFF
-    /// request is the first one of a requested stop. A run that ends by
-    /// itself has asked for OFF before, and the stop asks once more if
-    /// that failed. A panic is reported by the stop whatever OFF did.
+    /// Whether receiver OFF is unconfirmed after the owner's stop. The
+    /// owner's own OFF request is the first one of a requested stop. A run
+    /// that ends by itself has asked for OFF before, and the stop asks once
+    /// more if that failed. After a panic the stop reports the panic
+    /// whatever its request did, so the adapter then asks a third time.
     fn stop_leaves_off_unconfirmed(&self, off_failures: usize) -> bool {
-        off_failures > usize::from(self.ends_by_itself())
+        off_failures > usize::from(self.ends_by_itself()) + usize::from(self.panics())
     }
 }
 
@@ -167,7 +168,7 @@ fn every_stop_reason_is_reported_as_the_driver_recorded_it() -> Result<(), Sourc
 fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
 -> Result<(), SourceError> {
     for outcome in &OUTCOMES {
-        for fail_off in 0..=2 {
+        for fail_off in 0..=3 {
             let (_radio, device) = run_to(outcome, fail_off)?;
             let case = format!("{:?}, {fail_off} failed OFF", outcome.reason);
             let result = Session::new(device, None).finish(true, None);
@@ -180,13 +181,11 @@ fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
                 usize::from(outcome.ends_by_itself()),
                 "{case}: {text}"
             );
-            if outcome.panics() {
-                // The driver's stop reports the panic. The adapter still
-                // reads that as an unconfirmed OFF (#1097), so the rest
-                // of the text is not checked here.
-                assert_eq!(text.matches("panicked").count(), 1, "{case}: {text}");
-                continue;
-            }
+            assert_eq!(
+                text.matches("panicked").count(),
+                usize::from(outcome.panics()),
+                "{case}: {text}"
+            );
             let unconfirmed = outcome.stop_leaves_off_unconfirmed(fail_off);
             assert_eq!(
                 text.matches("OFF unconfirmed").count(),
@@ -208,6 +207,34 @@ fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
             }
         }
     }
+    Ok(())
+}
+
+/// What the user reads after a panic of the sample consumer. The stop of
+/// the driver reports the panic, and that says nothing about receiver OFF.
+#[test]
+fn a_consumer_panic_is_a_receiver_failure_unless_receiver_off_stays_unconfirmed()
+-> Result<(), SourceError> {
+    const PANICKED: &str = "Airspy RX ended. sample consumer panicked";
+    const OFF_FAILED: &str = "AIRSPY_ERROR_LIBUSB (-1000): hardware fault or protocol violation";
+    let panic = OUTCOMES.iter().find(|outcome| outcome.panics());
+    let panic = panic.expect("an outcome with a panic");
+    let at_stop = |fail_off| -> Result<String, SourceError> {
+        let (_radio, device) = run_to(panic, fail_off)?;
+        let result = Session::new(device, None).finish(true, None);
+        Ok(result.expect_err("panicked").to_string())
+    };
+    // Receiver OFF is acknowledged: at once, or when it is asked again.
+    for fail_off in 0..=2 {
+        assert_eq!(at_stop(fail_off)?, PANICKED, "{fail_off} failed OFF");
+    }
+    assert_eq!(
+        at_stop(3)?,
+        format!(
+            "read failed: {PANICKED}. Airspy RX shutdown failed (receiver OFF unconfirmed \
+             ({OFF_FAILED}))"
+        )
+    );
     Ok(())
 }
 

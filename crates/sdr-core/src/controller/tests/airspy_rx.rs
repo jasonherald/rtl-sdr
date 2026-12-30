@@ -18,6 +18,9 @@ struct Receiver {
     at_retune: u64,
     read_error: bool,
     off_error: bool,
+    /// The stop is the first to find that the receiver failed, and it
+    /// confirms that the receiver is released.
+    ended: Option<&'static str>,
 }
 
 impl Source for Receiver {
@@ -34,7 +37,10 @@ impl Source for Receiver {
         if self.off_error {
             return Err(SourceError::ReadFailed("receiver OFF unconfirmed".into()));
         }
-        Ok(())
+        match self.ended {
+            Some(why) => Err(SourceError::RxTerminated(why.into())),
+            None => Ok(()),
+        }
     }
     fn tune(&mut self, _: f64) -> Result<(), SourceError> {
         self.lost.lock().unwrap().unplaced_driver += std::mem::take(&mut self.at_retune);
@@ -160,6 +166,40 @@ fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
     assert_eq!(stopped, 1);
     assert_eq!(summaries, [IqLoss::default()]);
     assert_eq!(session, [loss(65_536, 11)]);
+}
+
+/// A receiver whose worker panicked is released like any other: the stop
+/// confirms receiver OFF and returns the cause. The user is told once that
+/// the receiver failed. No release failure is sent, and none is kept for
+/// the quit dialog.
+#[test]
+fn airspy_stop_that_finds_the_receiver_failed_reports_it_once_and_no_release_failure() {
+    const PANICKED: &str = "Airspy RX ended. sample consumer panicked";
+    let receiver = Receiver {
+        ended: Some(PANICKED),
+        ..Default::default()
+    };
+    let (mut state, tx, rx) = setup(receiver);
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+    assert!(!state.running && state.source.is_none());
+    let events = drain(&rx);
+    let failed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            DspToUi::ReceiverFailed(reason) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [PANICKED]);
+    let kept = |event: &DspToUi| matches!(event, DspToUi::ReceiverReleaseFailed(_));
+    assert!(!events.iter().any(kept), "{events:?}");
+    assert!(
+        state
+            .bias
+            .take_shutdown_report()
+            .release_failures
+            .is_empty()
+    );
 }
 
 #[test]
