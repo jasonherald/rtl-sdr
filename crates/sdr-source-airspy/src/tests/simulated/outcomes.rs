@@ -268,7 +268,7 @@ fn transfer_failure_survives_a_clean_join_and_a_restart_gets_a_fresh_report()
         let mut stream = Stream::start(&mut device, RATE)?;
         let mut out = [Complex::default()];
         assert_eq!(stream.read_run(&device, &mut out, Duration::ZERO)?, 0);
-        assert!(!stream.reported);
+        assert!(!stream.reported());
         radio.fail_stream(error);
         let failed = stream
             .read_run(&device, &mut out, WAIT)
@@ -277,8 +277,8 @@ fn transfer_failure_survives_a_clean_join_and_a_restart_gets_a_fresh_report()
             matches!(&failed, SourceError::ReadFailed(why) if why.contains(detail)),
             "{failed}"
         );
-        assert!(stream.reported);
-        let (cause, cleanup) = diagnostics::join(&mut device, Some(&stream.losses));
+        assert!(stream.reported());
+        let (cause, cleanup) = diagnostics::join(&mut device, Some(stream.losses()));
         assert!(cause.expect("first stop cause").contains(detail));
         assert_eq!(cleanup, Ok(()));
         // The workers are joined, so the loss total of the run is known.
@@ -286,7 +286,7 @@ fn transfer_failure_survives_a_clean_join_and_a_restart_gets_a_fresh_report()
 
         let mut fresh = Stream::start(&mut device, RATE)?;
         assert_eq!(device.end().reason, None);
-        assert!(!fresh.reported);
+        assert!(!fresh.reported());
         assert_eq!(fresh.read_run(&device, &mut out, Duration::ZERO)?, 0);
         Session::new(device, None).finish(true, None)?;
     }

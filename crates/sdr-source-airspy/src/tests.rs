@@ -52,10 +52,9 @@ fn convert_samples_ignores_trailing_odd_value() {
 
 #[test]
 fn linearity_step_round_trips_through_tenths() {
-    for (i, &tenths) in LINEARITY_GAIN_TENTHS.iter().enumerate() {
-        #[allow(clippy::cast_possible_truncation, reason = "ladder has 22 entries")]
-        let expected = i as u8;
-        assert_eq!(linearity_step_from_tenths(tenths), expected);
+    for (step, &tenths) in (0_u8..).zip(&LINEARITY_GAIN_TENTHS) {
+        assert_eq!(tenths, i32::from(step) * TENTHS_PER_LINEARITY_STEP);
+        assert_eq!(linearity_step_from_tenths(tenths), step);
     }
 }
 
@@ -68,8 +67,8 @@ fn linearity_step_clamps_out_of_range_dispatches() {
 #[test]
 fn nearest_rate_exact_match() {
     assert_eq!(
-        nearest_supported_rate(R2_RATES, 10_000_000.0),
-        Some(10_000_000.0)
+        nearest_rate_entry(R2_RATES, 10_000_000.0),
+        Some((1, 10_000_000.0))
     );
 }
 
@@ -78,14 +77,14 @@ fn nearest_rate_clamps_rtl_era_persisted_value() {
     // A persisted RTL 2.4 Msps must map to the R2's 2.5 Msps, not
     // fail Play.
     assert_eq!(
-        nearest_supported_rate(R2_RATES, 2_400_000.0),
-        Some(2_500_000.0)
+        nearest_rate_entry(R2_RATES, 2_400_000.0),
+        Some((0, 2_500_000.0))
     );
 }
 
 #[test]
 fn nearest_rate_empty_table_is_none() {
-    assert_eq!(nearest_supported_rate(&[], 1.0), None);
+    assert_eq!(nearest_rate_entry(&[], 1.0), None);
 }
 
 #[test]

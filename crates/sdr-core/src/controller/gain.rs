@@ -3,7 +3,7 @@
 
 use super::{DspState, DspToUi, Source, SourceType, mpsc, stop_source};
 use crate::messages::{AgcType, AirspyGain, GainEdit, GainEditId, GainOutcome};
-use sdr_source_airspy::LINEARITY_GAIN_STEPS;
+use sdr_source_airspy::{LINEARITY_GAIN_STEPS, TENTHS_PER_LINEARITY_STEP};
 use sdr_types::SourceError;
 
 #[derive(Default)]
@@ -60,7 +60,8 @@ pub(super) fn select_software_agc(state: &mut DspState) {
 }
 
 pub(super) fn apply(source: &mut dyn Source, gain: AirspyGain) -> Result<(), SourceError> {
-    source.set_gain_profile(gain.agc != AgcType::Hardware, i32::from(gain.step) * 10)
+    let tenths = i32::from(gain.step) * TENTHS_PER_LINEARITY_STEP;
+    source.set_gain_profile(gain.agc != AgcType::Hardware, tenths)
 }
 
 pub(super) fn edit(
