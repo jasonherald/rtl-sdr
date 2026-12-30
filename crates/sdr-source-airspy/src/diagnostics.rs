@@ -52,13 +52,15 @@ impl End {
     }
 
     /// Whether the adapter's own callback ended the run because of a
-    /// sample format. The driver says only that a callback stopped the
-    /// run, and says it once the callback has returned: until then it has
-    /// no reason. Any other reason was recorded first, and is the one to
-    /// report.
+    /// sample format. The driver keeps the first reason that it records.
+    /// It records the callback's stop once the callback has returned, and
+    /// until then it has no reason. The owner's stop can come in between
+    /// and be the one that it keeps. Neither is a failure, and the format
+    /// is one. A failure that the driver recorded is the one to report.
     fn ended_by_the_format(&self) -> bool {
+        use RxStopReason::{Callback, Requested};
         self.halt == Some(Halt::SampleFormat)
-            && matches!(self.reason, None | Some(RxStopReason::Callback))
+            && matches!(self.reason, None | Some(Callback | Requested))
     }
 
     /// What the owner's stop says about receiver OFF, or `None` if it does
@@ -226,10 +228,10 @@ mod tests {
 
     /// The driver's `Callback` says only that a callback stopped the run.
     /// The reason of the run's own callback takes its place, also before
-    /// the driver has recorded anything, and takes the place of nothing
-    /// else.
+    /// the driver has recorded anything, and when the owner's stop was
+    /// recorded first. It takes the place of no failure of the driver.
     #[test]
-    fn airspy_format_halt_is_named_in_place_of_a_callback_stop_only() {
+    fn airspy_format_halt_is_named_unless_the_driver_recorded_a_failure() {
         use RxStopReason::{Callback, Requested, Transfer};
         let cause = |reason, halt| {
             End {
@@ -255,8 +257,11 @@ mod tests {
         )
         .expect("RX failed");
         assert!(stalled.contains("stalled"), "{stalled}");
-        // The owner's stop is quiet.
-        assert_eq!(cause(Some(Requested), Some(Halt::SampleFormat)), None);
+        // The owner's stop is quiet, and hides no wrong format: it can be
+        // recorded while the callback that found one has yet to return.
+        assert_eq!(cause(Some(Requested), None), None);
+        assert_eq!(cause(Some(Requested), Some(Halt::ReaderGone)), None);
+        assert_eq!(cause(Some(Requested), Some(Halt::SampleFormat)), format);
     }
 
     #[test]

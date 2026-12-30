@@ -76,29 +76,33 @@ fn airspy_halted_callback_never_delivers_stale_partial_iq() {
 
 /// The callback can still run while the owner stops the run. A block of
 /// the wrong format that arrives then ends the run as one that arrives
-/// earlier does, and reads the same.
+/// earlier does, and reads the same. The driver keeps the first reason
+/// that it records, which is the callback's stop or the owner's,
+/// whichever of the two threads gets there first.
 #[test]
 fn a_format_halt_during_the_stop_or_the_pause_is_still_named() {
     const FORMAT: &str = "Airspy RX ended. unexpected sample format";
-    let racing = || {
-        let (mut receiver, source) = live_adapter();
-        receiver.late = Late::Int16;
-        receiver.ending = Ending::of(RxStopReason::Callback);
-        (receiver, source)
-    };
+    for recorded_first in [RxStopReason::Callback, RxStopReason::Requested] {
+        let racing = || {
+            let (mut receiver, source) = live_adapter();
+            receiver.late = Late::Int16;
+            receiver.ending = Ending::of(recorded_first);
+            (receiver, source)
+        };
 
-    let (receiver, mut source) = racing();
-    let err = stop(&mut source, receiver).expect_err("ended RX");
-    assert_eq!(err.to_string(), FORMAT);
+        let (receiver, mut source) = racing();
+        let err = stop(&mut source, receiver).expect_err("ended RX");
+        assert_eq!(err.to_string(), FORMAT, "{recorded_first:?}");
 
-    let (mut receiver, mut source) = racing();
-    let (old, new) = TARGETS[0];
-    let err = Stream::change(&mut source.stream, &mut receiver, asked(old), asked(new))
-        .expect_err("ended RX");
-    assert!(
-        matches!(&err, SourceError::TuneRestoreFailed { restore, .. } if restore == FORMAT),
-        "{err}"
-    );
+        let (mut receiver, mut source) = racing();
+        let (old, new) = TARGETS[0];
+        let err = Stream::change(&mut source.stream, &mut receiver, asked(old), asked(new))
+            .expect_err("ended RX");
+        assert!(
+            matches!(&err, SourceError::TuneRestoreFailed { restore, .. } if restore == FORMAT),
+            "{recorded_first:?}: {err}"
+        );
+    }
 }
 
 #[test]
