@@ -2,8 +2,8 @@
 
 use super::{
     DspState, DspToUi, SourceType, acars_lock_rejects_geometry_change, auto_decimation_ratio,
-    iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change, rebuild_frontend,
-    rebuild_vfo_echoing, report_rate_and_span, stop_if_airspy_lost,
+    change_failed, iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change,
+    rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
 };
 
 /// Answer every Airspy edit, even when a recording or geometry lock
@@ -51,9 +51,7 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     }
     let applied = if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
-            stop_if_airspy_lost(state, dsp_tx, &e);
-            tracing::warn!("set sample rate failed: {e}");
-            let _ = dsp_tx.send(DspToUi::Error(format!("Sample rate failed: {e}")));
+            change_failed(state, dsp_tx, "Sample rate failed", &e);
             return false;
         }
         source.sample_rate()

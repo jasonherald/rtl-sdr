@@ -5,6 +5,34 @@ use super::{
     RtlSdrSource, Source, SourceError, UsbRingBuffer, classify_read, log_buffer_stats,
 };
 
+/// Why the reader thread ended by itself.
+#[derive(Debug, Clone)]
+pub(super) struct ReaderFailure {
+    cause: String,
+    /// The driver counts the error as a disconnect.
+    unplugged: bool,
+}
+
+impl ReaderFailure {
+    fn other(cause: &str) -> Self {
+        Self {
+            cause: cause.to_owned(),
+            unplugged: false,
+        }
+    }
+}
+
+impl From<ReaderFailure> for SourceError {
+    fn from(failure: ReaderFailure) -> Self {
+        let cause = failure.cause;
+        if failure.unplugged {
+            Self::Disconnected { cause }
+        } else {
+            Self::ReadFailed(cause)
+        }
+    }
+}
+
 impl UsbRingBuffer {
     fn wake_reader(&self) {
         // Pair with the predicate check under the same lock so a slot
@@ -23,7 +51,7 @@ impl UsbRingBuffer {
         let idx = self.read_idx.load(Ordering::Relaxed) % self.slots.len();
         let slot = &self.slots[idx];
         let empty = || slot.state.load(Ordering::Acquire) != RING_SLOT_FULL;
-        let failed = || self.error.load(Ordering::Acquire);
+        let failed = || self.failure.get().is_some();
         if empty() {
             let guard = self
                 .reader_exited
@@ -37,8 +65,8 @@ impl UsbRingBuffer {
                 return Err(SourceError::NotRunning);
             }
         }
-        if failed() {
-            return Err(SourceError::ReadFailed("USB reader thread died".into()));
+        if let Some(failure) = self.failure.get() {
+            return Err(failure.clone().into());
         }
         Ok((!empty()).then_some(slot))
     }
@@ -50,7 +78,11 @@ struct ReaderExit<'a>(&'a UsbRingBuffer, &'a AtomicBool);
 impl Drop for ReaderExit<'_> {
     fn drop(&mut self) {
         if self.1.load(Ordering::Acquire) {
-            self.0.error.store(true, Ordering::Release);
+            // Keeps the cause of a reader that recorded one. A panic did not.
+            let _ = self
+                .0
+                .failure
+                .set(ReaderFailure::other("USB reader thread died"));
         }
         let mut exited = self
             .0
@@ -141,16 +173,16 @@ impl RtlSdrSource {
         }
         let retired = self.ring.take().ok_or(SourceError::NotRunning)?;
         self.stop_reader()?;
-        if retired.error.load(Ordering::Acquire) {
-            return Err(SourceError::ReadFailed(
-                "RTL-SDR reader failed before tuning".into(),
-            ));
+        if let Some(failure) = retired.failure.get() {
+            return Err(failure.clone().into());
         }
         drop(retired);
         let result = tune(self);
         if matches!(
             result,
-            Err(SourceError::TuneRestoreFailed { .. } | SourceError::NotRunning)
+            Err(SourceError::TuneRestoreFailed { .. }
+                | SourceError::Disconnected { .. }
+                | SourceError::NotRunning)
         ) {
             return result;
         }
@@ -201,22 +233,27 @@ fn run_reader_thread(
         };
         let Ok(mut data) = slot.data.lock() else {
             tracing::error!("ring slot mutex poisoned");
-            ring_writer.error.store(true, Ordering::Release);
+            let _ = ring_writer
+                .failure
+                .set(ReaderFailure::other("ring slot mutex poisoned"));
             break;
         };
 
         // Read directly into the slot.
         let result = read(&mut data);
         let odd = result.as_ref().is_ok_and(|n| n % IQ_PAIR_BYTES != 0);
+        let unplugged = result
+            .as_ref()
+            .is_err_and(librtlsdr_rs::RtlSdrError::is_disconnected);
         let n = match classify_read(result, &mut retry_budget) {
             ReadOutcome::Data(n) => n,
             ReadOutcome::Retry => {
                 gap = true;
                 continue;
             }
-            ReadOutcome::Fatal(msg) => {
-                tracing::warn!("{msg}");
-                ring_writer.error.store(true, Ordering::Release);
+            ReadOutcome::Fatal(cause) => {
+                tracing::warn!("{cause}");
+                let _ = ring_writer.failure.set(ReaderFailure { cause, unplugged });
                 break;
             }
         };

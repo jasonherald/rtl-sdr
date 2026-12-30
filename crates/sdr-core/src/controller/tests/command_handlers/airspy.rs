@@ -78,7 +78,8 @@ fn airspy_manual_confirmation_precedes_the_scan_reply() {
                 },
                 DspToUi::WefaxTuneResult {
                     id: 1,
-                    result: Ok(())
+                    result: Ok(()),
+                    told: false,
                 }
             ]
         ),

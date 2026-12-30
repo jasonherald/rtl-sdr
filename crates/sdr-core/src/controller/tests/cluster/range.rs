@@ -33,6 +33,16 @@ fn wide() -> RangeSettings {
     }
 }
 
+/// Outside the capture, so that the search leaves the manual center.
+pub(super) fn far() -> RangeSettings {
+    const AWAY_HZ: u64 = 4_000_000;
+    RangeSettings {
+        lower_hz: LOWER + AWAY_HZ,
+        upper_hz: UPPER + AWAY_HZ,
+        ..pair()
+    }
+}
+
 fn receivers() -> impl Iterator<Item = Rig> {
     std::iter::once_with(|| Rig::new(None)).chain(std::iter::once_with(|| rtl::rig(None, false)))
 }
@@ -47,13 +57,13 @@ fn request(session: u64, settings: RangeSettings) -> (RangeRequest, RangeEvents)
     )
 }
 
-fn begin(rig: &mut Rig, session: u64, settings: RangeSettings) -> RangeEvents {
+pub(super) fn begin(rig: &mut Rig, session: u64, settings: RangeSettings) -> RangeEvents {
     let (req, events) = request(session, settings);
     rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
     events
 }
 
-fn start(rig: &mut Rig, settings: RangeSettings) -> RangeEvents {
+pub(super) fn start(rig: &mut Rig, settings: RangeSettings) -> RangeEvents {
     let events = begin(rig, 1, settings);
     let event = events.try_recv().unwrap();
     assert_eq!(event.source_id, rig.state.source_id);

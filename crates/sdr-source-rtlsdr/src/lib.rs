@@ -19,6 +19,7 @@
 
 mod bands;
 mod bias;
+mod control;
 mod stream;
 pub use bias::{apply_bias_tee_idle, idle_bias_target};
 
@@ -26,7 +27,7 @@ use librtlsdr_rs::{RtlSdrDevice, TunerType};
 use sdr_pipeline::source_manager::{ReadOutcome as SourceRead, Source};
 use sdr_types::{Complex, SourceError};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Lowest frequency the R820T / R828D tuner PLL can reach through
@@ -83,7 +84,7 @@ pub enum ReadOutcome {
     Data(usize),
     /// Transient: nothing usable this time, read again.
     Retry,
-    /// Give up and flag the ring; the message is logged.
+    /// Give up. The message is logged, and the reader's error reports it.
     Fatal(String),
 }
 
@@ -209,8 +210,9 @@ struct UsbRingBuffer {
     ready: std::sync::Condvar,
     write_idx: AtomicUsize,
     read_idx: AtomicUsize,
-    /// Set to true by the reader thread on fatal USB error or panic.
-    error: AtomicBool,
+    /// Why the reader thread ended, once a fatal USB error or a panic has
+    /// ended it. The first cause stays.
+    failure: OnceLock<stream::ReaderFailure>,
 }
 
 impl UsbRingBuffer {
@@ -230,7 +232,7 @@ impl UsbRingBuffer {
             ready: std::sync::Condvar::new(),
             write_idx: AtomicUsize::new(0),
             read_idx: AtomicUsize::new(0),
-            error: AtomicBool::new(false),
+            failure: OnceLock::new(),
         }
     }
 }
@@ -437,6 +439,21 @@ impl RtlSdrSource {
         Ok(hw as u32)
     }
 
+    /// The error for a failed `set_center_freq`: a lost connection, or
+    /// the refusal of a receiver that is still there.
+    fn tune_error(
+        tuner: TunerType,
+        direct_sampling_mode: i32,
+        hardware_hz: u32,
+        error: &librtlsdr_rs::RtlSdrError,
+    ) -> SourceError {
+        let hz = f64::from(hardware_hz);
+        control::failed(error, |cause| {
+            let text = Self::tune_failure_message(tuner, direct_sampling_mode, hz, &cause);
+            SourceError::TuneFailed(text)
+        })
+    }
+
     /// Build the user-facing `TuneFailed` message for a failed
     /// `set_center_freq`.
     ///
@@ -488,21 +505,26 @@ impl RtlSdrSource {
 /// A failed librtlsdr write can leave the tuner at zero. Reprogram the
 /// previous display frequency through the same converter-aware tune path.
 /// Even a successful recovery still rejects the proposed handoff.
+/// An unplugged receiver has nothing to recover.
 fn tune_with_recovery(
     previous: f64,
     requested: f64,
     mut tune: impl FnMut(f64) -> Result<(), SourceError>,
 ) -> Result<(), SourceError> {
-    if let Err(error) = tune(requested) {
-        if let Err(restore) = tune(previous) {
-            return Err(SourceError::TuneRestoreFailed {
-                tune: error.to_string(),
-                restore: restore.to_string(),
-            });
-        }
+    let Err(error) = tune(requested) else {
+        return Ok(());
+    };
+    if matches!(error, SourceError::Disconnected { .. }) {
         return Err(error);
     }
-    Ok(())
+    match tune(previous) {
+        Ok(()) => Err(error),
+        Err(lost @ SourceError::Disconnected { .. }) => Err(lost),
+        Err(restore) => Err(SourceError::TuneRestoreFailed {
+            tune: error.to_string(),
+            restore: restore.to_string(),
+        }),
+    }
 }
 
 impl Source for RtlSdrSource {
@@ -593,14 +615,9 @@ impl Source for RtlSdrSource {
         // display frequency is fine when the offset lifts it above
         // the R82xx floor. Per #848 phase 4.
         let hardware_hz = self.hardware_freq_hz(self.frequency)?;
-        device.set_center_freq(hardware_hz).map_err(|e| {
-            SourceError::TuneFailed(Self::tune_failure_message(
-                tuner,
-                direct_sampling_mode,
-                f64::from(hardware_hz),
-                &e.to_string(),
-            ))
-        })?;
+        device
+            .set_center_freq(hardware_hz)
+            .map_err(|e| Self::tune_error(tuner, direct_sampling_mode, hardware_hz, &e))?;
 
         device
             .reset_buffer()
@@ -693,14 +710,9 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             let tuner = device.tuner_type();
             let direct_sampling_mode = self.direct_sampling_mode;
-            device.set_center_freq(hardware_hz).map_err(|e| {
-                SourceError::TuneFailed(Self::tune_failure_message(
-                    tuner,
-                    direct_sampling_mode,
-                    f64::from(hardware_hz),
-                    &e.to_string(),
-                ))
-            })?;
+            device
+                .set_center_freq(hardware_hz)
+                .map_err(|e| Self::tune_error(tuner, direct_sampling_mode, hardware_hz, &e))?;
         }
         self.frequency = frequency_hz;
         Ok(())
@@ -754,7 +766,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_sample_rate(rate as u32)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
         }
         self.sample_rate = rate;
         Ok(())
@@ -848,7 +860,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_tuner_gain(gain_tenths)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
         }
         Ok(())
     }
@@ -868,7 +880,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_tuner_gain_mode(manual)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
         }
         Ok(())
     }
@@ -891,7 +903,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &self.device {
             device
                 .set_agc_mode(enabled)
-                .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
         }
         Ok(())
     }
@@ -923,7 +935,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_freq_correction(ppm)
-                .map_err(|e| SourceError::TuneFailed(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::TuneFailed))?;
         }
         Ok(())
     }
@@ -997,7 +1009,9 @@ impl Source for RtlSdrSource {
         let device_open = self.device.is_some();
         tracing::info!(enabled, device_open, "RtlSdrSource::set_bias_tee dispatch");
         if let Some(device) = &mut self.device {
-            device.set_bias_tee(enabled).map_err(bias::write_failed)?;
+            device
+                .set_bias_tee(enabled)
+                .map_err(|error| bias::write_failed(&error))?;
         }
         Ok(())
     }
@@ -1037,7 +1051,7 @@ impl Source for RtlSdrSource {
         };
         device
             .set_direct_sampling(mode)
-            .map_err(|e| SourceError::TuneFailed(e.to_string()))?;
+            .map_err(|e| control::failed(&e, SourceError::TuneFailed))?;
         // Leaving direct sampling re-runs the tuner init array
         // (librtlsdr `set_direct_sampling(0)` → `tuner.init()`),
         // which overwrites the LNA/mixer/VGA gain registers the
@@ -1047,12 +1061,12 @@ impl Source for RtlSdrSource {
             if let Some(manual) = self.last_gain_manual {
                 device
                     .set_tuner_gain_mode(manual)
-                    .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                    .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
             }
             if let Some(gain) = self.last_tuner_gain_tenths_db {
                 device
                     .set_tuner_gain(gain)
-                    .map_err(|e| SourceError::InvalidParameter(e.to_string()))?;
+                    .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
             }
         }
         // Persist only after the device accepted the mode AND the gain
@@ -1080,7 +1094,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_offset_tuning(enabled)
-                .map_err(|e| SourceError::TuneFailed(e.to_string()))?;
+                .map_err(|e| control::failed(&e, SourceError::TuneFailed))?;
         }
         Ok(())
     }

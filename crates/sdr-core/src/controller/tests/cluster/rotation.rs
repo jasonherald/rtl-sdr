@@ -463,11 +463,20 @@ fn invalid_converter_geometry_is_rejected_before_any_tune() {
 
 #[test]
 fn fatal_hop_stops_the_source_and_keeps_the_manual_center_for_next_play() {
+    for error in [
+        SourceError::ReadFailed("reader lost".into()),
+        SourceError::Disconnected {
+            cause: "reader lost".into(),
+        },
+    ] {
+        fatal_hop(error);
+    }
+}
+
+fn fatal_hop(error: SourceError) {
     let mut rig = Rig::new(None);
     let out = away(&mut rig);
-    rig.reject
-        .send(SourceError::ReadFailed("reader lost".into()))
-        .unwrap();
+    rig.reject.send(error).unwrap();
     for _ in 0..SECOND_DWELL_READS {
         rig.read(Input::Quiet);
     }

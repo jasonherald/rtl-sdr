@@ -54,8 +54,9 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 
     bias::release_unidentified_rtl(state, dsp_tx);
     let receiver = bias::receiver_label(state);
+    let lost = bias::Lost::of(state);
     if let Some(source) = &mut state.source {
-        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
+        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver, lost);
     }
     // The final session total can include overruns after the WAV closed.
     let final_loss = state.source.as_ref().and_then(|source| source.iq_loss());

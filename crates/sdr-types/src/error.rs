@@ -158,6 +158,12 @@ pub enum SourceError {
     AlreadyRunning,
     #[error("read failed: {0}")]
     ReadFailed(String),
+    /// The receiver is no longer connected, so its stream is gone and no
+    /// request reaches it. Nothing is known about antenna power: a board
+    /// that still has power from elsewhere keeps its GPIO state. `cause`
+    /// is what the adapter saw.
+    #[error("connection to the receiver lost: {cause}")]
+    Disconnected { cause: String },
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     /// Wire-protocol-level failure from a network source — e.g. a stream
@@ -306,6 +312,17 @@ mod tests {
             };
             assert_eq!(error.to_string(), "bias-T enable failed (endpoint stalled)");
         }
+    }
+
+    #[test]
+    fn a_lost_connection_reads_with_one_prefix_and_its_cause() {
+        let error = SourceError::Disconnected {
+            cause: "device lost".to_owned(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "connection to the receiver lost: device lost"
+        );
     }
 
     #[test]

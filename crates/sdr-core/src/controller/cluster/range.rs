@@ -2,7 +2,7 @@
 //! The source applies converter correction exactly once, at tune time.
 use super::super::transcription;
 use super::{
-    ClusterEvent, Continuity, DspState, DspToUi, Scan, Session, SourceType, audio, mpsc, plan,
+    ClusterEvent, Continuity, DspState, DspToUi, Scan, Session, SourceType, audio, bias, mpsc, plan,
 };
 use crate::messages::{
     RangeEventKind as Event, RangePreflightError as Preflight, RangeReceiver, RangeRequest,
@@ -189,6 +189,9 @@ pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, mut requ
     begin(state, tx, search);
 }
 
+/// The panel's status line when the receiver ends the search.
+pub(super) const RECEIVER_LOST: &str = "Range Search lost the receiver";
+
 fn begin(state: &mut DspState, tx: &Tx, mut search: Box<Search>) {
     let visit = search.sweep.status().visit;
     let home = state.center_freq;
@@ -203,7 +206,10 @@ fn begin(state: &mut DspState, tx: &Tx, mut search: Box<Search>) {
             });
         }
         Err(error) => {
-            let reason = super::restore(state, tx, home).err().unwrap_or(error);
+            let mut reason = super::restore(state, tx, home).err().unwrap_or(error);
+            if bias::lost_told(state) {
+                reason = RECEIVER_LOST.into();
+            }
             let _ = search.output.send(visit, Event::Rejected(reason));
         }
     }
@@ -381,10 +387,7 @@ pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, comman
 
 pub(in crate::controller) fn range_lost(state: &mut DspState) {
     if super::range_active(state) {
-        super::abandon(
-            state,
-            ClusterEvent::Failed("Range Search lost the receiver".into()),
-        );
+        super::abandon(state, ClusterEvent::Failed(RECEIVER_LOST.into()));
     }
 }
 

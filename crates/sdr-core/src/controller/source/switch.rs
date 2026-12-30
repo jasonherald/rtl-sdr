@@ -179,7 +179,9 @@ fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
         }
         Err(e) => {
             tracing::warn!("source switch failed: {e}");
-            let _ = dsp_tx.send(DspToUi::Error(format!("Source switch failed: {e}")));
+            if !bias::lost_told(state) {
+                let _ = dsp_tx.send(DspToUi::Error(format!("Source switch failed: {e}")));
+            }
             let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
     }

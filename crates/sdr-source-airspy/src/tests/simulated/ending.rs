@@ -82,7 +82,7 @@ fn stream_ending_during_a_wait_ends_the_wait_with_its_cause() -> Result<(), Sour
     });
     let error = ended.expect_err("ended");
     assert!(
-        matches!(&error, SourceError::ReadFailed(why) if why.contains("disconnected")),
+        matches!(&error, SourceError::Disconnected { cause } if cause.contains("disconnected")),
         "{error}"
     );
     // The read has reported the failure, so the stop does not repeat it.

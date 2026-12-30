@@ -3,6 +3,7 @@ use crate::messages::{AirspyUnit, BiasTeeStatus};
 use std::sync::{Arc, Mutex};
 
 mod failures;
+mod unplugged;
 
 fn status(rx: &mpsc::Receiver<DspToUi>) -> BiasTeeStatus {
     rx.try_iter()

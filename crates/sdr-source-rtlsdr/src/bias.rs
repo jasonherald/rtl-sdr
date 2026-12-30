@@ -1,6 +1,7 @@
 //! Bind antenna power to an identifiable USB handle, never to index zero.
 
-use super::{RtlSdrDevice, SourceError};
+use super::{RtlSdrDevice, SourceError, control::says_unplugged};
+use librtlsdr_rs::RtlSdrError;
 use sdr_types::PowerState;
 
 /// A bias-T request that reached no acknowledged state. This receiver
@@ -14,8 +15,13 @@ fn unconfirmed(cause: impl std::fmt::Display) -> SourceError {
 }
 
 /// The receiver did not acknowledge a bias-T request.
-pub(super) fn write_failed(error: impl std::fmt::Display) -> SourceError {
-    unconfirmed(format!("RTL-SDR bias-T request failed ({error})"))
+pub(super) fn write_failed(error: &RtlSdrError) -> SourceError {
+    let cause = format!("RTL-SDR bias-T request failed ({error})");
+    if says_unplugged(error) {
+        SourceError::Disconnected { cause }
+    } else {
+        unconfirmed(cause)
+    }
 }
 
 /// The receiver could not be opened for a bias-T edit while idle.
@@ -61,7 +67,8 @@ impl BiasDevice for RtlSdrDevice {
     }
 
     fn write(&self, enabled: bool) -> Result<(), SourceError> {
-        self.set_bias_tee(enabled).map_err(write_failed)
+        self.set_bias_tee(enabled)
+            .map_err(|error| write_failed(&error))
     }
 }
 
@@ -139,13 +146,29 @@ mod tests {
     /// GPIO can stay latched.
     #[test]
     fn a_failed_bias_request_leaves_antenna_power_unknown() {
-        let error = write_failed("LIBUSB_ERROR_PIPE");
+        let error = write_failed(&RtlSdrError::Usb(rusb::Error::Pipe));
+        // A stall is how a dongle refuses a request. It is still there.
         assert_eq!(power_after(&error), Some(PowerState::Unknown));
         // The text names the receiver and the request, not a driver call.
         assert_eq!(
             error.to_string(),
-            "RTL-SDR bias-T request failed (LIBUSB_ERROR_PIPE)"
+            "RTL-SDR bias-T request failed (USB error: Pipe error)"
         );
+    }
+
+    #[test]
+    fn a_bias_request_to_an_unplugged_dongle_is_a_lost_connection() {
+        for gone in [
+            RtlSdrError::DeviceLost,
+            RtlSdrError::Usb(rusb::Error::NoDevice),
+        ] {
+            let error = write_failed(&gone);
+            assert!(
+                matches!(&error, SourceError::Disconnected { cause }
+                    if cause.starts_with("RTL-SDR bias-T request failed (")),
+                "{error}"
+            );
+        }
     }
 
     /// A receiver that cannot be opened for the idle edit gets no request.

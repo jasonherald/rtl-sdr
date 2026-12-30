@@ -3,7 +3,7 @@
 
 use super::Halt;
 use super::diagnostics::{self, End};
-use super::failure::{Failure, Unreleased};
+use super::failure::{Failure, Unreleased, unplugged};
 use libairspy_rs::{Error, device::Device};
 use sdr_types::SourceError;
 use std::num::NonZeroU64;
@@ -77,22 +77,12 @@ impl<D: BiasDevice> Session<D> {
             self.set_bias(false)?;
             let stream = start_rx(&mut self.device, rate)?;
             if !self.device.streaming() {
-                return Err(SourceError::OpenFailed(
-                    self.device
-                        .end()
-                        .cause()
-                        .unwrap_or_else(|| "Airspy RX stopped during startup".into()),
-                ));
+                return Err(self.ended("Airspy RX stopped during startup"));
             }
             if enabled {
                 self.set_bias(true)?;
                 if !self.device.streaming() {
-                    return Err(SourceError::OpenFailed(
-                        self.device
-                            .end()
-                            .cause()
-                            .unwrap_or_else(|| "Airspy RX stopped during bias setup".into()),
-                    ));
+                    return Err(self.ended("Airspy RX stopped during bias setup"));
                 }
             }
             Ok(stream)
@@ -101,12 +91,21 @@ impl<D: BiasDevice> Session<D> {
             Ok(stream) => Ok((self, stream)),
             Err(error) => match self.shutdown() {
                 Ok(()) => Err(error),
+                // One failure, not a failed start and a failed cleanup.
+                Err(gone @ SourceError::Disconnected { .. }) => Err(gone),
                 Err(cleanup) => Err(SourceError::StartCleanupFailed {
                     start: error.to_string(),
                     cleanup: cleanup.to_string(),
                 }),
             },
         }
+    }
+
+    /// The error of a start whose reception ended before it was complete.
+    fn ended(&self, unreported: &str) -> SourceError {
+        let end = self.device.end();
+        let why = end.cause().unwrap_or_else(|| unreported.to_owned());
+        end.error(why, SourceError::OpenFailed)
     }
 
     pub fn set_bias(&mut self, enabled: bool) -> Result<(), SourceError> {
@@ -154,8 +153,13 @@ impl<D: BiasDevice> Session<D> {
         // Always join, even when the GPIO request stalled or USB disappeared.
         let (cause, rx) = diagnostics::join(&mut self.device, losses, halt);
         let cause = cause.filter(|_| report_cause);
-        let failure = match (Unreleased::of(power, rx), cause) {
+        let gone = self.device.end().unplugged()
+            || power.as_ref().is_err_and(unplugged)
+            || rx.as_ref().is_err_and(|failed| failed.unplugged);
+        let unreleased = Unreleased::of(power, rx.map_err(|failed| failed.report));
+        let failure = match (unreleased, cause) {
             (None, None) => return Ok(()),
+            (unreleased, cause) if gone => Failure::Unplugged { cause, unreleased },
             (None, Some(why)) => Failure::Ended(why),
             (Some(unreleased), cause) => Failure::Release { cause, unreleased },
         };

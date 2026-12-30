@@ -15,6 +15,7 @@ mod range;
 mod rotation;
 mod rtl;
 mod session;
+mod unplugged;
 
 const TUNER_BAND: std::ops::RangeInclusive<u32> = 24_000_000..=1_750_000_000;
 const CENTER: u32 = 146_000_000;

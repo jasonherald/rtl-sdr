@@ -6,10 +6,10 @@ use std::ops::ControlFlow;
 use super::{
     Complex, DEFAULT_FFT_SIZE, DIAG_LOG_INTERVAL, DspState, DspToUi, IQ_READ_PAIRS,
     ORBCOMM_STATS_INTERVAL, ReadOutcome, SOURCE_READ_WAIT, SharedFftBuffer, SourceType, Stereo,
-    VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, cluster, iq_loss, lrpt_decode_tap,
-    mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state, radio, recording_write_error_message,
-    scanner, scanner_carrier_present, sstv_decode_tap, stop_source, transcription,
-    wefax_decode_tap,
+    VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, bias, cluster, iq_loss,
+    lrpt_decode_tap, mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state, radio,
+    recording_write_error_message, scanner, scanner_carrier_present, sstv_decode_tap, stop_source,
+    transcription, wefax_decode_tap,
 };
 use sdr_pipeline::source_manager::IqLossSnapshot;
 
@@ -219,12 +219,14 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
     }
     tracing::error!("fatal source error: {e}");
     cluster::range_lost(state);
-    let message = format!("Source error: {e}");
-    let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
-        DspToUi::ReceiverFailed(message)
-    } else {
-        DspToUi::Error(message)
-    });
+    if !bias::report_if_lost(state, dsp_tx, e) {
+        let message = format!("Source error: {e}");
+        let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
+            DspToUi::ReceiverFailed(message)
+        } else {
+            DspToUi::Error(message)
+        });
+    }
     stop_source(state, dsp_tx);
 }
 

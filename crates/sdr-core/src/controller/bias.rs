@@ -5,6 +5,9 @@ use super::{DEVICE_INDEX, DspState, DspToUi, Source, SourceType, mpsc};
 use crate::messages::{AirspyUnit, BiasPreferences, BiasTeeStatus, ShutdownReport};
 use sdr_types::{PowerState, SourceError};
 
+mod lost;
+pub(super) use lost::{Lost, lost_told, opening, report_if_lost, stop_after};
+
 #[derive(Default)]
 pub(super) struct Power {
     pub preferences: BiasPreferences,
@@ -18,6 +21,8 @@ pub(super) struct Power {
     // for the idle switch, but check the newly opened serial before replay.
     rtl_enabled: Option<bool>,
     rtl_target: Option<String>,
+    /// The user has been told that this session lost its receiver.
+    lost_reported: bool,
 }
 
 impl Power {
@@ -88,7 +93,8 @@ pub(super) fn opened(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
         }
         SourceType::RtlSdr => {
             let enabled = state.bias.select_rtl(source.rtl_serial());
-            state.bias.rtl_enabled = acknowledge(source.set_bias_tee(enabled), enabled, tx);
+            let result = source.set_bias_tee(enabled);
+            state.bias.rtl_enabled = answered(state, tx, result, enabled);
         }
         _ => return,
     }
@@ -114,22 +120,51 @@ pub(super) fn selection_changed(state: &mut DspState, tx: &mpsc::Sender<DspToUi>
     publish(state, tx);
 }
 
-fn publish(state: &DspState, tx: &mpsc::Sender<DspToUi>) {
+/// Antenna power as the switch shows it. `None` is unknown. The other
+/// sources have none to switch.
+fn antenna_power(state: &DspState) -> Option<bool> {
     let power = &state.bias;
-    let enabled = match state.source_type {
+    match state.source_type {
         SourceType::RtlSdr => power.rtl_enabled,
         SourceType::Airspy if power.live_unit.is_some() => power.airspy_enabled,
         SourceType::Airspy => Some(power.requested(state.airspy.unit)),
-        _ => return,
-    };
+        _ => Some(false),
+    }
+}
+
+fn publish(state: &DspState, tx: &mpsc::Sender<DspToUi>) {
+    if !matches!(state.source_type, SourceType::RtlSdr | SourceType::Airspy) {
+        return;
+    }
+    let power = &state.bias;
     let _ = tx.send(DspToUi::BiasTeeStatus(BiasTeeStatus {
         generation: power.generation,
         source: state.source_type,
         unit: power.live_unit.unwrap_or(state.airspy.unit),
         live: state.source.is_some(),
         rtl_serial: power.rtl_target.clone(),
-        enabled,
+        enabled: antenna_power(state),
     }));
+}
+
+/// What the switch shows after a request to the receiver in use. One that
+/// lost the connection leaves power unknown, and the user is told of that
+/// and not of the request.
+fn answered(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    result: Result<(), SourceError>,
+    enabled: bool,
+) -> Option<bool> {
+    let Err(error @ SourceError::Disconnected { .. }) = &result else {
+        return acknowledge(result, enabled, tx);
+    };
+    match state.source_type {
+        SourceType::Airspy => state.bias.airspy_enabled = None,
+        _ => state.bias.rtl_enabled = None,
+    }
+    report_if_lost(state, tx, error);
+    None
 }
 
 fn acknowledge(
@@ -182,7 +217,10 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
     {
         power.preferences.rtl.insert(sn.clone());
     }
-    if !enabled && let Err(error) = &result {
+    if !enabled
+        && let Err(error) = &result
+        && !matches!(error, SourceError::Disconnected { .. })
+    {
         let sn = power.rtl_target.as_deref().unwrap_or("unknown serial");
         power.warn(
             tx,
@@ -191,7 +229,7 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
         power.rtl_enabled = None;
         return;
     }
-    power.rtl_enabled = acknowledge(result, enabled, tx);
+    state.bias.rtl_enabled = answered(state, tx, result, enabled);
 }
 
 fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
@@ -212,7 +250,7 @@ fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool
     {
         state.bias.preferences.airspy.insert(sn);
     }
-    state.bias.airspy_enabled = acknowledge(result, enabled, tx);
+    state.bias.airspy_enabled = answered(state, tx, result, enabled);
 }
 
 fn matches_session(state: &DspState, receiver: &BiasTeeStatus) -> bool {
@@ -240,6 +278,10 @@ pub(super) fn toggle(
     // receive a hardware command, even if it uses the same serial again.
     if !enabled {
         state.bias.preferences.revoke(receiver);
+    }
+    if state.source.is_none() {
+        // An edit without a session is a report of its own.
+        opening(state);
     }
     if matches_session(state, receiver) {
         match state.source_type {
@@ -287,6 +329,9 @@ pub(super) fn release_unidentified_rtl(state: &mut DspState, tx: &mpsc::Sender<D
             Ok(()) => state.bias.rtl_enabled = Some(false),
             Err(error) => {
                 state.bias.rtl_enabled = None;
+                if report_if_lost(state, tx, &error) {
+                    return;
+                }
                 state.bias.report_release_failure(
                     tx,
                     "Unidentified RTL-SDR",
@@ -315,9 +360,11 @@ pub(super) fn stop(
     source: &mut dyn Source,
     tx: &mpsc::Sender<DspToUi>,
     receiver: &str,
+    lost: Lost,
 ) {
     match source.stop() {
         Ok(()) => {}
+        Err(SourceError::Disconnected { .. }) => power.report_lost(tx, lost),
         Err(sdr_types::SourceError::RxTerminated(reason)) => {
             let _ = tx.send(DspToUi::ReceiverFailed(reason));
         }

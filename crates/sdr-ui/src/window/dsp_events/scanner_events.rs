@@ -224,6 +224,16 @@ fn end_previous_pass(ctx: &DspEventCtx) {
     }
 }
 
+/// `DspToUi::ScannerTuneLost`: the scanner lost its receiver. `message` is
+/// absent when the user has been told already, as for a lost connection.
+pub(super) fn on_scanner_tune_lost(ctx: &DspEventCtx, message: Option<String>) {
+    // Release the scanner axis lock through the normal switch handler.
+    ctx.scanner_panel.master_switch.set_active(false);
+    if let Some(message) = message {
+        super::on_error(ctx, &message);
+    }
+}
+
 /// A late successful hop changed the receiver before the stop. Mirror
 /// only settings inherited by subsequent commands, without reviving its
 /// scanner labels, lockout target or Doppler state.

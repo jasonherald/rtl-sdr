@@ -137,7 +137,7 @@ fn stream_that_ends_at_bias_on_fails_the_start_with_the_drivers_cause() {
         .err()
         .expect("the stream ended");
     assert!(
-        matches!(&error, SourceError::OpenFailed(why) if why.contains("disconnected")),
+        matches!(&error, SourceError::Disconnected { cause } if cause.contains("disconnected")),
         "{error}"
     );
     assert_eq!(antenna_power(&radio), [false, true, false]);
