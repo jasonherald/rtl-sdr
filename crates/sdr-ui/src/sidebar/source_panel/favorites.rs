@@ -132,7 +132,8 @@ impl FavoriteRole {
 ///    that fail to deserialize are skipped AND logged at
 ///    `tracing::warn!` with the offending entry index and the
 ///    serde error, so schema drift is diagnosable in bug reports
-///    instead of silently eating favorites.
+///    instead of silently eating favorites. They stay in the config
+///    until the same server is starred again: see [`save_favorites`].
 /// 2. **Legacy (PR #335):** `Vec<String>` — array of bare
 ///    `hostname:port` keys. Upgraded in-place by constructing a
 ///    `FavoriteEntry` with `nickname = key` and every optional
@@ -150,57 +151,96 @@ pub fn load_favorites(config: &Arc<ConfigManager>) -> Vec<FavoriteEntry> {
         };
         arr.iter()
             .enumerate()
-            .filter_map(|(idx, entry)| {
-                if let Some(s) = entry.as_str() {
-                    // Legacy bare-string entry. Build a stub
-                    // FavoriteEntry so the slide-out still has
-                    // something to render while the user waits
-                    // for the server to re-announce. Role and
-                    // auth-required default to `None` — the
-                    // connect path treats both as "unknown"
-                    // (role defaults to Control, auth_required
-                    // is decided by the server on first
-                    // connect).
-                    Some(FavoriteEntry {
-                        key: s.to_string(),
-                        nickname: s.to_string(),
-                        tuner_name: None,
-                        gain_count: None,
-                        last_seen_unix: None,
-                        requested_role: None,
-                        auth_required: None,
-                    })
-                } else {
-                    // Corrupt object entry — hand-edited JSON or a
-                    // shape we don't recognize. Skip the entry so
-                    // the rest of the list still loads, but log so
-                    // a "my favorite disappeared" bug report
-                    // surfaces the parse failure.
-                    match serde_json::from_value::<FavoriteEntry>(entry.clone()) {
-                        Ok(fav) => Some(fav),
-                        Err(err) => {
-                            tracing::warn!(
-                                entry_index = idx,
-                                error = %err,
-                                "skipping corrupt rtl_tcp favorite entry",
-                            );
-                            None
-                        }
-                    }
+            .filter_map(|(idx, entry)| match parse_favorite(entry) {
+                Ok(fav) => Some(fav),
+                // Hand-edited JSON or a shape we don't recognize. Skip
+                // the entry so the rest of the list still loads, but log
+                // so a "my favorite disappeared" bug report surfaces the
+                // parse failure.
+                Err(err) => {
+                    tracing::warn!(
+                        entry_index = idx,
+                        error = %err,
+                        "skipping corrupt rtl_tcp favorite entry",
+                    );
+                    None
                 }
             })
             .collect()
     })
 }
 
-/// Persist the full favorites list as a JSON array of
-/// `FavoriteEntry` objects. Overwrites the config entry — callers
-/// pass the current UI state of pinned entries.
+/// Decode one stored entry, in either shape [`load_favorites`] accepts.
+/// [`save_favorites`] uses the same rule to tell which stored entries
+/// were never loaded, so the two cannot disagree.
+fn parse_favorite(entry: &serde_json::Value) -> Result<FavoriteEntry, serde_json::Error> {
+    let Some(key) = entry.as_str() else {
+        return serde_json::from_value(entry.clone());
+    };
+    // Legacy bare-string entry. Build a stub so the slide-out still has
+    // something to render while the user waits for the server to
+    // re-announce. Role and auth-required stay `None`, which the connect
+    // path treats as "unknown" (role defaults to Control, auth_required
+    // is decided by the server on first connect).
+    Ok(FavoriteEntry {
+        key: key.to_string(),
+        nickname: key.to_string(),
+        tuner_name: None,
+        gain_count: None,
+        last_seen_unix: None,
+        requested_role: None,
+        auth_required: None,
+    })
+}
+
+/// Persist the favorites list as a JSON array of `FavoriteEntry`
+/// objects. Callers pass the current UI state of pinned entries, which
+/// replaces every stored entry that [`load_favorites`] can read. Stored
+/// entries it cannot read are not in that state, so they are written
+/// back unchanged after the given ones (#1117), except one whose `key`
+/// a given entry has too: the user starred that server again after the
+/// load skipped it, and the newer entry replaces the old one.
 pub fn save_favorites(config: &Arc<ConfigManager>, favorites: &[FavoriteEntry]) {
+    store_favorites(config, favorites);
+}
+
+/// Body of [`save_favorites`], generic so a test can pass an entry that
+/// fails to serialize. Such a failure is logged and leaves the stored
+/// list as it is.
+fn store_favorites<T: serde::Serialize>(config: &ConfigManager, favorites: &[T]) {
+    let entries: Result<Vec<_>, _> = favorites.iter().map(serde_json::to_value).collect();
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        Err(err) => {
+            tracing::error!(error = %err, "cannot serialize rtl_tcp favorites, keeping the saved list");
+            return;
+        }
+    };
     config.write(|v| {
-        v[KEY_RTL_TCP_CLIENT_FAVORITES] =
-            serde_json::to_value(favorites).unwrap_or(serde_json::Value::Null);
+        let stored = &mut v[KEY_RTL_TCP_CLIENT_FAVORITES];
+        if let Some(old) = stored.as_array_mut() {
+            old.retain(|entry| parse_favorite(entry).is_err() && !is_superseded(entry, &entries));
+            entries.append(old);
+        }
+        *stored = serde_json::Value::Array(entries);
     });
+}
+
+/// Whether one of `saved` is for the same server as the unreadable
+/// stored `entry`. An entry without a string `key` is never superseded.
+fn is_superseded(entry: &serde_json::Value, saved: &[serde_json::Value]) -> bool {
+    let Some(key) = stored_key(entry) else {
+        return false;
+    };
+    let superseded = saved.iter().any(|new| stored_key(new) == Some(key));
+    if superseded {
+        tracing::info!(key, "replacing an unreadable rtl_tcp favorite entry");
+    }
+    superseded
+}
+
+fn stored_key(entry: &serde_json::Value) -> Option<&str> {
+    entry.get("key")?.as_str()
 }
 
 /// Current wall-clock time as Unix seconds. Helper for building
@@ -235,4 +275,189 @@ pub fn save_last_connected(config: &Arc<ConfigManager>, server: &LastConnectedSe
         v[KEY_RTL_TCP_CLIENT_LAST_CONNECTED] =
             serde_json::to_value(server).unwrap_or(serde_json::Value::Null);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const READABLE_KEY: &str = "shack-pi.local.:1234";
+    const STARRED_KEY: &str = "attic-pi.local.:1234";
+    /// Key of [`newer_build_entry`].
+    const UNREADABLE_KEY: &str = "barn-pi.local.:1234";
+    /// Enough saves to show that a kept entry is neither lost nor copied.
+    const SAVE_ROUNDS: usize = 3;
+
+    fn favorite(key: &str) -> FavoriteEntry {
+        FavoriteEntry {
+            key: key.into(),
+            nickname: key.into(),
+            tuner_name: None,
+            gain_count: None,
+            last_seen_unix: None,
+            requested_role: None,
+            auth_required: None,
+        }
+    }
+
+    /// A favorite as a newer build might store it: a role this build does
+    /// not know, and a field it has never heard of.
+    fn newer_build_entry() -> Value {
+        json!({
+            "key": UNREADABLE_KEY,
+            "nickname": "Barn Pi",
+            "requested_role": "observer",
+            "future": { "nested": [1, null, "x"] },
+        })
+    }
+
+    fn config_with(entries: &Value) -> Arc<ConfigManager> {
+        Arc::new(ConfigManager::in_memory(
+            &json!({ KEY_RTL_TCP_CLIENT_FAVORITES: entries }),
+        ))
+    }
+
+    fn stored(config: &ConfigManager) -> Vec<Value> {
+        config.read(|v| {
+            v[KEY_RTL_TCP_CLIENT_FAVORITES]
+                .as_array()
+                .expect("the stored favorites are an array")
+                .clone()
+        })
+    }
+
+    fn keys(favorites: &[FavoriteEntry]) -> Vec<&str> {
+        favorites.iter().map(|f| f.key.as_str()).collect()
+    }
+
+    #[test]
+    fn unreadable_favorite_survives_a_save() {
+        let config = config_with(&json!([newer_build_entry(), favorite(READABLE_KEY)]));
+        let mut favorites = load_favorites(&config);
+        favorites.push(favorite(STARRED_KEY));
+        save_favorites(&config, &favorites);
+
+        assert_eq!(
+            stored(&config),
+            [
+                json!(favorite(READABLE_KEY)),
+                json!(favorite(STARRED_KEY)),
+                newer_build_entry(),
+            ]
+        );
+    }
+
+    #[test]
+    fn unreadable_favorites_survive_edits_of_the_others_across_restarts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.json");
+        let unreadable = [newer_build_entry(), json!(null), json!({ "key": 7 })];
+        let mut entries = unreadable.to_vec();
+        entries.insert(1, json!(favorite(READABLE_KEY)));
+        std::fs::write(
+            &path,
+            json!({ KEY_RTL_TCP_CLIENT_FAVORITES: entries }).to_string(),
+        )
+        .expect("write the config");
+        let open = || Arc::new(ConfigManager::load(&path, &json!({})).expect("load the config"));
+
+        for round in 0..SAVE_ROUNDS {
+            let config = open();
+            let mut favorites = load_favorites(&config);
+            favorites[0].nickname = format!("Renamed {round}");
+            favorites.insert(0, favorite(&format!("new-{round}.local.:1234")));
+            save_favorites(&config, &favorites);
+            config.save().expect("save the config");
+            let after = stored(&open());
+            assert_eq!(after.len(), favorites.len() + unreadable.len());
+            assert_eq!(after[favorites.len()..], unreadable, "round {round}");
+        }
+
+        let config = open();
+        save_favorites(&config, &[]);
+        assert_eq!(stored(&config), unreadable, "every readable one unstarred");
+    }
+
+    /// Entries that no starred server can supersede: one for another
+    /// server, one without a key, one with a key that is not a string,
+    /// and one that is not an object.
+    fn unreadable_for_no_starred_server() -> [Value; 4] {
+        [
+            json!({ "key": "loft-pi.local.:1234", "nickname": 7 }),
+            json!({ "nickname": UNREADABLE_KEY }),
+            json!({ "key": 7, "nickname": UNREADABLE_KEY }),
+            json!([UNREADABLE_KEY]),
+        ]
+    }
+
+    #[test]
+    fn starring_a_server_again_replaces_its_unreadable_entry() {
+        let kept = unreadable_for_no_starred_server();
+        let mut entries = kept.to_vec();
+        entries.insert(1, newer_build_entry());
+        let config = config_with(&json!(entries));
+        let mut favorites = load_favorites(&config);
+        assert!(favorites.is_empty());
+
+        favorites.push(favorite(UNREADABLE_KEY));
+        save_favorites(&config, &favorites);
+        let after = stored(&config);
+        assert_eq!(after[0], json!(favorite(UNREADABLE_KEY)));
+        assert_eq!(after[1..], kept);
+    }
+
+    #[test]
+    fn unstarring_a_server_that_was_starred_again_leaves_no_entry_for_it() {
+        let kept = unreadable_for_no_starred_server();
+        let mut entries = kept.to_vec();
+        entries.push(newer_build_entry());
+        let config = config_with(&json!(entries));
+        save_favorites(&config, &[favorite(UNREADABLE_KEY)]);
+        save_favorites(&config, &[]);
+        assert_eq!(stored(&config), kept);
+    }
+
+    #[test]
+    fn unreadable_favorite_survives_when_no_saved_key_is_exactly_its_own() {
+        let config = config_with(&json!([newer_build_entry()]));
+        // The same host on a longer port, and the same nickname.
+        let mut other_port = favorite("barn-pi.local.:12345");
+        other_port.nickname = "Barn Pi".into();
+        let saved = [other_port, favorite("BARN-PI.local.:1234")];
+        save_favorites(&config, &saved);
+        assert_eq!(stored(&config)[saved.len()..], [newer_build_entry()]);
+
+        save_favorites(&config, &[]);
+        assert_eq!(stored(&config), [newer_build_entry()]);
+    }
+
+    #[test]
+    fn unstarred_and_legacy_favorites_are_not_kept_as_unreadable() {
+        let config = config_with(&json!([READABLE_KEY, favorite(STARRED_KEY)]));
+        let mut favorites = load_favorites(&config);
+        assert_eq!(keys(&favorites), [READABLE_KEY, STARRED_KEY]);
+        favorites.pop();
+        save_favorites(&config, &favorites);
+        assert_eq!(stored(&config), [json!(favorite(READABLE_KEY))]);
+    }
+
+    #[test]
+    fn serialization_failure_leaves_the_stored_favorites_unchanged() {
+        struct Unserializable;
+        impl serde::Serialize for Unserializable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("injected"))
+            }
+        }
+
+        let entries = json!([newer_build_entry(), favorite(READABLE_KEY)]);
+        let config = config_with(&entries);
+        store_favorites(&config, &[Unserializable]);
+        assert_eq!(
+            config.read(|v| v[KEY_RTL_TCP_CLIENT_FAVORITES].clone()),
+            entries
+        );
+    }
 }
