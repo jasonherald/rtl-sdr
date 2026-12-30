@@ -130,6 +130,22 @@ the image has horizontal wave patterns that look like distortion
 broadcast IMD and a notch will fix it. If your image is clean,
 you don't need one.
 
+**Power for an amplifier.** A filter with an LNA needs power. If it
+takes that power from the antenna cable, the receiver's **Bias-T**
+has to be on during the pass, and auto-record never switches it.
+This holds for every pass that auto-record handles, Meteor LRPT
+included. If playback is already running when the pass begins, the
+antenna power stays as it is. If auto-record has to start playback,
+the receiver gets power only from a setting saved for that receiver:
+a specific **Airspy Unit**, or an RTL-SDR whose USB serial is
+readable and unique among the connected dongles. An Airspy on
+**First available**, or a dongle that SDR-RS cannot tell apart,
+starts with Bias-T off, and the pass is recorded through an
+unpowered amplifier. So select the specific receiver and switch
+**Bias-T** on before you leave the app running. Leave it off for an
+amplifier with its own supply. See the Bias-T notes in
+[Getting started](getting-started.md#what-you-bought-and-what-it-does).
+
 ---
 
 ## Your first pass

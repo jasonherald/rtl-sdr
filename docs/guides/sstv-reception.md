@@ -51,6 +51,18 @@ passes a narrow band around 137.5 MHz and strongly attenuates the
 connection. Bypass the 137 MHz filter and leave bias-T off for a
 directly connected passive antenna.
 
+A 70 cm preamplifier that takes its power from the cable is the
+exception. Auto-record never switches bias-T. If playback is already
+running when the pass begins, the antenna power stays as it is. If
+auto-record has to start playback, the receiver gets power only from
+a setting saved for that receiver: a specific **Airspy Unit**, or an
+RTL-SDR whose USB serial is readable and unique among the connected
+dongles. An Airspy on **First available**, or a dongle that SDR-RS
+cannot tell apart, starts with bias-T off. So select the specific
+receiver and switch **Bias-T** on before you leave the app running.
+See the Bias-T notes in
+[Getting started](getting-started.md#what-you-bought-and-what-it-does).
+
 ## Choosing which passes to record
 
 To record ISS passes, enable **Auto-record satellite passes** and check
