@@ -376,6 +376,24 @@ mod recovery_tests {
         }
     }
 
+    /// A recording that the quit closed warns of its possible gaps, as it
+    /// warns of counted loss (#1215).
+    #[test]
+    fn a_quit_reports_the_possible_gaps_of_the_recording_it_closed() {
+        let config =
+            std::sync::Arc::new(sdr_config::ConfigManager::in_memory(&serde_json::json!({})));
+        let report = crate::messages::ShutdownReport::default();
+        let queued = [DspToUi::IqRecordingStopped(IqRecordingSummary {
+            possible_gaps: 2,
+            ..Default::default()
+        })];
+        let warning = persist_shutdown(Ok(report), &config, queued.into_iter()).expect("warning");
+        assert!(
+            warning.contains("IQ recording may have gaps. The receiver reported 2 possible gaps"),
+            "{warning}"
+        );
+    }
+
     #[test]
     fn airspy_successful_quit_deduplicates_unread_off_failure_and_reports_final_iq_loss() {
         let config =

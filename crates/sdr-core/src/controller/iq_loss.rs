@@ -171,6 +171,12 @@ struct Recording {
     possible_gaps: u64,
 }
 
+/// The count at which a WAV's possible gaps are logged while it is open.
+/// A reader that stays behind gets a marker change with every transfer,
+/// some twenty a second, so the later ones are logged once, as the total,
+/// when the WAV closes.
+const FIRST_POSSIBLE_GAP: u64 = 1;
+
 impl Recording {
     /// Notes the marker of a block that the WAV has received. A gap before
     /// the first block is not in the WAV, so that block only sets the
@@ -182,10 +188,9 @@ impl Recording {
         let before = self.segment.replace(now);
         if before.is_some_and(|before| before != now) {
             self.possible_gaps = self.possible_gaps.saturating_add(1);
-            tracing::warn!(
-                possible_gaps = self.possible_gaps,
-                "the receiver's stream may have a gap in the open IQ recording"
-            );
+            if self.possible_gaps == FIRST_POSSIBLE_GAP {
+                tracing::warn!("the receiver's stream may have a gap in the open IQ recording");
+            }
         }
     }
 
@@ -195,7 +200,8 @@ impl Recording {
         let gaps = self.last.since(self.first.unwrap_or_default());
         // Include a final queue overrun since open. A driver total first
         // reported during a retune has no reliable position in this WAV.
-        // A reader can see a block just before its marker is published.
+        // A reader can see a block just before the loss count that places
+        // it is published.
         let tail = end.live.since(IqLoss {
             driver: end
                 .queued
@@ -231,6 +237,12 @@ pub(super) fn stop_recording(
         possible_gaps: state.iq_loss.possible_gaps(),
         write_error,
     };
+    if summary.possible_gaps > 0 {
+        tracing::warn!(
+            possible_gaps = summary.possible_gaps,
+            "IQ recording closed with possible gaps"
+        );
+    }
     let _ = tx.send(DspToUi::IqRecordingStopped(summary));
     true
 }

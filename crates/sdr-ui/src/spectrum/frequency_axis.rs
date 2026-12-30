@@ -50,9 +50,9 @@ const KHZ_MIN_DECIMALS: usize = 1;
 
 /// The unit and the precision that all labels of one axis share.
 ///
-/// [`format_frequency`] chooses both per value, and always three decimals
-/// of a megahertz, so grid lines under 1 kHz apart would share its label on
-/// any band (#1081).
+/// [`format_frequency`] chooses both per value, with a fixed number of
+/// decimals: three of a megahertz, one of a kilohertz. Grid lines closer
+/// than that last digit would share its label (#1081).
 #[derive(Clone, Copy)]
 struct AxisFormat {
     unit_hz: f64,

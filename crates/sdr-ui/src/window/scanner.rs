@@ -522,10 +522,12 @@ mod tests {
     #[gtk4::test]
     #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
     fn the_axis_row_writes_a_range_above_one_gigahertz_in_megahertz() {
+        /// A range of 800 kHz, which gigahertz text showed as one value.
+        const RANGE_HZ: (f64, f64) = (1_089_600_000.0, 1_090_400_000.0);
         adw::init().expect("libadwaita starts on the test display");
         let row = adw::ActionRow::new();
 
-        update_scanner_axis_status_row(&row, Some((1_089_600_000.0, 1_090_400_000.0)));
+        update_scanner_axis_status_row(&row, Some(RANGE_HZ));
 
         assert_eq!(
             row.subtitle().as_deref(),

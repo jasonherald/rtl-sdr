@@ -13,7 +13,8 @@ use sdr_radio::{DeemphasisMode, af_chain::CtcssMode};
 use sdr_types::{DemodMode, Protocol, RtlTcpConnectionState};
 
 /// One completion per WAV. Count gaps between writes and a final overrun.
-/// A receiver that cannot count them reports where a gap may be.
+/// A receiver that cannot count them reports how often a gap may have
+/// occurred.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IqRecordingSummary {
     pub lost: IqLoss,
