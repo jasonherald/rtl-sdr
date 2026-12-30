@@ -24,6 +24,9 @@ const SPS_PER_MSPS: f64 = 1_000_000.0;
 /// these words. The change names its rate after them.
 const RATE_REFUSED: &str = "Could not set the sample rate";
 
+/// What a request to a receiver that is gone fails with.
+const UNPLUGGED: &str = "The Airspy was unplugged";
+
 /// A driver error in words for the user. The driver's own `Display`
 /// starts with the C constant and its code, as in
 /// `AIRSPY_ERROR_NOT_FOUND (-5): device not found`, for people who know
@@ -45,10 +48,15 @@ fn worded(kind: ErrorKind, message: &str) -> String {
         ErrorKind::NotFound => "No Airspy found. Check the USB cable",
         ErrorKind::InUse => "The Airspy is in use by another program",
         ErrorKind::PermissionDenied => "No permission to open the Airspy. Check its udev rule",
-        ErrorKind::Disconnected => "The Airspy was unplugged",
+        ErrorKind::Disconnected => UNPLUGGED,
         _ => message,
     };
     words.to_owned()
+}
+
+/// Whether a request failed because the receiver is no longer connected.
+pub(super) fn unplugged(error: &Error) -> bool {
+    error.kind() == ErrorKind::Disconnected
 }
 
 /// Why the search for connected Airspy units failed. Nothing was opened,
@@ -164,6 +172,46 @@ pub(super) enum Failure {
         cause: Option<String>,
         unreleased: Unreleased,
     },
+    /// The receiver was found unplugged when it was released. `cause` is
+    /// why reception had ended by itself, if it had. What could not be
+    /// confirmed follows from the unplug and goes to the log only.
+    #[error("{}", .cause.as_deref().unwrap_or(UNPLUGGED))]
+    Unplugged {
+        cause: Option<String>,
+        unreleased: Option<Unreleased>,
+    },
+}
+
+impl Failure {
+    /// Whether the receiver is gone. Where a request was followed by one
+    /// that undoes it, the later one tells: a receiver that acknowledged
+    /// it is still there. A failed open had no connection to lose.
+    fn lost_the_receiver(&self) -> bool {
+        match self {
+            Self::Configure { error, .. }
+            | Self::StartTune { error, .. }
+            | Self::Refused { error, .. }
+            | Self::Start(error)
+            | Self::PowerOn {
+                off: Err(error), ..
+            }
+            | Self::PowerOff(error) => unplugged(error),
+            Self::GainSetup(program)
+            | Self::Gain {
+                restore: Err(program),
+                ..
+            } => unplugged(program.driver_error()),
+            Self::Unplugged { .. } => true,
+            Self::Open(_)
+            | Self::Select { .. }
+            | Self::Gain {
+                restore: Ok(()), ..
+            }
+            | Self::PowerOn { off: Ok(()), .. }
+            | Self::Ended(_)
+            | Self::Release { .. } => false,
+        }
+    }
 }
 
 impl From<Failure> for SourceError {
@@ -173,6 +221,9 @@ impl From<Failure> for SourceError {
     fn from(failure: Failure) -> Self {
         tracing::warn!(detail = ?failure, "Airspy: {failure}");
         let text = failure.to_string();
+        if failure.lost_the_receiver() {
+            return Self::Disconnected { cause: text };
+        }
         match failure {
             Failure::Open(_)
             | Failure::Select { .. }
@@ -207,6 +258,7 @@ impl From<Failure> for SourceError {
             } => restore_failed(&change, &restore),
             Failure::Ended(_) => Self::RxTerminated(text),
             Failure::Release { .. } => Self::ReadFailed(text),
+            Failure::Unplugged { .. } => Self::Disconnected { cause: text },
         }
     }
 }

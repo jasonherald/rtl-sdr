@@ -244,10 +244,46 @@ fn fatal_bulk_read_cannot_be_revived_by_a_new_tune() {
         RtlSdrSource::start_reader,
     );
     assert!(
-        matches!(result, Err(SourceError::ReadFailed(message)) if message.contains("before tuning"))
+        matches!(&result, Err(SourceError::Disconnected { cause })
+            if cause == "USB reader error: device lost"),
+        "{result:?}"
     );
     assert!(!tuned);
     assert_retired(&mut source);
+}
+
+/// What a reader reports when each of its reads returns `error`: to a
+/// read, and to a tune that finds it dead.
+fn reports_of(error: fn() -> RtlSdrError) -> [SourceError; 2] {
+    let mut source = RtlSdrSource::new(0);
+    source.start_reader(move |_| Err(error())).expect("reader");
+    let read = source
+        .read_samples(&mut [Complex::default()], WAIT_LIMIT)
+        .expect_err("the reader died");
+    let tune = source
+        .restart_for_tune(|_| Ok(()), |_| Ok(fill_new), RtlSdrSource::start_reader)
+        .expect_err("the reader died");
+    [read, tune]
+}
+
+/// The reader knows why it stopped, and says so. The connection is lost
+/// for the errors that the driver counts as a disconnect: on Linux an
+/// unplugged dongle can end the read in flight with an I/O error.
+#[test]
+fn dead_reader_reports_the_cause_that_ended_it() {
+    const CAUSE: &str = "USB reader error: USB error: Overflow";
+    for error in reports_of(|| RtlSdrError::Usb(rusb::Error::Overflow)) {
+        assert!(
+            matches!(&error, SourceError::ReadFailed(why) if why == CAUSE),
+            "{error}"
+        );
+    }
+    for error in reports_of(|| RtlSdrError::Usb(rusb::Error::Io)) {
+        assert!(
+            matches!(&error, SourceError::Disconnected { cause } if cause.contains("Input/Output")),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -359,7 +395,11 @@ fn usb_read_waits_for_data_and_wakes_on_unplug() {
     idle_read_waits(&mut source);
     let result = during_wait(&mut source, || tx.send(()).expect("USB transfer"));
     assert_eq!(result.expect("slot"), SourceRead::from_count(1));
-    let result = during_wait(&mut source, move || drop(tx));
-    assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+    let error = during_wait(&mut source, move || drop(tx)).expect_err("unplugged");
+    assert!(
+        matches!(&error, SourceError::Disconnected { cause }
+            if cause == "USB reader error: USB error: No such device (it may have been disconnected)"),
+        "{error}"
+    );
     source.stop_reader().expect("join");
 }

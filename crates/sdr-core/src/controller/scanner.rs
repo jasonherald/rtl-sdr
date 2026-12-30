@@ -67,6 +67,9 @@ enum HopFailure {
     Rejected,
     #[error("Scanner lost the receiver's tune or its stream")]
     LostTune,
+    /// The user has to be told what this means for antenna power too.
+    #[error(transparent)]
+    Unplugged(sdr_types::SourceError),
 }
 
 fn calibrating(state: &DspState) -> bool {
@@ -116,11 +119,12 @@ pub(super) fn apply_scanner_commands(
                 ) {
                     Ok(()) => state.scan.retune_failed = false,
                     Err(HopFailure::Rejected) => state.scan.retune_failed = true,
-                    Err(HopFailure::LostTune) => {
-                        // Discard the rest of this hop's state and UI events.
-                        handle_set_scanner_enabled(state, dsp_tx, false);
-                        super::stop_source(state, dsp_tx);
-                        return;
+                    // Discard the rest of this hop's state and UI events.
+                    Err(HopFailure::LostTune) => return end_scan(state, dsp_tx),
+                    Err(HopFailure::Unplugged(error)) => {
+                        super::bias::report_if_lost(state, dsp_tx, &error);
+                        let _ = dsp_tx.send(DspToUi::ScannerTuneLost(None));
+                        return end_scan(state, dsp_tx);
                     }
                 }
             }
@@ -138,6 +142,12 @@ pub(super) fn apply_scanner_commands(
             }
         }
     }
+}
+
+/// Stop the scan and the source after a hop that left no usable stream.
+fn end_scan(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    handle_set_scanner_enabled(state, dsp_tx, false);
+    super::stop_source(state, dsp_tx);
 }
 
 fn report_hop(
@@ -221,10 +231,13 @@ fn tune_scanner_source(
         };
         if let Err(error) = result {
             tracing::warn!(?error, "scanner retune failed");
+            if matches!(error, sdr_types::SourceError::Disconnected { .. }) {
+                return Err(HopFailure::Unplugged(error));
+            }
             let Some(text) = receiver.lost_text(&error) else {
                 return Err(HopFailure::Rejected);
             };
-            let _ = dsp_tx.send(DspToUi::ScannerTuneLost(text));
+            let _ = dsp_tx.send(DspToUi::ScannerTuneLost(Some(text)));
             return Err(HopFailure::LostTune);
         }
     }

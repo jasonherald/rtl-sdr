@@ -77,7 +77,7 @@ fn wefax_scan_now_fails_with_the_limit_and_playback_continues() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            DspToUi::WefaxTuneResult { id: 7, result: Err(text) } if text == REFUSAL
+            DspToUi::WefaxTuneResult { id: 7, result: Err(text), told: false } if text == REFUSAL
         )),
         "{events:?}"
     );

@@ -2,7 +2,7 @@
 //! tune it asked for.
 
 use super::{
-    ClusterEvent, DspState, DspToUi, IQ_GAP, IqLoss, SourceError, SourceType, finish, mpsc,
+    ClusterEvent, DspState, DspToUi, IQ_GAP, IqLoss, SourceError, SourceType, bias, finish, mpsc,
     stop_source,
 };
 use sdr_pipeline::source_manager::Source;
@@ -36,8 +36,9 @@ pub(super) fn confirm_stream(
             SourceError::TuneRestoreFailed { .. }
                 | SourceError::NotRunning
                 | SourceError::ReadFailed(_)
+                | SourceError::Disconnected { .. }
         ) {
-            stop_source(state, tx);
+            bias::stop_after(state, tx, &e);
         }
         return Err(e.to_string());
     }

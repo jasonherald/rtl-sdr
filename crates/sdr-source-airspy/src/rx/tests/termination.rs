@@ -120,16 +120,16 @@ fn airspy_failed_restart_and_failed_rollback_leave_no_stream() {
         let (old, new) = TARGETS[0];
         let err = Stream::change(&mut slot, &mut device, asked(old), asked(new))
             .expect_err("terminated RX");
-        let expected = if immediate_exit {
-            "disconnected"
-        } else {
-            "Could not start reception"
+        let expected = "Could not start reception";
+        let lost = match &err {
+            SourceError::Disconnected { cause } => cause.contains("disconnected"),
+            SourceError::TuneRestoreFailed { tune, restore } => {
+                assert!(tune.contains(expected) && restore.contains(expected));
+                false
+            }
+            other => unreachable!("{other}"),
         };
-        assert!(
-            matches!(&err, SourceError::TuneRestoreFailed { tune, restore }
-                if tune.contains(expected) && restore.contains(expected)),
-            "{err}"
-        );
+        assert_eq!(lost, immediate_exit, "{err}");
         assert_eq!(device.changes, [new, old]);
         assert!(slot.is_none());
     }

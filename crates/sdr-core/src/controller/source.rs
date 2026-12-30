@@ -45,11 +45,12 @@ pub(super) use start::{handle_start, handle_stop};
 use start::{send_start_epilogue, start_audio_sink};
 pub(super) use state::{Airspy, Channel, Conditioning, Fft, File, Network, Rates, Rtl, RtlTcp};
 pub(super) use switch::handle_set_source_type;
+use tune::reset_if_retuned;
 pub(super) use tune::{
-    airspy_stream_lost, commit_center_tune, handle_satellite_restore, handle_satellite_tune,
-    handle_set_converter_offset, handle_set_vfo_offset, handle_tune, handle_wefax_tune,
+    airspy_stream_lost, change_failed, commit_center_tune, handle_satellite_restore,
+    handle_satellite_tune, handle_set_converter_offset, handle_set_vfo_offset, handle_tune,
+    handle_wefax_tune,
 };
-use tune::{reset_if_retuned, stop_if_airspy_lost};
 
 // Only the controller's tests call these from outside this module.
 #[cfg(test)]

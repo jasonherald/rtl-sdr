@@ -16,6 +16,8 @@ const FIRST_CHANNEL_HZ: f64 = 137_900_000.0;
 #[derive(Default)]
 struct EndedStream {
     tunes: Arc<Mutex<Vec<f64>>>,
+    /// Answer that the receiver is unplugged instead.
+    unplugged: bool,
 }
 
 impl Source for EndedStream {
@@ -46,6 +48,11 @@ impl Source for EndedStream {
     }
     fn tune(&mut self, frequency_hz: f64) -> Result<(), SourceError> {
         self.tunes.lock().unwrap().push(frequency_hz);
+        if self.unplugged {
+            return Err(SourceError::Disconnected {
+                cause: "gone".into(),
+            });
+        }
         Err(SourceError::NotRunning)
     }
     fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
@@ -67,7 +74,7 @@ fn lost_text(events: &[DspToUi]) -> &str {
     let texts: Vec<&str> = events
         .iter()
         .filter_map(|event| match event {
-            DspToUi::ScannerTuneLost(text) => Some(text.as_str()),
+            DspToUi::ScannerTuneLost(text) => text.as_deref(),
             _ => None,
         })
         .collect();
@@ -138,6 +145,24 @@ fn an_airspy_hop_on_an_ended_stream_stops_the_scan_and_the_source() {
             "Scanner stopped. Airspy reception has ended. Press Play to start it again."
         );
         assert_eq!(*tunes.lock().unwrap(), [CHANNEL_HZ], "tuned once");
+    }
+}
+
+#[test]
+fn an_airspy_hop_on_an_unplugged_receiver_stops_the_scan_and_the_source() {
+    for mode in MODES_BEFORE {
+        let gone = EndedStream {
+            unplugged: true,
+            ..Default::default()
+        };
+
+        let (state, events) = start_scan_on(SourceType::Airspy, Box::new(gone), mode, 0.0);
+
+        assert_scan_lost(&state, &events, mode);
+        // The scanner's switch goes off, and the text is in the message
+        // for the lost connection.
+        let switched_off = |event: &&DspToUi| matches!(event, DspToUi::ScannerTuneLost(None));
+        assert_eq!(events.iter().filter(switched_off).count(), 1);
     }
 }
 

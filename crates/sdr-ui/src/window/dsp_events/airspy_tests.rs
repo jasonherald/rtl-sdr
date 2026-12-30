@@ -28,6 +28,7 @@ fn assert_display(ctx: &TuneCtx, center: f64, offset: f64, dial: u64) {
 }
 
 mod gain;
+mod lost_connection;
 mod scan_cancel;
 
 #[gtk4::test]
@@ -97,6 +98,17 @@ fn rtl_rejection_restores_the_dial_spectrum_and_status_without_another_tune() {
     }
 }
 
+fn lrpt_pass() -> crate::sidebar::satellites_recorder::Action {
+    crate::sidebar::satellites_recorder::Action::StartAutoRecord {
+        satellite: "METEOR-M2 4".into(),
+        norad_id: sdr_sat::METEOR_M2_4_NORAD_ID,
+        freq_hz: 137_900_000,
+        mode: sdr_types::DemodMode::Lrpt,
+        bandwidth_hz: 144_000,
+        protocol: sdr_sat::ImagingProtocol::Lrpt,
+    }
+}
+
 fn request_scan(state: &AppState) -> u64 {
     use crate::sidebar::wefax_catcher::{Action, StationChoice, TickCtx};
     let mut catcher = state.wefax_catcher.borrow_mut();
@@ -129,7 +141,6 @@ fn request_scan(state: &AppState) -> u64 {
 )]
 fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
     use crate::messages::SatelliteTuneError;
-    use crate::sidebar::satellites_recorder::Action;
     use crate::window::satellites;
     adw::init().expect("GTK display");
     let (ctx, rx) = receiver();
@@ -148,14 +159,7 @@ fn failed_handoffs_leave_the_dsp_tune_visible_after_a_manual_rejection() {
 
     let second = manual_request(&ctx, &rx, 107_000_000);
     state.demod_mode.set(sdr_types::DemodMode::Wefax);
-    let action = Action::StartAutoRecord {
-        satellite: "METEOR-M2 4".into(),
-        norad_id: sdr_sat::METEOR_M2_4_NORAD_ID,
-        freq_hz: 137_900_000,
-        mode: sdr_types::DemodMode::Lrpt,
-        bandwidth_hz: 144_000,
-        protocol: sdr_sat::ImagingProtocol::Lrpt,
-    };
+    let action = lrpt_pass();
     satellites::dispatch_start(state, vec![action], &|_| unreachable!("no confirmation"));
     assert!(matches!(rx.try_recv(), Ok(UiToDsp::TrySatelliteTune(_))));
     reject(second);

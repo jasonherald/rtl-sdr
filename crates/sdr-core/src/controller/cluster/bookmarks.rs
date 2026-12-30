@@ -68,6 +68,18 @@ impl Subscriber {
         tx.send(DspToUi::ClusterScanner(status)).map_err(|_| ())
     }
 
+    /// Send the last event of a scan. If the receiver is `lost`, the user
+    /// has read so, and the panel only switches off, also when an edit was
+    /// about to restart the scan.
+    pub(super) fn end(&self, event: ClusterEvent, lost: bool) -> Result<(), ()> {
+        match self {
+            Self::Panel { tx, .. } if lost => tx
+                .send(DspToUi::ClusterScanner(ClusterStatus::Stopped))
+                .map_err(|_| ()),
+            _ => self.send(event),
+        }
+    }
+
     /// Retire the old snapshot before mutating it. Keep the switch on for
     /// a rebuild, but still report any failure restoring the manual tune.
     pub(super) fn prepare_edit(&mut self, cmd: &UiToDsp) -> Option<bool> {

@@ -2,7 +2,7 @@
 
 use super::{
     AudioSinkType, DspState, DspToUi, LockDecimation, NetworkSinkStatus, Source,
-    acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, mpsc, open_source,
+    acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, bias, mpsc, open_source,
     report_rate_and_span, restore_pre_lock_geometry, stop_source,
 };
 
@@ -40,7 +40,9 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
             {
                 image.reset_decoder();
             }
-            let _ = dsp_tx.send(DspToUi::Error(format!("Start failed: {e}")));
+            if !bias::lost_told(state) {
+                let _ = dsp_tx.send(DspToUi::Error(format!("Start failed: {e}")));
+            }
             let _ = dsp_tx.send(DspToUi::SourceStopped(None));
         }
     }

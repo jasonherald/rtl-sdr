@@ -131,6 +131,29 @@ fn rtl_requires_a_new_segment_even_at_the_same_center() {
     assert!(rig.state.scan.cluster.is_none() && rig.state.running);
 }
 
+fn unplugged() -> SourceError {
+    SourceError::Disconnected {
+        cause: "device lost".into(),
+    }
+}
+
+/// The dead reader is found by a tune, and the stop of an RTL-SDR has
+/// nothing left to send. The tune's error is the only sign.
+#[test]
+fn rtl_unplugged_at_a_scan_tune_tells_the_user_once() {
+    let lost = [(false, "The connection to the RTL-SDR was lost.".to_owned())];
+    let mut rig = with_handoff(None, usize::MAX, Some(unplugged()));
+    let out = rig.start(false);
+    rig.acquire(&out, Input::Upper, 1);
+    rig.ui.try_iter().for_each(drop);
+    rig.command(UiToDsp::TrySatelliteTune(PASS));
+    assert_eq!(rig.texts(), lost);
+
+    let mut rig = self::rig(Some(unplugged()), false);
+    rig.request(|_| {}).assert_rejected();
+    assert_eq!(rig.texts(), lost);
+}
+
 #[test]
 fn rtl_recovery_preserves_playback_but_failed_reader_restart_stops_it() {
     for (error, running) in [
@@ -139,6 +162,7 @@ fn rtl_recovery_preserves_playback_but_failed_reader_restart_stops_it() {
             SourceError::ReadFailed("endpoint reset failed".into()),
             false,
         ),
+        (unplugged(), false),
     ] {
         let mut rig = rig(Some(error), false);
         rig.request(|_| {}).assert_rejected();
@@ -175,6 +199,7 @@ fn rtl_satellite_handoff_releases_the_call_even_after_a_successful_rollback() {
         (None, true),
         (Some(SourceError::TuneFailed("restored".into())), true),
         (Some(SourceError::ReadFailed("USB reset".into())), false),
+        (Some(unplugged()), false),
     ] {
         let accepted = failure.is_none();
         let expected = failure.as_ref().map(ToString::to_string);

@@ -42,7 +42,7 @@ fn airspy_terminal_overrun_survives_disconnect_and_failed_receiver_off() {
     let err = stop(&mut source, receiver)
         .expect_err("RX and cleanup failed")
         .to_string();
-    assert!(err.contains("disconnected") && err.contains("OFF unconfirmed"));
+    assert!(err.contains("disconnected") && !err.contains("OFF unconfirmed"));
     let end = source.iq_loss().expect("loss report");
     assert_eq!(end.total().driver, 65_536);
     assert_eq!(end.queued.driver, 0);

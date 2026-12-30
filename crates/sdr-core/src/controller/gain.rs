@@ -1,7 +1,7 @@
 //! Source-specific gain preferences. Airspy edits include the whole analog
 //! profile in one write and only change software AGC after that succeeds.
 
-use super::{DspState, DspToUi, Source, SourceType, mpsc, stop_source};
+use super::{DspState, DspToUi, Source, SourceType, bias, mpsc};
 use crate::messages::{AgcType, AirspyGain, GainEdit, GainEditId, GainOutcome};
 use sdr_source_airspy::{LINEARITY_GAIN_STEPS, TENTHS_PER_LINEARITY_STEP};
 use sdr_types::SourceError;
@@ -95,12 +95,17 @@ fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: Update) 
     }
     match try_edit(state, change) {
         Ok(()) => GainOutcome::Accepted,
-        Err(error @ (SourceError::GainRestoreFailed { .. } | SourceError::NotRunning)) => {
+        Err(
+            error @ (SourceError::GainRestoreFailed { .. }
+            | SourceError::Disconnected { .. }
+            | SourceError::NotRunning),
+        ) => {
             state.gain.reopen_required = true;
-            stop_source(state, tx);
-            let _ = tx.send(DspToUi::Error(format!(
-                "{error}. Airspy gain is unknown. Playback stopped. Press Play to restore the previous setting."
-            )));
+            if !bias::stop_after(state, tx, &error) {
+                let _ = tx.send(DspToUi::Error(format!(
+                    "{error}. Airspy gain is unknown. Playback stopped. Press Play to restore the previous setting."
+                )));
+            }
             GainOutcome::ReopenRequired
         }
         Err(error) => {
@@ -184,7 +189,7 @@ pub(super) fn set_hardware_agc(state: &mut DspState, tx: &mpsc::Sender<DspToUi>,
     if let Some(source) = &mut state.source
         && let Err(error) = source.set_gain_mode(!enabled)
     {
-        let _ = tx.send(DspToUi::Error(format!("AGC failed: {error}")));
+        super::source::change_failed(state, tx, "AGC failed", &error);
     }
 }
 

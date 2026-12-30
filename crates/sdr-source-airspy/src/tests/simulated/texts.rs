@@ -21,10 +21,9 @@ const SHORTWAVE_HZ: f64 = 14_200_000.0;
 /// one that it failed.
 const STALL: &str = "endpoint stalled";
 const FAULT: &str = "hardware fault or protocol violation";
-/// The start of the report of a stop, after the receiver was unplugged
-/// and its stream ended.
-const UNPLUGGED: &str = "read failed: Airspy RX ended. USB device disconnected. Reconnect the \
-                         Airspy. Airspy RX shutdown failed";
+/// The start of the report of a stop, after the stream ended by itself.
+const ENDED: &str = "read failed: Airspy RX ended. USB endpoint stalled. Restart playback. Airspy \
+                     RX shutdown failed";
 
 /// Fail the next `count` requests of one command with a stall.
 fn stall(radio: &SimulatedRadio, command: Command, count: usize) {
@@ -368,17 +367,17 @@ fn stop_errors_say_why_for_each_different_off_failure() -> Result<(), SourceErro
         format!("read failed: Airspy RX shutdown failed (receiver OFF unconfirmed ({FAULT}))")
     );
 
-    // The stream ends by itself and its own OFF request stalls. Then the
+    // The stream ends by itself and its own OFF request faults. Then the
     // owner's request fails in another way, and the report has both.
     let radio = SimulatedRadio::r2();
     let mut source = playing(&radio)?;
-    radio.fail_next(Command::ReceiverMode, TransferError::Stall);
     radio.fail_next(Command::ReceiverMode, TransferError::Fault);
-    radio.fail_stream(TransferError::Disconnected);
+    radio.fail_next(Command::ReceiverMode, TransferError::Stall);
+    radio.fail_stream(TransferError::Stall);
     wait_for_the_readers_off(&radio, &source);
     assert_eq!(
         text(source.stop()),
-        format!("{UNPLUGGED} (receiver OFF unconfirmed ({FAULT}). first OFF failure ({STALL}))")
+        format!("{ENDED} (receiver OFF unconfirmed ({STALL}). first OFF failure ({FAULT}))")
     );
 
     // Both requests fail in the same way, and the report says it once.
@@ -386,11 +385,11 @@ fn stop_errors_say_why_for_each_different_off_failure() -> Result<(), SourceErro
     let mut source = playing(&radio)?;
     radio.fail_next(Command::ReceiverMode, TransferError::Fault);
     radio.fail_next(Command::ReceiverMode, TransferError::Fault);
-    radio.fail_stream(TransferError::Disconnected);
+    radio.fail_stream(TransferError::Stall);
     wait_for_the_readers_off(&radio, &source);
     assert_eq!(
         text(source.stop()),
-        format!("{UNPLUGGED} (receiver OFF unconfirmed ({FAULT}))")
+        format!("{ENDED} (receiver OFF unconfirmed ({FAULT}))")
     );
     Ok(())
 }

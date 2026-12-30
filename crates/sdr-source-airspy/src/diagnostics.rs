@@ -1,8 +1,13 @@
 //! RX termination describes the first failure. Only the result of `stop_rx`
 //! can confirm receiver OFF, and worker diagnostics can arrive during join.
 
-use super::{Counters, Halt, bias::BiasDevice, failure::plain};
+use super::{
+    Counters, Halt,
+    bias::BiasDevice,
+    failure::{plain, unplugged},
+};
 use libairspy_rs::{Error, RxRetryCause, RxStopReason, RxTermination, TransferError};
+use sdr_types::SourceError;
 use std::sync::OnceLock;
 
 #[derive(Clone, Default)]
@@ -15,6 +20,27 @@ pub(super) struct End {
     pub off_error: Option<Error>,
     pub drain_timed_out: bool,
     pub dropped_samples: Option<u64>,
+}
+
+/// What a join could not confirm, in words for the user.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{report}")]
+pub(super) struct Unconfirmed {
+    pub report: String,
+    /// The receiver is gone. That is the failure, and the rest follows
+    /// from it.
+    pub unplugged: bool,
+}
+
+impl From<Unconfirmed> for SourceError {
+    fn from(failed: Unconfirmed) -> Self {
+        let cause = failed.report;
+        if failed.unplugged {
+            Self::Disconnected { cause }
+        } else {
+            Self::ReadFailed(cause)
+        }
+    }
 }
 
 impl From<RxTermination> for End {
@@ -51,6 +77,22 @@ impl End {
         Some(format!("Airspy RX ended. {message}"))
     }
 
+    /// Whether the driver ended the run because the receiver was unplugged.
+    pub fn unplugged(&self) -> bool {
+        self.reason == Some(RxStopReason::Transfer(TransferError::Disconnected))
+    }
+
+    /// The error for a run that ended with `why`. An unplugged receiver is
+    /// the same error wherever it is found. `otherwise` is that of the
+    /// request that found any other end.
+    pub fn error(&self, why: String, otherwise: impl FnOnce(String) -> SourceError) -> SourceError {
+        if self.unplugged() {
+            SourceError::Disconnected { cause: why }
+        } else {
+            otherwise(why)
+        }
+    }
+
     /// Whether the adapter's own callback ended the run because of a
     /// sample format. The driver keeps the first reason that it records.
     /// It records the callback's stop once the callback has returned, and
@@ -78,7 +120,8 @@ impl End {
 
     /// Report independent failures discovered during teardown. `off` is
     /// the result of the last receiver-OFF request.
-    fn cleanup(&self, off: Result<(), Error>) -> Result<(), String> {
+    fn cleanup(&self, off: Result<(), Error>) -> Result<(), Unconfirmed> {
+        let unplugged = off.as_ref().is_err_and(unplugged);
         let mut issues = Vec::new();
         if self.worker_panicked
             && !matches!(
@@ -109,7 +152,10 @@ impl End {
         if issues.is_empty() {
             Ok(())
         } else {
-            Err(issues.join(". "))
+            Err(Unconfirmed {
+                report: issues.join(". "),
+                unplugged,
+            })
         }
     }
 }
@@ -160,7 +206,7 @@ pub(super) fn join(
     device: &mut impl BiasDevice,
     losses: Option<&Counters>,
     halt: Option<&OnceLock<Halt>>,
-) -> (Option<String>, Result<(), String>) {
+) -> (Option<String>, Result<(), Unconfirmed>) {
     let stop = device.stop();
     let end = device.end();
     let end = End {
@@ -181,12 +227,22 @@ pub(super) fn pause(
     device: &mut impl BiasDevice,
     losses: &Counters,
     halt: Option<&OnceLock<Halt>>,
-) -> Result<(), String> {
-    match join(device, Some(losses), halt) {
-        (Some(cause), Err(cleanup)) => Err(format!("{cause}. {cleanup}")),
-        (Some(cause), Ok(())) => Err(cause),
-        (None, result) => result,
-    }
+) -> Result<(), Unconfirmed> {
+    let (cause, cleanup) = join(device, Some(losses), halt);
+    let Some(cause) = cause else {
+        return cleanup;
+    };
+    let ended = device.end().unplugged();
+    Err(match cleanup {
+        Ok(()) => Unconfirmed {
+            report: cause,
+            unplugged: ended,
+        },
+        Err(cleanup) => Unconfirmed {
+            report: format!("{cause}. {cleanup}"),
+            unplugged: ended || cleanup.unplugged,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -282,7 +338,7 @@ mod tests {
             "cancellation timed out",
             "hardware fault",
         ] {
-            assert_eq!(error.matches(detail).count(), 1);
+            assert_eq!(error.report.matches(detail).count(), 1);
         }
         let recovered = End {
             off_error: Some(TransferError::Fault.into()),
@@ -344,11 +400,12 @@ mod tests {
             crate::tests::logged::logged(|| end.cleanup(Err(TransferError::Fault.into())));
         assert_eq!(
             report,
-            Err(
-                "receiver OFF unconfirmed (hardware fault or protocol violation). first OFF \
-                 failure (endpoint stalled)"
-                    .to_owned()
-            )
+            Err(Unconfirmed {
+                report: "receiver OFF unconfirmed (hardware fault or protocol violation). first \
+                         OFF failure (endpoint stalled)"
+                    .to_owned(),
+                unplugged: false,
+            })
         );
         assert_eq!(
             lines,

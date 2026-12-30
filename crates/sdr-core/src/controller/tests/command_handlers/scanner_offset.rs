@@ -329,7 +329,7 @@ fn lrpt_scanner_stops_on_lost_rtl_tune_without_publishing_the_failed_hop() {
     assert!(!state.scan.scanner.is_enabled());
     assert!((state.center_freq - before).abs() < f64::EPSILON);
     assert!(events.iter().any(|msg| matches!(msg,
-        DspToUi::ScannerTuneLost(text) if text.contains("PLL unlocked") && text.contains("device lost")
+        DspToUi::ScannerTuneLost(Some(text)) if text.contains("PLL unlocked") && text.contains("device lost")
     )));
     assert!(matches!(events.last(), Some(DspToUi::SourceStopped(_))));
     assert!(!events.iter().any(|msg| matches!(

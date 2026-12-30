@@ -1,7 +1,7 @@
 //! One confirmed local receiver window at a time. The manual VFO and radio
 //! settings remain parked while the cluster receiver owns the audio path.
 
-use super::{DspState, DspToUi, SourceType, UiToDsp, audio, mpsc, source, stop_source};
+use super::{DspState, DspToUi, SourceType, UiToDsp, audio, bias, mpsc, source, stop_source};
 use crate::messages::{ClusterEvent, ClusterSpeech, ClusterWindowRequest, IqLoss};
 use sdr_scanner::cluster::{ClusterBlock, ClusterRotation};
 use sdr_types::SourceError;
@@ -136,7 +136,7 @@ fn begin(
         Ok(info) => info,
         Err(error) => {
             let reason = restore(state, tx, home).err().unwrap_or(error);
-            let _ = events.send(ClusterEvent::Rejected(reason));
+            let _ = events.end(ClusterEvent::Rejected(reason), bias::lost_told(state));
             return;
         }
     };
@@ -205,7 +205,9 @@ fn restore(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, home: f64) -> Resul
     state.center_freq = home;
     if let Err(error) = result {
         let message = format!("Cluster scan could not restore the manual tune: {error}");
-        let _ = tx.send(DspToUi::Error(message.clone()));
+        if !bias::lost_told(state) {
+            let _ = tx.send(DspToUi::Error(message.clone()));
+        }
         if state.running {
             stop_source(state, tx);
         }
@@ -228,12 +230,21 @@ pub(super) fn interrupted(
     let event = ClusterEvent::Failed(IQ_GAP.into());
     if matches!(
         error,
-        SourceError::ReadFailed(_) | SourceError::TuneRestoreFailed { .. }
+        SourceError::ReadFailed(_)
+            | SourceError::Disconnected { .. }
+            | SourceError::TuneRestoreFailed { .. }
     ) {
+        bias::report_if_lost(state, tx, error);
         abandon(state, event);
         return Ok(());
     }
-    finish(state, tx, event).map_err(SourceError::ReadFailed)
+    finish(state, tx, event).map_err(|cause| {
+        if bias::lost_told(state) {
+            SourceError::Disconnected { cause }
+        } else {
+            SourceError::ReadFailed(cause)
+        }
+    })
 }
 
 pub(super) fn frontend_failed(
@@ -386,13 +397,19 @@ fn preserves_scan(cmd: &UiToDsp) -> bool {
 
 impl Session {
     fn finish(self, state: &mut DspState, event: ClusterEvent) {
+        // The panel says that the scan has ended. The reason is in the
+        // message for the lost connection, and not here again.
+        let lost = bias::lost_told(state);
         match self.scan {
             Scan::Bookmarks(b) => {
                 b.events.route_owner(state, None);
                 if b.owner.is_some() {
                     let _ = b.events.send(ClusterEvent::Owner(None));
                 }
-                let _ = b.events.send(event);
+                let _ = b.events.end(event, lost);
+            }
+            Scan::Range(search) if lost => {
+                search.finish(state, ClusterEvent::Failed(range::RECEIVER_LOST.into()));
             }
             Scan::Range(search) => search.finish(state, event),
         }

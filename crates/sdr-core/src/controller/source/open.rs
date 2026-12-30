@@ -197,7 +197,11 @@ fn replay_tuner_gain_index(
                 index,
                 "re-applying persisted tuner gain index on source open failed"
             );
-            let _ = dsp_tx.send(DspToUi::Error(format!("Set gain failed: {e}")));
+            // The bias-T request that follows finds a lost connection too,
+            // and reports it under the name of the opened receiver.
+            if !matches!(e, sdr_types::SourceError::Disconnected { .. }) {
+                let _ = dsp_tx.send(DspToUi::Error(format!("Set gain failed: {e}")));
+            }
         }
     }
 }
@@ -344,6 +348,10 @@ pub(in crate::controller) fn start_configured_source(
                 .report_release_failure(dsp_tx, &receiver, &cleanup);
             return Err(start);
         }
+        Err(error @ sdr_types::SourceError::Disconnected { .. }) => {
+            bias::report_if_lost(state, dsp_tx, &error);
+            return Err(error.to_string());
+        }
         // The Airspy checks the tuner's range before it opens the receiver.
         Err(error @ sdr_types::SourceError::OutOfTunerRange(_))
             if state.source_type == SourceType::Airspy =>
@@ -360,11 +368,14 @@ pub(in crate::controller) fn start_configured_source(
     Ok(())
 }
 
-/// Open the active IQ source and configure it for streaming.
+/// Open the active IQ source and configure it for streaming. The caller
+/// shows the error, unless [`bias::lost_told`] says that a lost connection
+/// has been reported in its place.
 pub(in crate::controller) fn open_source(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> Result<(), String> {
+    bias::opening(state);
     let mut source: Box<dyn Source> = create_source_instance(state);
 
     configure_initial_tune(state, source.as_mut())?;
@@ -388,7 +399,8 @@ pub(in crate::controller) fn open_source(
     // If either fails, stop the source to avoid a leaked running source.
     if let Err(e) = rebuild_frontend(state).and_then(|()| rebuild_vfo_echoing(state, dsp_tx)) {
         let receiver = bias::receiver_label(state);
-        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
+        let lost = bias::Lost::after_start(state);
+        bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver, lost);
         return Err(e);
     }
     // The open can no longer fail, so the choice made above is now what an

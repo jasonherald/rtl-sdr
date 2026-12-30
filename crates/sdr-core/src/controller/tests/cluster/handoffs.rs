@@ -40,7 +40,8 @@ fn competing_decoders_cannot_take_cluster_but_satellite_pass_can() {
         e,
         DspToUi::WefaxTuneResult {
             id: 1,
-            result: Err(_)
+            result: Err(_),
+            told: false,
         }
     )));
     rig.command(UiToDsp::SetAcarsEnabled(true));

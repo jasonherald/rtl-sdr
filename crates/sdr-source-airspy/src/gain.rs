@@ -38,6 +38,14 @@ pub(super) enum ProgramError {
     MixerAgc(Error),
 }
 
+impl ProgramError {
+    pub fn driver_error(&self) -> &Error {
+        match self {
+            Self::Linearity { error, .. } | Self::LnaAgc(error) | Self::MixerAgc(error) => error,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Profile {
     pub step: u8,

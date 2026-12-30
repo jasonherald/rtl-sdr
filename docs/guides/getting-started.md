@@ -89,6 +89,12 @@ device, a stalled endpoint or a worker failure. A separate shutdown warning
 means cleanup also encountered a problem. Receiver OFF and Bias-T OFF are
 separate operations.
 
+If the receiver is unplugged, the message says that the connection to it
+was lost. If **Bias-T** was on, or its state was unknown, the message adds
+that antenna power stays on only if the receiver still has power. That can
+be so on a self-powered USB hub, where the receiver keeps its Bias-T
+setting. Disconnect its power before you work on the antenna.
+
 For an upconverter, set **Upconverter Offset** to the difference between
 the hardware tune and the frequency on the dial. For example, a +120 MHz
 offset tunes the receiver to 124.235 MHz for a 4.235 MHz signal.

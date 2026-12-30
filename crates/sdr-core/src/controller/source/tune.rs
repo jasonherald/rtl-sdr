@@ -3,12 +3,13 @@
 
 use super::{
     DspState, DspToUi, RtlTcpConnectionState, SatelliteTuneError, SourceType, WefaxHandoff,
-    acars_lock_rejects_geometry_change, mpsc, on_tune_change, stop_source, vfo_reachable_offset_hz,
+    acars_lock_rejects_geometry_change, bias, mpsc, on_tune_change, stop_source,
+    vfo_reachable_offset_hz,
 };
 
 /// Whether `error` from a change to the receiver says that an Airspy has
-/// no usable stream left: its rollback failed, or its stream is gone and
-/// it answers that it is not running.
+/// no usable stream left: its rollback failed, it was unplugged, or its
+/// stream is gone and it answers that it is not running.
 ///
 /// The rule is the Airspy's. From another source "not running" can name
 /// a state that passes: an `rtl_tcp` client gives it to a live tune while
@@ -20,19 +21,28 @@ pub(in crate::controller) fn airspy_stream_lost(
     source_type == SourceType::Airspy
         && matches!(
             error,
-            sdr_types::SourceError::TuneRestoreFailed { .. } | sdr_types::SourceError::NotRunning
+            sdr_types::SourceError::TuneRestoreFailed { .. }
+                | sdr_types::SourceError::Disconnected { .. }
+                | sdr_types::SourceError::NotRunning
         )
 }
 
-/// A failed rollback or worker exit leaves no usable stream. Stop before
-/// queued commands can act on a source with an unknown tune or rate.
-pub(super) fn stop_if_airspy_lost(
+/// A change that the receiver refused. An Airspy's failed rollback or
+/// worker exit, and any receiver's unplug, leave no usable stream: stop
+/// before queued commands can act on a source with an unknown tune or
+/// rate. `what` is said of every error but a lost connection, which has a
+/// message of its own.
+pub(in crate::controller) fn change_failed(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
+    what: &str,
     error: &sdr_types::SourceError,
 ) {
-    if airspy_stream_lost(state.source_type, error) {
-        stop_source(state, tx);
+    tracing::warn!("{what}: {error}");
+    let ended = matches!(error, sdr_types::SourceError::Disconnected { .. })
+        || airspy_stream_lost(state.source_type, error);
+    if !(ended && bias::stop_after(state, tx, error)) {
+        let _ = tx.send(DspToUi::Error(format!("{what}: {error}")));
     }
 }
 
@@ -81,7 +91,9 @@ pub(in crate::controller) fn handle_tune(
         // would add a redundant write that could itself lose the receiver.
         if let Err(error) = super::cluster::manual_tune(state, dsp_tx, freq) {
             reject_tune(state, dsp_tx, id, freq);
-            let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {error}")));
+            if !bias::lost_told(state) {
+                let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {error}")));
+            }
             return;
         }
     } else if let Err(e) = apply_manual_center(state, freq) {
@@ -90,11 +102,8 @@ pub(in crate::controller) fn handle_tune(
             && matches!(e, sdr_types::SourceError::TuneRestoreFailed { .. })
         {
             stop_source(state, dsp_tx);
-        } else {
-            stop_if_airspy_lost(state, dsp_tx, &e);
         }
-        tracing::warn!("tune failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!("Tune failed: {e}")));
+        change_failed(state, dsp_tx, "Tune failed", &e);
         return;
     }
     let _ = dsp_tx.send(DspToUi::TuneResult { id, result: Ok(()) });
@@ -113,6 +122,7 @@ pub(in crate::controller) fn handle_wefax_tune(
     freq_hz: u64,
 ) {
     let mut lost_tune = false;
+    let mut told = false;
     let result = if state.scanner_active() || state.wefax.handoff.is_some() {
         Err("Receiver in use".into())
     } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
@@ -120,6 +130,7 @@ pub(in crate::controller) fn handle_wefax_tune(
     } else {
         try_live_tune(state, dsp_tx, freq_hz as f64).map_err(|error| {
             lost_tune = error.stops_playback();
+            told = error.already_told();
             match error {
                 SatelliteTuneError::Source(e) => e.to_string(),
                 SatelliteTuneError::Stopped => "Playback stopped".into(),
@@ -127,7 +138,7 @@ pub(in crate::controller) fn handle_wefax_tune(
             }
         })
     };
-    let _ = dsp_tx.send(DspToUi::WefaxTuneResult { id, result });
+    let _ = dsp_tx.send(DspToUi::WefaxTuneResult { id, result, told });
     if lost_tune {
         stop_source(state, dsp_tx);
     }
@@ -174,9 +185,11 @@ pub(in crate::controller) fn handle_satellite_restore(
             sdr_types::SourceError::NotRunning | sdr_types::SourceError::Io(_),
         )) if queue_reconnect_restore(state, freq) => {}
         Err(error) => {
-            let _ = dsp_tx.send(DspToUi::Error(format!(
-                "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
-            )));
+            if !error.already_told() {
+                let _ = dsp_tx.send(DspToUi::Error(format!(
+                    "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
+                )));
+            }
             stop_source(state, dsp_tx);
         }
     }
@@ -207,9 +220,24 @@ fn queue_reconnect_restore(state: &mut DspState, freq: f64) -> bool {
     true
 }
 
+/// Take the receiver to `freq`, and report a lost connection here: the
+/// reply that carries it has no text for the user
+/// ([`SatelliteTuneError::already_told`]).
+fn try_live_tune(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq: f64,
+) -> Result<(), SatelliteTuneError> {
+    let result = live_tune(state, dsp_tx, freq);
+    if let Err(SatelliteTuneError::Source(error)) = &result {
+        bias::report_if_lost(state, dsp_tx, error);
+    }
+    result
+}
+
 /// Commit either direction of the handoff only after the source accepts
 /// it. A failed takeover leaves the current chart, VFO and tune intact.
-fn try_live_tune(
+fn live_tune(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
@@ -366,9 +394,7 @@ pub(in crate::controller) fn handle_set_converter_offset(
         // rejected configuration on every later open. Per CR
         // round 4 on PR #851.
         state.converter_offset_hz = previous_offset_hz;
-        stop_if_airspy_lost(state, dsp_tx, &e);
-        tracing::warn!("set converter offset failed: {e}");
-        let _ = dsp_tx.send(DspToUi::Error(format!("Converter offset failed: {e}")));
+        change_failed(state, dsp_tx, "Converter offset failed", &e);
     } else {
         reset_if_retuned(state, previous_offset_hz, offset_hz);
         if previous_offset_hz.to_bits() != offset_hz.to_bits() {

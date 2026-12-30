@@ -63,6 +63,29 @@ fn wefax_double_failure_reports_both_errors_and_does_not_loop() {
     );
 }
 
+/// Whichever of the two writes finds the unplug says so. A dead receiver
+/// is not asked twice.
+#[test]
+fn an_unplug_at_a_tune_is_a_lost_connection_and_not_a_failed_restore() {
+    for unplugged_at in [1, 2] {
+        let mut writes = 0;
+        let result = tune_with_recovery(WEFAX_HZ, SATELLITE_HZ, |_| {
+            writes += 1;
+            Err(if writes == unplugged_at {
+                SourceError::Disconnected {
+                    cause: "device lost".into(),
+                }
+            } else {
+                SourceError::TuneFailed("PLL unlocked".into())
+            })
+        });
+        assert!(
+            matches!(result, Err(SourceError::Disconnected { cause }) if cause == "device lost")
+        );
+        assert_eq!(writes, unplugged_at);
+    }
+}
+
 #[test]
 fn test_convert_samples() {
     // 127 should give ~-0.003 (near zero), 255 should give ~0.997

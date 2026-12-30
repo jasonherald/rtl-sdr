@@ -127,7 +127,8 @@ fn single_pass_requires_a_live_tunable_source() {
             msg,
             DspToUi::WefaxTuneResult {
                 id: 17,
-                result: Err(_)
+                result: Err(_),
+                told: false,
             }
         )));
         assert_eq!(state.center_freq, f64::from(ORIGINAL));
@@ -216,7 +217,8 @@ fn check_live_scan_tune(
         msg,
         DspToUi::WefaxTuneResult {
             id: 18,
-            result: Ok(())
+            result: Ok(()),
+            told: false,
         }
     )));
     expect_tune(peer, rf + offset);

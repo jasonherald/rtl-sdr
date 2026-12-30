@@ -263,12 +263,12 @@ impl Stream {
         {
             return Ok(count);
         }
-        let why = self
-            .end(device)
+        let end = self.end(device);
+        let why = end
             .cause()
             .unwrap_or_else(|| "Airspy RX stopped without a termination report".to_owned());
         self.reported = true;
-        Err(SourceError::ReadFailed(why))
+        Err(end.error(why, SourceError::ReadFailed))
     }
 
     /// Some(0) means temporarily empty. None means inspect the driver report.
@@ -311,12 +311,11 @@ impl Stream {
         .map_err(|error| Failure::Refused { request, error })?;
         let stream = Self::start_run(device, applied, Arc::clone(losses))?;
         if !device.streaming() {
-            return Err(SourceError::ReadFailed(
-                device
-                    .end()
-                    .cause()
-                    .unwrap_or_else(|| "Airspy RX ended during restart".into()),
-            ));
+            let end = device.end();
+            let why = end
+                .cause()
+                .unwrap_or_else(|| "Airspy RX ended during restart".into());
+            return Err(end.error(why, SourceError::ReadFailed));
         }
         stream.resume(false);
         Ok(stream)
@@ -335,13 +334,13 @@ impl Stream {
         if previous.setting() == requested.setting() {
             // A queued command can beat read() to observing worker exit.
             if !device.streaming() || stream.halt().is_some() {
-                let cause = stream.end(device).cause();
+                let end = stream.end(device);
                 *slot = None;
-                return Err(cause.map_or(SourceError::NotRunning, |why| {
-                    SourceError::TuneRestoreFailed {
-                        tune: why,
+                return Err(end.cause().map_or(SourceError::NotRunning, |why| {
+                    end.error(why, |tune| SourceError::TuneRestoreFailed {
+                        tune,
                         restore: "RX is no longer running".into(),
-                    }
+                    })
                 }));
             }
             return Ok(rate);
@@ -362,9 +361,14 @@ impl Stream {
         let stopped = super::diagnostics::pause(device, &losses, Some(stream.halt_record()));
         // Retire the partial block and every queued or racing callback.
         *slot = None;
-        stopped.map_err(|restore| SourceError::TuneRestoreFailed {
-            tune: "Could not pause Airspy RX".into(),
-            restore,
+        stopped.map_err(|failed| {
+            if failed.unplugged {
+                return failed.into();
+            }
+            SourceError::TuneRestoreFailed {
+                tune: "Could not pause Airspy RX".into(),
+                restore: failed.report,
+            }
         })?;
         match Self::restart(device, requested, rate, &losses) {
             Ok(stream) => {
@@ -376,11 +380,14 @@ impl Stream {
                 // start_rx may have failed after the control succeeded.
                 let restored = super::diagnostics::join(device, Some(&losses), None)
                     .1
-                    .map_err(SourceError::ReadFailed)
+                    .map_err(SourceError::from)
                     .and_then(|()| Self::restart(device, previous, rate, &losses))
-                    .map_err(|restore| SourceError::TuneRestoreFailed {
-                        tune: error.to_string(),
-                        restore: restore.to_string(),
+                    .map_err(|restore| match restore {
+                        gone @ SourceError::Disconnected { .. } => gone,
+                        restore => SourceError::TuneRestoreFailed {
+                            tune: error.to_string(),
+                            restore: restore.to_string(),
+                        },
                     })?;
                 *slot = Some(restored);
                 Err(error)

@@ -132,10 +132,9 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         DspToUi::Error(err_msg) | DspToUi::ReceiverFailed(err_msg) => on_error(ctx, &err_msg),
         DspToUi::ReceiverReleaseFailed(message) => on_release_failure(ctx, &message),
         DspToUi::TuneResult { id, result } => on_tune_result(&ctx.tune_ctx, id, result),
-        DspToUi::WefaxTuneResult { id, result } => {
-            if let Err(message) = super::wefax::finish_tune(&ctx.tune_ctx, id, result) {
-                on_error(ctx, &message);
-            }
+        DspToUi::WefaxTuneResult { id, result, told } => {
+            let finished = super::wefax::finish_tune(&ctx.tune_ctx, id, result);
+            on_handoff_reply(ctx, finished, told);
         }
         msg @ (DspToUi::SourceStopped(_) | DspToUi::LrptPassFinalized(_)) => {
             crate::lrpt_viewer::recording::handle_pass_event(&ctx.state, msg, |image| {
@@ -144,9 +143,9 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         }
         DspToUi::SatelliteTuneRestored => super::satellites::finish_restore(&ctx.state),
         DspToUi::SatelliteTuneResult(result) => {
-            if let Err(message) = super::satellites::finish_wefax_handoff(&ctx.state, result) {
-                on_error(ctx, &message);
-            }
+            let told = matches!(&result, Err(error) if error.already_told());
+            let finished = super::satellites::finish_wefax_handoff(&ctx.state, result);
+            on_handoff_reply(ctx, finished, told);
         }
         DspToUi::SampleRateChanged(rate) => on_sample_rate_changed(ctx, rate),
         DspToUi::DisplayBandwidth(raw_rate) => on_display_bandwidth(ctx, raw_rate),
@@ -175,11 +174,7 @@ pub(super) fn handle_dsp_message(msg: DspToUi, ctx: &DspEventCtx) {
         // --- Scanner (#317) ---
         DspToUi::ClusterScanner(event) => cluster_events::handle(ctx, event),
         DspToUi::ScannerStopped(tune) => scanner_events::on_scanner_stopped(ctx, tune),
-        DspToUi::ScannerTuneLost(message) => {
-            // Release the scanner axis lock through the normal switch handler.
-            ctx.scanner_panel.master_switch.set_active(false);
-            on_error(ctx, &message);
-        }
+        DspToUi::ScannerTuneLost(message) => scanner_events::on_scanner_tune_lost(ctx, message),
         DspToUi::ScannerRetuneFailed(key) => scanner_events::on_scanner_retune_failed(
             &ctx.state,
             &ctx.scanner_panel,
@@ -966,6 +961,15 @@ fn on_release_failure(ctx: &DspEventCtx, message: &str) {
         toast.set_timeout(TOAST_TIMEOUT_PERSISTENT);
         toast.set_priority(adw::ToastPriority::High);
         overlay.add_toast(toast);
+    }
+}
+
+/// Show why a WEFAX or satellite tune failed, unless the user has been
+/// `told`: a lost connection has a message of its own.
+fn on_handoff_reply(ctx: &DspEventCtx, finished: Result<(), String>, told: bool) {
+    match finished {
+        Err(message) if !told => on_error(ctx, &message),
+        _ => {}
     }
 }
 

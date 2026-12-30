@@ -134,7 +134,18 @@ impl SatelliteTuneError {
             Self::Source(
                 sdr_types::SourceError::TuneRestoreFailed { .. }
                     | sdr_types::SourceError::ReadFailed(_)
+                    | sdr_types::SourceError::Disconnected { .. }
             )
+        )
+    }
+
+    /// The receiver is gone, and the DSP has sent the one message that
+    /// says so. GTK acts on the reply and shows no text for it.
+    #[must_use]
+    pub fn already_told(&self) -> bool {
+        matches!(
+            self,
+            Self::Source(sdr_types::SourceError::Disconnected { .. })
         )
     }
 }
@@ -158,14 +169,23 @@ pub enum DspToUi {
     SignalLevel(f32),
     /// A non-fatal error occurred in the pipeline.
     Error(String),
-    /// A released receiver needs attention even after another source opens.
+    /// A released receiver needs attention even after another source opens:
+    /// its release failed, or its connection was lost while antenna power
+    /// was on or unknown. Kept for the warnings at quit.
     ReceiverReleaseFailed(String),
     /// Fatal RX failure. The outcome of releasing the device is separate.
+    /// Also a lost connection to a receiver whose antenna power was off:
+    /// then nothing more is reported about its release.
     ReceiverFailed(String),
     /// Echo the effective value even if the tuner rejected an edit.
     ConverterOffsetApplied { requested_hz: f64, active_hz: f64 },
     /// Only a live tune can start a one-pass WEFAX dwell.
-    WefaxTuneResult { id: u64, result: Result<(), String> },
+    WefaxTuneResult {
+        id: u64,
+        result: Result<(), String>,
+        /// The error is a lost connection that has a message of its own.
+        told: bool,
+    },
     /// The source has stopped (device disconnected, EOF, etc.).
     /// Includes any LRPT pixels detached before decoder cleanup.
     SourceStopped(Option<sdr_radio::lrpt_image::LrptImage>),
@@ -308,7 +328,8 @@ pub enum DspToUi {
     /// Lockout still applies to the selected target. Keep the last real tune.
     ScannerRetuneFailed(sdr_scanner::ChannelKey),
     /// The receiver lost the previous tune and the controller is stopping.
-    ScannerTuneLost(String),
+    /// `None` when a lost connection has already been reported.
+    ScannerTuneLost(Option<String>),
     /// Scanner's active channel changed. UI uses this to sync
     /// the frequency selector, spectrum center, status bar,
     /// demod dropdown, and bandwidth row. `key = None` means

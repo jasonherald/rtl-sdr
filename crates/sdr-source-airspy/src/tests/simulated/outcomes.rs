@@ -84,6 +84,10 @@ impl Outcome {
         self.reason != RxStopReason::Requested
     }
 
+    fn unplugged(&self) -> bool {
+        self.reason == RxStopReason::Transfer(TransferError::Disconnected)
+    }
+
     fn panics(&self) -> bool {
         self.consumer == Consumer::Panics
     }
@@ -186,7 +190,9 @@ fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
                 usize::from(outcome.panics()),
                 "{case}: {text}"
             );
-            let unconfirmed = outcome.stop_leaves_off_unconfirmed(fail_off);
+            // An unplugged receiver is off the bus. The report is about
+            // that, and not about the OFF request that went nowhere.
+            let unconfirmed = outcome.stop_leaves_off_unconfirmed(fail_off) && !outcome.unplugged();
             assert_eq!(
                 text.matches("OFF unconfirmed").count(),
                 usize::from(unconfirmed),
@@ -195,6 +201,13 @@ fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
             // A failed first OFF request with a successful retry is not
             // reported to the user.
             assert!(!text.contains("first OFF failure"), "{case}: {text}");
+            if outcome.unplugged() {
+                assert!(
+                    matches!(result, Err(SourceError::Disconnected { .. })),
+                    "{case}: {text}"
+                );
+                continue;
+            }
             match (outcome.ends_by_itself(), unconfirmed) {
                 (false, false) => assert!(result.is_ok(), "{case}: {text}"),
                 (true, false) => {
@@ -245,7 +258,7 @@ fn a_second_stop_confirms_receiver_off_after_the_first_one_failed() -> Result<()
     let (_radio, mut device) = run_to(&OUTCOMES[0], 1)?;
     let (cause, cleanup) = diagnostics::join(&mut device, None, None);
     assert_eq!(cause, None);
-    let failed = cleanup.expect_err("OFF refused");
+    let failed = cleanup.expect_err("OFF refused").to_string();
     assert_eq!(failed.matches("OFF unconfirmed").count(), 1, "{failed}");
     assert!(device.end().off_error.is_some());
     let (cause, cleanup) = diagnostics::join(&mut device, None, None);
@@ -274,7 +287,13 @@ fn transfer_failure_survives_a_clean_join_and_a_restart_gets_a_fresh_report()
             .read_run(&device, &mut out, WAIT)
             .expect_err("receive failure");
         assert!(
-            matches!(&failed, SourceError::ReadFailed(why) if why.contains(detail)),
+            match &failed {
+                SourceError::Disconnected { cause } =>
+                    error == TransferError::Disconnected && cause.contains(detail),
+                SourceError::ReadFailed(why) =>
+                    error != TransferError::Disconnected && why.contains(detail),
+                _ => false,
+            },
             "{failed}"
         );
         assert!(stream.reported());
