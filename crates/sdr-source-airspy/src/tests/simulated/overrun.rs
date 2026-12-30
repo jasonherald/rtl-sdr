@@ -34,7 +34,9 @@ fn driver_overrun_is_reported_with_the_next_block() -> Result<(), SourceError> {
     }
     release.send(()).expect("the callback is waiting");
     // The count travels with the first block that the driver takes after
-    // the loss. The blocks it held during the flood report none.
+    // the loss. The blocks it held during the flood report none. This one
+    // cannot be lost to a queue that is still draining: the radio holds a
+    // block from `queue_blocks` back until the driver has room for it.
     radio.queue_blocks(1);
     let lost = std::iter::from_fn(|| reports.recv_timeout(WAIT).ok()).find(|&lost| lost > 0);
     assert!(lost.is_some(), "no block reported the overrun");
