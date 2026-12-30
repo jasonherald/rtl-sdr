@@ -3,22 +3,21 @@ use super::*;
 // ── Airspy pre-start / post-start settings mapping (#848 / PR #850) ──
 
 #[test]
-fn airspy_pre_start_dispatches_mode_before_gain() {
+fn airspy_pre_start_applies_mode_and_gain_as_one_edit() {
     let (dsp_tx, _rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx).unwrap();
     state.rtl.tuner_agc_auto = false;
     state.rtl.tuner_gain_tenths_db = 149; // A fractional RTL preference must not leak.
     let mut source = RecordingSource::default();
-    let (modes, gains) = (
-        std::sync::Arc::clone(&source.gain_modes),
-        std::sync::Arc::clone(&source.gains),
-    );
     super::super::source::airspy_pre_start_settings(&state, &mut source).expect("valid offset");
-    // Manual mode (AGC off) then the persisted gain — order matters:
-    // the composite gain write assumes AGCs are being disabled, and
-    // the value maps to the 0-21 linearity ladder inside the source.
-    assert_eq!(*modes.lock().unwrap(), vec![true]);
-    assert_eq!(*gains.lock().unwrap(), vec![140]);
+    // Manual mode (AGC off) and the Airspy's own step, in one edit: the
+    // adapter restores a refused edit to the last profile that it
+    // confirmed, so two calls could leave the mode of one profile with the
+    // gain of another. The tenths map to the 0-21 linearity ladder inside
+    // the source.
+    let calls = source.gain_calls();
+    assert_eq!(calls.profiles(), [(true, 140)]);
+    assert_eq!(calls.separate(), (vec![], vec![]));
 }
 
 #[test]
@@ -27,13 +26,14 @@ fn airspy_pre_start_respects_agc_auto() {
     let mut state = DspState::new(dsp_tx).unwrap();
     state.gain.airspy.agc = crate::messages::AgcType::Hardware;
     let mut source = RecordingSource::default();
-    let modes = std::sync::Arc::clone(&source.gain_modes);
     super::super::source::airspy_pre_start_settings(&state, &mut source).expect("valid offset");
+    let calls = source.gain_calls();
     assert_eq!(
-        *modes.lock().unwrap(),
-        vec![false],
-        "agc_auto → manual=false"
+        calls.profiles(),
+        [(false, 140)],
+        "hardware AGC → manual=false"
     );
+    assert_eq!(calls.separate(), (vec![], vec![]));
 }
 
 #[test]

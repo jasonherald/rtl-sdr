@@ -4,16 +4,12 @@
 use super::*;
 use crate::messages::{AgcType, AirspyGain, GainEdit, GainEditId, GainOutcome};
 
-type Recorded<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
-
 struct Live {
     state: DspState,
     tx: mpsc::Sender<DspToUi>,
     rx: mpsc::Receiver<DspToUi>,
-    /// Gain mode writes to the tuner: `true` is manual.
-    modes: Recorded<bool>,
-    /// Gain writes to the tuner, in tenths.
-    gains: Recorded<i32>,
+    /// The gain calls that reached the tuner.
+    calls: GainCalls,
 }
 
 /// A running receiver of this type with Software AGC selected.
@@ -32,7 +28,7 @@ fn live(source_type: SourceType) -> Live {
     };
     handle_command(&mut state, &tx, restore);
     let source = RecordingSource::default();
-    let (modes, gains) = (source.gain_modes.clone(), source.gains.clone());
+    let calls = source.gain_calls();
     state.source = Some(Box::new(source));
     state.running = true;
     assert!(state.radio.if_chain().software_agc_enabled());
@@ -40,8 +36,7 @@ fn live(source_type: SourceType) -> Live {
         state,
         tx,
         rx,
-        modes,
-        gains,
+        calls,
     }
 }
 
@@ -66,8 +61,8 @@ fn an_airspy_step_edit_under_software_agc_reaches_the_live_tuner() {
         })
         .collect();
     assert_eq!(replies, [(1, accepted, GainOutcome::Accepted)]);
-    assert_eq!(*live.modes.lock().unwrap(), [true]);
-    assert_eq!(*live.gains.lock().unwrap(), [90]);
+    assert_eq!(live.calls.profiles(), [(true, 90)]);
+    assert_eq!(live.calls.separate(), (vec![], vec![]));
     assert!(live.state.radio.if_chain().software_agc_enabled());
 }
 
@@ -75,8 +70,8 @@ fn an_airspy_step_edit_under_software_agc_reaches_the_live_tuner() {
 fn an_rtl_gain_edit_under_software_agc_reaches_the_live_tuner() {
     let mut live = live(SourceType::RtlSdr);
     handle_command(&mut live.state, &live.tx, UiToDsp::SetGain(30.0));
-    assert_eq!(*live.gains.lock().unwrap(), [300]);
-    assert!(live.modes.lock().unwrap().is_empty());
+    assert_eq!(live.calls.separate(), (vec![], vec![300]));
+    assert_eq!(live.calls.profiles(), []);
     assert_eq!(live.state.rtl.tuner_gain_tenths_db, 300);
     assert!(live.state.radio.if_chain().software_agc_enabled());
     assert!(

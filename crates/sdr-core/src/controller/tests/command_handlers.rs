@@ -54,15 +54,53 @@ struct RecordingSource {
     rate_error: Option<&'static str>,
     next_read: Option<Result<ReadOutcome, sdr_types::SourceError>>,
     rtl_tcp_status: Option<RtlTcpConnectionState>,
+    /// Calls that set the gain mode alone: `true` is manual.
     gain_modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+    /// Calls that set the gain alone, in tenths of a dB.
     gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    /// Calls that set mode and gain as one edit: `(manual, tenths)`. They
+    /// are not in the two lists above, so a test can tell one edit from
+    /// two calls.
+    gain_profiles: std::sync::Arc<std::sync::Mutex<Vec<(bool, i32)>>>,
     bias: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     offsets: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
     tunes: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
     live_tunes: std::sync::Arc<std::sync::Mutex<Vec<f64>>>,
 }
 
+/// The gain calls that a [`RecordingSource`] has recorded, to read after
+/// the source has moved into the controller.
+struct GainCalls {
+    modes: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+    gains: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    profiles: std::sync::Arc<std::sync::Mutex<Vec<(bool, i32)>>>,
+}
+
+impl GainCalls {
+    /// The edits that set mode and gain together: `(manual, tenths)`.
+    fn profiles(&self) -> Vec<(bool, i32)> {
+        self.profiles.lock().unwrap().clone()
+    }
+
+    /// The calls that set the mode alone, and those that set the gain
+    /// alone.
+    fn separate(&self) -> (Vec<bool>, Vec<i32>) {
+        (
+            self.modes.lock().unwrap().clone(),
+            self.gains.lock().unwrap().clone(),
+        )
+    }
+}
+
 impl RecordingSource {
+    fn gain_calls(&self) -> GainCalls {
+        GainCalls {
+            modes: std::sync::Arc::clone(&self.gain_modes),
+            gains: std::sync::Arc::clone(&self.gains),
+            profiles: std::sync::Arc::clone(&self.gain_profiles),
+        }
+    }
+
     fn check_restore(&self) -> Result<(), sdr_types::SourceError> {
         if self.fail_restore {
             return Err(sdr_types::SourceError::TuneRestoreFailed {
@@ -144,6 +182,17 @@ impl Source for RecordingSource {
     fn set_gain_mode(&mut self, manual: bool) -> Result<(), sdr_types::SourceError> {
         self.gain_modes.lock().unwrap().push(manual);
         Ok(())
+    }
+    fn set_gain_profile(
+        &mut self,
+        manual: bool,
+        gain_tenths: i32,
+    ) -> Result<(), sdr_types::SourceError> {
+        self.gain_profiles
+            .lock()
+            .unwrap()
+            .push((manual, gain_tenths));
+        self.gain_error.take().map_or(Ok(()), Err)
     }
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), sdr_types::SourceError> {
         self.bias.lock().unwrap().push(enabled);
