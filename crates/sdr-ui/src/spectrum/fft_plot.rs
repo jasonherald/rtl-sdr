@@ -28,7 +28,7 @@ const MAX_DISPLAY_BINS: usize = 4096;
 const DB_GRID_LINE_COUNT: usize = 8;
 
 /// Number of vertical frequency grid lines.
-const FREQ_GRID_LINE_COUNT: usize = 10;
+pub(super) const FREQ_GRID_LINE_COUNT: usize = 10;
 
 /// Font size for axis labels in Cairo units.
 const LABEL_FONT_SIZE: f64 = 10.0;
@@ -38,6 +38,13 @@ const LABEL_COLOR: [f64; 4] = [0.6, 0.6, 0.6, 0.8];
 
 /// Top margin in pixels reserved for frequency labels.
 const FREQ_LABEL_TOP_MARGIN: f64 = 14.0;
+
+/// How far to the right of its grid line a frequency label starts.
+const FREQ_LABEL_LEFT_MARGIN_PX: f64 = 2.0;
+
+/// The least room between the end of one frequency label and the start of
+/// the next.
+const FREQ_LABEL_GAP_PX: f64 = 6.0;
 
 // Colors (RGBA, 0.0..1.0)
 /// Spectrum trace line color — accent blue.
@@ -459,8 +466,6 @@ impl FftPlotRenderer {
         cr.set_source_rgba(GRID_COLOR[0], GRID_COLOR[1], GRID_COLOR[2], GRID_COLOR[3]);
         cr.set_line_width(1.0);
 
-        let db_range = f64::from(max_db - min_db);
-
         // Horizontal dB grid lines.
         for i in 0..=DB_GRID_LINE_COUNT {
             let frac = i as f64 / DB_GRID_LINE_COUNT as f64;
@@ -497,25 +502,50 @@ impl FftPlotRenderer {
             LABEL_COLOR[3],
         );
 
-        // Frequency labels at the top of each vertical grid line.
-        for (freq_hz, label) in &grid_lines {
-            let frac = (freq_hz - abs_start) / display_span;
-            let x = w * frac;
-            cr.move_to(x + 2.0, FREQ_LABEL_TOP_MARGIN - 2.0);
-            cr.show_text(label).ok();
-        }
+        Self::draw_frequency_labels(cr, &grid_lines, abs_start, w / display_span);
+        Self::draw_db_labels(cr, h, min_db, max_db);
+    }
 
-        // dB labels at each horizontal grid line.
-        if db_range > 0.0 {
-            for i in 0..=DB_GRID_LINE_COUNT {
-                let frac = i as f64 / DB_GRID_LINE_COUNT as f64;
-                let y = h * frac;
-                // frac 0 = top = max_db, frac 1 = bottom = min_db.
-                let db_val = f64::from(max_db) - frac * db_range;
-                let label = format!("{db_val:.0} dB");
-                cr.move_to(2.0, y - 2.0);
-                cr.show_text(&label).ok();
-            }
+    /// Draw the level of each horizontal grid line at the left edge.
+    #[allow(clippy::cast_precision_loss)]
+    fn draw_db_labels(cr: &cairo::Context, h: f64, min_db: f32, max_db: f32) {
+        let db_range = f64::from(max_db - min_db);
+        if db_range <= 0.0 {
+            return;
+        }
+        for i in 0..=DB_GRID_LINE_COUNT {
+            let frac = i as f64 / DB_GRID_LINE_COUNT as f64;
+            let y = h * frac;
+            // frac 0 = top = max_db, frac 1 = bottom = min_db.
+            let db_val = f64::from(max_db) - frac * db_range;
+            let label = format!("{db_val:.0} dB");
+            cr.move_to(2.0, y - 2.0);
+            cr.show_text(&label).ok();
+        }
+    }
+
+    /// Draw the labels of the vertical grid lines along the top, on a plot
+    /// that starts at `abs_start_hz` and gives each hertz `px_per_hz`.
+    ///
+    /// A narrow plot has no room for a label at every line, so it labels
+    /// the lines that [`frequency_axis::lines_to_label`] chooses.
+    fn draw_frequency_labels(
+        cr: &cairo::Context,
+        grid_lines: &[(f64, String)],
+        abs_start_hz: f64,
+        px_per_hz: f64,
+    ) {
+        // The labels of one axis share a format, and differ little in width.
+        let widest = grid_lines
+            .iter()
+            .filter_map(|(_, label)| cr.text_extents(label).ok())
+            .map(|extents| extents.x_advance())
+            .fold(0.0, f64::max);
+        let room = widest + FREQ_LABEL_GAP_PX;
+        for (freq_hz, label) in frequency_axis::lines_to_label(grid_lines, px_per_hz, room) {
+            let x = (freq_hz - abs_start_hz) * px_per_hz;
+            cr.move_to(x + FREQ_LABEL_LEFT_MARGIN_PX, FREQ_LABEL_TOP_MARGIN - 2.0);
+            cr.show_text(label).ok();
         }
     }
 
@@ -708,5 +738,86 @@ mod tests {
         assert_eq!(buf[0], 3.0); // max(1, 2, 3)
         assert_eq!(buf[1], 5.0); // max(3, 4, 5)
         assert_eq!(buf[2], 7.0); // max(5, 6, 7) — final bin covered
+    }
+
+    /// A row under one horizontal line and clear of the text of the next:
+    /// the lines are 20 rows apart, and each has its level written in the
+    /// rows above it. Only the vertical lines cross it.
+    const GRID_ROWS: std::ops::Range<usize> = 105..106;
+    /// Rows that the frequency labels are written in, and that the level
+    /// labels at the left edge do not reach.
+    const FREQ_LABEL_ROWS: std::ops::Range<usize> = 4..8;
+
+    /// The columns that the grid has drawn on in `rows`, for a plot
+    /// `width` px wide that shows 1088.75 to 1091.25 MHz.
+    fn inked_columns(width: i32, rows: std::ops::Range<usize>) -> Vec<usize> {
+        const HEIGHT: i32 = 160;
+        const BYTES_PER_PIXEL: usize = 4;
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, HEIGHT)
+            .expect("create test surface");
+        {
+            let cr = cairo::Context::new(&surface).expect("create test context");
+            FftPlotRenderer::draw_grid(
+                &cr,
+                f64::from(width),
+                f64::from(HEIGHT),
+                -100.0,
+                0.0,
+                -1_250_000.0,
+                1_250_000.0,
+                1_090_000_000.0,
+            );
+        }
+        let stride = usize::try_from(surface.stride()).expect("stride fits");
+        let columns = usize::try_from(width).expect("width fits");
+        let data = surface.data().expect("read rendered pixels");
+        let inked = |row: usize, column: usize| {
+            data[row * stride + column * BYTES_PER_PIXEL..][..BYTES_PER_PIXEL]
+                .iter()
+                .any(|&byte| byte != 0)
+        };
+        (0..columns)
+            .filter(|&column| rows.clone().any(|row| inked(row, column)))
+            .collect()
+    }
+
+    /// The columns of the frequency labels' text, without the grid lines
+    /// that run through the same rows.
+    fn label_columns(width: i32) -> Vec<usize> {
+        let lines = inked_columns(width, GRID_ROWS);
+        inked_columns(width, FREQ_LABEL_ROWS)
+            .into_iter()
+            .filter(|column| !lines.contains(column))
+            .collect()
+    }
+
+    /// The grid has a line at each of 1089.0, 1089.5 … 1091.0 MHz, on a
+    /// wide plot and on a narrow one (#1081).
+    #[test]
+    fn draw_grid_puts_a_line_at_each_grid_frequency() {
+        assert_eq!(inked_columns(500, GRID_ROWS), [50, 150, 250, 350, 450]);
+        assert_eq!(inked_columns(120, GRID_ROWS), [12, 36, 60, 84, 108]);
+    }
+
+    /// With 100 px to each line, every line has its label. With 24 px, a
+    /// label has room at every fifth line only, which is 1090 MHz in the
+    /// middle: the lines to its left stay bare.
+    #[test]
+    fn draw_grid_labels_the_lines_that_have_room() {
+        const LABEL_STARTS_WITHIN: usize = 30;
+        let wide = label_columns(500);
+        for line in [50, 150, 250, 350, 450] {
+            assert!(
+                wide.iter()
+                    .any(|column| (line..line + LABEL_STARTS_WITHIN).contains(column)),
+                "no label at column {line}: {wide:?}"
+            );
+        }
+
+        let narrow = label_columns(120);
+        assert!(
+            narrow.first().is_some_and(|&column| column > 60),
+            "{narrow:?}"
+        );
     }
 }

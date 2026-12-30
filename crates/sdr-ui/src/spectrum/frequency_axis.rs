@@ -43,6 +43,78 @@ pub fn format_frequency(hz: f64) -> String {
     }
 }
 
+/// Decimals of a megahertz label, at the least. It is what the status bar
+/// and the bookmarks show.
+const MHZ_MIN_DECIMALS: usize = 3;
+/// Decimals of a kilohertz or hertz label, at the least.
+const KHZ_MIN_DECIMALS: usize = 1;
+
+/// The unit and the precision that all labels of one axis share.
+///
+/// [`format_frequency`] chooses both per value: three decimals, and
+/// gigahertz from 1 GHz. Three decimals of a gigahertz are a megahertz, so
+/// grid lines 500 kHz apart shared a label, and so did lines under 1 kHz
+/// apart on any band (#1081).
+#[derive(Clone, Copy)]
+struct AxisFormat {
+    unit_hz: f64,
+    unit: &'static str,
+    decimals: usize,
+}
+
+impl AxisFormat {
+    /// For lines `step_hz` apart, on an axis that reaches `farthest_hz`
+    /// from zero. An axis above 1 GHz stays in megahertz: a step of the
+    /// grid is easier to read in kilohertz after the point than in further
+    /// decimals of a gigahertz.
+    fn new(farthest_hz: f64, step_hz: f64) -> Self {
+        let (unit_hz, unit, least) = if farthest_hz >= MHZ_THRESHOLD {
+            (HZ_PER_MHZ, "MHz", MHZ_MIN_DECIMALS)
+        } else if farthest_hz >= KHZ_THRESHOLD {
+            (HZ_PER_KHZ, "kHz", KHZ_MIN_DECIMALS)
+        } else {
+            (1.0, "Hz", KHZ_MIN_DECIMALS)
+        };
+        Self {
+            unit_hz,
+            unit,
+            decimals: decimals_between(step_hz, unit_hz).max(least),
+        }
+    }
+
+    fn label(self, hz: f64) -> String {
+        let Self {
+            unit_hz,
+            unit,
+            decimals,
+        } = self;
+        let sign = if hz < 0.0 { "-" } else { "" };
+        format!("{sign}{:.decimals$} {unit}", hz.abs() / unit_hz)
+    }
+}
+
+/// The digits after the decimal point that tell apart two values
+/// `step_hz` from each other, written in a unit of `unit_hz`.
+///
+/// The steps of the grid are whole hertz, so the digits end at one hertz.
+fn decimals_between(step_hz: f64, unit_hz: f64) -> usize {
+    // What the last digit stands for, in hertz.
+    let mut digit_hz = unit_hz;
+    let mut decimals = 0;
+    // The remainder of whole numbers is zero or at least one.
+    while digit_hz > 1.0 && step_hz % digit_hz >= 0.5 {
+        digit_hz /= 10.0;
+        decimals += 1;
+    }
+    decimals
+}
+
+/// How many grid lines one label can take, from all lines labelled to
+/// every fifth, in the 1-2-5 steps of the grid itself.
+const DENSER_LABEL_STRIDES: [u32; 3] = [1, 2, 5];
+/// The fewest labels: one for every tenth line.
+const SPARSEST_LABEL_STRIDE: u32 = 10;
+
 /// Candidate step sizes in Hz, from small to large.
 /// Each step divides common bandwidth ranges into sensible intervals.
 const STEP_CANDIDATES: &[f64] = &[
@@ -79,7 +151,9 @@ const STEP_CANDIDATES: &[f64] = &[
 /// Compute grid line positions and labels for a frequency axis.
 ///
 /// Returns a list of `(frequency_hz, label)` pairs spaced at round intervals
-/// that produce at most `max_lines` grid lines within the given range.
+/// that produce at most `max_lines` grid lines within the given range. All
+/// labels of one call have the same unit and precision, with as many
+/// decimals as the spacing needs.
 ///
 /// # Arguments
 ///
@@ -105,15 +179,50 @@ pub fn compute_grid_lines(start_hz: f64, end_hz: f64, max_lines: usize) -> Vec<(
 
     // First grid line at or after start_hz, snapped to `step`.
     let first = (start_hz / step).ceil() * step;
+    let format = AxisFormat::new(start_hz.abs().max(end_hz.abs()), step);
 
     let mut lines = Vec::new();
     let mut freq = first;
     while freq <= end_hz {
-        lines.push((freq, format_frequency(freq)));
+        lines.push((freq, format.label(freq)));
         freq += step;
     }
 
     lines
+}
+
+/// The lines of one axis whose labels to draw: all of `lines` when a label
+/// `label_px` wide fits between two of them, on a plot that gives each
+/// hertz `px_per_hz`. Otherwise every second, fifth or tenth, counted from
+/// zero hertz, so that the choice does not change while the view pans.
+///
+/// A view of a few lines can hold none of those. It gets one label, on its
+/// middle line.
+pub fn lines_to_label(
+    lines: &[(f64, String)],
+    px_per_hz: f64,
+    label_px: f64,
+) -> Vec<&(f64, String)> {
+    let [first, second, ..] = lines else {
+        // One line, or none, has no spacing and no neighbour.
+        return lines.iter().collect();
+    };
+    let step_hz = second.0 - first.0;
+    let stride = DENSER_LABEL_STRIDES
+        .into_iter()
+        .find(|&lines_per_label| step_hz * px_per_hz * f64::from(lines_per_label) >= label_px)
+        .unwrap_or(SPARSEST_LABEL_STRIDE);
+    let labelled_every_hz = step_hz * f64::from(stride);
+    // The lines are whole multiples of the step, so the remainder of one
+    // that is not chosen is a step at the least.
+    let chosen: Vec<_> = lines
+        .iter()
+        .filter(|(hz, _)| (hz % labelled_every_hz).abs() < step_hz / 2.0)
+        .collect();
+    if chosen.is_empty() {
+        return lines.get(lines.len() / 2).into_iter().collect();
+    }
+    chosen
 }
 
 #[cfg(test)]
@@ -186,6 +295,257 @@ mod tests {
                 "grid line {freq} outside range [{start}, {end}]"
             );
         }
+    }
+
+    /// The labels of an axis `span` wide around `center`, as the plot
+    /// asks for them.
+    fn labels(center: f64, span: f64) -> Vec<String> {
+        let lines = compute_grid_lines(center - span / 2.0, center + span / 2.0, PLOT_LINES);
+        lines.into_iter().map(|(_, label)| label).collect()
+    }
+
+    /// As many lines as the plot asks for.
+    const PLOT_LINES: usize = crate::spectrum::fft_plot::FREQ_GRID_LINE_COUNT;
+    const CENTERS: [f64; 3] = [100_000_000.0, 999_500_000.0, 1_700_000_000.0];
+
+    /// Spans from 1 kHz to 10 MHz, half as wide again at each step, so that
+    /// every grid step in between is used.
+    fn spans() -> impl Iterator<Item = f64> {
+        std::iter::successors(Some(1_000.0), |span| Some(span * 1.5))
+            .take_while(|span| *span < 10_000_000.0)
+            .chain([2_500_000.0, 4_000.0, 10_000_000.0])
+    }
+
+    /// Three decimals of a gigahertz are a megahertz, so lines 500 kHz
+    /// apart shared a label, and so did any lines under 1 kHz apart
+    /// (#1081).
+    #[test]
+    fn grid_labels_are_unique_at_every_step() {
+        for center in CENTERS {
+            for span in spans() {
+                let labels = labels(center, span);
+                let mut unique = labels.clone();
+                unique.dedup();
+                assert_eq!(unique, labels, "{center} Hz, {span} Hz wide");
+                assert!(labels.len() > 1, "{center} Hz, {span} Hz wide");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_label_matches_line_frequency() {
+        for center in CENTERS {
+            for span in spans() {
+                let start = center - span / 2.0;
+                for (hz, label) in compute_grid_lines(start, start + span, PLOT_LINES) {
+                    let (number, unit) = label.split_once(' ').expect("number and unit");
+                    let unit_hz = [("MHz", HZ_PER_MHZ), ("kHz", HZ_PER_KHZ), ("Hz", 1.0)]
+                        .into_iter()
+                        .find_map(|(name, hz)| (name == unit).then_some(hz))
+                        .expect("a unit of the axis");
+                    let read: f64 = number.parse().expect("a number");
+                    // No step is under a hertz.
+                    assert!((read * unit_hz - hz).abs() < 0.5, "{label} for {hz} Hz");
+                }
+            }
+        }
+    }
+
+    /// The views that the issue names.
+    #[test]
+    fn grid_labels_follow_the_step() {
+        assert_eq!(
+            labels(1_090_000_000.0, 2_500_000.0),
+            [
+                "1089.000 MHz",
+                "1089.500 MHz",
+                "1090.000 MHz",
+                "1090.500 MHz",
+                "1091.000 MHz"
+            ]
+        );
+        assert_eq!(
+            labels(146_520_000.0, 4_000.0)[..3],
+            ["146.5180 MHz", "146.5185 MHz", "146.5190 MHz"]
+        );
+        // Down to the finest step, which is a hertz.
+        assert_eq!(
+            labels(146_520_000.0, 4.0),
+            [
+                "146.519998 MHz",
+                "146.519999 MHz",
+                "146.520000 MHz",
+                "146.520001 MHz",
+                "146.520002 MHz"
+            ]
+        );
+        // A view that the old labels were right for keeps them.
+        assert_eq!(
+            labels(100_000_000.0, 2_000_000.0),
+            [
+                "99.000 MHz",
+                "99.500 MHz",
+                "100.000 MHz",
+                "100.500 MHz",
+                "101.000 MHz"
+            ]
+        );
+    }
+
+    /// One unit and one precision for a whole axis, also where it crosses
+    /// a unit boundary or zero.
+    #[test]
+    fn grid_labels_share_one_format() {
+        assert_eq!(
+            labels(1_000_000_000.0, 2_000_000.0),
+            [
+                "999.000 MHz",
+                "999.500 MHz",
+                "1000.000 MHz",
+                "1000.500 MHz",
+                "1001.000 MHz"
+            ]
+        );
+        assert_eq!(
+            labels(0.0, 2_000_000.0),
+            [
+                "-1.000 MHz",
+                "-0.500 MHz",
+                "0.000 MHz",
+                "0.500 MHz",
+                "1.000 MHz"
+            ]
+        );
+        // The end that is farther from zero decides the unit.
+        assert_eq!(labels(-500_000.0, 2_000_000.0)[0], "-1.500 MHz");
+        assert_eq!(labels(500_000.0, 2_000_000.0)[0], "-0.500 MHz");
+        assert_eq!(
+            labels(500_000.0, 400_000.0)[..3],
+            ["300.0 kHz", "350.0 kHz", "400.0 kHz"]
+        );
+        assert_eq!(
+            labels(7_000.0, 400.0)[..3],
+            ["6.80 kHz", "6.85 kHz", "6.90 kHz"]
+        );
+        assert_eq!(
+            labels(500.0, 400.0)[..3],
+            ["300.0 Hz", "350.0 Hz", "400.0 Hz"]
+        );
+    }
+
+    /// The frequencies, in megahertz, that get a label when each line of
+    /// `lines` has `spacing_px` and a label takes `label_px`.
+    fn labelled_mhz(lines: &[(f64, String)], spacing_px: f64, label_px: f64) -> Vec<f64> {
+        let step_hz = lines[1].0 - lines[0].0;
+        lines_to_label(lines, spacing_px / step_hz, label_px)
+            .into_iter()
+            .map(|(hz, _)| hz / HZ_PER_MHZ)
+            .collect()
+    }
+
+    /// Megahertz labels above 1 GHz are longer than the gigahertz ones
+    /// were. A narrow plot labels every second, fifth or tenth line, so
+    /// that no label runs into the next (#1081).
+    #[test]
+    fn labels_are_thinned_until_they_fit() {
+        const LABEL_PX: f64 = 80.0;
+        // Lines every 500 kHz from 1089 to 1091 MHz.
+        let lines = compute_grid_lines(1_088_750_000.0, 1_091_250_000.0, PLOT_LINES);
+
+        let all = [1089.0, 1089.5, 1090.0, 1090.5, 1091.0];
+        assert_eq!(labelled_mhz(&lines, 200.0, LABEL_PX), all);
+        assert_eq!(labelled_mhz(&lines, LABEL_PX, LABEL_PX), all);
+        assert_eq!(
+            labelled_mhz(&lines, 79.0, LABEL_PX),
+            [1089.0, 1090.0, 1091.0]
+        );
+        assert_eq!(
+            labelled_mhz(&lines, 40.0, LABEL_PX),
+            [1089.0, 1090.0, 1091.0]
+        );
+        assert_eq!(labelled_mhz(&lines, 39.0, LABEL_PX), [1090.0]);
+        assert_eq!(labelled_mhz(&lines, 16.0, LABEL_PX), [1090.0]);
+        // Every tenth line is the fewest. A plot that narrow shows two
+        // labels at the most.
+        assert_eq!(labelled_mhz(&lines, 15.0, LABEL_PX), [1090.0]);
+        assert_eq!(labelled_mhz(&lines, 0.0, LABEL_PX), [1090.0]);
+        assert_eq!(labelled_mhz(&lines, f64::NAN, LABEL_PX), [1090.0]);
+    }
+
+    /// A label belongs to a frequency, not to a place in the view: panning
+    /// by one line must not move the labels to the lines in between.
+    #[test]
+    fn thinned_labels_stay_on_their_lines_while_the_view_pans() {
+        const STEP_HZ: f64 = 500_000.0;
+        let mut seen = std::collections::BTreeMap::new();
+        for shift in 0..8 {
+            let start = 1_088_750_000.0 + f64::from(shift) * STEP_HZ;
+            let lines = compute_grid_lines(start, start + 2_500_000.0, PLOT_LINES);
+            let labelled = labelled_mhz(&lines, 60.0, 80.0);
+            for (hz, label) in &lines {
+                let mhz = hz / HZ_PER_MHZ;
+                let earlier = seen.insert(label.clone(), labelled.contains(&mhz));
+                assert!(
+                    earlier.is_none_or(|was| was == labelled.contains(&mhz)),
+                    "{label} at shift {shift}"
+                );
+            }
+            assert!(!labelled.is_empty(), "shift {shift}");
+        }
+    }
+
+    /// Every fifth line counted from zero hertz can be a line that the
+    /// view does not hold. The view still gets a label, on its middle
+    /// line.
+    #[test]
+    fn a_view_without_a_chosen_line_labels_its_middle_line() {
+        // Lines at 100.5, 101.0, 101.5 and 102.0 MHz, 30 px apart. Every
+        // fifth is a multiple of 2.5 MHz.
+        let lines = compute_grid_lines(100_250_000.0, 102_250_000.0, PLOT_LINES);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(labelled_mhz(&lines, 30.0, 80.0), [101.5]);
+
+        // Every fifth of these is 1092.5 MHz, and no tenth is in view.
+        let lines = compute_grid_lines(1_091_750_000.0, 1_094_250_000.0, PLOT_LINES);
+        assert_eq!(labelled_mhz(&lines, 30.0, 80.0), [1092.5]);
+        assert_eq!(labelled_mhz(&lines, 15.0, 80.0), [1093.0]);
+    }
+
+    /// On any plot, wide or narrow, the axis has a label, and no label
+    /// reaches the next one.
+    #[test]
+    fn labels_never_overlap_and_never_all_vanish() {
+        const LABEL_PX: f64 = 80.0;
+        for center in CENTERS {
+            for span in spans() {
+                // Centres off the round frequencies, where the chosen
+                // lines are least likely to be in view.
+                for nudge in [0.0, 0.125, 0.37] {
+                    let start = center + span * nudge - span / 2.0;
+                    let lines = compute_grid_lines(start, start + span, PLOT_LINES);
+                    for width_px in [40.0, 90.0, 150.0, 320.0, 700.0, 1600.0] {
+                        let px_per_hz = width_px / span;
+                        let at_px: Vec<f64> = lines_to_label(&lines, px_per_hz, LABEL_PX)
+                            .into_iter()
+                            .map(|(hz, _)| hz * px_per_hz)
+                            .collect();
+                        let view = format!("{start} Hz, {span} Hz wide, {width_px} px");
+                        assert!(!at_px.is_empty(), "{view}");
+                        assert!(
+                            at_px.windows(2).all(|pair| pair[1] - pair[0] >= LABEL_PX),
+                            "{view}: {at_px:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_line_keeps_its_label() {
+        let one = [(1_090_000_000.0, "1090.000 MHz".to_string())];
+        assert_eq!(lines_to_label(&one, 0.0, 80.0).len(), 1);
+        assert_eq!(lines_to_label(&[], 0.0, 80.0).len(), 0);
     }
 
     #[test]
