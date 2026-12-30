@@ -13,6 +13,18 @@ fn dsp_state_creates_successfully() {
     assert!((state.channel.vfo_offset - 0.0).abs() < f64::EPSILON);
 }
 
+/// A new engine points its network IQ source at this machine, on the port
+/// that the network audio sink defaults to as well.
+#[test]
+fn a_new_engine_points_the_network_source_at_its_default_address() {
+    let (dsp_tx, _dsp_rx) = mpsc::channel::<DspToUi>();
+    let state = DspState::new(dsp_tx).unwrap();
+    assert_eq!(state.network.host, "127.0.0.1");
+    assert_eq!(state.network.port, 1234);
+    assert_eq!(state.network.port, crate::DEFAULT_NETWORK_SINK_PORT);
+    assert_eq!(state.network.protocol, sdr_types::Protocol::TcpClient);
+}
+
 #[test]
 fn dsp_state_rtl_sdr_persist_fields_default_correctly() {
     // Pins the persist-and-reapply defaults for issue #551.
