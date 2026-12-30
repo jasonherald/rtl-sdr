@@ -64,6 +64,20 @@ fn linearity_step_clamps_out_of_range_dispatches() {
     assert_eq!(linearity_step_from_tenths(9_999), LINEARITY_GAIN_STEPS - 1);
 }
 
+/// The gain calls of `Source` take any number of tenths. Tenths between
+/// two steps select the lower one, also just below the ladder's top and
+/// just below its first step.
+#[test]
+fn tenths_between_two_steps_select_the_lower_step() {
+    const TOP: u8 = LINEARITY_GAIN_STEPS - 1;
+    assert_eq!(linearity_step_from_tenths(15), 1);
+    assert_eq!(linearity_step_from_tenths(19), 1);
+    assert_eq!(linearity_step_from_tenths(-5), 0);
+    let top_tenths = i32::from(TOP) * TENTHS_PER_LINEARITY_STEP;
+    assert_eq!(linearity_step_from_tenths(top_tenths - 1), TOP - 1);
+    assert_eq!(linearity_step_from_tenths(top_tenths + 1), TOP);
+}
+
 #[test]
 fn nearest_rate_exact_match() {
     assert_eq!(

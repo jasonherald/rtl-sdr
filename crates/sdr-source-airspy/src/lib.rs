@@ -109,22 +109,26 @@ const FLOAT32_FULLSCALE_SCALE: f32 = 2.0;
 /// (see [`FLOAT32_FULLSCALE_SCALE`]). Returns the number of complex
 /// samples written (bounded by both the block and `output`).
 fn convert_samples(raw: &[f32], output: &mut [Complex]) -> usize {
-    let count = (raw.len() / 2).min(output.len());
-    for (i, out) in output.iter_mut().take(count).enumerate() {
-        *out = Complex::new(
-            raw[i * 2] * FLOAT32_FULLSCALE_SCALE,
-            raw[i * 2 + 1] * FLOAT32_FULLSCALE_SCALE,
-        );
+    // A trailing odd value is not a pair, and is left out.
+    let (pairs, _) = raw.as_chunks::<2>();
+    let converted = pairs.iter().zip(output.iter_mut());
+    let count = converted.len();
+    for (&[i, q], out) in converted {
+        *out = Complex::new(i * FLOAT32_FULLSCALE_SCALE, q * FLOAT32_FULLSCALE_SCALE);
     }
     count
 }
 
-/// Map a trait-side gain dispatch (tenths, per
-/// [`LINEARITY_GAIN_TENTHS`]) back to a linearity step, clamped to
-/// the ladder.
+/// The linearity step for the tenths of a gain call (see
+/// [`LINEARITY_GAIN_TENTHS`]): the highest step that is not above them,
+/// and step zero for tenths below the ladder. The gain calls of
+/// [`Source`] take any number of tenths, so a value that names no step
+/// is brought onto the ladder and not refused.
 fn linearity_step_from_tenths(gain_tenths: i32) -> u8 {
-    let step = gain_tenths / TENTHS_PER_LINEARITY_STEP;
-    u8::try_from(step.clamp(0, i32::from(LINEARITY_GAIN_STEPS - 1))).unwrap_or(0)
+    (0..LINEARITY_GAIN_STEPS)
+        .rev()
+        .find(|&step| i32::from(step) * TENTHS_PER_LINEARITY_STEP <= gain_tenths)
+        .unwrap_or(0)
 }
 
 /// Pick the supported rate closest to `requested`, with its index in the
@@ -137,13 +141,7 @@ fn linearity_step_from_tenths(gain_tenths: i32) -> u8 {
 fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
     (0_u32..)
         .zip(supported.iter().copied())
-        .min_by(|(_, a), (_, b)| {
-            (a - requested)
-                .abs()
-                .partial_cmp(&(b - requested).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .filter(|(_, rate)| rate.is_finite())
+        .min_by(|(_, a), (_, b)| (a - requested).abs().total_cmp(&(b - requested).abs()))
 }
 
 /// Opens the receiver for one Play session: the first available one for
@@ -252,6 +250,32 @@ impl AirspySource {
             self.bias_tee = false;
             self.device_serial = serial;
         }
+    }
+
+    /// Send a bias-T request to the open receiver. With none open, only
+    /// say whether the request can wait for the next start. The caller
+    /// keeps the preference.
+    fn request_bias_tee(&mut self, enabled: bool) -> Result<(), SourceError> {
+        let Some(session) = &mut self.device else {
+            // Power for "first available" cannot wait: nobody knows yet
+            // which receiver that will be.
+            return if enabled && self.device_serial.is_none() {
+                Err(SourceError::NotRunning)
+            } else {
+                Ok(())
+            };
+        };
+        if enabled && session.serial != self.device_serial {
+            return Err(SourceError::InvalidParameter(
+                "Airspy selection changed. Restart playback first.".into(),
+            ));
+        }
+        let stream = self.stream.as_mut().ok_or(SourceError::NotRunning)?;
+        stream.pause();
+        let result = session.set_bias(enabled);
+        // A failed transfer can still change the GPIO.
+        stream.resume(true);
+        result
     }
 
     fn finish_session(
@@ -599,25 +623,13 @@ impl Source for AirspySource {
     }
 
     fn set_bias_tee(&mut self, enabled: bool) -> Result<(), SourceError> {
-        // First available can refer to a different receiver on every open.
-        self.bias_tee = false;
-        if let Some(session) = &mut self.device {
-            if enabled && session.serial != self.device_serial {
-                return Err(SourceError::InvalidParameter(
-                    "Airspy selection changed. Restart playback first.".into(),
-                ));
-            }
-            let stream = self.stream.as_mut().ok_or(SourceError::NotRunning)?;
-            stream.pause();
-            let result = session.set_bias(enabled);
-            // A failed transfer can still change the GPIO.
-            stream.resume(true);
-            result?;
-        } else if enabled && self.device_serial.is_none() {
-            return Err(SourceError::NotRunning);
-        }
-        self.bias_tee = enabled && self.device_serial.is_some();
-        Ok(())
+        let result = self.request_bias_tee(enabled);
+        // A request that was refused or that failed leaves the preference
+        // off, also when it was on: the antenna power must not follow the
+        // user to another unit. "First available" keeps no preference at
+        // all, because it can be a different receiver on every open.
+        self.bias_tee = result.is_ok() && enabled && self.device_serial.is_some();
+        result
     }
 
     fn set_converter_offset(&mut self, offset_hz: f64) -> Result<(), SourceError> {

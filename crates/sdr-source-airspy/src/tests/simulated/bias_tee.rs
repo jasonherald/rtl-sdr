@@ -60,6 +60,21 @@ fn first_available_session_takes_a_live_toggle_for_this_session_only() -> Result
     Ok(())
 }
 
+/// A request that fails leaves the preference off, also when it was on.
+/// The failed request switched the antenna power off, and the next start
+/// must not switch it on unasked.
+#[test]
+fn a_failed_live_bias_request_forgets_a_preference_that_was_on() -> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let mut source = playing_named(&radio)?;
+    source.set_bias_tee(true)?;
+    assert!(source.bias_tee);
+    radio.fail_next(Command::GpioWrite, TransferError::Stall);
+    source.set_bias_tee(true).expect_err("stalled");
+    assert!(!source.bias_tee);
+    source.stop()
+}
+
 #[test]
 fn failed_live_bias_on_switches_power_off_and_keeps_playing() -> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();

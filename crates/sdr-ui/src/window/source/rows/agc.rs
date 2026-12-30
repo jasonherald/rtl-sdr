@@ -41,16 +41,21 @@ fn agc_locks(mode: AgcType) -> AgcLocks {
     }
 }
 
-fn apply_agc_gain_mutex(gain: &adw::SpinRow, locked: bool) {
-    gain.set_sensitive(!locked);
-    let caption = if locked {
+/// What the gain row says under its title: why it is locked, or the
+/// unit of the selected receiver's gain.
+fn gain_caption(locked: bool, airspy: bool) -> &'static str {
+    if locked {
         AGC_MUTEX_SUBTITLE
-    } else if gain.digits() == 0 {
-        "Linearity step"
+    } else if airspy {
+        panel::AIRSPY_GAIN_CAPTION
     } else {
-        "dB"
-    };
-    gain.set_subtitle(caption);
+        panel::DB_GAIN_CAPTION
+    }
+}
+
+fn apply_agc_gain_mutex(gain: &adw::SpinRow, locked: bool, airspy: bool) {
+    gain.set_sensitive(!locked);
+    gain.set_subtitle(gain_caption(locked, airspy));
 }
 
 /// Enforce the tuner AGC ↔ squelch mutual exclusion on the UI
@@ -117,6 +122,7 @@ pub(in crate::window::source) fn wire_gain_and_agc_rows(
             &radio.squelch_level_row,
             &radio.auto_squelch_row,
             agc_locks(mode),
+            state.gain.airspy.get(),
         );
     }
 
@@ -145,7 +151,8 @@ fn connect_gain_edits(panels: &SidebarPanels, state: &Rc<AppState>) {
         let Some(mode) = panel::agc_type_from_selected(row.selected()) else {
             return;
         };
-        apply_agc_mutexes(&gain, &enabled, &level, &auto, agc_locks(mode));
+        let airspy = state.gain.airspy.get();
+        apply_agc_mutexes(&gain, &enabled, &level, &auto, agc_locks(mode), airspy);
         if state.gain.refreshing.get() {
             return;
         }
@@ -183,7 +190,7 @@ pub(super) fn select_source(
     panel::apply_device_gain_row(gain, device);
     gain.set_value(value);
     agc.set_selected(panel::selected_from_agc_type(mode));
-    apply_agc_gain_mutex(gain, agc_locks(mode).gain);
+    apply_agc_gain_mutex(gain, agc_locks(mode).gain, airspy);
     show_status(state, agc);
     state.gain.refreshing.set(false);
 }
@@ -325,8 +332,9 @@ fn apply_agc_mutexes(
     squelch_level_row: &adw::SpinRow,
     auto_squelch_row: &adw::SwitchRow,
     locks: AgcLocks,
+    airspy: bool,
 ) {
-    apply_agc_gain_mutex(gain_row, locks.gain);
+    apply_agc_gain_mutex(gain_row, locks.gain, airspy);
     apply_agc_squelch_mutex(
         squelch_enabled_row,
         squelch_level_row,
@@ -337,8 +345,21 @@ fn apply_agc_mutexes(
 
 #[cfg(test)]
 mod tests {
-    use super::{AgcLocks, agc_flags, agc_locks};
+    use super::{AGC_MUTEX_SUBTITLE, AgcLocks, agc_flags, agc_locks, gain_caption};
     use crate::sidebar::source_panel::AgcType;
+
+    /// The caption names the unit of the selected receiver's gain. A
+    /// locked row says why it is locked, for either receiver.
+    #[test]
+    fn the_gain_caption_follows_the_selected_receiver() {
+        const AIRSPY: bool = true;
+        const OTHER: bool = false;
+        assert_eq!(gain_caption(false, AIRSPY), "Linearity step");
+        assert_eq!(gain_caption(false, OTHER), "dB");
+        for receiver in [AIRSPY, OTHER] {
+            assert_eq!(gain_caption(true, receiver), AGC_MUTEX_SUBTITLE);
+        }
+    }
 
     #[test]
     fn only_hardware_agc_locks_the_gain_and_squelch_rows() {
