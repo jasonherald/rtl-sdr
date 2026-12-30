@@ -65,7 +65,7 @@ impl State {
 enum HopFailure {
     #[error("Scanner hop rejected")]
     Rejected,
-    #[error("Scanner could not restore the previous tune")]
+    #[error("Scanner lost the receiver's tune or its stream")]
     LostTune,
 }
 
@@ -159,30 +159,73 @@ fn report_hop(
     }
 }
 
+/// Shown when an Airspy answers a hop that it is not running. The error's
+/// own words, "not running", name neither the receiver nor a way out.
+const AIRSPY_ENDED_TEXT: &str =
+    "Scanner stopped. Airspy reception has ended. Press Play to start it again.";
+
+/// The receiver of a hop: which of its two tunes the hop calls, and which
+/// of its answers end the scan.
+#[derive(Clone, Copy)]
+struct HopReceiver {
+    source_type: super::SourceType,
+    running: bool,
+}
+
+impl HopReceiver {
+    fn of(state: &DspState) -> Self {
+        Self {
+            source_type: state.source_type,
+            running: state.running,
+        }
+    }
+
+    /// A failed local RTL-SDR write can invalidate the old tune, so a
+    /// running one takes the tune that recovers it, as a live satellite
+    /// handoff does. The other sources keep their deferred and pre-start
+    /// tuning.
+    fn tunes_live(self) -> bool {
+        self.running && self.source_type == super::SourceType::RtlSdr
+    }
+
+    /// What to tell the user when `error` ends the scan, or `None` for a
+    /// refusal that costs this channel only.
+    ///
+    /// A restore that failed leaves any receiver on an unknown tune. An
+    /// Airspy that is not running has no stream left: the next read
+    /// would stop the source, say only "not running" and leave the
+    /// scanner switched on. A manual tune stops the source for both.
+    fn lost_text(self, error: &sdr_types::SourceError) -> Option<String> {
+        use sdr_types::SourceError::{NotRunning, TuneRestoreFailed};
+        match error {
+            TuneRestoreFailed { .. } => Some(format!("Scanner stopped. {error}")),
+            NotRunning if super::source::airspy_stream_lost(self.source_type, error) => {
+                Some(AIRSPY_ENDED_TEXT.into())
+            }
+            _ => None,
+        }
+    }
+}
+
 fn tune_scanner_source(
     source: Option<&mut (dyn super::Source + 'static)>,
-    live_rtl: bool,
+    receiver: HopReceiver,
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq_f64: f64,
 ) -> Result<(), HopFailure> {
     if let Some(source) = source {
-        // A failed local RTL-SDR write can invalidate the old tune.
-        // Use the same recovery as a live satellite handoff. Preserve
-        // deferred and pre-start tuning for the other source paths.
-        let result = if live_rtl {
+        let result = if receiver.tunes_live() {
             source.tune_now(freq_f64)
         } else {
             source.tune(freq_f64)
         };
         if let Err(error) = result {
             tracing::warn!(?error, "scanner retune failed");
-            if matches!(error, sdr_types::SourceError::TuneRestoreFailed { .. }) {
-                let _ = dsp_tx.send(DspToUi::ScannerTuneLost(format!(
-                    "Scanner stopped. {error}"
-                )));
-                return Err(HopFailure::LostTune);
-            }
-            return Err(HopFailure::Rejected);
+            let Some(text) = receiver.lost_text(&error) else {
+                return Err(HopFailure::Rejected);
+            };
+            let _ = dsp_tx.send(DspToUi::ScannerTuneLost(text));
+            return Err(HopFailure::LostTune);
         }
     }
     Ok(())
@@ -247,7 +290,7 @@ fn tune_scanner_channel(
     mode: sdr_types::DemodMode,
     requested: f64,
 ) -> Result<(), HopFailure> {
-    let live_rtl = state.running && state.source_type == super::SourceType::RtlSdr;
+    let receiver = HopReceiver::of(state);
     let source = state.source.as_deref_mut();
     let bandwidth;
     if state.radio.current_mode() == mode {
@@ -259,7 +302,7 @@ fn tune_scanner_channel(
             .map(|vfo| vfo.prepare_bandwidth(bandwidth))
             .transpose()
             .map_err(reject_setup)?;
-        tune_scanner_source(source, live_rtl, dsp_tx, freq)?;
+        tune_scanner_source(source, receiver, dsp_tx, freq)?;
         if let Some(apply) = filter {
             apply();
         }
@@ -275,7 +318,7 @@ fn tune_scanner_channel(
             .transpose()
             .map_err(reject_setup)?;
 
-        tune_scanner_source(source, live_rtl, dsp_tx, freq)?;
+        tune_scanner_source(source, receiver, dsp_tx, freq)?;
         if let Some(apply) = decimation {
             apply();
             // The frontend's rate from here on, which the status bar

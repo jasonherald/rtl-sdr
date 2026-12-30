@@ -3,19 +3,33 @@ use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::af_chain::CtcssMode;
 use sdr_types::DemodMode;
 
+mod hop_outcomes;
+
 fn start_scan(
     source: SourceType,
     initial_mode: DemodMode,
     offset: f64,
     reject_tune: bool,
 ) -> (DspState, Vec<DspToUi>) {
+    let receiver = RecordingSource {
+        reject_tune,
+        ..Default::default()
+    };
+    start_scan_on(source, Box::new(receiver), initial_mode, offset)
+}
+
+/// A running `receiver` of type `source`, with the scanner enabled on one
+/// NFM channel at 146.52 MHz. Returns the events of the first hop.
+fn start_scan_on(
+    source: SourceType,
+    receiver: Box<dyn Source>,
+    initial_mode: DemodMode,
+    offset: f64,
+) -> (DspState, Vec<DspToUi>) {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = source;
-    state.source = Some(Box::new(RecordingSource {
-        reject_tune,
-        ..Default::default()
-    }));
+    state.source = Some(receiver);
     state.running = true;
     handle_command(&mut state, &tx, UiToDsp::SetDemodMode(initial_mode));
     handle_command(&mut state, &tx, UiToDsp::SetVfoOffset(offset));

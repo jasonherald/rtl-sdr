@@ -50,6 +50,18 @@ already in progress continues until the pass ends.
    settings and saves the available images. You can close the viewer
    during reception without ending the automatic recording.
 
+Auto-record never switches **Bias-T**. If playback is already running
+when the pass begins, the antenna power stays as it is. If auto-record
+has to start playback, the receiver gets power only from a setting
+saved for that receiver: a specific **Airspy Unit**, or an RTL-SDR
+whose USB serial is readable and unique among the connected dongles.
+An Airspy on **First available**, or a dongle that SDR-RS cannot tell
+apart, starts with Bias-T off. If an amplifier or filter at the
+antenna takes its power from the cable, select the specific receiver
+and switch **Bias-T** on before you leave the app running. Keep it off
+for equipment with its own supply. See the Bias-T notes in
+[Getting started](getting-started.md#what-you-bought-and-what-it-does).
+
 Look under `~/sdr-recordings/` for a folder named like
 `lrpt-METEOR-M2-4-2026-10-01-154655/`. Each decoded channel has its own
 PNG, such as `apid64.png`. The save notification reports the result.
