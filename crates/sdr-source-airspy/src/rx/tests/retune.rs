@@ -80,7 +80,7 @@ fn failed_stop_or_failed_restoration_cannot_deliver_more_samples() {
     for (previous, target) in TARGETS {
         for failed_stop in [true, false] {
             let (mut device, mut slot) = pending();
-            device.failed_stop = failed_stop;
+            device.ending.off_failures = usize::from(failed_stop);
             device.fail_write.extend([true, true]);
             assert!(matches!(
                 Stream::change(&mut slot, &mut device, previous, target),

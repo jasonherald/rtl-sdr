@@ -25,10 +25,11 @@ fn startup_discards_early_and_delayed_blocks_at_the_applied_rate() {
 
 #[test]
 fn bias_failure_or_an_early_rx_exit_never_returns_a_stream() {
+    let unplugged = Ending::of(RxStopReason::Transfer(TransferError::Disconnected));
     for failed_on in [true, false] {
         let device = Mock {
             failed_on,
-            stopped: !failed_on,
+            dies_at_start: (!failed_on).then_some(unplugged),
             ..Default::default()
         };
         let session = Session::new(device, Some(42));
@@ -36,10 +37,8 @@ fn bias_failure_or_an_early_rx_exit_never_returns_a_stream() {
             .start(true, |_| Ok(2_500_000), Stream::start)
             .err()
             .expect("setup failed");
-        assert!(
-            err.to_string()
-                .contains(if failed_on { "GPIO" } else { "RX stopped" })
-        );
+        let expected = if failed_on { "GPIO" } else { "disconnected" };
+        assert!(err.to_string().contains(expected), "{err}");
     }
 }
 

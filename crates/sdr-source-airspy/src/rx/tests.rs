@@ -1,5 +1,7 @@
 use super::*;
+use crate::diagnostics::End;
 use crate::{AirspySource, bias::Session};
+use libairspy_rs::{RxStopReason, TransferError};
 use sdr_pipeline::source_manager::Source;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -13,6 +15,71 @@ mod wait;
 
 type Callback = Box<dyn FnMut(&Samples<'_>, u64) -> bool + Send>;
 
+/// How one run of the driver ends. The mock derives its report and the
+/// result of `stop` from this, as the driver does. So a test cannot pair a
+/// panic with a clean stop, or a stream that is not running with no reason.
+/// The driver's simulated radio produces every ending except a reader
+/// panic, a late panic and a cancellation timeout
+/// (`tests/simulated/outcomes.rs`).
+#[derive(Clone, Copy)]
+struct Ending {
+    reason: RxStopReason,
+    /// A worker panicked after another reason had been recorded.
+    late_panic: bool,
+    /// Receiver-OFF requests that fail, from the first of the teardown on.
+    /// A run that ends by itself sends the first one itself.
+    off_failures: usize,
+    drain_timed_out: bool,
+    /// The driver's loss total for the run, known once the workers join.
+    dropped: Option<u64>,
+}
+
+impl Default for Ending {
+    /// The owner's stop, with receiver OFF acknowledged.
+    fn default() -> Self {
+        Self::of(RxStopReason::Requested)
+    }
+}
+
+impl Ending {
+    const fn of(reason: RxStopReason) -> Self {
+        Self {
+            reason,
+            late_panic: false,
+            off_failures: 0,
+            drain_timed_out: false,
+            dropped: None,
+        }
+    }
+
+    /// The driver knows of this panic as soon as the run has ended. It
+    /// finds a late one at the join.
+    fn ended_by_a_panic(self) -> bool {
+        use RxStopReason::{ConsumerPanicked, ReaderPanicked};
+        matches!(self.reason, ReaderPanicked | ConsumerPanicked)
+    }
+
+    fn panicked(self) -> bool {
+        self.late_panic || self.ended_by_a_panic()
+    }
+}
+
+/// Where the run of the mock is.
+#[derive(Default, PartialEq)]
+enum Phase {
+    /// Not started, or stopped with its workers joined.
+    #[default]
+    Joined,
+    Live,
+    /// Ended by itself. The owner has not joined its workers yet.
+    Ended,
+}
+
+/// The text of a receiver-OFF request that failed.
+fn off_refused() -> String {
+    libairspy_rs::Error::from(TransferError::Fault).to_string()
+}
+
 /// Keep retired callbacks callable to inject completions even later
 /// than the real `stop_rx` worker join would allow.
 #[derive(Default)]
@@ -23,14 +90,49 @@ struct Mock {
     fail_write: VecDeque<bool>,
     fail_start: VecDeque<bool>,
     failed_on: bool,
-    stopped: bool,
-    failed_stop: bool,
-    report: crate::diagnostics::End,
-    after_join: Option<crate::diagnostics::End>,
+    /// How the run in progress ends: at the owner's stop, or before it when
+    /// the test calls `end_run`. Each stop takes it.
+    ending: Ending,
+    /// Every new run ends like this as soon as it has started.
+    dies_at_start: Option<Ending>,
+    /// For the one test of the adapter's defensive texts: the driver says
+    /// that it is not streaming and records no reason. It cannot do that.
+    unexplained_stop: bool,
+    phase: Phase,
+    off_confirmed: bool,
+    off_error: Option<String>,
+    report: End,
+}
+
+impl Mock {
+    /// The run ends by itself, as `ending` says: the driver records the
+    /// reason, sends receiver OFF and stops streaming.
+    fn end_run(&mut self) {
+        assert_ne!(self.ending.reason, RxStopReason::Requested);
+        self.phase = Phase::Ended;
+        let _ = self.request_off();
+        self.report = End {
+            reason: Some(self.ending.reason),
+            worker_panicked: self.ending.ended_by_a_panic(),
+            off_error: self.off_error.clone(),
+            ..End::default()
+        };
+    }
+
+    fn request_off(&mut self) -> Result<(), String> {
+        if self.ending.off_failures == 0 {
+            self.off_confirmed = true;
+            return Ok(());
+        }
+        self.ending.off_failures -= 1;
+        let error = off_refused();
+        self.off_error.get_or_insert_with(|| error.clone());
+        Err(error)
+    }
 }
 
 impl BiasDevice for Mock {
-    fn end(&self) -> crate::diagnostics::End {
+    fn end(&self) -> End {
         self.report.clone()
     }
     fn bias(&self, enabled: bool) -> Result<(), String> {
@@ -43,20 +145,41 @@ impl BiasDevice for Mock {
         Ok(())
     }
     fn streaming(&self) -> bool {
-        !self.stopped
+        self.phase == Phase::Live && !self.unexplained_stop
     }
+    /// As `stop_rx`: a worker panic takes precedence over the result of the
+    /// OFF request, and a later stop asks for OFF again.
     fn stop(&mut self) -> Result<(), String> {
         self.events.borrow_mut().push("stop");
         if let Some(callback) = self.callbacks.last_mut() {
             callback(&Samples::Float32(&[-1.0, -1.0]), 0);
         }
-        if let Some(report) = self.after_join.take() {
-            self.report = report;
+        if self.phase == Phase::Live && self.ending.reason != RxStopReason::Requested {
+            // The failure is found at the stop.
+            self.end_run();
         }
-        if self.failed_stop {
-            return Err("stop failed".into());
+        let joining = self.phase != Phase::Joined;
+        let off = if self.off_confirmed {
+            Ok(())
+        } else {
+            self.request_off()
+        };
+        if !joining {
+            return off;
         }
-        Ok(())
+        let ending = std::mem::take(&mut self.ending);
+        self.phase = Phase::Joined;
+        self.report = End {
+            reason: Some(ending.reason),
+            worker_panicked: ending.panicked(),
+            off_error: self.off_error.clone(),
+            drain_timed_out: ending.drain_timed_out,
+            dropped_samples: ending.dropped,
+        };
+        if ending.panicked() {
+            return Err(libairspy_rs::Error::StreamingThread.to_string());
+        }
+        off
     }
 }
 
@@ -67,12 +190,23 @@ impl Receiver for Mock {
     ) -> Result<(), SourceError> {
         self.events.borrow_mut().push("start");
         if self.fail_start.pop_front().unwrap_or(false) {
-            return Err(SourceError::NotRunning);
+            // What the production seam makes of a failed `start_rx`.
+            return Err(SourceError::OpenFailed(format!(
+                "start_rx: {}",
+                libairspy_rs::Error::from(TransferError::Stall)
+            )));
         }
-        self.report = crate::diagnostics::End::default();
+        self.report = End::default();
+        self.phase = Phase::Live;
+        self.off_confirmed = false;
+        self.off_error = None;
         // A callback before the driver returns cannot count as settled.
         callback(&Samples::Float32(&[0.0; 16]), 0);
         self.callbacks.push(Box::new(callback));
+        if let Some(ending) = self.dies_at_start {
+            self.ending = ending;
+            self.end_run();
+        }
         Ok(())
     }
     fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError> {
@@ -109,6 +243,13 @@ fn settle(device: &mut Mock, stream: &mut Stream, powered: bool) {
     deliver(device, stream.rate.div_ceil(100) as usize - 1, -1.0);
     deliver(device, 2, -1.0);
     assert_eq!(read(stream), None);
+}
+
+/// A run that has started. Its gate is still closed.
+fn started() -> (Mock, Stream) {
+    let mut device = Mock::default();
+    let stream = Stream::start(&mut device, 2_500_000).expect("start");
+    (device, stream)
 }
 
 fn pending() -> (Mock, Option<Stream>) {
@@ -163,23 +304,31 @@ fn stop(source: &mut AirspySource, receiver: Mock) -> Result<(), SourceError> {
     source.finish_session(Some(Session::new(receiver, None)))
 }
 
+/// A queued command can find the stream ended before a read does.
 #[test]
 fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
-    for driver_exited in [true, false] {
-        let (mut device, mut slot) = pending();
-        if driver_exited {
-            device.stopped = true;
-        } else {
-            slot.as_ref()
-                .expect("stream")
-                .dead
-                .store(true, Ordering::Release);
-        }
-        let (unchanged, _) = TARGETS[0];
-        assert!(matches!(
-            Stream::change(&mut slot, &mut device, unchanged, unchanged),
-            Err(SourceError::NotRunning)
-        ));
-        assert!(slot.is_none());
-    }
+    let (unchanged, _) = TARGETS[0];
+
+    let (mut device, mut slot) = pending();
+    device.ending = Ending::of(RxStopReason::Transfer(TransferError::Stall));
+    device.end_run();
+    let error = Stream::change(&mut slot, &mut device, unchanged, unchanged).expect_err("ended");
+    assert!(
+        matches!(&error, SourceError::TuneRestoreFailed { tune, .. } if tune.contains("stalled")),
+        "{error}"
+    );
+    assert!(slot.is_none());
+
+    // The callback has refused a block, and the driver has not recorded
+    // that yet.
+    let (mut device, mut slot) = pending();
+    slot.as_ref()
+        .expect("stream")
+        .dead
+        .store(true, Ordering::Release);
+    assert!(matches!(
+        Stream::change(&mut slot, &mut device, unchanged, unchanged),
+        Err(SourceError::NotRunning)
+    ));
+    assert!(slot.is_none());
 }

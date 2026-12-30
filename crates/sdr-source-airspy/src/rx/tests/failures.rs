@@ -1,53 +1,17 @@
 use super::*;
 
-#[test]
-fn airspy_transfer_failure_survives_a_clean_join_and_restart_gets_a_fresh_report() {
-    use libairspy_rs::{RxStopReason, TransferError};
-    for (error, detail) in [
-        (TransferError::Disconnected, "disconnected"),
-        (TransferError::Stall, "stalled"),
-    ] {
-        let mut device = Mock::default();
-        let mut stream = Stream::start(&mut device, 2_500_000).expect("open mock RX");
-        device.report.reason = Some(RxStopReason::Transfer(error));
-        device.callbacks.clear();
-        let err = stream
-            .read_run(&device, &mut [Complex::default()], Duration::ZERO)
-            .expect_err("receive failure");
-        assert!(err.to_string().contains(detail));
-        assert!(stream.reported);
-        let (reason, cleanup) = crate::diagnostics::join(&mut device, Some(&stream.losses));
-        assert!(reason.expect("first stop cause").contains(detail));
-        assert!(cleanup.is_ok());
-        let mut fresh = Stream::start(&mut device, 2_500_000).expect("restart RX");
-        assert!(device.end().reason.is_none());
-        assert!(!fresh.reported);
-        assert_eq!(
-            fresh
-                .read_run(&device, &mut [Complex::default()], Duration::ZERO)
-                .expect("read after restart"),
-            0
-        );
-        Session::new(device, None)
-            .finish(true, None)
-            .expect("clean stop");
-    }
-}
-
+/// The reader stalls and its own OFF request fails. At the join a worker
+/// is found panicked, the cancelled transfer has not drained, and the
+/// owner's OFF request fails too. The simulated radio cannot script the
+/// late panic or the cancellation timeout.
 #[test]
 fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
-    use libairspy_rs::{RxStopReason, TransferError};
-    let report = crate::diagnostics::End {
-        reason: Some(RxStopReason::Transfer(TransferError::Stall)),
-        worker_panicked: true,
-        off_error: Some("automatic OFF failed".into()),
+    let (mut device, _stream) = started();
+    device.ending = Ending {
+        late_panic: true,
+        off_failures: 2,
         drain_timed_out: true,
-        ..Default::default()
-    };
-    let device = Mock {
-        after_join: Some(report),
-        failed_stop: true,
-        ..Mock::default()
+        ..Ending::of(RxStopReason::Transfer(TransferError::Stall))
     };
     let error = Session::new(device, None)
         .finish(true, None)
@@ -58,37 +22,44 @@ fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
         "worker panicked",
         "cancellation timed out",
         "OFF unconfirmed",
-        "automatic OFF failed",
+        "first OFF failure",
     ] {
         assert_eq!(error.matches(detail).count(), 1, "{error}");
     }
 }
 
+/// The one stop reason that the simulated radio cannot produce. The others
+/// are in `tests/simulated/outcomes.rs`.
 #[test]
-fn airspy_user_stop_preserves_unread_failure_and_successful_off_retry_is_quiet() {
-    use libairspy_rs::RxStopReason;
-    for reason in [
-        RxStopReason::Requested,
-        RxStopReason::ReaderPanicked,
-        RxStopReason::ConsumerPanicked,
-    ] {
-        let device = Mock {
-            after_join: Some(crate::diagnostics::End {
-                reason: Some(reason),
-                worker_panicked: reason != RxStopReason::Requested,
-                off_error: Some("recovered".into()),
-                ..Default::default()
-            }),
-            ..Mock::default()
+fn reader_panic_is_the_cause_and_is_reported_once() {
+    for (found_at_the_stop, off_failures) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let case = format!("found at the stop: {found_at_the_stop}, {off_failures} failed OFF");
+        let (mut device, mut stream) = started();
+        device.ending = Ending {
+            off_failures,
+            ..Ending::of(RxStopReason::ReaderPanicked)
         };
-        let result = Session::new(device, None).finish(true, None);
-        if reason == RxStopReason::Requested {
-            result.expect("successful OFF retry");
-        } else {
+        if !found_at_the_stop {
+            device.end_run();
+            let read = stream.read_run(&device, &mut [Complex::default()], Duration::ZERO);
             assert!(
-                matches!(result, Err(SourceError::RxTerminated(why)) if why.contains("panicked"))
+                matches!(&read, Err(SourceError::ReadFailed(why)) if why.contains("USB reader panicked")),
+                "{case}: {read:?}"
             );
         }
+        // The driver's stop reports the panic, never a clean stop. The
+        // adapter still reads that report as an unconfirmed OFF (#1097),
+        // so this test does not look at the rest of the text.
+        let error = Session::new(device, None)
+            .finish(true, None)
+            .expect_err("panicked")
+            .to_string();
+        assert_eq!(
+            error.matches("USB reader panicked").count(),
+            1,
+            "{case}: {error}"
+        );
+        assert_eq!(error.matches("panicked").count(), 1, "{case}: {error}");
     }
 }
 

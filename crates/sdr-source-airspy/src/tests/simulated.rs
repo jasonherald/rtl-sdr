@@ -11,6 +11,7 @@ mod bias_tee;
 mod changes;
 mod ending;
 mod gain;
+mod outcomes;
 mod overrun;
 mod range;
 mod session;
@@ -161,6 +162,19 @@ fn wait_for_the_end(source: &AirspySource) {
     let deadline = Instant::now() + WAIT;
     while session.device.is_streaming() {
         assert!(Instant::now() < deadline, "the stream did not end");
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Wait until a stream that ended by itself has also sent its own
+/// receiver-OFF request, failed or not. Whoever asks next then finds the
+/// same state on every run. The request log must have been empty of such
+/// requests when the stream ended, as `playing` leaves it.
+fn wait_for_the_readers_off(radio: &SimulatedRadio, source: &AirspySource) {
+    wait_for_the_end(source);
+    let deadline = Instant::now() + WAIT;
+    while requests_of(radio, Command::ReceiverMode).next().is_none() {
+        assert!(Instant::now() < deadline, "the reader did not ask for OFF");
         std::thread::sleep(POLL);
     }
 }

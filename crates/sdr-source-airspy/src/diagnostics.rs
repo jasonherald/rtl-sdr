@@ -179,6 +179,8 @@ mod tests {
 
     #[test]
     fn airspy_primary_worker_panic_is_not_repeated_as_a_cleanup_error() {
+        // After a worker panic the driver's stop never returns `Ok`.
+        let stop = libairspy_rs::Error::StreamingThread.to_string();
         for reason in [RxStopReason::ReaderPanicked, RxStopReason::ConsumerPanicked] {
             let end = End {
                 reason: Some(reason),
@@ -186,12 +188,9 @@ mod tests {
                 ..Default::default()
             };
             assert!(end.cause().expect("RX failed").contains("panicked"));
-            end.cleanup(Ok(())).expect("clean teardown");
-            let error = end
-                .cleanup(Err("USB failure".into()))
-                .expect_err("OFF failed");
-            assert!(!error.contains("panicked"));
-            assert_eq!(error.matches("USB failure").count(), 1);
+            let error = end.cleanup(Err(stop.clone())).expect_err("panic reported");
+            assert!(!error.contains("panicked"), "{error}");
+            assert_eq!(error.matches(&stop).count(), 1, "{error}");
         }
     }
 }

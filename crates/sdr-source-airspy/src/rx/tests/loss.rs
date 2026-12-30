@@ -1,16 +1,14 @@
 //! The shutdown total is per driver run, while the UI follows a Play session.
 use super::*;
-use crate::diagnostics::End;
-use libairspy_rs::{RxStopReason, TransferError};
 
 const TUNED: Setting = Setting::Frequency(100_000_000);
 const RETUNED: Setting = Setting::Frequency(107_000_000);
 
-fn finished(total: u64) -> End {
-    End {
-        reason: Some(RxStopReason::Requested),
-        dropped_samples: Some(total),
-        ..Default::default()
+/// The owner's stop of a run for which the driver counted this loss.
+fn finished(total: u64) -> Ending {
+    Ending {
+        dropped: Some(total),
+        ..Ending::default()
     }
 }
 
@@ -19,7 +17,9 @@ fn airspy_final_driver_total_includes_callback_deltas_and_never_reduces_loss() {
     for (final_total, expected) in [(None, 13), (Some(0), 13), (Some(13), 13), (Some(30), 30)] {
         let (mut receiver, mut source) = live_adapter();
         assert!(receiver.callbacks[0](&Samples::Float32(&[0.5; 4]), 13));
-        receiver.after_join = final_total.map(finished);
+        if let Some(total) = final_total {
+            receiver.ending = finished(total);
+        }
         assert_eq!(source.iq_loss().expect("live").total().driver, 13);
         stop(&mut source, receiver).expect("stop");
         source.stop().expect("repeat stop");
@@ -33,11 +33,12 @@ fn airspy_final_driver_total_includes_callback_deltas_and_never_reduces_loss() {
 #[test]
 fn airspy_terminal_overrun_survives_disconnect_and_failed_receiver_off() {
     let (mut receiver, mut source) = live_adapter();
-    receiver.failed_stop = true;
-    receiver.after_join = Some(End {
-        reason: Some(RxStopReason::Transfer(TransferError::Disconnected)),
+    // The reader's own OFF request fails, and so does the owner's.
+    receiver.ending = Ending {
+        reason: RxStopReason::Transfer(TransferError::Disconnected),
+        off_failures: 2,
         ..finished(65_536)
-    });
+    };
     let err = stop(&mut source, receiver)
         .expect_err("RX and cleanup failed")
         .to_string();
@@ -51,7 +52,7 @@ fn airspy_terminal_overrun_survives_disconnect_and_failed_receiver_off() {
 fn airspy_failed_restart_never_reuses_the_previous_runs_total() {
     for rollback_fails in [false, true] {
         let (mut receiver, mut source) = live_adapter();
-        receiver.after_join = Some(finished(19));
+        receiver.ending = finished(19);
         receiver.fail_start.extend([true, rollback_fails]);
         Stream::change(&mut source.stream, &mut receiver, TUNED, RETUNED)
             .expect_err("restart failed");
@@ -60,7 +61,7 @@ fn airspy_failed_restart_never_reuses_the_previous_runs_total() {
             let restored = source.stream.as_mut().expect("restored stream");
             settle(&mut receiver, restored, false);
             deliver(&mut receiver, 2, 0.25);
-            receiver.after_join = Some(finished(11));
+            receiver.ending = finished(11);
         }
         stop(&mut source, receiver).expect("close");
         assert_eq!(
@@ -77,7 +78,7 @@ fn airspy_driver_final_and_bridge_overrun_survive_rate_change_separately() {
         deliver(&mut receiver, 1, 0.25);
     }
     assert!(receiver.callbacks[0](&Samples::Float32(&[0.5; 6]), 8));
-    receiver.after_join = Some(finished(25));
+    receiver.ending = finished(25);
     let (old_rate, new_rate) = TARGETS[2];
     Stream::change(&mut source.stream, &mut receiver, old_rate, new_rate).expect("new rate");
     let snapshot = source.iq_loss().expect("previous run");
@@ -91,7 +92,7 @@ fn airspy_driver_final_and_bridge_overrun_survive_rate_change_separately() {
         false,
     );
     assert!(receiver.callbacks[1](&Samples::Float32(&[0.5; 4]), 6));
-    receiver.after_join = Some(finished(7));
+    receiver.ending = finished(7);
     assert_eq!(
         read_now(&mut source, &receiver, &mut [Complex::default()]).expect("read"),
         1
@@ -117,7 +118,7 @@ fn airspy_settling_reports_are_not_reintroduced_at_join() {
     assert!(receiver.callbacks[0](&Samples::Float32(&[0.5; 2]), 3));
     assert!(read(&mut stream).is_some());
     assert_eq!(stream.losses.snapshot().total().driver, 3);
-    receiver.after_join = Some(finished(8 + 11 + 3 + 5));
+    receiver.ending = finished(8 + 11 + 3 + 5);
     crate::diagnostics::pause(&mut receiver, &stream.losses).expect("join");
     assert_eq!(stream.losses.snapshot().total().driver, 3 + 5);
 }
@@ -125,12 +126,12 @@ fn airspy_settling_reports_are_not_reintroduced_at_join() {
 #[test]
 fn airspy_stop_during_settling_excludes_terminal_overruns() {
     let (mut receiver, mut source) = live_adapter();
-    receiver.after_join = Some(finished(23));
+    receiver.ending = finished(23);
     Stream::change(&mut source.stream, &mut receiver, TUNED, RETUNED).expect("retune");
     // The board buffer and this first short settling transfer are discarded.
     deliver(&mut receiver, 1, 0.0);
     deliver(&mut receiver, 64, 0.0);
-    receiver.after_join = Some(finished(65_536));
+    receiver.ending = finished(65_536);
     stop(&mut source, receiver).expect("stop before any accepted delivery");
     let end = source.iq_loss().expect("session");
     assert_eq!(end.total().driver, 23);
@@ -180,7 +181,7 @@ fn airspy_retune_starts_the_read_marker_at_the_loss_already_counted() {
         // No block carries a total the driver reports only at the join.
         ("partly reported when the old run ended", |_, receiver| {
             report_loss(receiver, 13);
-            receiver.after_join = Some(finished(13 + 19));
+            receiver.ending = finished(13 + 19);
         }),
     ];
     for (case, lose) in earlier {

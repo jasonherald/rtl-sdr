@@ -4,6 +4,7 @@ use super::*;
 use sdr_pipeline::read_contract::idle_read_waits;
 
 const PLAYING_HZ: f64 = 100_000_000.0;
+const OTHER_HZ: f64 = 107_000_000.0;
 /// How long a read has waited when the test signals it.
 const SIGNAL_AFTER: Duration = Duration::from_millis(30);
 
@@ -88,4 +89,36 @@ fn equivalent_tune_after_a_failed_stream_reports_the_cause_and_retires_the_strea
     ));
     // The tune has reported the failure, so the stop does not repeat it.
     source.stop()
+}
+
+/// A tune to another frequency stops the old run first. It must not hide
+/// that the run had already failed, with or without a clean stop.
+#[test]
+fn tune_after_a_failed_stream_reports_that_failure_and_does_not_retune() -> Result<(), SourceError>
+{
+    // The reader's own OFF request and the one of the tune both fail, or
+    // neither does.
+    for failed_off in [0, 2] {
+        let radio = SimulatedRadio::r2();
+        let mut source = playing(&radio, PLAYING_HZ)?;
+        for _ in 0..failed_off {
+            radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+        }
+        radio.fail_stream(TransferError::Stall);
+        wait_for_the_readers_off(&radio, &source);
+        let error = source.tune(OTHER_HZ).expect_err("ended");
+        let unconfirmed = usize::from(failed_off > 0);
+        assert!(
+            matches!(&error, SourceError::TuneRestoreFailed { restore, .. }
+                if restore.matches("stalled").count() == 1
+                    && restore.matches("OFF unconfirmed").count() == unconfirmed),
+            "{failed_off} failed OFF: {error}"
+        );
+        assert_eq!(tunes(&radio), [], "nothing to tune");
+        assert_eq!(source.frequency, PLAYING_HZ);
+        assert!(source.stream.is_none());
+        // The tune has reported the failure, and this stop confirms OFF.
+        source.stop()?;
+    }
+    Ok(())
 }
