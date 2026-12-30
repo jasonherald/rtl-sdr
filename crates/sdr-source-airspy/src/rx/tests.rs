@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 mod failures;
+mod gate;
 mod loss;
 mod retune;
 mod startup;
@@ -250,6 +251,14 @@ fn started() -> (Mock, Stream) {
     let mut device = Mock::default();
     let stream = Stream::start(&mut device, 2_500_000).expect("start");
     (device, stream)
+}
+
+/// A run that has settled, with nothing in its queue.
+fn idle() -> (Mock, Stream) {
+    let (mut receiver, mut stream) = started();
+    stream.resume(false);
+    settle(&mut receiver, &mut stream, false);
+    (receiver, stream)
 }
 
 fn pending() -> (Mock, Option<Stream>) {

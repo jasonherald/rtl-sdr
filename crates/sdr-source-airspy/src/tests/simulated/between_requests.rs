@@ -1,0 +1,136 @@
+//! Failures between two requests of one adapter call. The test thread
+//! cannot script the radio there, so the driver's device is wrapped: it
+//! forwards every request, and runs one step of the test before a setting
+//! is applied or before bias-T is switched on.
+use super::*;
+use crate::bias::{BiasDevice, Session};
+use crate::diagnostics::End;
+use crate::rx::{Receiver, Setting, Stream};
+use libairspy_rs::{Device, conversion::Samples};
+
+const RATE: u32 = 2_500_000;
+const PREVIOUS_HZ: u32 = 100_000_000;
+const REQUESTED_HZ: u32 = 107_000_000;
+
+struct Stepped<'a> {
+    device: Device,
+    radio: &'a SimulatedRadio,
+    /// Runs once, before the next setting is applied.
+    before_apply: Option<fn(&SimulatedRadio)>,
+    /// Runs before each request to switch bias-T on.
+    before_bias_on: Option<fn(&SimulatedRadio, &Device)>,
+}
+
+impl<'a> Stepped<'a> {
+    fn open(radio: &'a SimulatedRadio) -> Self {
+        Self {
+            device: radio.open(),
+            radio,
+            before_apply: None,
+            before_bias_on: None,
+        }
+    }
+}
+
+impl BiasDevice for Stepped<'_> {
+    fn end(&self) -> End {
+        self.device.end()
+    }
+    fn streaming(&self) -> bool {
+        self.device.streaming()
+    }
+    fn bias(&self, enabled: bool) -> Result<(), String> {
+        if let (true, Some(step)) = (enabled, self.before_bias_on) {
+            step(self.radio, &self.device);
+        }
+        self.device.bias(enabled)
+    }
+    fn stop(&mut self) -> Result<(), String> {
+        self.device.stop()
+    }
+}
+
+impl Receiver for Stepped<'_> {
+    fn run(
+        &mut self,
+        callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
+    ) -> Result<(), SourceError> {
+        self.device.run(callback)
+    }
+    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, SourceError> {
+        if let Some(step) = self.before_apply.take() {
+            step(self.radio);
+        }
+        self.device.apply(setting, rate)
+    }
+}
+
+/// The receiver-mode requests of a restart that cannot switch RX on: the
+/// request for RX, the driver's own request for OFF after that failure,
+/// and the request for OFF of the join that follows.
+const RESTART_AND_JOIN_MODE_REQUESTS: usize = 3;
+
+/// A failed change puts the previous setting back. First it joins the
+/// failed run, which confirms that the receiver is off. If that fails, the
+/// receiver may still be running, and the previous setting is not written
+/// to it.
+#[test]
+fn rollback_does_not_write_the_previous_setting_to_a_receiver_that_did_not_stop()
+-> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let mut device = Stepped::open(&radio);
+    let mut slot = Some(Stream::start(&mut device, RATE)?);
+    radio.take_requests();
+    // The old run stops as it should. From then on the receiver answers
+    // no request to change its mode.
+    device.before_apply = Some(|radio| {
+        for _ in 0..RESTART_AND_JOIN_MODE_REQUESTS {
+            radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+        }
+    });
+    let error = Stream::change(
+        &mut slot,
+        &mut device,
+        Setting::Frequency(PREVIOUS_HZ),
+        Setting::Frequency(REQUESTED_HZ),
+    )
+    .expect_err("RX did not start");
+    assert!(
+        matches!(&error, SourceError::TuneRestoreFailed { tune, restore }
+            if tune.contains("start_rx") && restore.contains("OFF unconfirmed")),
+        "{error}"
+    );
+    assert_eq!(
+        tunes(&radio),
+        [REQUESTED_HZ],
+        "the previous one is not written"
+    );
+    assert!(slot.is_none());
+    Ok(())
+}
+
+/// Antenna power can take the receiver down. A stream that ends while
+/// bias-T is switched on fails the start with the driver's cause, and the
+/// cleanup switches the power off again.
+#[test]
+fn stream_that_ends_at_bias_on_fails_the_start_with_the_drivers_cause() {
+    let radio = SimulatedRadio::r2();
+    let mut device = Stepped::open(&radio);
+    device.before_bias_on = Some(|radio, device| {
+        radio.fail_stream(TransferError::Disconnected);
+        let deadline = Instant::now() + WAIT;
+        while device.is_streaming() {
+            assert!(Instant::now() < deadline, "the stream did not end");
+            std::thread::sleep(POLL);
+        }
+    });
+    let error = Session::new(device, None)
+        .start(true, |_| Ok(RATE), Stream::start)
+        .err()
+        .expect("the stream ended");
+    assert!(
+        matches!(&error, SourceError::OpenFailed(why) if why.contains("disconnected")),
+        "{error}"
+    );
+    assert_eq!(antenna_power(&radio), [false, true, false]);
+}

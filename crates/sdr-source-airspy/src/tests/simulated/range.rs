@@ -155,3 +155,26 @@ fn a_value_that_is_not_a_frequency_is_an_invalid_parameter_open_or_closed()
     assert_eq!(radio.requests(), []);
     running.stop()
 }
+
+/// A closed source only stores the pair. Play stages the frequency before
+/// the offset, so it cannot hold either half to the tuner's range. It
+/// refuses only a sum that no request to a receiver could carry: one
+/// below zero, or above the largest `u32`.
+#[test]
+fn a_closed_source_stores_every_sum_that_is_a_u32_hertz_value_and_refuses_the_rest() {
+    let largest = f64::from(u32::MAX);
+    let radio = SimulatedRadio::r2();
+    let mut source = closed(&radio);
+    for stored in [0.0, largest] {
+        source.tune(stored).expect("stored");
+        assert_eq!(source.frequency, stored);
+    }
+    source.tune(0.0).expect("stored");
+    for display_hz in [largest + 1.0, -1.0] {
+        refused(&radio, source.tune(display_hz));
+        assert_eq!(source.frequency, 0.0, "{display_hz}");
+    }
+    // A sum below zero, reached through the converter offset.
+    refused(&radio, source.set_converter_offset(-1.0));
+    assert_eq!(source.converter_offset_hz, 0.0);
+}

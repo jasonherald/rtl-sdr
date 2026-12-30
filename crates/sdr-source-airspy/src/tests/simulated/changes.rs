@@ -55,13 +55,6 @@ const CHANGES: [Change; 3] = [
     },
 ];
 
-fn rate_indices(radio: &SimulatedRadio) -> Vec<u32> {
-    settings(radio, Command::SetSamplerate)
-        .into_iter()
-        .map(u32::from)
-        .collect()
-}
-
 #[test]
 fn adapter_commits_only_successful_changes_and_discards_stale_iq_on_rollback()
 -> Result<(), SourceError> {

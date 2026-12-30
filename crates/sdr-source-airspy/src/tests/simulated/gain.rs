@@ -62,3 +62,21 @@ fn live_gain_edit_restores_on_failure() -> Result<(), SourceError> {
     assert_eq!(source.gain.confirmed, Some(preference));
     source.stop()
 }
+
+/// A request for what the receiver already has sends nothing: no stage is
+/// written again, and no AGC loop is switched again.
+#[test]
+fn unchanged_live_gain_request_sends_nothing() -> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let (mut source, _) = started(&radio)?;
+    source.set_gain(OTHER_STEP_TENTHS)?;
+    radio.take_requests();
+    source.set_gain(OTHER_STEP_TENTHS)?;
+    assert_eq!(radio.requests(), [], "the same gain step");
+
+    source.set_gain_mode(false)?;
+    radio.take_requests();
+    source.set_gain_mode(false)?;
+    assert_eq!(radio.requests(), [], "the same gain mode");
+    source.stop()
+}
