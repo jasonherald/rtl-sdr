@@ -440,6 +440,43 @@ fn orbcomm_release_keeps_a_manual_decimation_when_the_rate_matches() {
     handle_command(&mut state, &tx, UiToDsp::Stop);
 }
 
+/// Orbcomm armed before Play holds the frontend at ratio 1, because its
+/// decoder needs the whole span. Play then chose the automatic ratio for
+/// the opened rate over the lock, the decoder got a span narrower than any
+/// Orbcomm channel, and "bank init failed" stayed until Decode was
+/// switched off and on (#901).
+#[test]
+fn play_keeps_the_ratio_of_an_orbcomm_lock_armed_while_stopped() {
+    let (mut state, tx, rx) = mini_with_an_r2_rate_saved();
+    handle_set_orbcomm_enabled(&mut state, &tx, true);
+    assert_eq!(state.frontend.decim_ratio(), 1, "the lock's ratio");
+    let _ = drain(&rx);
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    assert!(state.orbcomm.enabled);
+    assert_eq!(state.sample_rate, MINI_HIGH, "a Mini has no 10 Msps");
+    assert_eq!(state.frontend.decim_ratio(), 1);
+    assert_eq!(last_report(&drain(&rx)), Some((MINI_HIGH, MINI_HIGH)));
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
+/// Without a lock, Play still chooses the ratio for the opened rate.
+#[test]
+fn play_without_a_lock_chooses_the_ratio_for_the_opened_rate() {
+    let (mut state, tx, rx) = mini_with_an_r2_rate_saved();
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    assert_eq!(state.sample_rate, MINI_HIGH);
+    assert_eq!(state.frontend.decim_ratio(), 16);
+    assert_eq!(
+        last_report(&drain(&rx)),
+        Some((MINI_HIGH / 16.0, MINI_HIGH))
+    );
+    handle_command(&mut state, &tx, UiToDsp::Stop);
+}
+
 #[test]
 fn rtl_tcp_recording_refusal_keeps_the_stream_but_honors_the_saved_index_on_switch() {
     let (mut state, tx, rx) = setup();

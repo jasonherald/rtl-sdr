@@ -529,3 +529,53 @@ fn an_acars_release_puts_back_the_offset_the_lock_had_to_clamp() {
     let events = drain(&rx);
     assert_eq!(state.channel.vfo_offset, FAR_OFFSET_HZ, "{events:?}");
 }
+
+/// How many Orbcomm channels the decoder gets, built as its first block
+/// builds it: from the frontend's output rate and the tuned centre.
+fn orbcomm_channels_in_span(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) -> usize {
+    orbcomm_decode_tap(
+        &mut state.orbcomm.bank,
+        &mut state.orbcomm.init_failed,
+        &mut state.orbcomm.geometry,
+        state.frontend.effective_sample_rate(),
+        state.center_freq,
+        &[],
+        &mut Vec::new(),
+        tx,
+    );
+    let bank = state.orbcomm.bank.as_ref();
+    bank.map_or(0, |bank| bank.stats().iter().filter(|c| c.in_span).count())
+}
+
+/// Decode switched on before Play, as a restored session does. Play chose
+/// the automatic decimation for the opened rate over the lock's, so the
+/// decoder got 78 kHz in NFM (no channel, "bank init failed") and 312 kHz
+/// in WFM (two channels of nine, no error) until Decode was switched off
+/// and on (#901).
+#[test]
+fn orbcomm_enabled_before_play_keeps_decimation_1() {
+    for mode in [sdr_types::DemodMode::Nfm, sdr_types::DemodMode::Wfm] {
+        for rate_hz in R2_RATES_HZ {
+            let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
+            for command in [
+                rate_request(1, rate_hz),
+                UiToDsp::SetDemodMode(mode),
+                tune_request(ORBCOMM_BAND_CENTER_HZ),
+                UiToDsp::SetOrbcommEnabled(true),
+                UiToDsp::Start,
+            ] {
+                handle_command(&mut state, &tx, command);
+            }
+            let events = drain(&rx);
+            let case = format!("{mode:?} at {rate_hz} Hz: {events:?}");
+            assert!(state.orbcomm.enabled && state.running, "{case}");
+            assert_eq!(geometry(&state), (rate_hz, LOCKED_DECIMATION), "{case}");
+            assert_eq!(
+                orbcomm_channels_in_span(&mut state, &tx),
+                sdr_orbcomm::ORBCOMM_CHANNELS_HZ.len(),
+                "{case}"
+            );
+            handle_command(&mut state, &tx, UiToDsp::Stop);
+        }
+    }
+}
