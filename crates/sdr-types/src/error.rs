@@ -274,6 +274,7 @@ impl SourceError {
             | Self::TuneFailed(cause)
             | Self::ReadFailed(cause)
             | Self::SampleRate { cause }
+            | Self::Gain { cause, .. }
             | Self::Disconnected { cause } => cause,
             other => other.to_string(),
         }
@@ -384,6 +385,34 @@ mod tests {
             error.to_string(),
             "sample rate change failed: 10.0 Msps: endpoint stalled"
         );
+    }
+
+    /// The text of a refused request as a driver gives it.
+    const DRIVER_TEXT: &str = "endpoint stalled";
+
+    #[test]
+    fn a_cause_is_the_text_without_the_words_for_what_failed() {
+        let cause = || DRIVER_TEXT.to_owned();
+        for error in [
+            SourceError::OpenFailed(cause()),
+            SourceError::TuneFailed(cause()),
+            SourceError::ReadFailed(cause()),
+            SourceError::SampleRate { cause: cause() },
+            SourceError::Gain {
+                state: GainState::Unknown,
+                cause: cause(),
+            },
+            SourceError::Disconnected { cause: cause() },
+        ] {
+            assert_ne!(
+                error.to_string(),
+                DRIVER_TEXT,
+                "{error:?} names what failed"
+            );
+            assert_eq!(error.into_cause(), DRIVER_TEXT);
+        }
+        // An error that names no failed request is its own cause.
+        assert_eq!(SourceError::NotRunning.into_cause(), "not running");
     }
 
     #[test]
