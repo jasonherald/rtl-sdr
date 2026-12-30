@@ -30,7 +30,18 @@ pub(in crate::controller) fn airspy_stream_lost(
 
 /// `error` as a sentence of its own.
 pub(in crate::controller) fn sentence(error: &SourceError) -> String {
-    let text = error.to_string();
+    capitalized(&error.to_string())
+}
+
+/// Why, as the sentence after one that says what failed.
+pub(in crate::controller) fn reason(error: &SourceError) -> String {
+    match error {
+        SourceError::NotRunning => "The receiver is not running".into(),
+        _ => capitalized(&error.cause()),
+    }
+}
+
+fn capitalized(text: &str) -> String {
     let mut rest = text.chars();
     let first = rest.next().map(|first| first.to_uppercase().to_string());
     first.unwrap_or_default() + rest.as_str()
@@ -43,8 +54,9 @@ const CONVERTER_OFFSET: &str = "Converter offset";
 
 /// What the user reads when a setting was not taken. A failed gain or rate,
 /// and a failed restore, say themselves what failed. The command stands
-/// before that only if it was for another setting. `{what} failed` is said
-/// of every other error.
+/// before that only if it was for another setting. So does the tune of a
+/// changed converter offset. Of every other error `{what} failed` is said,
+/// and only the cause of the error follows.
 pub(in crate::controller) fn refusal(what: &str, error: &SourceError) -> String {
     let named = match what {
         DIRECT_SAMPLING | CONVERTER_OFFSET => format!("{what}: {error}"),
@@ -58,7 +70,8 @@ pub(in crate::controller) fn refusal(what: &str, error: &SourceError) -> String 
         SourceError::Gain { .. }
         | SourceError::SampleRate { .. }
         | SourceError::TuneRestoreFailed { .. } => named,
-        _ => format!("{what} failed: {error}"),
+        SourceError::TuneFailed(_) if what == CONVERTER_OFFSET => named,
+        _ => format!("{what} failed: {}", error.cause()),
     }
 }
 
@@ -170,7 +183,7 @@ pub(in crate::controller) fn handle_wefax_tune(
             lost_tune = error.stops_playback();
             told = error.already_told();
             match error {
-                SatelliteTuneError::Source(e) => e.to_string(),
+                SatelliteTuneError::Source(e) => sentence(&e),
                 SatelliteTuneError::Stopped => "Playback stopped".into(),
                 other => other.to_string(),
             }
@@ -224,8 +237,11 @@ pub(in crate::controller) fn handle_satellite_restore(
         )) if queue_reconnect_restore(state, freq) => {}
         Err(error) => {
             if !error.already_told() {
+                let cause = error.cause();
+                // The text of a refused range is a sentence.
+                let cause = cause.trim_end_matches('.');
                 let _ = dsp_tx.send(DspToUi::Error(format!(
-                    "Could not restore {freq} Hz after the satellite pass. Playback stopped. {error}"
+                    "Could not restore {freq} Hz after the satellite pass: {cause}. Playback stopped."
                 )));
             }
             stop_source(state, dsp_tx);

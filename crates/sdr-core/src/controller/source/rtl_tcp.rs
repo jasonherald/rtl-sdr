@@ -114,7 +114,7 @@ fn rebuild_rtl_tcp_source(
     ));
     // Validate the new target before discarding a recoverable connection.
     if let Err(e) = reapply_rtl_tcp_rate_and_tune(state, source.as_mut(), request_takeover) {
-        let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {e}")));
+        let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {}", e.cause())));
         return;
     }
     if let Some(mut old) = state.source.take() {
@@ -133,7 +133,7 @@ fn rebuild_rtl_tcp_source(
             request_takeover,
             "rtl_tcp rebuild start failed"
         );
-        let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {e}")));
+        let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {}", e.cause())));
         return;
     }
     state.source = Some(source);

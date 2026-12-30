@@ -94,8 +94,8 @@ impl<D: BiasDevice> Session<D> {
                 // One failure, not a failed start and a failed cleanup.
                 Err(gone @ SourceError::Disconnected { .. }) => Err(gone),
                 Err(cleanup) => Err(SourceError::StartCleanupFailed {
-                    start: error.to_string(),
-                    cleanup: cleanup.to_string(),
+                    start: error.cause(),
+                    cleanup: cleanup.cause(),
                 }),
             },
         }

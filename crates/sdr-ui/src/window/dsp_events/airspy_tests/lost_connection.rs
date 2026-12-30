@@ -45,10 +45,7 @@ fn a_satellite_reply_stops_playback_and_shows_only_what_was_not_told() {
     let failed = SourceError::ReadFailed("USB reset".into());
     for (error, expected) in [
         (lost, vec![]),
-        (
-            failed,
-            vec!["Satellite tune failed: read failed: USB reset"],
-        ),
+        (failed, vec!["Satellite tune failed: USB reset"]),
     ] {
         let (ctx, _rx, overlay) = playing();
         ctx.state.demod_mode.set(sdr_types::DemodMode::Wefax);
@@ -100,8 +97,8 @@ fn a_lost_scanner_tune_switches_the_scanner_off_with_or_without_a_text() {
 fn an_acars_reply_ends_the_wait_and_shows_only_what_was_not_told() {
     use sdr_core::acars_airband_lock::AcarsEnableError;
     adw::init().expect("GTK display");
-    let refused = || AcarsEnableError::SourceRetuneFailed("USB reset".into());
-    let refusal = "ACARS: source rejected airband-lock retune: USB reset";
+    let refused = || AcarsEnableError::SourceRetuneFailed("tune failed: USB reset".into());
+    let refusal = "ACARS: tune failed: USB reset";
     // The overlay shows one toast at a time, the first one first.
     let aborted = "Pass METEOR-M2 4 aborted: ACARS disengage failed";
     for (error, pass_waits, expected) in [

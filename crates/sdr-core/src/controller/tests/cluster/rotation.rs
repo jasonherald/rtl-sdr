@@ -6,6 +6,8 @@ const SECOND: u32 = CENTER.strict_add_signed(STEP);
 const FIRST_DWELL_READS: usize = 19; // 30 ms settle + 150 ms dwell, rounded to a detector frame
 const SECOND_DWELL_READS: usize = 14; // 30 ms settle + 100 ms dwell, same cadence
 
+const NO_FRESH_STREAM: &str = "RTL-SDR did not start a fresh IQ stream";
+
 fn receivers() -> impl Iterator<Item = Rig> {
     std::iter::once_with(|| Rig::new(None)).chain(std::iter::once_with(|| rtl::rig(None, false)))
 }
@@ -414,6 +416,23 @@ fn rejected_hop_away_from_home_restores_the_manual_tune_without_a_phantom_visit(
     assert_home(&rig);
 }
 
+/// The causes as the two receivers give them: only the Airspy names the
+/// frequency.
+#[test]
+fn a_refused_hop_says_that_the_tune_failed() {
+    for (mut rig, cause) in receivers().zip(HOP_CAUSES) {
+        let out = away(&mut rig);
+        rig.reject
+            .send(SourceError::TuneFailed(cause.into()))
+            .expect("a live receiver");
+        for _ in 0..SECOND_DWELL_READS {
+            rig.read(Input::Quiet);
+        }
+        let reason = format!("Could not tune: {cause}");
+        assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Failed(reason)));
+    }
+}
+
 #[test]
 fn an_unconfirmed_wrap_to_the_manual_center_cannot_resume_playback() {
     // First two tunes succeed. On the wrap, the frequency write succeeds
@@ -424,9 +443,25 @@ fn an_unconfirmed_wrap_to_the_manual_center_cannot_resume_playback() {
         rig.read(Input::Quiet);
     }
     assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
-    assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
+    assert_eq!(
+        out.events.try_recv(),
+        Ok(ClusterEvent::Failed(NO_FRESH_STREAM.into()))
+    );
     assert!(!rig.state.running && rig.state.source.is_none());
     assert_home(&rig);
+}
+
+/// The same on the way home, when the user stops the scan.
+#[test]
+fn an_unconfirmed_return_says_once_what_the_scan_could_not_do() {
+    let mut rig = rtl::with_handoff(None, 2, None);
+    let out = away(&mut rig);
+    rig.ui.try_iter().for_each(drop);
+    rig.command(UiToDsp::SetScannerEnabled(false));
+    let text = format!("Cluster scan could not restore the manual tune: {NO_FRESH_STREAM}");
+    assert_eq!(rig.texts(), [(false, text.clone())]);
+    assert_eq!(out.events.try_recv(), Ok(ClusterEvent::Failed(text)));
+    assert!(!rig.state.running);
 }
 
 #[test]

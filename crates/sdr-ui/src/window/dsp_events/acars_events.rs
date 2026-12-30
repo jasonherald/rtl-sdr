@@ -364,7 +364,7 @@ fn on_acars_enable_error(ctx: &DspEventCtx, err: &sdr_core::acars_airband_lock::
     if !err.already_told()
         && let Some(overlay) = toast_overlay_weak.upgrade()
     {
-        overlay.add_toast(plain_toast(&format!("ACARS: {err}")));
+        overlay.add_toast(plain_toast(&err.message()));
     }
 }
 

@@ -192,3 +192,16 @@ fn rtl_tcp_connection_state_message_constructs_2() {
             if message == "bind: Address already in use"
     ));
 }
+
+#[test]
+fn satellite_tune_error_names_the_tune_only_in_its_whole_text() {
+    const CAUSE: &str = "137.900 MHz: endpoint stalled";
+    let refused = SatelliteTuneError::Source(sdr_types::SourceError::TuneFailed(CAUSE.into()));
+    assert_eq!(
+        refused.to_string(),
+        format!("Satellite tune failed: {CAUSE}")
+    );
+    assert_eq!(refused.cause(), CAUSE);
+    let locked = SatelliteTuneError::Locked;
+    assert_eq!(locked.cause(), "Receiver is locked by another decoder");
+}

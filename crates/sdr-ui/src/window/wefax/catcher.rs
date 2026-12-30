@@ -9,7 +9,7 @@ use libadwaita as adw;
 use sdr_types::DemodMode;
 
 use super::{TuneCtx, WEFAX_TUNE_BANDWIDTH_HZ, handoff, tune_to_target};
-use crate::messages::UiToDsp;
+use crate::messages::{UiToDsp, wefax_scan_stopped};
 use crate::sidebar::wefax_catcher::Action;
 
 pub(super) struct WefaxDeps {
@@ -39,13 +39,13 @@ pub(in crate::window) fn finish_tune(
             .wefax_catcher
             .borrow_mut()
             .await_manual_tune(original_id, result.is_ok() || !tune.first);
-        return result.map_err(|reason| format!("WEFAX scan stopped. {reason}"));
+        return result.map_err(|reason| wefax_scan_stopped(&reason));
     }
     if state.satellite_owns_receiver() {
         // No competing tune or mode change while the satellite request is
         // in flight. Its rejection must still leave us a tune to restore.
         state.wefax_catcher.borrow_mut().defer_restore();
-        return result.map_err(|reason| format!("WEFAX scan stopped. {reason}"));
+        return result.map_err(|reason| wefax_scan_stopped(&reason));
     }
     if let Err(reason) = result {
         // On a first rejection we never moved. In particular, do not
@@ -55,7 +55,7 @@ pub(in crate::window) fn finish_tune(
         {
             handoff::restore_tune(ctx, &saved);
         }
-        return Err(format!("WEFAX scan stopped. {reason}"));
+        return Err(wefax_scan_stopped(&reason));
     }
     if tune.cancelled_from.is_some() {
         super::cancel_scan(ctx);

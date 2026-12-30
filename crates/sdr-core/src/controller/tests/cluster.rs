@@ -12,6 +12,7 @@ mod onset;
 use bookmarks::bookmark;
 mod handoffs;
 mod range;
+pub(super) mod refused;
 mod rotation;
 mod rtl;
 mod session;
@@ -33,6 +34,8 @@ const PCM_FLOOR: f32 = 1e-3;
 const HANG_MS: u32 = 50;
 const EDGE_GUARD: u32 = 10_000;
 const MAX_PROBE_READS: usize = 40;
+/// Why an Airspy and an RTL-SDR refuse a tune, in the order of `receivers`.
+const HOP_CAUSES: [&str; 2] = ["147.000 MHz: endpoint stalled", "USB error: Pipe error"];
 
 #[derive(Clone, Copy)]
 enum Input {

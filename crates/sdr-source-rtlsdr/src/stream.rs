@@ -117,7 +117,7 @@ impl RtlSdrSource {
                     std::thread::sleep(RING_FULL_BACKOFF);
                 });
             })
-            .map_err(|e| SourceError::OpenFailed(format!("failed to spawn USB reader: {e}")))?;
+            .map_err(|e| SourceError::OpenFailed(format!("Could not start the USB reader: {e}")))?;
         self.running = running;
         self.ring = Some(ring);
         self.reader_thread = Some(thread);
@@ -188,7 +188,10 @@ impl RtlSdrSource {
         }
         reset(self)
             .and_then(|reader| start(self, reader))
-            .map_err(|e| SourceError::ReadFailed(format!("RTL-SDR stream restart failed: {e}")))?;
+            .map_err(|e| {
+                let cause = e.cause();
+                SourceError::ReadFailed(format!("RTL-SDR stream did not restart ({cause})"))
+            })?;
         result
     }
 }

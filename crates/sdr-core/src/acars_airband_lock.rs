@@ -291,9 +291,9 @@ pub enum AcarsEnableError {
     #[error("ChannelBank construction failed: {0}")]
     ChannelBankInit(String),
 
-    /// Source backend rejected `set_sample_rate` or `tune`
-    /// while engaging the lock.
-    #[error("source rejected airband-lock retune: {0}")]
+    /// Source backend rejected `set_sample_rate` or `tune` for the
+    /// lock or its release. The text names which of the two failed.
+    #[error("{0}")]
     SourceRetuneFailed(String),
 
     /// The receiver is no longer connected, and the DSP has sent the one
@@ -352,6 +352,13 @@ impl AcarsEnableError {
     #[must_use]
     pub fn already_told(&self) -> bool {
         matches!(self, Self::ReceiverLost)
+    }
+
+    /// What the user reads. The error's own words do not say that ACARS
+    /// needed the change.
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!("ACARS: {self}")
     }
 }
 

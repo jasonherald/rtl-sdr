@@ -1,6 +1,7 @@
 //! Antenna power belongs to a receiver. Never infer permission from the
 //! previous source, a menu position, or an old live switch notification.
 
+use super::source::reason;
 use super::{DEVICE_INDEX, DspState, DspToUi, Source, SourceType, mpsc};
 use crate::messages::{AirspyUnit, BiasPreferences, BiasTeeStatus, ShutdownReport};
 use sdr_types::{PowerState, SourceError};
@@ -187,7 +188,8 @@ fn acknowledge(
         }
         Err(error) => {
             let _ = tx.send(DspToUi::Error(format!(
-                "Bias-T change unconfirmed. {error}"
+                "Bias-T change unconfirmed. {}",
+                reason(&error)
             )));
             None
         }
@@ -224,7 +226,10 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
         let sn = power.rtl_target.as_deref().unwrap_or("unknown serial");
         power.warn(
             tx,
-            format!("RTL-SDR {sn} may still be powered. Bias-T OFF failed. {error}"),
+            format!(
+                "RTL-SDR {sn} may still be powered. Bias-T OFF unconfirmed. {}",
+                reason(error)
+            ),
         );
         power.rtl_enabled = None;
         return;
@@ -335,7 +340,7 @@ pub(super) fn release_unidentified_rtl(state: &mut DspState, tx: &mpsc::Sender<D
                 state.bias.report_release_failure(
                     tx,
                     "Unidentified RTL-SDR",
-                    &format!("Bias-T OFF unconfirmed. {error}"),
+                    &format!("Bias-T OFF unconfirmed. {}", reason(&error)),
                 );
             }
         }
@@ -368,7 +373,7 @@ pub(super) fn stop(
         Err(sdr_types::SourceError::RxTerminated(reason)) => {
             let _ = tx.send(DspToUi::ReceiverFailed(reason));
         }
-        Err(error) => power.report_release_failure(tx, receiver, &error.to_string()),
+        Err(error) => power.report_release_failure(tx, receiver, &reason(&error)),
     }
 }
 

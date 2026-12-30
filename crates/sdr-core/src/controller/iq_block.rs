@@ -220,7 +220,7 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
     tracing::error!("fatal source error: {e}");
     cluster::range_lost(state);
     if !bias::report_if_lost(state, dsp_tx, e) {
-        let message = format!("Source error: {e}");
+        let message = format!("Source error: {}", e.cause());
         let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {
             DspToUi::ReceiverFailed(message)
         } else {

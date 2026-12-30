@@ -522,7 +522,7 @@ fn tune_with_recovery(
         Err(lost @ SourceError::Disconnected { .. }) => Err(lost),
         Err(restore) => Err(SourceError::TuneRestoreFailed {
             tune: error.to_string(),
-            restore: restore.into_cause(),
+            restore: restore.cause(),
         }),
     }
 }

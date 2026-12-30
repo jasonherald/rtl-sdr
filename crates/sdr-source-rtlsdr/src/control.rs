@@ -22,13 +22,13 @@ pub(super) fn says_unplugged(error: &RtlSdrError) -> bool {
     )
 }
 
-/// A lost connection, or what `refused` makes of the driver's text from a
-/// receiver that is still there.
+/// A lost connection, or what `refused` makes of the driver's reason from
+/// a receiver that is still there.
 pub(super) fn failed(
     error: &RtlSdrError,
     refused: impl FnOnce(String) -> SourceError,
 ) -> SourceError {
-    let cause = error.to_string();
+    let cause = invalid_value(error).unwrap_or_else(|| error.to_string());
     if says_unplugged(error) {
         SourceError::Disconnected { cause }
     } else {
@@ -184,12 +184,22 @@ mod tests {
         for error in [
             RtlSdrError::Usb(rusb::Error::Pipe),
             RtlSdrError::Usb(rusb::Error::Io),
-            RtlSdrError::InvalidParameter("PLL".into()),
         ] {
             assert!(matches!(
                 failed(&error, SourceError::TuneFailed),
                 SourceError::TuneFailed(cause) if cause == error.to_string()
             ));
         }
+    }
+
+    /// The driver's answer to offset tuning on an R820T.
+    #[test]
+    fn a_refused_value_is_given_without_the_drivers_lead_in() {
+        const WHY: &str = "offset tuning not supported for R82XX tuners";
+        let refused = failed(
+            &RtlSdrError::InvalidParameter(WHY.into()),
+            SourceError::TuneFailed,
+        );
+        assert_eq!(refused.to_string(), format!("tune failed: {WHY}"));
     }
 }

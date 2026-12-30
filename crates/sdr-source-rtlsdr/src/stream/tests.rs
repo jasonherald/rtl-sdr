@@ -205,7 +205,11 @@ fn failed_restore_or_endpoint_reset_cannot_replay_the_retired_queue() {
         if failed_restore {
             assert!(matches!(result, Err(SourceError::TuneRestoreFailed { .. })));
         } else {
-            assert!(matches!(result, Err(SourceError::ReadFailed(_))));
+            assert!(
+                matches!(&result, Err(SourceError::ReadFailed(cause))
+                    if cause == "RTL-SDR stream did not restart (USB reset)"),
+                "{result:?}"
+            );
         }
         assert_retired(&mut source);
     }

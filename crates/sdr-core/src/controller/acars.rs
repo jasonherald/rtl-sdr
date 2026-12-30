@@ -131,7 +131,7 @@ pub(super) fn apply_acars_geometry(
 
     if let Some(source) = state.source.as_mut() {
         if let Err(error) = source.set_sample_rate(target_source_rate_hz) {
-            return Err(retune_failed(state, dsp_tx, &error));
+            return Err(retune_failed(state, dsp_tx, "sample rate change", &error));
         }
         // Read back the rate the source runs at. An RTL-SDR reports the
         // rate it was asked for.
@@ -143,7 +143,7 @@ pub(super) fn apply_acars_geometry(
             state.rates.configured = state.sample_rate;
         }
         if let Err(error) = source.tune(target_center_hz) {
-            return Err(retune_failed(state, dsp_tx, &error));
+            return Err(retune_failed(state, dsp_tx, "tune", &error));
         }
     } else {
         state.sample_rate = target_source_rate_hz;
@@ -175,11 +175,13 @@ pub(super) fn apply_acars_geometry(
     Ok(())
 }
 
-/// A retune that the receiver did not take. If the connection is lost it
-/// is reported here, and the reply to the lock has no text of its own.
+/// A retune that the receiver did not take: `what` failed. If the
+/// connection is lost it is reported here, and the reply to the lock has
+/// no text of its own.
 fn retune_failed(
     state: &mut DspState,
     dsp_tx: &mpsc::Sender<DspToUi>,
+    what: &str,
     error: &sdr_types::SourceError,
 ) -> crate::acars_airband_lock::AcarsEnableError {
     use crate::acars_airband_lock::AcarsEnableError;
@@ -189,7 +191,7 @@ fn retune_failed(
     if super::bias::lost_told(state) {
         AcarsEnableError::ReceiverLost
     } else {
-        AcarsEnableError::SourceRetuneFailed(error.to_string())
+        AcarsEnableError::SourceRetuneFailed(format!("{what} failed: {}", error.cause()))
     }
 }
 
