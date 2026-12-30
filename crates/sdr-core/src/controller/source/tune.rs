@@ -6,6 +6,24 @@ use super::{
     acars_lock_rejects_geometry_change, mpsc, on_tune_change, stop_source, vfo_reachable_offset_hz,
 };
 
+/// Whether `error` from a change to the receiver says that an Airspy has
+/// no usable stream left: its rollback failed, or its stream is gone and
+/// it answers that it is not running.
+///
+/// The rule is the Airspy's. From another source "not running" can name
+/// a state that passes: an `rtl_tcp` client gives it to a live tune while
+/// it has no connection.
+pub(in crate::controller) fn airspy_stream_lost(
+    source_type: SourceType,
+    error: &sdr_types::SourceError,
+) -> bool {
+    source_type == SourceType::Airspy
+        && matches!(
+            error,
+            sdr_types::SourceError::TuneRestoreFailed { .. } | sdr_types::SourceError::NotRunning
+        )
+}
+
 /// A failed rollback or worker exit leaves no usable stream. Stop before
 /// queued commands can act on a source with an unknown tune or rate.
 pub(super) fn stop_if_airspy_lost(
@@ -13,12 +31,7 @@ pub(super) fn stop_if_airspy_lost(
     tx: &mpsc::Sender<DspToUi>,
     error: &sdr_types::SourceError,
 ) {
-    if state.source_type == SourceType::Airspy
-        && matches!(
-            error,
-            sdr_types::SourceError::TuneRestoreFailed { .. } | sdr_types::SourceError::NotRunning
-        )
-    {
+    if airspy_stream_lost(state.source_type, error) {
         stop_source(state, tx);
     }
 }
