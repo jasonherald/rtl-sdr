@@ -595,7 +595,6 @@ mod tests {
         let restore = disengage(&plan.snapshot);
         assert_eq!(restore.target_source_rate_hz, original.source_rate_hz);
         assert_eq!(restore.target_center_hz, original.center_freq_hz);
-        assert_eq!(plan.snapshot.frontend_decim, original.frontend_decim);
         assert_eq!(restore.target_vfo_offset_hz, original.vfo_offset_hz);
     }
 

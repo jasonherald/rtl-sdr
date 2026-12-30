@@ -442,8 +442,8 @@ fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // Play can have opened another rate under the lock. The ratio
         // goes back only at the rate it was chosen for (#1075).
         let if_rate_hz = state.radio.demod_config().if_sample_rate;
-        let prior_decim = prior.restored_at(state.sample_rate, if_rate_hz);
-        if let Err(e) = force_orbcomm_decim(state, dsp_tx, prior_decim) {
+        let ratio = prior.restored_at(state.sample_rate, if_rate_hz);
+        if let Err(e) = force_orbcomm_decim(state, dsp_tx, ratio) {
             // Best-effort: the frontend may now sit at whatever decim the
             // failed rebuild left it at (likely still 1) rather than the
             // user's prior setting. Still force the logical state off
@@ -451,9 +451,9 @@ fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
             // latched on — same "ack the intent even when the live
             // rollback fails" precedent as ACARS's engage/disengage
             // failure paths.
-            tracing::warn!("Orbcomm disengage: restoring decim={prior_decim} failed: {e}");
+            tracing::warn!("Orbcomm disengage: restoring decim={ratio} failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!(
-                "Orbcomm disable: could not restore the prior decimation ({prior_decim}): {e}"
+                "Orbcomm disable: could not restore the decimation ({ratio}): {e}"
             )));
         }
     }

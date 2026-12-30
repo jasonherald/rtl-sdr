@@ -104,11 +104,12 @@ pub(super) fn acars_decode_tap(
     });
 }
 
-/// Apply a `(source_rate, center, frontend_decim)` triple to
+/// Apply a source rate, a centre and a frontend decimation to
 /// the controller's DSP graph in the same order `UiToDsp::SetSampleRate`
 /// uses: update `rates.configured` (so re-opens see the locked
-/// rate), retune the live source (rate then center), force frontend
-/// decimation, then rebuild the frontend + VFO. Returns `Err` on the
+/// rate), retune the live source (rate then center), set the frontend
+/// decimation that `decimation` gives at the rate the source then runs
+/// at, then rebuild the frontend + VFO. Returns `Err` on the
 /// first failure WITHOUT rolling back — the caller is responsible for
 /// invoking `apply_acars_geometry` again with the prior values.
 ///
@@ -132,12 +133,12 @@ pub(super) fn apply_acars_geometry(
         source
             .set_sample_rate(target_source_rate_hz)
             .map_err(|e| AcarsEnableError::SourceRetuneFailed(e.to_string()))?;
-        // Read back actual hardware rate (may differ from
-        // requested due to PLL rounding on RTL-SDR).
+        // Read back the rate the source runs at. An RTL-SDR reports the
+        // rate it was asked for.
         state.sample_rate = source.sample_rate();
         // An Airspy clamps a rate it does not have to its own table.
-        // Later snapshots and refused edits need the rate it runs at,
-        // as after an open.
+        // The next snapshot reads `rates.configured`, so there it
+        // follows the rate the unit runs at, as after an open.
         if state.source_type == SourceType::Airspy {
             state.rates.configured = state.sample_rate;
         }
@@ -594,10 +595,10 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
 }
 
 /// Snapshot the user's PRIOR source geometry for the engage plan.
-/// `rates.configured` (not `sample_rate`) is the right field:
-/// it's the rate the user explicitly set, before any hardware
-/// rounding from `source.sample_rate()` — restoring it on disengage
-/// means a subsequent re-open uses the user's intended rate.
+/// `rates.configured` (not `sample_rate`) is the right field: it is the
+/// rate that the next open asks for. An Airspy is the exception. Its
+/// `rates.configured` follows the rate the unit runs at, and its next
+/// open asks for the rate the user saved, `rates.airspy_hz`.
 fn current_source_state(state: &DspState) -> crate::acars_airband_lock::CurrentSourceState {
     crate::acars_airband_lock::CurrentSourceState {
         source_rate_hz: state.rates.configured,

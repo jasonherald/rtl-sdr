@@ -392,7 +392,7 @@ pub(in crate::controller) fn open_source(
         return Err(e);
     }
     // A fresh open can clamp the preference to this unit's table.
-    // Geometry snapshots and refused edits need the actual raw rate.
+    // A decoder lock's snapshot needs the rate the unit runs at.
     if state.source_type == SourceType::Airspy {
         state.rates.configured = state.sample_rate;
         state.gain.reopen_required = false;

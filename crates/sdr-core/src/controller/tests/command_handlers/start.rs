@@ -287,11 +287,20 @@ fn start_puts_the_acars_lock_back_on_the_opened_receiver() {
 }
 
 /// The receiver refuses the lock's rate once it is running. Start gives
-/// the user back the tuning they had, lock off, and reports both.
+/// the user back the tuning they had, lock off, and reports both. The
+/// decimation from before the lock comes back with the rate it was set
+/// at, also one that Play would not have chosen.
 #[test]
 fn a_refused_acars_reassert_returns_the_receiver_to_the_users_tuning() {
+    const BY_HAND: u32 = 4;
     let (mut state, tx, rx) = stopped(|_| StartedSource::boxed(the_acars_rate));
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(BY_HAND));
     let before_lock = lock_while_stopped(&mut state, &tx, &rx);
+    let if_rate_hz = state.radio.demod_config().if_sample_rate;
+    assert_ne!(
+        auto_decimation_ratio(before_lock.source_rate_hz, if_rate_hz),
+        BY_HAND
+    );
 
     handle_command(&mut state, &tx, UiToDsp::Start);
 
@@ -312,6 +321,7 @@ fn a_refused_acars_reassert_returns_the_receiver_to_the_users_tuning() {
             before_lock.center_freq_hz.to_bits()
         )
     );
+    assert_eq!(state.frontend.decim_ratio(), BY_HAND);
     let released = position(&events, |event| {
         matches!(event, DspToUi::AcarsEnabledChanged(Ok(false)))
     });

@@ -2,9 +2,9 @@
 
 use super::{
     AudioSinkType, DspState, DspToUi, LockDecimation, NetworkSinkStatus, Source,
-    acars_lock_rate_hz, apply_acars_geometry, mpsc, open_source, report_rate_and_span, stop_source,
+    acars_lock_rate_hz, apply_acars_geometry, mpsc, open_source, report_rate_and_span,
+    restore_pre_lock_geometry, stop_source,
 };
-use crate::controller::acars::restore_pre_lock_geometry;
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
 /// (#816 PR B).
