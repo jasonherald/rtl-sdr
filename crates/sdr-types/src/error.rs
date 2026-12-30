@@ -119,6 +119,15 @@ pub enum PowerState {
     Unknown,
 }
 
+/// What is known about the receiver's gain after a gain change failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainState {
+    /// The receiver acknowledged the previous gain after the failure.
+    Restored,
+    /// No request confirmed the gain. A part of the change may be in force.
+    Unknown,
+}
+
 /// Errors from source modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -144,12 +153,29 @@ pub enum SourceError {
     /// stream, and a receiver that was starting stays closed.
     #[error("{0}")]
     OutOfTunerRange(OutOfTunerRange),
-    /// The hardware may no longer be receiving the displayed frequency.
-    #[error("{tune}. Restoring the previous frequency also failed ({restore})")]
+    /// A tune or a change of the sample rate failed, and the previous
+    /// setting is not in force again. The hardware may no longer be at the
+    /// displayed frequency or rate. `tune` is the whole text of the failed
+    /// change, so it names which of the two it was. `restore` is only the
+    /// cause ([`Self::into_cause`]).
+    #[error("{tune}. The previous setting could not be restored ({restore})")]
     TuneRestoreFailed { tune: String, restore: String },
     /// A multi-stage gain write and its rollback both failed. Reopen before RX.
     #[error("Gain update failed ({change}). Restoring the previous gain also failed ({restore})")]
     GainRestoreFailed { change: String, restore: String },
+    /// The receiver did not take a gain or a gain mode. `state` is for the
+    /// code that shows the gain: only `Restored` leaves the shown one true.
+    #[error("gain change failed: {cause}")]
+    Gain { state: GainState, cause: String },
+    /// The receiver did not take a sample rate, and the source still
+    /// reports the one it had. An adapter that undoes the change (Airspy)
+    /// has put that rate back, or it answers [`Self::TuneRestoreFailed`].
+    /// The RTL-SDR undoes nothing: after a write that failed half way, the
+    /// rate of the hardware is not known.
+    #[error("sample rate change failed: {cause}")]
+    SampleRate { cause: String },
+    /// The request itself was refused as invalid. A receiver that failed
+    /// to carry out a valid one has a variant of its own.
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
     #[error("not running")]
@@ -238,6 +264,22 @@ pub enum SourceError {
     AuthFailed,
 }
 
+impl SourceError {
+    /// What went wrong, without the words for what failed. For a text that
+    /// has named that already.
+    #[must_use]
+    pub fn into_cause(self) -> String {
+        match self {
+            Self::OpenFailed(cause)
+            | Self::TuneFailed(cause)
+            | Self::ReadFailed(cause)
+            | Self::SampleRate { cause }
+            | Self::Disconnected { cause } => cause,
+            other => other.to_string(),
+        }
+    }
+}
+
 /// Errors from sink modules.
 #[derive(Debug, thiserror::Error)]
 pub enum SinkError {
@@ -322,6 +364,25 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "connection to the receiver lost: device lost"
+        );
+    }
+
+    #[test]
+    fn a_failed_gain_or_rate_change_reads_with_one_prefix_and_its_cause() {
+        for state in [GainState::Restored, GainState::Unknown] {
+            let cause = "linearity step 3: endpoint stalled".to_owned();
+            let error = SourceError::Gain { state, cause };
+            assert_eq!(
+                error.to_string(),
+                "gain change failed: linearity step 3: endpoint stalled"
+            );
+        }
+        let error = SourceError::SampleRate {
+            cause: "10.0 Msps: endpoint stalled".to_owned(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "sample rate change failed: 10.0 Msps: endpoint stalled"
         );
     }
 

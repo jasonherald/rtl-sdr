@@ -150,7 +150,7 @@ fn change_whose_restore_brings_the_stream_back_is_no_lost_connection() -> Result
         assert!(
             matches!(
                 error,
-                SourceError::TuneFailed(_) | SourceError::InvalidParameter(_)
+                SourceError::TuneFailed(_) | SourceError::SampleRate { .. }
             ),
             "{command:?}: {error:?}"
         );

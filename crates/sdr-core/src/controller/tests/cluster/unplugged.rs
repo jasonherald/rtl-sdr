@@ -128,10 +128,10 @@ impl Source for Cable {
 }
 
 /// A text on the screen, and whether it stays until it is dismissed.
-pub(super) type Shown = (bool, String);
+pub(in crate::controller::tests) type Shown = (bool, String);
 
 /// What `sdr-ui` shows for each event, as `handle_dsp_message` does it.
-fn shown(event: DspToUi) -> Option<Shown> {
+pub(in crate::controller::tests) fn shown(event: DspToUi) -> Option<Shown> {
     match event {
         DspToUi::ReceiverReleaseFailed(text) => Some((true, text)),
         DspToUi::ReceiverFailed(text) | DspToUi::Error(text) => Some((false, text)),
@@ -148,7 +148,7 @@ fn shown(event: DspToUi) -> Option<Shown> {
             Some((false, format!("Cluster scan stopped · {reason}")))
         }
         DspToUi::AcarsEnabledChanged(Err(error)) if !error.already_told() => {
-            Some((false, error.to_string()))
+            Some((false, format!("ACARS: {error}")))
         }
         _ => None,
     }

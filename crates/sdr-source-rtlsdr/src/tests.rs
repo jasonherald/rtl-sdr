@@ -57,9 +57,14 @@ fn wefax_double_failure_reports_both_errors_and_does_not_loop() {
         Err(SourceError::TuneFailed(format!("rejected {hz}")))
     });
     assert_eq!(writes, [SATELLITE_HZ, WEFAX_HZ]);
-    assert!(
-        matches!(result, Err(SourceError::TuneRestoreFailed { tune, restore })
-        if tune.contains("137900000") && restore.contains("4235000"))
+    let error = result.expect_err("both writes failed");
+    assert!(matches!(error, SourceError::TuneRestoreFailed { .. }));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "tune failed: rejected {SATELLITE_HZ}. The previous setting could not be restored \
+             (rejected {WEFAX_HZ})"
+        )
     );
 }
 

@@ -3,7 +3,7 @@
 use super::{
     AirspyUnit, DEVICE_INDEX, DspState, DspToUi, PriorDecimation, RtlSdrSource,
     RtlTcpConnectionState, Source, SourceType, auto_decimation_ratio, bias, mpsc, rebuild_frontend,
-    rebuild_vfo_echoing,
+    rebuild_vfo_echoing, refusal,
 };
 
 /// Dispatch the persisted RTL-SDR settings that the driver programs
@@ -123,7 +123,7 @@ fn rtl_sdr_replay_persisted_settings(
             ppm = state.rtl.ppm_correction,
             "re-applying persisted PPM correction on source open failed"
         );
-        replay_refused(dsp_tx, "PPM correction failed", &e);
+        replay_refused(dsp_tx, "PPM correction", &e);
     }
 
     // Only replay an *enabled* offset-tuning state. The
@@ -148,7 +148,7 @@ fn rtl_sdr_replay_persisted_settings(
             error = %e,
             "re-applying persisted offset-tuning on source open failed"
         );
-        replay_refused(dsp_tx, "Offset tuning failed", &e);
+        replay_refused(dsp_tx, "Offset tuning", &e);
     }
 
     // Discrete gain index — only when the FFI/scanner side has
@@ -197,7 +197,7 @@ fn replay_tuner_gain_index(
                 index,
                 "re-applying persisted tuner gain index on source open failed"
             );
-            replay_refused(dsp_tx, "Set gain failed", &e);
+            replay_refused(dsp_tx, "Set gain", &e);
         }
     }
 }
@@ -207,7 +207,7 @@ fn replay_tuner_gain_index(
 /// reports it under the name of the opened receiver.
 fn replay_refused(dsp_tx: &mpsc::Sender<DspToUi>, what: &str, error: &sdr_types::SourceError) {
     if !matches!(error, sdr_types::SourceError::Disconnected { .. }) {
-        let _ = dsp_tx.send(DspToUi::Error(format!("{what}: {error}")));
+        let _ = dsp_tx.send(DspToUi::Error(refusal(what, error)));
     }
 }
 

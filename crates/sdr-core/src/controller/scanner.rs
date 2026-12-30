@@ -208,7 +208,11 @@ impl HopReceiver {
     fn lost_text(self, error: &sdr_types::SourceError) -> Option<String> {
         use sdr_types::SourceError::{NotRunning, TuneRestoreFailed};
         match error {
-            TuneRestoreFailed { .. } => Some(format!("Scanner stopped. {error}")),
+            // The error names the failed change in lower case, as errors do.
+            TuneRestoreFailed { .. } => Some(format!(
+                "Scanner stopped. {}",
+                super::source::sentence(error)
+            )),
             NotRunning if super::source::airspy_stream_lost(self.source_type, error) => {
                 Some(AIRSPY_ENDED_TEXT.into())
             }

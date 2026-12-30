@@ -116,6 +116,7 @@ mod rates;
 mod recording_acars;
 mod rtl_sdr_gaps;
 mod rtl_tcp_loss;
+mod setting_failures;
 mod sstv;
 mod wefax;
 mod wefax_reconnect;

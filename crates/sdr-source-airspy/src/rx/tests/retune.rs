@@ -62,26 +62,26 @@ fn same_hardware_target_preserves_the_partial_block_and_queue() {
     }
 }
 
-/// A change whose own request stalled is reported as that setting's
-/// failure. One whose restart stalled is reported as a failed start.
+/// A change that was undone is that setting's failure, whichever step
+/// stalled. One whose own request stalled names the value too.
 fn names_the_failed_step(error: &SourceError, target: Setting, write: bool) -> bool {
-    match (error, target) {
-        (SourceError::OpenFailed(why), _) => {
-            !write && why.starts_with("Could not start reception: ")
-        }
+    let (why, value) = match (error, target) {
         // Without a converter the frequency on display is the tuner's.
         (SourceError::TuneFailed(why), Setting::Frequency(hz)) => {
-            write && why.starts_with(&format!("{:.3} MHz: ", f64::from(hz) / MILLION))
+            (why, format!("{:.3} MHz: ", f64::from(hz) / MILLION))
         }
-        (SourceError::InvalidParameter(why), Setting::RateIndex(index)) => {
+        (SourceError::SampleRate { cause }, Setting::RateIndex(index)) => {
             let msps = f64::from(rate_of(index)) / MILLION;
-            write
-                && why.starts_with(&format!(
-                    "Could not set the sample rate to {msps:.1} Msps: "
-                ))
+            (cause, format!("{msps:.1} Msps: "))
         }
-        _ => false,
-    }
+        _ => return false,
+    };
+    let step = if write {
+        value.as_str()
+    } else {
+        "Could not start reception: "
+    };
+    why.starts_with(step)
 }
 
 #[test]

@@ -51,7 +51,7 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     }
     let applied = if let Some(source) = &mut state.source {
         if let Err(e) = source.set_sample_rate(rate) {
-            change_failed(state, dsp_tx, "Sample rate failed", &e);
+            change_failed(state, dsp_tx, "Sample rate", &e);
             return false;
         }
         source.sample_rate()

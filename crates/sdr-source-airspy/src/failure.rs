@@ -13,16 +13,12 @@ mod selection;
 use super::gain::ProgramError;
 use super::rx::Request;
 use libairspy_rs::{Error, ErrorKind, SelectionError};
-use sdr_types::{PowerState, SourceError};
+use sdr_types::{GainState, PowerState, SourceError};
 
 /// Hz → MHz divisor for user-facing frequency text.
 const HERTZ_PER_MHZ: f64 = 1_000_000.0;
 /// Samples per second per Msps, for user-facing rate text.
 const SPS_PER_MSPS: f64 = 1_000_000.0;
-
-/// The rate of a start and a rate change on the playing receiver fail in
-/// these words. The change names its rate after them.
-const RATE_REFUSED: &str = "Could not set the sample rate";
 
 /// What a request to a receiver that is gone fails with.
 const UNPLUGGED: &str = "The Airspy was unplugged";
@@ -82,7 +78,7 @@ impl Step {
         match self {
             Self::SampleType => "Could not set the sample format",
             Self::RateTable => "Could not read the sample rates",
-            Self::Rate => RATE_REFUSED,
+            Self::Rate => "Could not set the sample rate",
         }
     }
 }
@@ -248,10 +244,13 @@ impl From<Failure> for SourceError {
             Failure::Refused {
                 request: Request::Rate { .. },
                 ..
-            }
-            | Failure::Gain {
+            } => Self::SampleRate { cause: text },
+            Failure::Gain {
                 restore: Ok(()), ..
-            } => Self::InvalidParameter(text),
+            } => Self::Gain {
+                state: GainState::Restored,
+                cause: text,
+            },
             Failure::Gain {
                 change,
                 restore: Err(restore),
@@ -290,7 +289,7 @@ fn megahertz(display_hz: f64) -> String {
 fn refused(request: Request) -> String {
     match request {
         Request::Frequency { display_hz, .. } => megahertz(display_hz),
-        Request::Rate { hz, .. } => format!("{RATE_REFUSED} to {:.1} Msps", hz / SPS_PER_MSPS),
+        Request::Rate { hz, .. } => format!("{:.1} Msps", hz / SPS_PER_MSPS),
     }
 }
 

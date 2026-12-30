@@ -52,7 +52,8 @@ fn live_gain_edit_restores_on_failure() -> Result<(), SourceError> {
     radio.fail_next(Command::SetLnaGain, TransferError::Stall);
     let error = source.set_gain(OTHER_STEP_TENTHS).expect_err("stalled");
     assert!(
-        matches!(&error, SourceError::InvalidParameter(why) if why.contains("gain restored")),
+        matches!(&error, SourceError::Gain { state: sdr_types::GainState::Restored, cause }
+            if cause.contains("gain restored")),
         "{error}"
     );
     let attempted = STAGES.map(|stage| settings(&radio, stage).first().copied());

@@ -384,7 +384,7 @@ fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
         .expect_err("ended");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, .. }
-            if tune == "Airspy RX ended. unexpected sample format"),
+            if tune == "tune failed: Airspy RX ended. unexpected sample format"),
         "{error}"
     );
     assert!(slot.is_none());

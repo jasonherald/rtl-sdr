@@ -471,8 +471,11 @@ fn rtl_agc_write_ends_playback_only_if_the_receiver_is_unplugged() {
 
     let mut refused = Session::unplugged(SourceType::RtlSdr, Some("unit-A"), Some(false));
     refused.pulled.store(false, Ordering::Release);
-    let error = SourceError::InvalidParameter("write".into());
-    let text = format!("RTL AGC failed: {error}");
+    let error = SourceError::Gain {
+        state: sdr_types::GainState::Unknown,
+        cause: "RTL AGC: write".into(),
+    };
+    let text = "Gain change failed: RTL AGC: write. The receiver's gain is unknown".to_owned();
     refused.says.lock().unwrap().replace(error);
     handle_command(&mut refused.state, &refused.tx, UiToDsp::SetRtlAgc(true));
     assert_eq!(refused.told(), [(false, text)]);
