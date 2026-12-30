@@ -15,7 +15,7 @@ fn airspy_join_surfaces_late_panic_cancellation_timeout_and_failed_off_once() {
         ..Ending::of(RxStopReason::Transfer(TransferError::Stall))
     };
     let error = Session::new(device, None)
-        .finish(true, None)
+        .finish(true, None, None)
         .expect_err("unconfirmed stop")
         .to_string();
     for detail in [
@@ -72,7 +72,7 @@ fn worker_panic_with_acknowledged_off_is_a_receiver_failure() {
                     "{case}: {read:?}"
                 );
             }
-            let (why, cleanup) = crate::diagnostics::join(&mut device, None);
+            let (why, cleanup) = crate::diagnostics::join(&mut device, None, None);
             assert_eq!(cleanup, Ok(()), "{case}");
             let why = why.expect("panicked");
             assert_eq!(why.matches("panicked").count(), 1, "{case}: {why}");
@@ -81,7 +81,7 @@ fn worker_panic_with_acknowledged_off_is_a_receiver_failure() {
 
         let (device, _stream) = panicking(reason, 0);
         let error = Session::new(device, None)
-            .finish(true, None)
+            .finish(true, None, None)
             .expect_err("panicked");
         assert!(
             matches!(&error, SourceError::RxTerminated(why)
@@ -101,13 +101,13 @@ fn worker_panic_after_a_failed_off_request_asks_once_more() {
         for off_failures in [1, 2] {
             let case = format!("{reason:?}, {off_failures} failed OFF");
             let (mut device, _stream) = panicking(reason, off_failures);
-            let (_, cleanup) = crate::diagnostics::join(&mut device, None);
+            let (_, cleanup) = crate::diagnostics::join(&mut device, None, None);
             assert_eq!(cleanup, Ok(()), "{case}");
             assert_eq!(stops(&device), 2, "{case}");
 
             let (device, _stream) = panicking(reason, off_failures);
             let error = Session::new(device, None)
-                .finish(true, None)
+                .finish(true, None, None)
                 .expect_err("panicked");
             assert!(
                 matches!(&error, SourceError::RxTerminated(why) if why.contains(named)),
@@ -124,7 +124,7 @@ fn worker_panic_with_failed_off_reports_both() {
         // adapter sends to find out.
         let (device, _stream) = panicking(reason, 3);
         let error = Session::new(device, None)
-            .finish(true, None)
+            .finish(true, None, None)
             .expect_err("panicked, and OFF unconfirmed");
         assert!(
             matches!(&error, SourceError::ReadFailed(why)

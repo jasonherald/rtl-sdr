@@ -26,7 +26,7 @@ mod gain;
 mod rx;
 
 use bias::Session;
-use bridge::{Counters, bridge_transfer};
+use bridge::{Counters, Halt, bridge_transfer};
 pub use failure::ScanError;
 use failure::{Failure, Step};
 use rx::{Setting, Stream};
@@ -284,11 +284,12 @@ impl AirspySource {
     ) -> Result<(), SourceError> {
         // Keep the channel connected until stop_rx has requested stop and
         // joined. Otherwise a racing callback can turn Stop into a failure.
-        let report = self
-            .stream
-            .as_ref()
-            .is_some_and(|stream| !stream.reported());
-        let result = session.map_or(Ok(()), |session| session.finish(report, Some(&self.losses)));
+        let stream = self.stream.as_ref();
+        let report = stream.is_some_and(|stream| !stream.reported());
+        let halt = stream.and_then(Stream::halt);
+        let result = session.map_or(Ok(()), |session| {
+            session.finish(report, halt, Some(&self.losses))
+        });
         self.stream = None;
         self.gain.confirmed = None;
         result

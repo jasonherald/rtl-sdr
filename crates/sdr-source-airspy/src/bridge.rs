@@ -145,16 +145,29 @@ impl Counters {
     }
 }
 
+/// Why the adapter's own callback stops a stream. The driver records only
+/// that a callback stopped it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Halt {
+    /// The block is not `Float32`. The adapter asks for `Float32Iq` before
+    /// every start, so the driver has broken its contract, and what it
+    /// delivered must not reach the DSP as samples.
+    SampleFormat,
+    /// The reader of the queue is gone, so nobody is left to read.
+    ReaderGone,
+}
+
 /// Only account for accepted RX time, excluding the deliberate settling
 /// window. The callback never waits on the reader or logs on the hot path.
+/// An error stops the stream.
 pub(super) fn bridge_transfer(
     tx: &SyncSender<PendingBlock>,
     samples: &Samples<'_>,
     driver: u64,
     counts: &Counters,
-) -> bool {
+) -> Result<(), Halt> {
     let Samples::Float32(block) = samples else {
-        return false;
+        return Err(Halt::SampleFormat);
     };
     let mut lost = counts.live.load();
     lost.driver = lost.driver.saturating_add(driver);
@@ -169,10 +182,10 @@ pub(super) fn bridge_transfer(
             lost.bridge = lost.bridge.saturating_add((data.samples.len() / 2) as u64);
             counts.publish(lost, false);
         }
-        Err(TrySendError::Disconnected(_)) => return false,
+        Err(TrySendError::Disconnected(_)) => return Err(Halt::ReaderGone),
     }
     counts.accepted.store(true, SeqCst);
-    true
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,12 +261,15 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::sync_channel(0);
         let counts = Counters::default();
         counts.reported(LOST_BEFORE_THE_BLOCK);
-        assert!(bridge_transfer(
-            &tx,
-            &Samples::Float32(&[0.0; PAIRS * 2]),
-            LOST_BEFORE_THE_BLOCK,
-            &counts
-        ));
+        assert_eq!(
+            bridge_transfer(
+                &tx,
+                &Samples::Float32(&[0.0; PAIRS * 2]),
+                LOST_BEFORE_THE_BLOCK,
+                &counts
+            ),
+            Ok(())
+        );
         counts.joined(Some(LOST_BEFORE_THE_BLOCK + LOST_AFTER_IT));
         let totals = counts.snapshot();
         assert_eq!(
@@ -271,12 +287,15 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let counts = Counters::default();
         let send = |pairs: usize, driver| {
-            assert!(bridge_transfer(
-                &tx,
-                &Samples::Float32(&vec![0.0; pairs * 2]),
-                driver,
-                &counts
-            ));
+            assert_eq!(
+                bridge_transfer(
+                    &tx,
+                    &Samples::Float32(&vec![0.0; pairs * 2]),
+                    driver,
+                    &counts
+                ),
+                Ok(())
+            );
         };
         send(2, 123);
         send(2, 0);

@@ -2,13 +2,12 @@
 //! changing a tune or rate, keeping the verified USB handle claimed.
 
 use super::{
-    BLOCK_CHANNEL_BOUND, Counters, PendingBlock, bias::BiasDevice, bridge_transfer,
-    convert_samples, failure::Failure,
+    BLOCK_CHANNEL_BOUND, Counters, Halt, PendingBlock, bias::BiasDevice, bridge_transfer,
+    convert_samples, diagnostics::End, failure::Failure,
 };
 use libairspy_rs::{Device, Error, conversion::Samples, stream::MAX_RX_BACKLOG_BLOCKS};
 use sdr_types::{Complex, SourceError};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 /// The firmware's 32 KiB ADC buffer fits in one unpacked transfer.
@@ -87,7 +86,8 @@ pub(super) struct Stream {
     read_loss: super::IqLoss,
     current: Option<PendingBlock>,
     gate: Arc<Mutex<Option<Settling>>>,
-    dead: Arc<AtomicBool>,
+    /// Why the callback of this run stopped it, once it has.
+    halt: Arc<OnceLock<Halt>>,
     losses: Arc<Counters>,
     reported: bool,
 }
@@ -106,9 +106,9 @@ impl Stream {
     ) -> Result<Self, SourceError> {
         let (tx, blocks) = mpsc::sync_channel(BLOCK_CHANNEL_BOUND);
         let gate = Arc::new(Mutex::new(None::<Settling>));
-        let dead = Arc::new(AtomicBool::new(false));
+        let halt = Arc::new(OnceLock::new());
         let callback_gate = Arc::clone(&gate);
-        let callback_dead = Arc::clone(&dead);
+        let callback_halt = Arc::clone(&halt);
         let dropped = Arc::clone(&losses);
         let started = device.run(move |samples, lost| {
             dropped.reported(lost);
@@ -120,11 +120,14 @@ impl Stream {
             if !guard.as_mut().is_some_and(|s| s.accept(samples)) {
                 return true;
             }
-            let keep = bridge_transfer(&tx, samples, lost, &dropped);
-            if !keep {
-                callback_dead.store(true, Ordering::Release);
+            match bridge_transfer(&tx, samples, lost, &dropped) {
+                Ok(()) => true,
+                Err(why) => {
+                    // The first reason stands.
+                    callback_halt.get_or_init(|| why);
+                    false
+                }
             }
-            keep
         });
         started.map_err(Failure::Start)?;
         // The first block of this run is stamped with the session's total,
@@ -138,7 +141,7 @@ impl Stream {
             current: None,
             read_loss,
             gate,
-            dead,
+            halt,
             losses,
             reported: false,
         })
@@ -173,6 +176,20 @@ impl Stream {
         self.reported
     }
 
+    /// Why the callback of this run stopped it, if it has.
+    pub fn halt(&self) -> Option<Halt> {
+        self.halt.get().copied()
+    }
+
+    /// The driver's report of how this run ended, with what only the run
+    /// knows.
+    fn end(&self, device: &impl BiasDevice) -> End {
+        End {
+            halt: self.halt(),
+            ..device.end()
+        }
+    }
+
     pub fn resume(&self, bias_changed: bool) {
         // Only changes made with RX already running can have old requests
         // outstanding in the host. A fresh run has a new USB transfer pool.
@@ -203,20 +220,17 @@ impl Stream {
         {
             return Ok(count);
         }
-        let why = device.end().cause().unwrap_or_else(|| {
-            if self.dead.load(Ordering::Acquire) {
-                "Airspy RX stopped after an unexpected sample format".to_owned()
-            } else {
-                "Airspy RX stopped without a termination report".to_owned()
-            }
-        });
+        let why = self
+            .end(device)
+            .cause()
+            .unwrap_or_else(|| "Airspy RX stopped without a termination report".to_owned());
         self.reported = true;
         Err(SourceError::ReadFailed(why))
     }
 
     /// Some(0) means temporarily empty. None means inspect the driver report.
     fn read(&mut self, output: &mut [Complex], max_wait: Duration) -> Option<usize> {
-        if self.dead.load(Ordering::Acquire) {
+        if self.halt().is_some() {
             return None;
         }
         if self.current.is_none() {
@@ -277,9 +291,10 @@ impl Stream {
         let rate = stream.rate;
         if previous == requested {
             // A queued command can beat read() to observing worker exit.
-            if !device.streaming() || stream.dead.load(Ordering::Acquire) {
+            if !device.streaming() || stream.halt().is_some() {
+                let cause = stream.end(device).cause();
                 *slot = None;
-                return Err(device.end().cause().map_or(SourceError::NotRunning, |why| {
+                return Err(cause.map_or(SourceError::NotRunning, |why| {
                     SourceError::TuneRestoreFailed {
                         tune: why,
                         restore: "RX is no longer running".into(),
@@ -301,7 +316,7 @@ impl Stream {
         let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
         let rate = stream.rate;
         let losses = Arc::clone(&stream.losses);
-        let stopped = super::diagnostics::pause(device, &losses);
+        let stopped = super::diagnostics::pause(device, &losses, stream.halt());
         // Retire the partial block and every queued or racing callback.
         *slot = None;
         stopped.map_err(|restore| SourceError::TuneRestoreFailed {
@@ -316,7 +331,7 @@ impl Stream {
             }
             Err(error) => {
                 // start_rx may have failed after the control succeeded.
-                let restored = super::diagnostics::join(device, Some(&losses))
+                let restored = super::diagnostics::join(device, Some(&losses), None)
                     .1
                     .map_err(SourceError::ReadFailed)
                     .and_then(|()| Self::restart(device, previous, rate, &losses))

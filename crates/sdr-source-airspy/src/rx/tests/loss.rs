@@ -119,7 +119,7 @@ fn airspy_settling_reports_are_not_reintroduced_at_join() {
     assert!(read(&mut stream).is_some());
     assert_eq!(stream.losses.snapshot().total().driver, 3);
     receiver.ending = finished(8 + 11 + 3 + 5);
-    crate::diagnostics::pause(&mut receiver, &stream.losses).expect("join");
+    crate::diagnostics::pause(&mut receiver, &stream.losses, None).expect("join");
     assert_eq!(stream.losses.snapshot().total().driver, 3 + 5);
 }
 

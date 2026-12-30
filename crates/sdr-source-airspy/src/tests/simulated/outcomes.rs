@@ -146,7 +146,7 @@ fn every_stop_reason_is_reported_as_the_driver_recorded_it() -> Result<(), Sourc
             let (_radio, mut device) = run_to(outcome, fail_off)?;
             let case = format!("{:?}, {fail_off} failed OFF", outcome.reason);
             assert_eq!(device.streaming(), !outcome.ends_by_itself(), "{case}");
-            let (why, _) = diagnostics::join(&mut device, None);
+            let (why, _) = diagnostics::join(&mut device, None, None);
             match (outcome.cause, why.as_deref()) {
                 (None, None) => {}
                 (Some(expected), Some(why)) => assert!(why.contains(expected), "{case}"),
@@ -171,7 +171,7 @@ fn every_outcome_at_the_stop_names_its_cause_once_and_an_unconfirmed_off_once()
         for fail_off in 0..=3 {
             let (_radio, device) = run_to(outcome, fail_off)?;
             let case = format!("{:?}, {fail_off} failed OFF", outcome.reason);
-            let result = Session::new(device, None).finish(true, None);
+            let result = Session::new(device, None).finish(true, None, None);
             let text = result
                 .as_ref()
                 .map_or_else(ToString::to_string, |()| String::new());
@@ -221,7 +221,7 @@ fn a_consumer_panic_is_a_receiver_failure_unless_receiver_off_stays_unconfirmed(
     let panic = panic.expect("an outcome with a panic");
     let at_stop = |fail_off| -> Result<String, SourceError> {
         let (_radio, device) = run_to(panic, fail_off)?;
-        let result = Session::new(device, None).finish(true, None);
+        let result = Session::new(device, None).finish(true, None, None);
         Ok(result.expect_err("panicked").to_string())
     };
     // Receiver OFF is acknowledged: at once, or when it is asked again.
@@ -243,12 +243,12 @@ fn a_consumer_panic_is_a_receiver_failure_unless_receiver_off_stays_unconfirmed(
 #[test]
 fn a_second_stop_confirms_receiver_off_after_the_first_one_failed() -> Result<(), SourceError> {
     let (_radio, mut device) = run_to(&OUTCOMES[0], 1)?;
-    let (cause, cleanup) = diagnostics::join(&mut device, None);
+    let (cause, cleanup) = diagnostics::join(&mut device, None, None);
     assert_eq!(cause, None);
     let failed = cleanup.expect_err("OFF refused");
     assert_eq!(failed.matches("OFF unconfirmed").count(), 1, "{failed}");
     assert!(device.end().off_error.is_some());
-    let (cause, cleanup) = diagnostics::join(&mut device, None);
+    let (cause, cleanup) = diagnostics::join(&mut device, None, None);
     assert_eq!((cause, cleanup), (None, Ok(())));
     Ok(())
 }
@@ -278,7 +278,7 @@ fn transfer_failure_survives_a_clean_join_and_a_restart_gets_a_fresh_report()
             "{failed}"
         );
         assert!(stream.reported());
-        let (cause, cleanup) = diagnostics::join(&mut device, Some(stream.losses()));
+        let (cause, cleanup) = diagnostics::join(&mut device, Some(stream.losses()), None);
         assert!(cause.expect("first stop cause").contains(detail));
         assert_eq!(cleanup, Ok(()));
         // The workers are joined, so the loss total of the run is known.
@@ -288,7 +288,7 @@ fn transfer_failure_survives_a_clean_join_and_a_restart_gets_a_fresh_report()
         assert_eq!(device.end().reason, None);
         assert!(!fresh.reported());
         assert_eq!(fresh.read_run(&device, &mut out, Duration::ZERO)?, 0);
-        Session::new(device, None).finish(true, None)?;
+        Session::new(device, None).finish(true, None, None)?;
     }
     Ok(())
 }

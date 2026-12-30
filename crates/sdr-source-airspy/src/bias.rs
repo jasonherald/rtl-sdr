@@ -1,6 +1,7 @@
 //! Keep the bias GPIO cleanup obligation with the claimed handle, including
 //! the interval between configuring the receiver and starting its RX workers.
 
+use super::Halt;
 use super::diagnostics::{self, End};
 use super::failure::{Failure, Unreleased};
 use libairspy_rs::{Error, device::Device};
@@ -137,17 +138,20 @@ impl<D: BiasDevice> Session<D> {
     }
 
     pub fn shutdown(self) -> Result<(), SourceError> {
-        self.finish(false, None)
+        self.finish(false, None, None)
     }
 
+    /// Release the receiver. `halt` is why the callback of the run stopped
+    /// it, if it did.
     pub fn finish(
         mut self,
         report_cause: bool,
+        halt: Option<Halt>,
         losses: Option<&super::Counters>,
     ) -> Result<(), SourceError> {
         let power = self.power_off();
         // Always join, even when the GPIO request stalled or USB disappeared.
-        let (cause, rx) = diagnostics::join(&mut self.device, losses);
+        let (cause, rx) = diagnostics::join(&mut self.device, losses, halt);
         let cause = cause.filter(|_| report_cause);
         let failure = match (Unreleased::of(power, rx), cause) {
             (None, None) => return Ok(()),

@@ -59,11 +59,16 @@ fn airspy_dead_callback_never_delivers_stale_partial_iq() {
     let (mut receiver, mut source) = live_adapter();
     assert!(!receiver.callbacks[0](&Samples::Int16(&[1, 2]), 0));
     // The driver records a callback stop once the callback has returned.
-    // This read comes first.
+    // This read comes first, and says what a read after it says
+    // (`tests/simulated/format.rs`).
     receiver.ending = Ending::of(RxStopReason::Callback);
     let err =
         read_now(&mut source, &receiver, &mut [Complex::default()]).expect_err("terminated RX");
-    assert!(matches!(err, SourceError::ReadFailed(why) if why.contains("sample format")));
+    assert!(
+        matches!(&err, SourceError::ReadFailed(why)
+            if why == "Airspy RX ended. unexpected sample format"),
+        "{err}"
+    );
     // The read has reported the end, so the stop does not repeat it.
     stop(&mut source, receiver).expect("clean stop");
 }

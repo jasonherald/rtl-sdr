@@ -185,6 +185,7 @@ impl BiasDevice for Mock {
         self.phase = Phase::Joined;
         self.report = End {
             reason: Some(ending.reason),
+            halt: None,
             worker_panicked: ending.panicked(),
             off_error: self.off_error.clone(),
             drain_timed_out: ending.drain_timed_out,
@@ -333,16 +334,15 @@ fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
     );
     assert!(slot.is_none());
 
-    // The callback has refused a block, and the driver has not recorded
-    // that yet.
+    // The callback has refused a block for its format, and the driver has
+    // not recorded that yet. The tune says why all the same.
     let (mut device, mut slot) = pending();
-    slot.as_ref()
-        .expect("stream")
-        .dead
-        .store(true, Ordering::Release);
-    assert!(matches!(
-        Stream::change(&mut slot, &mut device, unchanged, unchanged),
-        Err(SourceError::NotRunning)
-    ));
+    assert!(!device.callbacks[0](&Samples::Int16(&[1, 2]), 0));
+    let error = Stream::change(&mut slot, &mut device, unchanged, unchanged).expect_err("ended");
+    assert!(
+        matches!(&error, SourceError::TuneRestoreFailed { tune, .. }
+            if tune == "Airspy RX ended. unexpected sample format"),
+        "{error}"
+    );
     assert!(slot.is_none());
 }

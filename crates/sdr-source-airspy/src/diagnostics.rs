@@ -1,12 +1,15 @@
 //! RX termination describes the first failure. Only the result of `stop_rx`
 //! can confirm receiver OFF, and worker diagnostics can arrive during join.
 
-use super::{Counters, bias::BiasDevice, failure::plain};
+use super::{Counters, Halt, bias::BiasDevice, failure::plain};
 use libairspy_rs::{Error, RxRetryCause, RxStopReason, RxTermination, TransferError};
 
 #[derive(Clone, Default)]
 pub(super) struct End {
     pub reason: Option<RxStopReason>,
+    /// Why the adapter's own callback stopped the run, if it did. The
+    /// driver does not know this. Whoever holds the run adds it.
+    pub halt: Option<Halt>,
     pub worker_panicked: bool,
     pub off_error: Option<Error>,
     pub drain_timed_out: bool,
@@ -17,6 +20,7 @@ impl From<RxTermination> for End {
     fn from(end: RxTermination) -> Self {
         Self {
             reason: Some(end.reason),
+            halt: None,
             worker_panicked: end.worker_panicked,
             off_error: end.receiver_off_error,
             drain_timed_out: end.drain_timed_out,
@@ -26,19 +30,34 @@ impl From<RxTermination> for End {
 }
 
 impl End {
+    /// Why reception ended by itself, or `None` if it did not.
     pub fn cause(&self) -> Option<String> {
-        let message = match self.reason? {
-            RxStopReason::Requested => return None,
-            RxStopReason::Callback => "sample callback stopped".into(),
-            RxStopReason::ConsumerPanicked => "sample consumer panicked".into(),
-            RxStopReason::ReaderPanicked => "USB reader panicked".into(),
-            RxStopReason::Transfer(error) => transfer(error),
-            RxStopReason::RetryLimit(cause) => {
-                format!("USB retry limit reached ({})", retry(cause))
+        let message = if self.ended_by_the_format() {
+            "unexpected sample format".into()
+        } else {
+            match self.reason? {
+                RxStopReason::Requested => return None,
+                RxStopReason::Callback => "sample callback stopped".into(),
+                RxStopReason::ConsumerPanicked => "sample consumer panicked".into(),
+                RxStopReason::ReaderPanicked => "USB reader panicked".into(),
+                RxStopReason::Transfer(error) => transfer(error),
+                RxStopReason::RetryLimit(cause) => {
+                    format!("USB retry limit reached ({})", retry(cause))
+                }
+                other => format!("{other:?}"),
             }
-            other => format!("{other:?}"),
         };
         Some(format!("Airspy RX ended. {message}"))
+    }
+
+    /// Whether the adapter's own callback ended the run because of a
+    /// sample format. The driver says only that a callback stopped the
+    /// run, and says it once the callback has returned: until then it has
+    /// no reason. Any other reason was recorded first, and is the one to
+    /// report.
+    fn ended_by_the_format(&self) -> bool {
+        self.halt == Some(Halt::SampleFormat)
+            && matches!(self.reason, None | Some(RxStopReason::Callback))
     }
 
     /// What the owner's stop says about receiver OFF, or `None` if it does
@@ -132,12 +151,17 @@ fn retry(cause: RxRetryCause) -> String {
 }
 
 /// Keep the two outcomes separate. A clean join can follow a failed transfer.
+/// `halt` is why the callback of the run stopped it, if it did.
 pub(super) fn join(
     device: &mut impl BiasDevice,
     losses: Option<&Counters>,
+    halt: Option<Halt>,
 ) -> (Option<String>, Result<(), String>) {
     let stop = device.stop();
-    let end = device.end();
+    let end = End {
+        halt,
+        ..device.end()
+    };
     if let Some(losses) = losses {
         losses.joined(end.dropped_samples);
     }
@@ -148,8 +172,12 @@ pub(super) fn join(
 }
 
 /// Never overwrite the final report with the next start on a retune.
-pub(super) fn pause(device: &mut impl BiasDevice, losses: &Counters) -> Result<(), String> {
-    match join(device, Some(losses)) {
+pub(super) fn pause(
+    device: &mut impl BiasDevice,
+    losses: &Counters,
+    halt: Option<Halt>,
+) -> Result<(), String> {
+    match join(device, Some(losses), halt) {
         (Some(cause), Err(cleanup)) => Err(format!("{cause}. {cleanup}")),
         (Some(cause), Ok(())) => Err(cause),
         (None, result) => result,
@@ -191,6 +219,41 @@ mod tests {
             );
             end.cleanup(Ok(())).expect("clean teardown");
         }
+    }
+
+    /// The driver's `Callback` says only that a callback stopped the run.
+    /// The reason of the run's own callback takes its place, also before
+    /// the driver has recorded anything, and takes the place of nothing
+    /// else.
+    #[test]
+    fn airspy_format_halt_is_named_in_place_of_a_callback_stop_only() {
+        use RxStopReason::{Callback, Requested, Transfer};
+        let cause = |reason, halt| {
+            End {
+                reason,
+                halt,
+                ..Default::default()
+            }
+            .cause()
+        };
+        let format = Some("Airspy RX ended. unexpected sample format".to_owned());
+        assert_eq!(cause(Some(Callback), Some(Halt::SampleFormat)), format);
+        assert_eq!(cause(None, Some(Halt::SampleFormat)), format);
+        // Nobody reads once the reader has gone. The driver's words stand.
+        assert_eq!(
+            cause(Some(Callback), Some(Halt::ReaderGone)).as_deref(),
+            Some("Airspy RX ended. sample callback stopped")
+        );
+        assert_eq!(cause(None, Some(Halt::ReaderGone)), None);
+        // The first failure is the one to report.
+        let stalled = cause(
+            Some(Transfer(TransferError::Stall)),
+            Some(Halt::SampleFormat),
+        )
+        .expect("RX failed");
+        assert!(stalled.contains("stalled"), "{stalled}");
+        // The owner's stop is quiet.
+        assert_eq!(cause(Some(Requested), Some(Halt::SampleFormat)), None);
     }
 
     #[test]
