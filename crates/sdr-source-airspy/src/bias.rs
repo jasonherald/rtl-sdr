@@ -5,6 +5,7 @@ use super::diagnostics::{self, End};
 use super::failure::{Failure, Unreleased};
 use libairspy_rs::{Error, device::Device};
 use sdr_types::SourceError;
+use std::num::NonZeroU64;
 
 /// The driver's errors cross this seam as they are. Whoever reports one
 /// decides what it means and how it reads.
@@ -36,12 +37,13 @@ impl BiasDevice for Device {
 
 pub(super) struct Session<D: BiasDevice> {
     pub device: D,
-    pub serial: Option<u64>,
+    /// The selected unit, or `None` for the first available one.
+    pub serial: Option<NonZeroU64>,
     needs_off: bool,
 }
 
 impl<D: BiasDevice> Session<D> {
-    pub fn new(device: D, serial: Option<u64>) -> Self {
+    pub fn new(device: D, serial: Option<NonZeroU64>) -> Self {
         Self {
             device,
             serial,
@@ -54,12 +56,9 @@ impl<D: BiasDevice> Session<D> {
     /// exactly this selection: a failed named open must never be retried
     /// as first available.
     pub fn open(
-        serial: Option<u64>,
-        open: impl FnOnce(Option<u64>) -> Result<D, SourceError>,
+        serial: Option<NonZeroU64>,
+        open: impl FnOnce(Option<NonZeroU64>) -> Result<D, SourceError>,
     ) -> Result<Self, SourceError> {
-        if serial == Some(0) {
-            return Err(SourceError::OpenFailed("Invalid zero Airspy serial".into()));
-        }
         Ok(Self::new(open(serial)?, serial))
     }
 

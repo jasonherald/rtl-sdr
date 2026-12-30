@@ -6,8 +6,8 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     let (tx, _rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(42);
-    state.bias.preferences.airspy.insert(42);
+    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
+    state.bias.preferences.airspy.insert(airspy_serial(42));
     handle_command(&mut state, &tx, tune_request(100_000_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(-120_000_000.0));
 
@@ -28,7 +28,7 @@ fn invalid_idle_offset_blocks_start_and_saved_power_until_corrected() {
     assert!(recorder.bias.lock().unwrap().is_empty());
     assert_eq!(state.converter_offset_hz, -120_000_000.0);
     assert!(!state.running);
-    assert!(state.bias.preferences.airspy.contains(&42));
+    assert!(state.bias.preferences.airspy.contains(&airspy_serial(42)));
 
     handle_command(&mut state, &tx, tune_request(4_235_000.0));
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(120_000_000.0));

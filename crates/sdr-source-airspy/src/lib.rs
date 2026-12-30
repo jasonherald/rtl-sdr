@@ -30,6 +30,7 @@ use bridge::{Counters, bridge_transfer};
 pub use failure::ScanError;
 use failure::{Failure, Step};
 use rx::{Setting, Stream};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
@@ -140,12 +141,12 @@ fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
 
 /// Opens the receiver for one Play session: the first available one for
 /// `None`, otherwise the one with this serial.
-type Opener = Box<dyn Fn(Option<u64>) -> Result<Device, SourceError> + Send>;
+type Opener = Box<dyn Fn(Option<NonZeroU64>) -> Result<Device, SourceError> + Send>;
 
 /// The driver's open calls. They scan the USB bus and cannot find a
 /// simulated radio, so tests replace the opener and never run this.
-fn open_usb(selected: Option<u64>) -> Result<Device, SourceError> {
-    let Some(serial) = selected else {
+fn open_usb(selected: Option<NonZeroU64>) -> Result<Device, SourceError> {
+    let Some(serial) = selected.map(NonZeroU64::get) else {
         return Device::open().map_err(|error| Failure::Open(error).into());
     };
     Device::open_verified(Some(serial))
@@ -181,7 +182,7 @@ pub struct AirspySource {
     bias_tee: bool,
     /// Serial number of the device to open at `start()`; `None`
     /// opens the first enumerated device. Per #848 phase 5.
-    device_serial: Option<u64>,
+    device_serial: Option<NonZeroU64>,
     /// Upconverter offset in Hz: the hardware tunes to
     /// `display frequency + offset` while `self.frequency` (and every
     /// caller) stays in display terms. 0.0 = no converter. Per issue
@@ -219,14 +220,14 @@ impl AirspySource {
     /// The serial selected for the next `start()`; `None` = first
     /// available device.
     #[must_use]
-    pub fn device_serial(&self) -> Option<u64> {
+    pub fn device_serial(&self) -> Option<NonZeroU64> {
         self.device_serial
     }
 
     /// Select which physical device the next `start()` opens. Takes
     /// effect on the next open — an already-running stream is not
     /// re-opened. Per #848 phase 5.
-    pub fn set_device_serial(&mut self, serial: Option<u64>) {
+    pub fn set_device_serial(&mut self, serial: Option<NonZeroU64>) {
         tracing::info!(?serial, "AirspySource::set_device_serial dispatch");
         if self.device_serial != serial {
             self.bias_tee = false;
@@ -421,15 +422,14 @@ pub fn format_device_serial(serial: u64) -> String {
 }
 
 /// Only a full, nonzero serial identifies a receiver. The driver treats
-/// zero as a wildcard on some open paths.
+/// zero as a wildcard on some open paths, so the serial of a selected
+/// unit is a [`NonZeroU64`] from here on, and no later code checks it.
 #[must_use]
-pub fn parse_device_serial(text: &str) -> Option<u64> {
+pub fn parse_device_serial(text: &str) -> Option<NonZeroU64> {
     if text.len() != 16 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    u64::from_str_radix(text, 16)
-        .ok()
-        .filter(|&serial| serial != 0)
+    u64::from_str_radix(text, 16).ok().and_then(NonZeroU64::new)
 }
 
 impl Source for AirspySource {
@@ -590,7 +590,7 @@ impl Source for AirspySource {
             // A failed transfer can still change the GPIO.
             stream.resume(true);
             result?;
-        } else if enabled && self.device_serial.is_none_or(|sn| sn == 0) {
+        } else if enabled && self.device_serial.is_none() {
             return Err(SourceError::NotRunning);
         }
         self.bias_tee = enabled && self.device_serial.is_some();

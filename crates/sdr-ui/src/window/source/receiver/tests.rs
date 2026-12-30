@@ -1,20 +1,22 @@
 use super::*;
+use crate::test_util::airspy_serial;
 use std::sync::{Arc, mpsc};
 
 #[test]
 fn a_scan_never_replaces_a_missing_or_ambiguous_target() {
-    let target = AirspyUnit::Serial(42);
-    for scan in [
-        None,
-        Some(&[][..]),
-        Some(&[0, 7][..]),
-        Some(&[42, 7, 42][..]),
+    let target = AirspyUnit::Serial(airspy_serial(42));
+    for (scan, reason) in [
+        (None, "unavailable"),
+        (Some(&[][..]), "unavailable"),
+        (Some(&[0, 7][..]), "unavailable"),
+        (Some(&[42, 7, 42][..]), "ambiguous"),
     ] {
         let (labels, index, _) = choices(target, scan);
         assert_ne!(index, 0);
-        let selected = &labels[index as usize];
-        assert!(selected.contains("000000000000002A"));
-        assert!(selected.contains("unavailable") || selected.contains("ambiguous"));
+        assert_eq!(
+            labels[index as usize],
+            format!("000000000000002A ({reason})")
+        );
         assert!(!labels.iter().any(|s| s == "0000000000000000"));
     }
     let (labels, index, _) = choices(target, Some(&[7, 42]));
@@ -30,14 +32,14 @@ fn setup() -> (Rc<AppState>, SidebarPanels, mpsc::Receiver<UiToDsp>) {
         "src_rtl_bias_tee": true
     })));
     panel::save_source_device_index(&cfg, panel::DEVICE_AIRSPY);
-    panel::save_airspy_serial(&cfg, Some(42));
+    panel::save_airspy_serial(&cfg, Some(airspy_serial(42)));
     let state = AppState::new_shared(tx, cfg);
     let panels = crate::sidebar::build_panels();
     panels.source.device_row.set_selected(panel::DEVICE_AIRSPY);
     wire(&panels, &state, &adw::ToastOverlay::new());
     assert!(matches!(
         rx.try_recv(),
-        Ok(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(42)))
+        Ok(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(sn))) if sn == airspy_serial(42)
     ));
     assert!(
         matches!(rx.try_recv(), Ok(UiToDsp::RestoreBiasPreferences(p)) if p == crate::messages::BiasPreferences::default())
@@ -62,7 +64,7 @@ fn scan_and_reconnect_do_not_emit_selection_commands() {
         assert_ne!(row.selected(), 0);
         assert_eq!(
             panel::load_airspy_unit(&state.config),
-            AirspyUnit::Serial(42)
+            AirspyUnit::Serial(airspy_serial(42))
         );
         assert!(rx.try_recv().is_err());
     }
@@ -79,7 +81,7 @@ fn scan_and_reconnect_do_not_emit_selection_commands() {
     row.set_selected(1);
     assert!(matches!(
         rx.try_recv(),
-        Ok(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(7)))
+        Ok(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(sn))) if sn == airspy_serial(7)
     ));
     assert!(rx.try_recv().is_err());
 }
@@ -92,7 +94,7 @@ fn power_switch_only_sends_user_toggles_for_the_displayed_session() {
     let switch = &panels.source.bias_tee_row;
     let mut status = BiasTeeStatus {
         source: SourceType::Airspy,
-        unit: AirspyUnit::Serial(42),
+        unit: AirspyUnit::Serial(airspy_serial(42)),
         generation: 1,
         rtl_serial: None,
         enabled: Some(true),
@@ -164,14 +166,14 @@ fn unidentified_rtl_requires_a_live_session_for_power() {
 fn an_off_click_revokes_the_named_grant_without_waiting_for_an_ack() {
     let (state, panels, rx) = setup();
     let mut prefs = crate::messages::BiasPreferences {
-        airspy: [42, 43].into(),
+        airspy: [42, 43].map(airspy_serial).into(),
         rtl: ["A".into()].into(),
     };
     panel::save_bias_preferences(&state.config, &prefs);
     let switch = &panels.source.bias_tee_row;
     let status = BiasTeeStatus {
         source: SourceType::Airspy,
-        unit: AirspyUnit::Serial(42),
+        unit: AirspyUnit::Serial(airspy_serial(42)),
         generation: 5,
         rtl_serial: None,
         live: true,
@@ -179,7 +181,7 @@ fn an_off_click_revokes_the_named_grant_without_waiting_for_an_ack() {
     };
     show_status(&state, &panels.source.airspy_device_row, switch, &status);
     switch.set_active(false);
-    prefs.airspy.remove(&42);
+    prefs.airspy.remove(&airspy_serial(42));
     assert_eq!(panel::load_bias_preferences(&state.config), prefs);
     assert!(matches!(
         rx.try_recv(),

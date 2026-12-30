@@ -11,7 +11,7 @@ fn rejected_bias_write_is_unconfirmed_and_off_still_revokes_replay() {
     bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(status(&rx).enabled, None);
     assert!(state.bias.preferences.airspy.is_empty());
-    state.bias.preferences.airspy.insert(1);
+    state.bias.preferences.airspy.insert(airspy_serial(1));
     bias::toggle(&mut state, &tx, &receiver, false);
     assert!(state.bias.preferences.airspy.is_empty());
     assert!(
@@ -38,7 +38,7 @@ fn airspy_with_failing_bias(
 ) -> DspState {
     let mut dsp = DspState::new(tx.clone()).unwrap();
     dsp.source_type = SourceType::Airspy;
-    dsp.airspy_unit = AirspyUnit::Serial(FAILING_UNIT);
+    dsp.airspy_unit = AirspyUnit::Serial(airspy_serial(FAILING_UNIT));
     dsp.source = Some(Box::new(RecordingSource {
         bias_error: Some((state, cause)),
         stop_error: Some("bias-T OFF unconfirmed"),

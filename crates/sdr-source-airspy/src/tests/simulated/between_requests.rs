@@ -1,7 +1,7 @@
 //! Failures between two requests of one adapter call. The test thread
 //! cannot script the radio there, so the driver's device is wrapped: it
 //! forwards every request, and runs one step of the test before a setting
-//! is applied or before bias-T is switched on.
+//! is written or before bias-T is switched on.
 use super::*;
 use crate::bias::{BiasDevice, Session};
 use crate::diagnostics::End;
@@ -15,8 +15,8 @@ const REQUESTED_HZ: u32 = 107_000_000;
 struct Stepped<'a> {
     device: Device,
     radio: &'a SimulatedRadio,
-    /// Runs once, before the next setting is applied.
-    before_apply: Option<fn(&SimulatedRadio)>,
+    /// Runs once, before the next setting is written.
+    before_write: Option<fn(&SimulatedRadio)>,
     /// Runs before each request to switch bias-T on.
     before_bias_on: Option<fn(&SimulatedRadio, &Device)>,
 }
@@ -26,8 +26,14 @@ impl<'a> Stepped<'a> {
         Self {
             device: radio.open(),
             radio,
-            before_apply: None,
+            before_write: None,
             before_bias_on: None,
+        }
+    }
+
+    fn step_before_write(&mut self) {
+        if let Some(step) = self.before_write.take() {
+            step(self.radio);
         }
     }
 }
@@ -57,11 +63,13 @@ impl Receiver for Stepped<'_> {
     ) -> Result<(), Error> {
         self.device.run(callback)
     }
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error> {
-        if let Some(step) = self.before_apply.take() {
-            step(self.radio);
-        }
-        self.device.apply(setting, rate)
+    fn set_frequency(&mut self, hz: u32) -> Result<(), Error> {
+        self.step_before_write();
+        self.device.set_frequency(hz)
+    }
+    fn select_rate(&mut self, index: u32) -> Result<u32, Error> {
+        self.step_before_write();
+        self.device.select_rate(index)
     }
 }
 
@@ -83,7 +91,7 @@ fn rollback_does_not_write_the_previous_setting_to_a_receiver_that_did_not_stop(
     radio.take_requests();
     // The old run stops as it should. From then on the receiver answers
     // no request to change its mode.
-    device.before_apply = Some(|radio| {
+    device.before_write = Some(|radio| {
         for _ in 0..RESTART_AND_JOIN_MODE_REQUESTS {
             radio.fail_next(Command::ReceiverMode, TransferError::Fault);
         }

@@ -17,9 +17,12 @@ const BOARD_BLOCKS: usize = 1;
 /// firmware rate, never elapsed host time or the user's requested rate.
 const INTERVALS_PER_SECOND: u32 = 100;
 
+/// One change to a receiver whose RX is stopped for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
+    /// The tuner frequency in hertz.
     Frequency(u32),
+    /// An entry of the receiver's own rate table.
     RateIndex(u32),
 }
 
@@ -28,8 +31,11 @@ pub(super) trait Receiver: BiasDevice {
         &mut self,
         callback: impl FnMut(&Samples<'_>, u64) -> bool + Send + 'static,
     ) -> Result<(), Error>;
-    /// Returns the sample rate that is in force afterwards.
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error>;
+    /// Tune the receiver. Its sample rate stays as it is.
+    fn set_frequency(&mut self, hz: u32) -> Result<(), Error>;
+    /// Select an entry of the receiver's rate table. Returns the sample
+    /// rate that the entry puts in force.
+    fn select_rate(&mut self, index: u32) -> Result<u32, Error>;
 }
 
 impl Receiver for Device {
@@ -40,11 +46,12 @@ impl Receiver for Device {
         self.start_rx(move |transfer| callback(&transfer.samples, transfer.dropped_samples))
     }
 
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error> {
-        match setting {
-            Setting::Frequency(hz) => self.set_freq(hz).map(|()| rate),
-            Setting::RateIndex(index) => self.select_samplerate(index),
-        }
+    fn set_frequency(&mut self, hz: u32) -> Result<(), Error> {
+        self.set_freq(hz)
+    }
+
+    fn select_rate(&mut self, index: u32) -> Result<u32, Error> {
+        self.select_samplerate(index)
     }
 }
 
@@ -223,9 +230,12 @@ impl Stream {
         rate: u32,
         losses: &Arc<Counters>,
     ) -> Result<Self, SourceError> {
-        let applied = device
-            .apply(setting, rate)
-            .map_err(|error| Failure::Refused { setting, error })?;
+        let applied = match setting {
+            // Only a rate change gives the stream another rate.
+            Setting::Frequency(hz) => device.set_frequency(hz).map(|()| rate),
+            Setting::RateIndex(index) => device.select_rate(index),
+        }
+        .map_err(|error| Failure::Refused { setting, error })?;
         let stream = Self::start_run(device, applied, Arc::clone(losses))?;
         if !device.streaming() {
             return Err(SourceError::ReadFailed(

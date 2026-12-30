@@ -96,11 +96,11 @@ fn start_in_agc_sets_the_gain_baseline_and_then_enables_both_agcs() -> Result<()
 fn start_opens_only_the_selected_unit() -> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();
     let mut source = closed(&radio);
-    source.set_device_serial(Some(radio.serial() + 1));
+    source.set_device_serial(Some(unit(radio.serial() + 1)));
     assert!(matches!(source.start(), Err(SourceError::OpenFailed(_))));
     assert_eq!(radio.requests(), [], "another unit must not be opened");
     assert!(source.device.is_none() && source.stream.is_none());
-    source.set_device_serial(Some(radio.serial()));
+    source.set_device_serial(Some(unit(radio.serial())));
     source.start()?;
     receive(&radio, &mut source)?;
     source.stop()

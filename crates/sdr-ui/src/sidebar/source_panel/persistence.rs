@@ -135,8 +135,7 @@ pub fn save_bias_preferences(config: &Arc<ConfigManager>, preferences: &BiasPref
     let airspy: Vec<_> = preferences
         .airspy
         .iter()
-        .copied()
-        .map(sdr_source_airspy::format_device_serial)
+        .map(|serial| sdr_source_airspy::format_device_serial(serial.get()))
         .collect();
     config.write(|v| {
         v[KEY_BIAS_PREFERENCES] = serde_json::json!({"rtl": preferences.rtl, "airspy": airspy});
@@ -175,11 +174,9 @@ pub fn load_airspy_unit(config: &Arc<ConfigManager>) -> AirspyUnit {
 
 /// Persist the Airspy serial selection (`None` clears to "first
 /// available").
-pub fn save_airspy_serial(config: &Arc<ConfigManager>, serial: Option<u64>) {
-    config.write(|v| {
-        v[KEY_AIRSPY_SERIAL] =
-            serde_json::json!(serial.map_or_default(sdr_source_airspy::format_device_serial));
-    });
+pub fn save_airspy_serial(config: &Arc<ConfigManager>, serial: Option<std::num::NonZeroU64>) {
+    let saved = serial.map_or_default(|sn| sdr_source_airspy::format_device_serial(sn.get()));
+    config.write(|v| v[KEY_AIRSPY_SERIAL] = serde_json::json!(saved));
 }
 
 /// Load the persisted RTL2832 direct-sampling combo index.

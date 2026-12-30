@@ -1,7 +1,13 @@
 //! Shared helpers for the crate's unit tests.
 
 use std::io::Read;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
+
+/// The serial of a selected Airspy. Zero is not one, and no test can pass it.
+pub(crate) fn airspy_serial(number: u64) -> NonZeroU64 {
+    NonZeroU64::new(number).expect("a nonzero serial")
+}
 
 /// A file path inside a fresh private temp directory; keep the
 /// returned `TempDir` alive for the test's duration (the directory —

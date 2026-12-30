@@ -131,6 +131,15 @@ impl Mock {
         self.off_error.get_or_insert_with(|| error.clone());
         Err(error)
     }
+
+    /// Record a change to the receiver, and fail it when the test asks.
+    fn written(&mut self, setting: Setting) -> Result<(), Error> {
+        self.changes.push(setting);
+        if self.fail_write.pop_front().unwrap_or(false) {
+            return Err(TransferError::Stall.into());
+        }
+        Ok(())
+    }
 }
 
 impl BiasDevice for Mock {
@@ -210,16 +219,12 @@ impl Receiver for Mock {
         }
         Ok(())
     }
-    fn apply(&mut self, setting: Setting, rate: u32) -> Result<u32, Error> {
-        self.changes.push(setting);
-        if self.fail_write.pop_front().unwrap_or(false) {
-            return Err(TransferError::Stall.into());
-        }
-        Ok(match setting {
-            Setting::Frequency(_) => rate,
-            Setting::RateIndex(0) => 10_000_000,
-            Setting::RateIndex(_) => 2_500_000,
-        })
+    fn set_frequency(&mut self, hz: u32) -> Result<(), Error> {
+        self.written(Setting::Frequency(hz))
+    }
+    fn select_rate(&mut self, index: u32) -> Result<u32, Error> {
+        self.written(Setting::RateIndex(index))?;
+        Ok(if index == 0 { 10_000_000 } else { 2_500_000 })
     }
 }
 

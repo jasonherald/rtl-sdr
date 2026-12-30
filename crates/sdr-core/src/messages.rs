@@ -550,14 +550,16 @@ pub enum SourceType {
 pub enum AirspyUnit {
     #[default]
     FirstAvailable,
-    Serial(u64),
+    /// The unit with this serial. The driver treats zero as a wildcard on
+    /// some open paths, so the type cannot hold it.
+    Serial(std::num::NonZeroU64),
     Invalid,
 }
 
 /// Receivers authorized for automatic antenna power.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BiasPreferences {
-    pub airspy: std::collections::BTreeSet<u64>,
+    pub airspy: std::collections::BTreeSet<std::num::NonZeroU64>,
     pub rtl: std::collections::BTreeSet<String>,
 }
 

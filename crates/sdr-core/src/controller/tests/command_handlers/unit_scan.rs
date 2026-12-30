@@ -93,9 +93,12 @@ fn airspy_unit_scan_does_not_run_on_the_dsp_thread() {
     handle_command(
         &mut state,
         &tx,
-        UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(UNIT)),
+        UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(airspy_serial(UNIT))),
     );
-    assert_eq!(state.airspy_unit, crate::messages::AirspyUnit::Serial(UNIT));
+    assert_eq!(
+        state.airspy_unit,
+        crate::messages::AirspyUnit::Serial(airspy_serial(UNIT))
+    );
     assert_eq!(listed(&rx), None, "the list arrived before the scan ended");
 
     release.send(()).unwrap();

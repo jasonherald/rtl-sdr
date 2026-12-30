@@ -57,7 +57,7 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
     handle_command(
         &mut state,
         &tx,
-        UiToDsp::SetAirspyUnit(AirspyUnit::Serial(1)),
+        UiToDsp::SetAirspyUnit(AirspyUnit::Serial(airspy_serial(1))),
     );
     let second = attach(&mut state, &tx, RecordingSource::default());
     handle_command(
@@ -104,12 +104,12 @@ fn airspy_authorization_is_per_serial_and_never_replayed_for_first_available() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    let a = AirspyUnit::Serial(1);
-    let b = AirspyUnit::Serial(2);
+    let a = AirspyUnit::Serial(airspy_serial(1));
+    let b = AirspyUnit::Serial(airspy_serial(2));
     handle_command(&mut state, &tx, UiToDsp::SetAirspyUnit(a));
     bias::toggle(&mut state, &tx, &status(&rx), true);
     assert!(rx.try_iter().any(
-        |msg| matches!(msg, DspToUi::BiasPreferencesChanged(prefs) if prefs.airspy.contains(&1))
+        |msg| matches!(msg, DspToUi::BiasPreferencesChanged(prefs) if prefs.airspy.contains(&airspy_serial(1)))
     ));
     for (unit, on) in [(b, false), (a, true), (AirspyUnit::FirstAvailable, false)] {
         handle_command(&mut state, &tx, UiToDsp::SetAirspyUnit(unit));
@@ -118,12 +118,12 @@ fn airspy_authorization_is_per_serial_and_never_replayed_for_first_available() {
         assert_eq!(*writes.lock().unwrap(), [on]);
         stop_source(&mut state, &tx);
     }
-    for invalid in [AirspyUnit::Invalid, AirspyUnit::Serial(0)] {
-        handle_command(&mut state, &tx, UiToDsp::SetAirspyUnit(invalid));
-        let mut source = RecordingSource::default();
-        assert!(bias::prepare_airspy(&state, &mut source).is_err());
-        assert!(source.bias.lock().unwrap().is_empty());
-    }
+    // The other invalid selection was a zero serial. `AirspyUnit::Serial`
+    // cannot hold one any more.
+    handle_command(&mut state, &tx, UiToDsp::SetAirspyUnit(AirspyUnit::Invalid));
+    let mut source = RecordingSource::default();
+    assert!(bias::prepare_airspy(&state, &mut source).is_err());
+    assert!(source.bias.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -145,25 +145,59 @@ fn first_available_requires_the_current_live_session_and_rejects_queued_toggles(
     assert_eq!(status(&rx).enabled, Some(false));
 }
 
+/// With no receiver open, bias-T can be granted only to a unit that is
+/// selected by its serial. "First available" can be another receiver on
+/// every open, and an invalid saved serial names none.
+#[test]
+fn an_idle_airspy_toggle_needs_a_unit_selected_by_its_serial() {
+    for unit in [AirspyUnit::FirstAvailable, AirspyUnit::Invalid] {
+        let (tx, rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.source_type = SourceType::Airspy;
+        handle_command(&mut state, &tx, UiToDsp::SetAirspyUnit(unit));
+        let receiver = status(&rx);
+        bias::toggle(&mut state, &tx, &receiver, true);
+        let answers: Vec<_> = rx.try_iter().collect();
+        assert!(
+            answers
+                .iter()
+                .any(|answer| matches!(answer, DspToUi::Error(text)
+                if text == "Select a specific Airspy or start playback first.")),
+            "{unit:?}: {answers:?}"
+        );
+        assert!(
+            !answers.iter().any(|answer| matches!(
+                answer,
+                DspToUi::BiasTeeStatus(BiasTeeStatus {
+                    enabled: Some(true),
+                    ..
+                })
+            )),
+            "{unit:?}: {answers:?}"
+        );
+        assert!(state.bias.preferences.airspy.is_empty(), "{unit:?}");
+    }
+}
+
 #[test]
 fn queued_unit_change_cannot_power_the_still_open_board() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(11);
+    state.airspy_unit = AirspyUnit::Serial(airspy_serial(11));
     let writes = attach(&mut state, &tx, RecordingSource::default());
     handle_command(
         &mut state,
         &tx,
-        UiToDsp::SetAirspyUnit(AirspyUnit::Serial(22)),
+        UiToDsp::SetAirspyUnit(AirspyUnit::Serial(airspy_serial(22))),
     );
     let current = status(&rx);
-    assert_eq!(current.unit, AirspyUnit::Serial(11));
+    assert_eq!(current.unit, AirspyUnit::Serial(airspy_serial(11)));
     bias::toggle(&mut state, &tx, &current, true);
     assert_eq!(*writes.lock().unwrap(), [false]);
     assert!(state.bias.preferences.airspy.is_empty());
     stop_source(&mut state, &tx);
-    assert_eq!(status(&rx).unit, AirspyUnit::Serial(22));
+    assert_eq!(status(&rx).unit, AirspyUnit::Serial(airspy_serial(22)));
 }
 
 #[test]
@@ -171,8 +205,8 @@ fn hot_switch_reports_failed_cleanup_even_if_the_new_source_fails_to_open() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(11);
-    state.bias.preferences.airspy.insert(11);
+    state.airspy_unit = AirspyUnit::Serial(airspy_serial(11));
+    state.bias.preferences.airspy.insert(airspy_serial(11));
     let writes = attach(
         &mut state,
         &tx,
@@ -190,7 +224,7 @@ fn hot_switch_reports_failed_cleanup_even_if_the_new_source_fails_to_open() {
     );
     assert!(state.source.is_none());
     assert!(!state.running);
-    assert!(state.bias.preferences.airspy.contains(&11));
+    assert!(state.bias.preferences.airspy.contains(&airspy_serial(11)));
 }
 
 #[test]
@@ -269,12 +303,16 @@ fn stop_before_off_revokes_only_the_displayed_unit_and_never_writes_to_its_repla
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.bias.preferences.airspy.extend([42, 43]);
-    state.airspy_unit = AirspyUnit::Serial(42);
+    state
+        .bias
+        .preferences
+        .airspy
+        .extend([42, 43].map(airspy_serial));
+    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
     attach(&mut state, &tx, RecordingSource::default());
     let receiver = status(&rx);
     handle_command(&mut state, &tx, UiToDsp::Stop);
-    state.airspy_unit = AirspyUnit::Serial(43);
+    state.airspy_unit = AirspyUnit::Serial(airspy_serial(43));
     let writes = attach(&mut state, &tx, RecordingSource::default());
     handle_command(
         &mut state,
@@ -286,11 +324,11 @@ fn stop_before_off_revokes_only_the_displayed_unit_and_never_writes_to_its_repla
     );
     assert_eq!(*writes.lock().unwrap(), [true]);
     assert!(rx.try_iter().any(
-        |msg| matches!(msg, DspToUi::BiasPreferencesChanged(prefs) if prefs.airspy == [43].into())
+        |msg| matches!(msg, DspToUi::BiasPreferencesChanged(prefs) if prefs.airspy == [airspy_serial(43)].into())
     ));
     assert_eq!(
         state.bias.take_shutdown_report().preferences.airspy,
-        [43].into()
+        [airspy_serial(43)].into()
     );
 }
 
@@ -323,7 +361,7 @@ fn startup_cleanup_failure_identifies_the_receiver_and_preserves_the_start_error
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::Airspy;
-    state.airspy_unit = AirspyUnit::Serial(42);
+    state.airspy_unit = AirspyUnit::Serial(airspy_serial(42));
     let mut source = RecordingSource {
         start_error: Some(sdr_types::SourceError::StartCleanupFailed {
             start: "RX failed".into(),
