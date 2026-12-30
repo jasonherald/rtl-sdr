@@ -2,9 +2,10 @@
 //! restarts RX on the same handle. A failed one restores the previous
 //! setting, also with a new run.
 use super::*;
-use crate::rx::Setting;
 
 const PLAYING_HZ: f64 = 100_000_000.0;
+/// Less than a hertz from `PLAYING_HZ`, as a step of Doppler correction is.
+const SAME_HERTZ: f64 = PLAYING_HZ + 0.25;
 
 /// One live change, with the setting before and after it.
 struct Change {
@@ -80,7 +81,7 @@ fn adapter_commits_only_successful_changes_and_discards_stale_iq_on_rollback()
             // The new run settles by this rate, and the next change
             // restarts from it. A request for the setting that is in force
             // sends nothing and returns it.
-            let tuned = Setting::Frequency(source.hardware_freq_hz(source.frequency)?);
+            let tuned = source.tuned()?;
             let running = source.change_if_open(tuned, tuned)?.expect("open");
             assert_eq!(f64::from(running), source.sample_rate, "{case}");
             // `playing` left IQ unread. This asserts that none of it is
@@ -103,5 +104,19 @@ fn adapter_preserves_effective_rate_and_iq_on_equivalent_requests() -> Result<()
     assert_eq!(source.sample_rate(), 2_500_000.0);
     assert_eq!(radio.requests(), [], "nothing to change");
     assert_same_stream(&mut source)?;
+    source.stop()
+}
+
+/// A display frequency less than a hertz from the one in force is the same
+/// tuner frequency, and so the same request. The receiver is not asked
+/// again, and the run goes on.
+#[test]
+fn tune_within_the_same_hertz_does_not_restart_the_stream() -> Result<(), SourceError> {
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio, PLAYING_HZ)?;
+    source.tune(SAME_HERTZ)?;
+    assert_eq!(tunes(&radio), [], "the tuner frequency is the same");
+    assert_same_stream(&mut source)?;
+    assert_eq!(source.frequency, SAME_HERTZ);
     source.stop()
 }

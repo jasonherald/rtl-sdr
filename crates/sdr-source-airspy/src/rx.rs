@@ -16,13 +16,46 @@ const BOARD_BLOCKS: usize = 1;
 /// firmware rate, never elapsed host time or the user's requested rate.
 const INTERVALS_PER_SECOND: u32 = 100;
 
-/// One change to a receiver whose RX is stopped for it.
+/// What a change sends to the receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
     /// The tuner frequency in hertz.
     Frequency(u32),
     /// An entry of the receiver's own rate table.
     RateIndex(u32),
+}
+
+/// One change to a receiver whose RX is stopped for it: what is sent, and
+/// the value that the user reads for it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Request {
+    /// A tune, or a change of the converter offset.
+    Frequency {
+        /// What the tuner is set to.
+        tuner_hz: u32,
+        /// The same frequency on display. Under a converter offset it is
+        /// not the tuner's.
+        display_hz: f64,
+    },
+    /// A change of the sample rate.
+    Rate {
+        /// The entry of the receiver's own rate table.
+        index: u32,
+        /// The rate of that entry, in samples per second.
+        hz: f64,
+    },
+}
+
+impl Request {
+    /// What the receiver is sent. Two requests that send the same are one
+    /// request, whatever the user reads: display frequencies less than a
+    /// hertz apart are one tuner frequency.
+    pub fn setting(self) -> Setting {
+        match self {
+            Self::Frequency { tuner_hz, .. } => Setting::Frequency(tuner_hz),
+            Self::Rate { index, .. } => Setting::RateIndex(index),
+        }
+    }
 }
 
 pub(super) trait Receiver: BiasDevice {
@@ -256,16 +289,16 @@ impl Stream {
 
     fn restart(
         device: &mut impl Receiver,
-        setting: Setting,
+        request: Request,
         rate: u32,
         losses: &Arc<Counters>,
     ) -> Result<Self, SourceError> {
-        let applied = match setting {
+        let applied = match request.setting() {
             // Only a rate change gives the stream another rate.
             Setting::Frequency(hz) => device.set_frequency(hz).map(|()| rate),
             Setting::RateIndex(index) => device.select_rate(index),
         }
-        .map_err(|error| Failure::Refused { setting, error })?;
+        .map_err(|error| Failure::Refused { request, error })?;
         let stream = Self::start_run(device, applied, Arc::clone(losses))?;
         if !device.streaming() {
             return Err(SourceError::ReadFailed(
@@ -284,12 +317,12 @@ impl Stream {
     pub fn change(
         slot: &mut Option<Self>,
         device: &mut impl Receiver,
-        previous: Setting,
-        requested: Setting,
+        previous: Request,
+        requested: Request,
     ) -> Result<u32, SourceError> {
         let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
         let rate = stream.rate;
-        if previous == requested {
+        if previous.setting() == requested.setting() {
             // A queued command can beat read() to observing worker exit.
             if !device.streaming() || stream.halt().is_some() {
                 let cause = stream.end(device).cause();
@@ -310,8 +343,8 @@ impl Stream {
     pub fn change_fresh(
         slot: &mut Option<Self>,
         device: &mut impl Receiver,
-        previous: Setting,
-        requested: Setting,
+        previous: Request,
+        requested: Request,
     ) -> Result<u32, SourceError> {
         let stream = slot.as_ref().ok_or(SourceError::NotRunning)?;
         let rate = stream.rate;

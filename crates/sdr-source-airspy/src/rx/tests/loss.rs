@@ -54,8 +54,13 @@ fn airspy_failed_restart_never_reuses_the_previous_runs_total() {
         let (mut receiver, mut source) = live_adapter();
         receiver.ending = finished(19);
         receiver.fail_start.extend([true, rollback_fails]);
-        Stream::change(&mut source.stream, &mut receiver, TUNED, RETUNED)
-            .expect_err("restart failed");
+        Stream::change(
+            &mut source.stream,
+            &mut receiver,
+            asked(TUNED),
+            asked(RETUNED),
+        )
+        .expect_err("restart failed");
         assert_eq!(source.iq_loss().expect("paused").total().driver, 19);
         if !rollback_fails {
             let restored = source.stream.as_mut().expect("restored stream");
@@ -80,7 +85,13 @@ fn airspy_driver_final_and_bridge_overrun_survive_rate_change_separately() {
     assert!(receiver.callbacks[0](&Samples::Float32(&[0.5; 6]), 8));
     receiver.ending = finished(25);
     let (old_rate, new_rate) = TARGETS[2];
-    Stream::change(&mut source.stream, &mut receiver, old_rate, new_rate).expect("new rate");
+    Stream::change(
+        &mut source.stream,
+        &mut receiver,
+        asked(old_rate),
+        asked(new_rate),
+    )
+    .expect("new rate");
     let snapshot = source.iq_loss().expect("previous run");
     assert_eq!(snapshot.total().driver, 25);
     // Three pairs on the full queue and one racing the stop.
@@ -127,7 +138,13 @@ fn airspy_settling_reports_are_not_reintroduced_at_join() {
 fn airspy_stop_during_settling_excludes_terminal_overruns() {
     let (mut receiver, mut source) = live_adapter();
     receiver.ending = finished(23);
-    Stream::change(&mut source.stream, &mut receiver, TUNED, RETUNED).expect("retune");
+    Stream::change(
+        &mut source.stream,
+        &mut receiver,
+        asked(TUNED),
+        asked(RETUNED),
+    )
+    .expect("retune");
     // The board buffer and this first short settling transfer are discarded.
     deliver(&mut receiver, 1, 0.0);
     deliver(&mut receiver, 64, 0.0);
@@ -187,7 +204,13 @@ fn airspy_retune_starts_the_read_marker_at_the_loss_already_counted() {
     for (case, lose) in earlier {
         let (mut receiver, mut source) = live_adapter();
         lose(&mut source, &mut receiver);
-        Stream::change(&mut source.stream, &mut receiver, TUNED, RETUNED).expect("retune");
+        Stream::change(
+            &mut source.stream,
+            &mut receiver,
+            asked(TUNED),
+            asked(RETUNED),
+        )
+        .expect("retune");
         let restarted = source.iq_loss().expect("new run");
         assert_ne!(restarted.live, crate::IqLoss::default(), "{case}");
         assert_eq!(restarted.read, restarted.live, "{case}");
@@ -201,7 +224,13 @@ fn airspy_retune_starts_the_read_marker_at_the_loss_already_counted() {
 fn airspy_loss_with_the_first_block_of_a_run_moves_the_read_marker_by_that_loss() {
     let (mut receiver, mut source) = live_adapter();
     report_loss(&mut receiver, 13);
-    Stream::change(&mut source.stream, &mut receiver, TUNED, RETUNED).expect("retune");
+    Stream::change(
+        &mut source.stream,
+        &mut receiver,
+        asked(TUNED),
+        asked(RETUNED),
+    )
+    .expect("retune");
     let restarted = source.iq_loss().expect("new run").read;
     read_first_block(&mut source, &mut receiver, 6);
     let first = source.iq_loss().expect("first read").read;

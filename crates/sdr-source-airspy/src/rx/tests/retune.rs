@@ -1,10 +1,14 @@
 use super::*;
 
+/// The targets of these tests are whole megahertz and whole Msps.
+const MILLION: u32 = 1_000_000;
+
 #[test]
 fn successful_changes_exclude_the_partial_block_queue_and_late_callbacks() {
     for (previous, target) in TARGETS {
         let (mut device, mut slot) = pending();
-        let rate = Stream::change(&mut slot, &mut device, previous, target).expect("change");
+        let rate =
+            Stream::change(&mut slot, &mut device, asked(previous), asked(target)).expect("change");
         assert_eq!(
             rate,
             if target == Setting::RateIndex(0) {
@@ -27,7 +31,8 @@ fn successful_changes_exclude_the_partial_block_queue_and_late_callbacks() {
 fn fresh_tune_at_the_same_center_retires_the_partial_block_and_callbacks() {
     let (mut device, mut slot) = pending();
     let previous = Setting::Frequency(100_000_000);
-    Stream::change_fresh(&mut slot, &mut device, previous, previous).expect("new generation");
+    Stream::change_fresh(&mut slot, &mut device, asked(previous), asked(previous))
+        .expect("new generation");
     let mut stream = slot.expect("restarted");
     assert_eq!(device.changes, [previous]);
     assert!(!device.callbacks[0](&Samples::Float32(&[-1.0; 2]), 0));
@@ -41,7 +46,8 @@ fn fresh_tune_at_the_same_center_retires_the_partial_block_and_callbacks() {
 fn same_hardware_target_preserves_the_partial_block_and_queue() {
     for (previous, _) in TARGETS {
         let (mut device, mut slot) = pending();
-        Stream::change(&mut slot, &mut device, previous, previous).expect("unchanged");
+        Stream::change(&mut slot, &mut device, asked(previous), asked(previous))
+            .expect("unchanged");
         let mut stream = slot.expect("stream kept");
         assert_eq!(
             stream
@@ -62,11 +68,14 @@ fn names_the_failed_step(error: &SourceError, target: Setting, write: bool) -> b
         (SourceError::OpenFailed(why), _) => {
             !write && why.starts_with("Could not start reception: ")
         }
+        // The targets are whole megahertz, and without a converter the
+        // frequency on display is the tuner's.
         (SourceError::TuneFailed(why), Setting::Frequency(hz)) => {
-            write && why.starts_with(&format!("Airspy {hz} Hz: "))
+            write && why.starts_with(&format!("{}.000 MHz: ", hz / MILLION))
         }
-        (SourceError::InvalidParameter(why), Setting::RateIndex(_)) => {
-            write && why.starts_with("Could not set the sample rate: ")
+        (SourceError::InvalidParameter(why), Setting::RateIndex(index)) => {
+            let msps = rate_of(index) / MILLION;
+            write && why.starts_with(&format!("Could not set the sample rate to {msps}.0 Msps: "))
         }
         _ => false,
     }
@@ -79,7 +88,7 @@ fn failed_control_or_restart_reapplies_the_previous_setting_with_fresh_iq() {
             let (mut device, mut slot) = pending();
             device.fail_write.push_back(write);
             device.fail_start.push_back(!write);
-            let err = Stream::change(&mut slot, &mut device, previous, target)
+            let err = Stream::change(&mut slot, &mut device, asked(previous), asked(target))
                 .expect_err("failed change");
             assert!(names_the_failed_step(&err, target, write), "{err}");
             assert_eq!(device.changes, [target, previous]);
@@ -100,7 +109,7 @@ fn failed_stop_or_failed_restoration_cannot_deliver_more_samples() {
             device.ending.off_failures = usize::from(failed_stop);
             device.fail_write.extend([true, true]);
             assert!(matches!(
-                Stream::change(&mut slot, &mut device, previous, target),
+                Stream::change(&mut slot, &mut device, asked(previous), asked(target)),
                 Err(SourceError::TuneRestoreFailed { .. })
             ));
             assert!(slot.is_none());

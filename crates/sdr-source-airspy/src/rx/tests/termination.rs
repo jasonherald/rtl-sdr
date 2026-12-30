@@ -29,7 +29,8 @@ fn defensive_fallbacks_name_a_stop_that_the_driver_did_not_explain() {
     // A restart, and the restart of its rollback.
     let (mut device, mut slot) = pending();
     device.unexplained_stop = true;
-    let error = Stream::change(&mut slot, &mut device, old, new).expect_err("stopped");
+    let error =
+        Stream::change(&mut slot, &mut device, asked(old), asked(new)).expect_err("stopped");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, restore }
             if tune.contains("ended during restart") && restore.contains("ended during restart")),
@@ -86,7 +87,8 @@ fn airspy_failed_restart_and_failed_rollback_leave_no_stream() {
             device.fail_start.extend([true, true]);
         }
         let (old, new) = TARGETS[0];
-        let err = Stream::change(&mut slot, &mut device, old, new).expect_err("terminated RX");
+        let err = Stream::change(&mut slot, &mut device, asked(old), asked(new))
+            .expect_err("terminated RX");
         let expected = if immediate_exit {
             "disconnected"
         } else {

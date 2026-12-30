@@ -157,7 +157,7 @@ fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceE
     stall(&radio, Command::SetFreq, 1);
     assert_eq!(
         text(source.tune(f64::from(OTHER_HZ))),
-        format!("tune failed: Airspy {OTHER_HZ} Hz: {STALL}")
+        format!("tune failed: 107.000 MHz: {STALL}")
     );
 
     // Neither the new frequency nor the previous one is taken.
@@ -167,8 +167,8 @@ fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceE
     assert_eq!(
         text(source.tune(f64::from(OTHER_HZ))),
         format!(
-            "tune failed: Airspy {OTHER_HZ} Hz: {STALL}. Restoring the previous frequency \
-             also failed (tune failed: Airspy {PLAYING_HZ} Hz: {STALL})"
+            "tune failed: 107.000 MHz: {STALL}. Restoring the previous frequency also failed \
+             (tune failed: 100.000 MHz: {STALL})"
         )
     );
 
@@ -178,8 +178,61 @@ fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceE
     stall(&radio, Command::SetSamplerate, 1);
     assert_eq!(
         text(source.set_sample_rate(OTHER_RATE_HZ)),
-        format!("invalid parameter: Could not set the sample rate: {STALL}")
+        format!("invalid parameter: Could not set the sample rate to 10.0 Msps: {STALL}")
     );
+    Ok(())
+}
+
+/// A receiver behind a converter, playing on a shortwave frequency.
+fn playing_shortwave(radio: &SimulatedRadio) -> Result<AirspySource, SourceError> {
+    /// Another shortwave frequency than the one that the tests tune to.
+    const PLAYING_SHORTWAVE_HZ: f64 = 7_100_000.0;
+    let mut source = closed(radio);
+    source.set_converter_offset(CONVERTER_HZ)?;
+    play(radio, source, PLAYING_SHORTWAVE_HZ)
+}
+
+/// With a converter, the frequency on display is not the one that the
+/// receiver is asked for. A tune that the playing receiver does not take
+/// names the one on display, in the words of a start that fails at the
+/// same frequency.
+#[test]
+fn refused_tune_under_a_converter_names_the_frequency_on_display() -> Result<(), SourceError> {
+    let refused = format!("tune failed: 14.200 MHz: {STALL}");
+
+    let radio = SimulatedRadio::r2();
+    let mut source = playing_shortwave(&radio)?;
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(text(source.tune(SHORTWAVE_HZ)), refused);
+    // The receiver was asked for the sum, and then for the previous one.
+    assert_eq!(tunes(&radio), [134_200_000, 127_100_000]);
+
+    // The scanner's tune, which starts a new run at any frequency.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing_shortwave(&radio)?;
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(text(source.tune_fresh(SHORTWAVE_HZ)), refused);
+
+    // The previous frequency is not taken either. It reads as on display
+    // too.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing_shortwave(&radio)?;
+    stall(&radio, Command::SetFreq, 2);
+    assert_eq!(
+        text(source.tune(SHORTWAVE_HZ)),
+        format!(
+            "{refused}. Restoring the previous frequency also failed (tune failed: 7.100 MHz: \
+             {STALL})"
+        )
+    );
+
+    // A start that fails at the same frequency.
+    let radio = SimulatedRadio::r2();
+    let mut source = closed(&radio);
+    source.set_converter_offset(CONVERTER_HZ)?;
+    source.tune(SHORTWAVE_HZ)?;
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(text(source.start()), refused);
     Ok(())
 }
 

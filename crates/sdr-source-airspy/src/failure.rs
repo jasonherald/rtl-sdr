@@ -11,15 +11,17 @@
 mod selection;
 
 use super::gain::ProgramError;
-use super::rx::Setting;
+use super::rx::Request;
 use libairspy_rs::{Error, ErrorKind, SelectionError};
 use sdr_types::{PowerState, SourceError};
 
 /// Hz → MHz divisor for user-facing frequency text.
 const HERTZ_PER_MHZ: f64 = 1_000_000.0;
+/// Samples per second per Msps, for user-facing rate text.
+const SPS_PER_MSPS: f64 = 1_000_000.0;
 
 /// The rate of a start and a rate change on the playing receiver fail in
-/// the same words.
+/// these words. The change names its rate after them.
 const RATE_REFUSED: &str = "Could not set the sample rate";
 
 /// A driver error in words for the user. The driver's own `Display`
@@ -125,7 +127,7 @@ pub(super) enum Failure {
     Configure { step: Step, error: Error },
     /// The receiver did not take the frequency of a start. The frequency
     /// is the one on display.
-    #[error("{:.3} MHz: {}", .display_hz / HERTZ_PER_MHZ, plain(.error))]
+    #[error("{}: {}", megahertz(*.display_hz), plain(.error))]
     StartTune { display_hz: f64, error: Error },
     /// The gain preset of a start.
     #[error("Airspy gain setup failed: {0}")]
@@ -141,8 +143,8 @@ pub(super) enum Failure {
     #[error("Could not start reception: {}", plain(.0))]
     Start(Error),
     /// A frequency or a rate that the playing receiver did not take.
-    #[error("{}: {}", refused(*.setting), plain(.error))]
-    Refused { setting: Setting, error: Error },
+    #[error("{}: {}", refused(*.request), plain(.error))]
+    Refused { request: Request, error: Error },
     /// Bias-T ON failed. `off` is the result of switching power off again.
     #[error("Airspy bias-T enable failed ({}), {}", plain(.error), recovery(.off.as_ref()))]
     PowerOn {
@@ -179,7 +181,7 @@ impl From<Failure> for SourceError {
             | Failure::Start(_) => Self::OpenFailed(text),
             Failure::StartTune { .. }
             | Failure::Refused {
-                setting: Setting::Frequency(_),
+                request: Request::Frequency { .. },
                 ..
             } => Self::TuneFailed(text),
             // Power is off only if an OFF request was acknowledged after
@@ -193,7 +195,7 @@ impl From<Failure> for SourceError {
                 cause: text,
             },
             Failure::Refused {
-                setting: Setting::RateIndex(_),
+                request: Request::Rate { .. },
                 ..
             }
             | Failure::Gain {
@@ -225,12 +227,18 @@ fn restore_failed(change: &ProgramError, restore: &ProgramError) -> SourceError 
     }
 }
 
-/// The frequency is the receiver's own, which under a converter offset is
-/// not the one on display.
-fn refused(setting: Setting) -> String {
-    match setting {
-        Setting::Frequency(hz) => format!("Airspy {hz} Hz"),
-        Setting::RateIndex(_) => RATE_REFUSED.to_owned(),
+/// A frequency on display, as a failed start and a refused tune write it.
+fn megahertz(display_hz: f64) -> String {
+    format!("{:.3} MHz", display_hz / HERTZ_PER_MHZ)
+}
+
+/// What the user asked for, in the user's terms: the frequency on display,
+/// which under a converter offset is not the tuner's, and the rate as the
+/// status bar writes it.
+fn refused(request: Request) -> String {
+    match request {
+        Request::Frequency { display_hz, .. } => megahertz(display_hz),
+        Request::Rate { hz, .. } => format!("{RATE_REFUSED} to {:.1} Msps", hz / SPS_PER_MSPS),
     }
 }
 
@@ -266,6 +274,16 @@ mod tests {
     const STALL: &str = "endpoint stalled";
     /// A frequency inside the tuner's range.
     const TUNED_HZ: u32 = 100_000_000;
+    /// The R2's first rate.
+    const RATE_HZ: f64 = 10_000_000.0;
+
+    /// A request for `TUNED_HZ` without a converter.
+    fn tuned() -> Request {
+        Request::Frequency {
+            tuner_hz: TUNED_HZ,
+            display_hz: f64::from(TUNED_HZ),
+        }
+    }
     /// Every kind that the driver has, and the words of the four that the
     /// user can do something about.
     const KINDS: [(ErrorKind, Option<&str>); 12] = [
@@ -339,8 +357,8 @@ mod tests {
             step,
             error: stalled(),
         };
-        let refused = |setting| Failure::Refused {
-            setting,
+        let refused = |request| Failure::Refused {
+            request,
             error: stalled(),
         };
         let select = Failure::Select {
@@ -360,8 +378,11 @@ mod tests {
             tune,
             Failure::GainSetup(ProgramError::MixerAgc(stalled())),
             Failure::Start(stalled()),
-            refused(Setting::Frequency(TUNED_HZ)),
-            refused(Setting::RateIndex(0)),
+            refused(tuned()),
+            refused(Request::Rate {
+                index: 0,
+                hz: RATE_HZ,
+            }),
             Failure::PowerOff(stalled()),
             Failure::Ended("Airspy RX ended. unplugged".to_owned()),
         ]
@@ -475,7 +496,7 @@ mod tests {
         );
         // A tune that the receiver refuses is still a failed tune.
         let tune = Failure::Refused {
-            setting: Setting::Frequency(TUNED_HZ),
+            request: tuned(),
             error: stalled(),
         };
         assert!(matches!(

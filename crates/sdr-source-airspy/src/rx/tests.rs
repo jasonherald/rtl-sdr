@@ -225,7 +225,27 @@ impl Receiver for Mock {
     }
     fn select_rate(&mut self, index: u32) -> Result<u32, Error> {
         self.written(Setting::RateIndex(index))?;
-        Ok(if index == 0 { 10_000_000 } else { 2_500_000 })
+        Ok(rate_of(index))
+    }
+}
+
+/// The mock's rate table, in the order in which the R2 lists its rates.
+fn rate_of(index: u32) -> u32 {
+    if index == 0 { 10_000_000 } else { 2_500_000 }
+}
+
+/// The request that sends `setting`, as a user without a converter makes
+/// it: the frequency on display is the tuner's.
+fn asked(setting: Setting) -> Request {
+    match setting {
+        Setting::Frequency(tuner_hz) => Request::Frequency {
+            tuner_hz,
+            display_hz: f64::from(tuner_hz),
+        },
+        Setting::RateIndex(index) => Request::Rate {
+            index,
+            hz: f64::from(rate_of(index)),
+        },
     }
 }
 
@@ -327,7 +347,8 @@ fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
     let (mut device, mut slot) = pending();
     device.ending = Ending::of(RxStopReason::Transfer(TransferError::Stall));
     device.end_run();
-    let error = Stream::change(&mut slot, &mut device, unchanged, unchanged).expect_err("ended");
+    let error = Stream::change(&mut slot, &mut device, asked(unchanged), asked(unchanged))
+        .expect_err("ended");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, .. } if tune.contains("stalled")),
         "{error}"
@@ -338,7 +359,8 @@ fn no_op_requires_a_live_driver_and_callback_even_with_buffered_samples() {
     // not recorded that yet. The tune says why all the same.
     let (mut device, mut slot) = pending();
     assert!(!device.callbacks[0](&Samples::Int16(&[1, 2]), 0));
-    let error = Stream::change(&mut slot, &mut device, unchanged, unchanged).expect_err("ended");
+    let error = Stream::change(&mut slot, &mut device, asked(unchanged), asked(unchanged))
+        .expect_err("ended");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, .. }
             if tune == "Airspy RX ended. unexpected sample format"),
