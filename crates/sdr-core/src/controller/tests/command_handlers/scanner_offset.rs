@@ -84,6 +84,34 @@ fn accepted_hop_clears_the_mixer_and_echoes_zero_before_the_channel() {
     }
 }
 
+/// A hop to a channel of another mode can change the frontend decimation,
+/// and with it the rate that the status bar shows (#1064). The channel of
+/// `start_scan` is NFM.
+#[test]
+fn scanner_mode_hop_publishes_the_effective_rate() {
+    /// The frontend decimation of NFM at the rate of `start_scan`.
+    const NFM_DECIMATION: f64 = 32.0;
+    let wideband = start_scan(SourceType::Airspy, DemodMode::Wfm, 0.0, false);
+    let (state, events) = &wideband;
+    assert_eq!(state.radio.current_mode(), DemodMode::Nfm);
+    let narrowband_rate = state.frontend.effective_sample_rate();
+    assert_eq!(
+        narrowband_rate,
+        state.sample_rate / NFM_DECIMATION,
+        "the hop changed it"
+    );
+    assert_eq!(rates_reported(events), [narrowband_rate]);
+
+    // Within one mode nothing changes. RAW is another mode, with the
+    // ratio of NFM.
+    for same_rate in [DemodMode::Nfm, DemodMode::Raw] {
+        let (state, events) = start_scan(SourceType::Airspy, same_rate, 0.0, false);
+        assert_eq!(state.radio.current_mode(), DemodMode::Nfm);
+        let reports = rates_reported(&events);
+        assert!(reports.is_empty(), "{same_rate:?}: {reports:?}");
+    }
+}
+
 #[test]
 fn already_centered_hop_does_not_emit_a_redundant_offset() {
     let (state, events) = start_scan(SourceType::Airspy, DemodMode::Nfm, 0.0, false);
@@ -112,6 +140,10 @@ fn rejected_hop_keeps_the_previous_center_and_offset() {
             DspToUi::VfoOffsetAdjusted(_)
                 | DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
         )));
+        // The channel is NFM. The refused hop left the decimation of WFM
+        // in place, and reports no other rate (#1064).
+        let reports = rates_reported(&events);
+        assert!(reports.is_empty(), "{source:?}: {reports:?}");
     }
 }
 

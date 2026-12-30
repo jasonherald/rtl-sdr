@@ -277,6 +277,13 @@ fn start_puts_the_acars_lock_back_on_the_opened_receiver() {
         "the tap builds it at the live rate"
     );
     assert_eq!(acars_acks(&events), [], "{events:?}");
+    // The lock reports its rate, and the start reports again. The status
+    // bar and the spectrum keep the last of each (#1064).
+    assert_eq!(
+        last_report(&events),
+        Some((state.sample_rate, state.sample_rate)),
+        "{events:?}"
+    );
 }
 
 /// The receiver refuses the lock's rate once it is running. Start gives

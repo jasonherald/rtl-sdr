@@ -28,7 +28,7 @@ const MAX_DISPLAY_BINS: usize = 4096;
 const DB_GRID_LINE_COUNT: usize = 8;
 
 /// Number of vertical frequency grid lines.
-const FREQ_GRID_LINE_COUNT: usize = 10;
+pub(super) const FREQ_GRID_LINE_COUNT: usize = 10;
 
 /// Font size for axis labels in Cairo units.
 const LABEL_FONT_SIZE: f64 = 10.0;
@@ -38,6 +38,13 @@ const LABEL_COLOR: [f64; 4] = [0.6, 0.6, 0.6, 0.8];
 
 /// Top margin in pixels reserved for frequency labels.
 const FREQ_LABEL_TOP_MARGIN: f64 = 14.0;
+
+/// How far to the right of its grid line a frequency label starts.
+const FREQ_LABEL_LEFT_MARGIN_PX: f64 = 2.0;
+
+/// The least room between the end of one frequency label and the start of
+/// the next.
+const FREQ_LABEL_GAP_PX: f64 = 6.0;
 
 // Colors (RGBA, 0.0..1.0)
 /// Spectrum trace line color — accent blue.
@@ -459,8 +466,6 @@ impl FftPlotRenderer {
         cr.set_source_rgba(GRID_COLOR[0], GRID_COLOR[1], GRID_COLOR[2], GRID_COLOR[3]);
         cr.set_line_width(1.0);
 
-        let db_range = f64::from(max_db - min_db);
-
         // Horizontal dB grid lines.
         for i in 0..=DB_GRID_LINE_COUNT {
             let frac = i as f64 / DB_GRID_LINE_COUNT as f64;
@@ -497,25 +502,53 @@ impl FftPlotRenderer {
             LABEL_COLOR[3],
         );
 
-        // Frequency labels at the top of each vertical grid line.
-        for (freq_hz, label) in &grid_lines {
-            let frac = (freq_hz - abs_start) / display_span;
-            let x = w * frac;
-            cr.move_to(x + 2.0, FREQ_LABEL_TOP_MARGIN - 2.0);
-            cr.show_text(label).ok();
-        }
+        Self::draw_frequency_labels(cr, &grid_lines, abs_start..abs_end, w / display_span);
+        Self::draw_db_labels(cr, h, min_db, max_db);
+    }
 
-        // dB labels at each horizontal grid line.
-        if db_range > 0.0 {
-            for i in 0..=DB_GRID_LINE_COUNT {
-                let frac = i as f64 / DB_GRID_LINE_COUNT as f64;
-                let y = h * frac;
-                // frac 0 = top = max_db, frac 1 = bottom = min_db.
-                let db_val = f64::from(max_db) - frac * db_range;
-                let label = format!("{db_val:.0} dB");
-                cr.move_to(2.0, y - 2.0);
-                cr.show_text(&label).ok();
-            }
+    /// Draw the level of each horizontal grid line at the left edge.
+    #[allow(clippy::cast_precision_loss)]
+    fn draw_db_labels(cr: &cairo::Context, h: f64, min_db: f32, max_db: f32) {
+        let db_range = f64::from(max_db - min_db);
+        if db_range <= 0.0 {
+            return;
+        }
+        for i in 0..=DB_GRID_LINE_COUNT {
+            let frac = i as f64 / DB_GRID_LINE_COUNT as f64;
+            let y = h * frac;
+            // frac 0 = top = max_db, frac 1 = bottom = min_db.
+            let db_val = f64::from(max_db) - frac * db_range;
+            let label = format!("{db_val:.0} dB");
+            cr.move_to(2.0, y - 2.0);
+            cr.show_text(&label).ok();
+        }
+    }
+
+    /// Draw the labels of the vertical grid lines along the top, on a plot
+    /// that shows the frequencies of `shown_hz` and gives each hertz
+    /// `px_per_hz`.
+    ///
+    /// A narrow plot has no room for a label at every line, so it labels
+    /// the lines that [`frequency_axis::lines_to_label`] chooses.
+    fn draw_frequency_labels(
+        cr: &cairo::Context,
+        grid_lines: &[(f64, String)],
+        shown_hz: std::ops::Range<f64>,
+        px_per_hz: f64,
+    ) {
+        // The labels of one axis share a format, and differ little in width.
+        let widest = grid_lines
+            .iter()
+            .filter_map(|(_, label)| cr.text_extents(label).ok())
+            .map(|extents| extents.x_advance())
+            .fold(0.0, f64::max);
+        let room = widest + FREQ_LABEL_GAP_PX;
+        for (freq_hz, label) in
+            frequency_axis::lines_to_label(grid_lines, shown_hz.end, px_per_hz, room)
+        {
+            let x = (freq_hz - shown_hz.start) * px_per_hz;
+            cr.move_to(x + FREQ_LABEL_LEFT_MARGIN_PX, FREQ_LABEL_TOP_MARGIN - 2.0);
+            cr.show_text(label).ok();
         }
     }
 
@@ -578,135 +611,4 @@ impl FftPlotRenderer {
 
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
-mod tests {
-    use super::*;
-
-    /// Reference scenario: scanner channels span 144–148 MHz
-    /// (4 MHz wide), active channel sits at 146 MHz with a
-    /// 250 kHz FFT. The active centre should land at exactly
-    /// the middle of an 800 px-wide canvas (50% in, 400 px).
-    #[test]
-    fn bin_to_locked_x_centres_active_channel() {
-        let n_bins = 1024;
-        let full_bw = 250_000.0;
-        let active_hz = 146_000_000.0;
-        let axis_min = 144_000_000.0;
-        let axis_max = 148_000_000.0;
-        let w = 800.0;
-
-        // The mid-bin (n_bins/2) corresponds to bin_freq_relative = 0,
-        // i.e. exactly at active_channel_hz. For odd offsets the
-        // bin numbering means the closest "centre bin" is
-        // n_bins/2; check that one.
-        let mid_bin = n_bins / 2;
-        let x = bin_to_locked_x(mid_bin, n_bins, full_bw, active_hz, axis_min, axis_max, w);
-        // Expected: w * (146M - 144M) / (148M - 144M) = w * 0.5 = 400.0
-        // Mid-bin is one bin above true centre because of the
-        // (i / (n-1)) projection — small offset, well within
-        // 1 px on an 800 px canvas.
-        assert!((x - 400.0).abs() < 1.0, "expected ~400.0, got {x}");
-    }
-
-    /// Endpoint behaviour: bin 0 must land at the leading edge
-    /// of the active channel's slice (active - bw/2), and the
-    /// final bin must land at the trailing edge (active + bw/2).
-    #[test]
-    fn bin_to_locked_x_endpoints_align_with_channel_edges() {
-        let n_bins = 1024;
-        let full_bw = 250_000.0;
-        let active_hz = 146_000_000.0;
-        let axis_min = 144_000_000.0;
-        let axis_max = 148_000_000.0;
-        let w = 800.0;
-
-        // bin 0 → active - bw/2 = 145.875 MHz → x = 800 * (145.875M - 144M) / 4M = 375.0
-        let x_first = bin_to_locked_x(0, n_bins, full_bw, active_hz, axis_min, axis_max, w);
-        assert!(
-            (x_first - 375.0).abs() < 0.1,
-            "expected ~375.0 for bin 0, got {x_first}",
-        );
-
-        // bin n-1 → active + bw/2 = 146.125 MHz → x = 800 * (146.125M - 144M) / 4M = 425.0
-        let x_last = bin_to_locked_x(
-            n_bins - 1,
-            n_bins,
-            full_bw,
-            active_hz,
-            axis_min,
-            axis_max,
-            w,
-        );
-        assert!(
-            (x_last - 425.0).abs() < 0.1,
-            "expected ~425.0 for last bin, got {x_last}",
-        );
-    }
-
-    /// Active channel near the lower edge of the locked range.
-    /// Verifies the active slice can land at the leading edge
-    /// of the canvas (left side) without going negative.
-    #[test]
-    fn bin_to_locked_x_handles_active_at_lower_edge() {
-        let n_bins = 1024;
-        let full_bw = 250_000.0;
-        let active_hz = 144_125_000.0; // active - bw/2 = axis_min
-        let axis_min = 144_000_000.0;
-        let axis_max = 148_000_000.0;
-        let w = 800.0;
-
-        let x_first = bin_to_locked_x(0, n_bins, full_bw, active_hz, axis_min, axis_max, w);
-        assert!(x_first.abs() < 0.1, "expected ~0.0, got {x_first}");
-    }
-
-    /// Degenerate input: zero-width axis. Helper must not divide
-    /// by zero; returning 0.0 is fine because the caller's
-    /// drawing code clips degenerate dimensions anyway.
-    #[test]
-    fn bin_to_locked_x_zero_span_returns_zero() {
-        let x = bin_to_locked_x(
-            100,
-            1024,
-            250_000.0,
-            146_000_000.0,
-            146_000_000.0,
-            146_000_000.0,
-            800.0,
-        );
-        assert_eq!(x, 0.0);
-    }
-
-    /// Single-bin input: avoid div-by-zero on `(n-1)` in the
-    /// projection. Returns the expected first-bin position
-    /// (active - bw/2).
-    #[test]
-    fn bin_to_locked_x_single_bin_does_not_panic() {
-        let x = bin_to_locked_x(
-            0,
-            1,
-            250_000.0,
-            146_000_000.0,
-            144_000_000.0,
-            148_000_000.0,
-            800.0,
-        );
-        // active - bw/2 = 145.875 MHz → x = 800 * (145.875M - 144M) / 4M = 375.0
-        assert!((x - 375.0).abs() < 0.1, "expected ~375.0, got {x}");
-    }
-
-    /// The max-pool bucketing must match the waterfall's `downsample_to`
-    /// exactly (overlapping buckets via `.ceil()`), or the FFT trace and the
-    /// waterfall disagree on the final bin once the FFT is wider than
-    /// `MAX_DISPLAY_BINS`. 7 bins -> 3: ratio 2.333, buckets [0..3), [2..5),
-    /// [4..7). Without `.ceil()` the buckets would be [0..2), [2..4), [4..6),
-    /// dropping bins 6 (and the peak that lives there).
-    #[test]
-    fn max_pool_non_divisible_covers_all_bins() {
-        let data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
-        let mut buf = Vec::new();
-        max_pool_to(&data, &mut buf, 3);
-        assert_eq!(buf.len(), 3);
-        assert_eq!(buf[0], 3.0); // max(1, 2, 3)
-        assert_eq!(buf[1], 5.0); // max(3, 4, 5)
-        assert_eq!(buf[2], 7.0); // max(5, 6, 7) — final bin covered
-    }
-}
+mod tests;

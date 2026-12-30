@@ -73,6 +73,18 @@ fn last_report(events: &[DspToUi]) -> Option<(f64, f64)> {
     Some((rate, span))
 }
 
+/// Every effective rate the UI was told in `events`, in order. The status
+/// bar shows the last one (#1064).
+fn rates_reported(events: &[DspToUi]) -> Vec<f64> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            DspToUi::SampleRateChanged(hz) => Some(*hz),
+            _ => None,
+        })
+        .collect()
+}
+
 fn test_pre_lock_snapshot() -> crate::acars_airband_lock::PreLockSnapshot {
     crate::acars_airband_lock::PreLockSnapshot {
         source_rate_hz: 2_400_000.0,

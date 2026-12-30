@@ -131,7 +131,9 @@ pub(in crate::controller) fn rebuild_vfo_echoing(
 /// Tell the UI the effective rate (the source rate after the frontend's
 /// decimation) and the span the spectrum now covers. Call it after every
 /// change to the source rate or the frontend decimation, once the frontend
-/// is rebuilt.
+/// is rebuilt, and after every start. A scanner hop to another mode is the
+/// one exception: it changes only the decimation, and reports only the
+/// rate.
 ///
 /// The FFT covers the raw source rate, and each frame is stamped with it.
 /// The UI drops every frame whose span differs from the last

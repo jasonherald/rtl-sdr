@@ -986,7 +986,8 @@ fn on_error(ctx: &DspEventCtx, err_msg: &str) {
 /// the 50-NLOC gate (#817).
 fn on_sample_rate_changed(ctx: &DspEventCtx, rate: f64) {
     let DspEventCtx { status_bar, .. } = ctx;
-    tracing::info!(effective_sample_rate = rate, "sample rate changed");
+    // A scan over channels of different modes sends this at each hop.
+    tracing::debug!(effective_sample_rate = rate, "sample rate changed");
     status_bar.update_sample_rate(rate);
 }
 

@@ -278,6 +278,10 @@ fn tune_scanner_channel(
         tune_scanner_source(source, live_rtl, dsp_tx, freq)?;
         if let Some(apply) = decimation {
             apply();
+            // The frontend's rate from here on, which the status bar
+            // shows. The span is the source's rate, and a hop leaves that
+            // alone (#1064).
+            let _ = dsp_tx.send(DspToUi::SampleRateChanged(rate));
         }
         apply_mode();
         state.channel.vfo = Some(vfo);
