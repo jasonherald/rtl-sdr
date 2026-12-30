@@ -32,7 +32,7 @@ fn live_bias_on_is_refused_after_the_unit_selection_changed() -> Result<(), Sour
     let radio = SimulatedRadio::r2();
     let mut source = playing_named(&radio)?;
     // The selection applies to the next start. This session has the old unit.
-    source.set_device_serial(Some(radio.serial() + 1));
+    source.set_device_serial(Some(unit(radio.serial() + 1)));
     let error = source.set_bias_tee(true).expect_err("another unit");
     assert!(
         matches!(&error, SourceError::InvalidParameter(why) if why.contains("selection changed")),

@@ -4,6 +4,7 @@
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
 use sdr_source_airspy::{format_device_serial, parse_device_serial};
+use std::num::NonZeroU64;
 
 use super::{AppState, Rc, SidebarPanels, adw, sidebar::source_panel as panel};
 use crate::messages::{AirspyUnit, BiasTeeStatus, SourceType, UiToDsp};
@@ -134,10 +135,12 @@ fn choices(target: AirspyUnit, scan: Option<&[u64]>) -> (Vec<String>, u32, &'sta
         *counts.entry(sn).or_default() += 1;
     }
     for &sn in serials {
-        if sn == 0 || counts.get(&sn) != Some(&1) {
+        // A unit that reports no serial, or one that another unit reports
+        // too, cannot be selected by it.
+        let Some(unit) = NonZeroU64::new(sn).filter(|_| counts.get(&sn) == Some(&1)) else {
             continue;
-        }
-        if target == AirspyUnit::Serial(sn) {
+        };
+        if target == AirspyUnit::Serial(unit) {
             selected = Some(labels.len());
         }
         labels.push(format_device_serial(sn));
@@ -158,12 +161,12 @@ fn choices(target: AirspyUnit, scan: Option<&[u64]>) -> (Vec<String>, u32, &'sta
         }
         AirspyUnit::Serial(sn) => selected.unwrap_or_else(|| {
             hint = "Reconnect and refresh, or explicitly choose a different unit.";
-            let reason = if serials.contains(&sn) {
+            let reason = if serials.contains(&sn.get()) {
                 "ambiguous"
             } else {
                 "unavailable"
             };
-            labels.push(format!("{} ({reason})", format_device_serial(sn)));
+            labels.push(format!("{} ({reason})", format_device_serial(sn.get())));
             labels.len() - 1
         }),
     };

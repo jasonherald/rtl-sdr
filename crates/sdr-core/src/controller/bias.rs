@@ -60,17 +60,14 @@ impl Power {
     }
 
     fn requested(&self, unit: AirspyUnit) -> bool {
-        matches!(unit, AirspyUnit::Serial(sn) if sn != 0 && self.preferences.airspy.contains(&sn))
+        matches!(unit, AirspyUnit::Serial(sn) if self.preferences.airspy.contains(&sn))
     }
 }
 
 /// Configure intent before RX. `AirspySource` verifies the board before
 /// applying it. A corrupt saved selection must never open a wildcard.
 pub(super) fn prepare_airspy(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
-    if matches!(
-        state.airspy_unit,
-        AirspyUnit::Invalid | AirspyUnit::Serial(0)
-    ) {
+    if state.airspy_unit == AirspyUnit::Invalid {
         return Err(
             "Invalid saved Airspy serial. Choose an Airspy Unit or First available.".into(),
         );
@@ -201,7 +198,7 @@ fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool
     let unit = state.airspy_unit;
     let result = match (state.source.as_mut(), unit) {
         (Some(source), _) if state.bias.live_unit == Some(unit) => source.set_bias_tee(enabled),
-        (None, AirspyUnit::Serial(sn)) if sn != 0 => Ok(()),
+        (None, AirspyUnit::Serial(_)) => Ok(()),
         _ => {
             let _ = tx.send(DspToUi::Error(
                 "Select a specific Airspy or start playback first.".into(),

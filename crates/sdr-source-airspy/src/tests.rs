@@ -12,6 +12,11 @@ use super::*;
 pub(crate) mod logged;
 mod simulated;
 
+/// The serial of a selected unit. Zero is not one, and no test can pass it.
+pub(crate) fn unit(serial: u64) -> NonZeroU64 {
+    NonZeroU64::new(serial).expect("a nonzero serial")
+}
+
 /// Fixture rates mirroring the R2 firmware table (IQ, Hz).
 const R2_RATES: &[f64] = &[2_500_000.0, 10_000_000.0];
 
@@ -117,7 +122,7 @@ fn dispatches_are_remembered_without_a_device() {
     // Gain / mode / bias dispatched before Play must be replayed by
     // the next start() rather than dropped (#626 regression class).
     let mut source = AirspySource::new();
-    source.set_device_serial(Some(42));
+    source.set_device_serial(Some(unit(42)));
     source.set_gain(70).expect("set_gain stores when closed");
     source
         .set_gain_mode(false)
@@ -319,8 +324,8 @@ fn device_serial_dispatch_is_remembered_when_closed() {
     // Selection takes effect at the next start(); with no device open
     // the choice must be stored, not dropped.
     let mut source = AirspySource::new();
-    source.set_device_serial(Some(0x1A2B_3C4D_5E6F_7788));
-    assert_eq!(source.device_serial(), Some(0x1A2B_3C4D_5E6F_7788));
+    source.set_device_serial(Some(unit(0x1A2B_3C4D_5E6F_7788)));
+    assert_eq!(source.device_serial(), Some(unit(0x1A2B_3C4D_5E6F_7788)));
     source.set_device_serial(None);
     assert_eq!(source.device_serial(), None);
 }
@@ -340,10 +345,10 @@ fn serial_formats_as_upper_hex() {
 fn serial_parse_round_trips_format() {
     assert_eq!(
         parse_device_serial("1A2B3C4D5E6F7788"),
-        Some(0x1A2B_3C4D_5E6F_7788)
+        Some(unit(0x1A2B_3C4D_5E6F_7788))
     );
     // Lowercase input is accepted (hand-edited configs).
-    assert_eq!(parse_device_serial("000000000000002a"), Some(0x2A));
+    assert_eq!(parse_device_serial("000000000000002a"), Some(unit(0x2A)));
     for invalid in [
         "2a",
         "+123",
@@ -362,21 +367,24 @@ fn serial_parse_round_trips_format() {
 fn bias_request_cannot_follow_a_changed_or_unknown_serial() {
     let mut source = AirspySource::new();
     assert!(source.set_bias_tee(true).is_err());
-    source.set_device_serial(Some(1));
+    source.set_device_serial(Some(unit(1)));
     source
         .set_bias_tee(true)
         .expect("remember selected receiver");
-    source.set_device_serial(Some(2));
+    source.set_device_serial(Some(unit(2)));
     assert!(!source.bias_tee);
-    source.set_device_serial(Some(0));
+    // Back to no selected unit. A zero serial cannot be passed at all.
+    source.set_device_serial(None);
     assert!(source.set_bias_tee(true).is_err());
     assert!(!source.bias_tee);
 }
 
 mod power {
     use super::bias::{BiasDevice, Session};
+    use super::unit;
     use libairspy_rs::{Error, TransferError};
     use std::cell::{Cell, RefCell};
+    use std::num::NonZeroU64;
 
     /// What the user reads for the failure that the mock gives each
     /// request: bias-T ON stalls, bias-T OFF faults, and the stop finds the
@@ -438,7 +446,7 @@ mod power {
                 fail_on,
                 ..Mock::default()
             };
-            let mut session = Session::new(&mock, Some(42));
+            let mut session = Session::new(&mock, Some(unit(42)));
             assert_eq!(session.set_bias(true).is_err(), fail_on);
             if fail_on {
                 assert_eq!(*mock.calls.borrow(), ["ON", "OFF"]);
@@ -484,17 +492,17 @@ mod power {
     fn named_open_never_falls_back_to_first_available() {
         let mock = Mock::default();
         let asked = RefCell::new(Vec::new());
-        let only_first = |selected: Option<u64>| {
+        let only_first = |selected: Option<NonZeroU64>| {
             asked.borrow_mut().push(selected);
             match selected {
                 None => Ok(&mock),
                 Some(_) => Err(super::SourceError::OpenFailed("ambiguous".into())),
             }
         };
-        assert!(Session::open(Some(42), only_first).is_err());
-        // Zero is a wildcard on some driver paths. It never reaches the opener.
-        assert!(Session::open(Some(0), only_first).is_err());
-        assert_eq!(*asked.borrow(), [Some(42)]);
+        assert!(Session::open(Some(unit(42)), only_first).is_err());
+        // Zero is a wildcard on some driver paths. The serial's type keeps
+        // it from the opener: `parse_device_serial` is where it is refused.
+        assert_eq!(*asked.borrow(), [Some(unit(42))]);
         assert!(mock.calls.borrow().is_empty());
         let session = Session::open(None, only_first).expect("explicit wildcard");
         assert!(session.serial.is_none());
@@ -508,7 +516,7 @@ mod power {
                 fail_rx: true,
                 ..Mock::default()
             };
-            let result = Session::new(&mock, Some(42)).start(
+            let result = Session::new(&mock, Some(unit(42))).start(
                 true,
                 |_| {
                     if failure == "configure" {
@@ -540,8 +548,8 @@ mod power {
     fn pre_rx_errors_clean_up_the_claimed_handle() {
         for fail_config in [false, true] {
             let mock = Mock::default();
-            let session = Session::open(Some(42), |selected| {
-                assert_eq!(selected, Some(42));
+            let session = Session::open(Some(unit(42)), |selected| {
+                assert_eq!(selected, Some(unit(42)));
                 Ok(&mock)
             })
             .expect("verified");

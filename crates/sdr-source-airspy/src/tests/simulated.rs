@@ -41,10 +41,9 @@ fn closed(radio: &SimulatedRadio) -> AirspySource {
     let radio = radio.clone();
     AirspySource {
         opener: Box::new(move |selected| match selected {
-            Some(serial) if serial != radio.serial() => Err(SourceError::OpenFailed(format!(
-                "no Airspy {}",
-                format_device_serial(serial)
-            ))),
+            Some(serial) if serial.get() != radio.serial() => Err(SourceError::OpenFailed(
+                format!("no Airspy {}", format_device_serial(serial.get())),
+            )),
             _ => Ok(radio.open()),
         }),
         ..AirspySource::new()
@@ -54,7 +53,7 @@ fn closed(radio: &SimulatedRadio) -> AirspySource {
 /// A closed source with this radio selected by its serial, as bias-T needs.
 fn named(radio: &SimulatedRadio) -> AirspySource {
     let mut source = closed(radio);
-    source.set_device_serial(Some(radio.serial()));
+    source.set_device_serial(Some(unit(radio.serial())));
     source
 }
 

@@ -21,6 +21,11 @@ mod wefax_handoff;
 mod wefax_tune;
 mod wideband_taps;
 
+/// The serial of a selected Airspy. Zero is not one, and no test can pass it.
+fn airspy_serial(number: u64) -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(number).expect("a nonzero serial")
+}
+
 fn error_messages(rx: &mpsc::Receiver<DspToUi>) -> Vec<String> {
     let mut out = Vec::new();
     while let Ok(ev) = rx.try_recv() {

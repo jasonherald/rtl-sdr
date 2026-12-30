@@ -167,6 +167,7 @@ pub(super) fn tray_quit_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::airspy_serial;
 
     fn wait_for_enabled(
         events: &std::sync::mpsc::Receiver<crate::messages::DspToUi>,
@@ -245,7 +246,7 @@ mod tests {
         let defaults = serde_json::json!({});
         let config = Arc::new(ConfigManager::load(&path, &defaults).expect("config"));
         let mut prefs = BiasPreferences {
-            airspy: [42, 43].into(),
+            airspy: [42, 43].map(airspy_serial).into(),
             rtl: ["A".into()].into(),
         };
         save_bias_preferences(&config, &prefs);
@@ -260,7 +261,9 @@ mod tests {
             })
             .expect("source");
         sender
-            .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(42)))
+            .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(airspy_serial(
+                42,
+            ))))
             .expect("unit");
         sender
             .send(UiToDsp::RestoreBiasPreferences(prefs.clone()))
@@ -268,7 +271,9 @@ mod tests {
         let receiver = wait_for_enabled(&events);
         // Invalidate the displayed generation before the OFF reaches the DSP.
         sender
-            .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(43)))
+            .send(UiToDsp::SetAirspyUnit(AirspyUnit::Serial(airspy_serial(
+                43,
+            ))))
             .expect("switch");
         sender
             .send(UiToDsp::SetBiasTee {
@@ -279,7 +284,7 @@ mod tests {
         // Keep the command sender alive and deliberately do not drain the event.
         assert!(shutdown_and_flush(&engine, &config, &events).is_none());
         let reopened = Arc::new(ConfigManager::load(&path, &defaults).expect("reload"));
-        prefs.airspy.remove(&42);
+        prefs.airspy.remove(&airspy_serial(42));
         assert_eq!(load_bias_preferences(&reopened), prefs);
     }
 
@@ -294,12 +299,15 @@ mod tests {
         let defaults = serde_json::json!({});
         let config = Arc::new(ConfigManager::load(&path, &defaults).expect("load quit settings"));
         let mut report = crate::messages::ShutdownReport::default();
-        report.preferences.airspy.insert(43);
+        report.preferences.airspy.insert(airspy_serial(43));
         let failure = "Airspy 000000000000002A shutdown failed. Bias-T OFF unconfirmed.";
         report.release_failures.insert(failure.into());
         let warning = persist_shutdown(Ok(report), &config, std::iter::empty()).expect("warning");
         let reopened = Arc::new(ConfigManager::load(&path, &defaults).expect("load quit settings"));
-        assert_eq!(load_bias_preferences(&reopened).airspy, [43].into());
+        assert_eq!(
+            load_bias_preferences(&reopened).airspy,
+            [airspy_serial(43)].into()
+        );
         let parent = gtk4::Window::new();
         warn_before_close(&parent, &warning);
         let dialog = gtk4::Window::list_toplevels()

@@ -40,8 +40,8 @@ fn airspy_pre_start_respects_agc_auto() {
 fn airspy_replay_applies_persisted_bias_tee() {
     let (dsp_tx, rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.airspy_unit = crate::messages::AirspyUnit::Serial(123);
-    state.bias.preferences.airspy.insert(123);
+    state.airspy_unit = crate::messages::AirspyUnit::Serial(airspy_serial(123));
+    state.bias.preferences.airspy.insert(airspy_serial(123));
     let mut source = RecordingSource::default();
     let bias = std::sync::Arc::clone(&source.bias);
     super::super::bias::prepare_airspy(&state, &mut source).unwrap();
@@ -162,11 +162,11 @@ fn handle_command_routes_set_airspy_device_serial() {
     handle_command(
         &mut state,
         &dsp_tx,
-        UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(SERIAL)),
+        UiToDsp::SetAirspyUnit(crate::messages::AirspyUnit::Serial(airspy_serial(SERIAL))),
     );
     assert_eq!(
         state.airspy_unit,
-        crate::messages::AirspyUnit::Serial(SERIAL)
+        crate::messages::AirspyUnit::Serial(airspy_serial(SERIAL))
     );
     handle_command(
         &mut state,

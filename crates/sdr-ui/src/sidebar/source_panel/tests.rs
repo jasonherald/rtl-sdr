@@ -9,6 +9,7 @@ use std::time::Duration;
 // directly. Same pattern as PR #880's `server/tests/mod.rs`.
 use std::sync::Arc;
 
+use crate::test_util::airspy_serial;
 use sdr_config::ConfigManager;
 
 /// Fixed Unix timestamp used in the favorites round-trip test
@@ -447,11 +448,11 @@ fn bias_preferences_round_trip_separately_for_each_receiver() {
     let config = make_config();
     let mut saved = crate::messages::BiasPreferences {
         rtl: ["usb-rtl".into(), "other".into()].into(),
-        airspy: [1, u64::MAX].into(),
+        airspy: [1, u64::MAX].map(airspy_serial).into(),
     };
     save_bias_preferences(&config, &saved);
     assert_eq!(load_bias_preferences(&config), saved);
-    saved.airspy.remove(&1);
+    saved.airspy.remove(&airspy_serial(1));
     saved.rtl.remove("other");
     save_bias_preferences(&config, &saved);
     assert_eq!(load_bias_preferences(&config), saved);
@@ -789,10 +790,10 @@ fn airspy_serial_round_trips_and_defaults_to_first_available() {
         load_airspy_unit(&config),
         crate::messages::AirspyUnit::FirstAvailable
     );
-    save_airspy_serial(&config, Some(0x1A2B_3C4D_5E6F_7788));
+    save_airspy_serial(&config, Some(airspy_serial(0x1A2B_3C4D_5E6F_7788)));
     assert_eq!(
         load_airspy_unit(&config),
-        crate::messages::AirspyUnit::Serial(0x1A2B_3C4D_5E6F_7788)
+        crate::messages::AirspyUnit::Serial(airspy_serial(0x1A2B_3C4D_5E6F_7788))
     );
     // Clearing back to "first available" persists as empty.
     save_airspy_serial(&config, None);
@@ -817,7 +818,10 @@ fn invalid_airspy_serial_does_not_authorize_a_wildcard_open() {
         assert_eq!(load_airspy_unit(&config), AirspyUnit::Invalid);
     }
     config.write(|v| v[KEY_AIRSPY_SERIAL] = serde_json::json!("00000000000000af"));
-    assert_eq!(load_airspy_unit(&config), AirspyUnit::Serial(0xaf));
+    assert_eq!(
+        load_airspy_unit(&config),
+        AirspyUnit::Serial(airspy_serial(0xaf))
+    );
 }
 
 #[test]
