@@ -172,7 +172,7 @@ pub(in crate::controller) fn auto_decimation_ratio(sample_rate: f64, if_rate: f6
 ///
 /// A ratio is a choice for one rate. At another rate it gives another
 /// effective rate, which can lie below the one the demodulator needs. So
-/// a decoder lock that puts back the ratio it found does so only at the
+/// a decoder lock that puts back the ratio it saved does so only at the
 /// rate the ratio was chosen for (#1075).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::controller) struct PriorDecimation {
@@ -199,7 +199,7 @@ impl PriorDecimation {
 pub(in crate::controller) enum LockDecimation {
     /// The lock's own ratio, at whatever rate the receiver gives.
     Forced(u32),
-    /// The ratio from before the lock, for the way back.
+    /// The ratio that the lock saved, for the way back.
     Restored(PriorDecimation),
 }
 
