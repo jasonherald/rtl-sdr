@@ -1,0 +1,244 @@
+//! The whole text of each error that carries a driver error out of the
+//! adapter through one of its device seams (#1095). The driver's own
+//! wording, with its C constant, is part of these texts for as long as the
+//! adapter passes it on unchanged.
+use super::*;
+use crate::gain::{GainDevice, GainState, Profile};
+use libairspy_rs::Device;
+
+const PLAYING_HZ: u32 = 100_000_000;
+const OTHER_HZ: u32 = 107_000_000;
+/// Index 0 of the R2's rate table. The receiver starts at index 1.
+const OTHER_RATE_HZ: f64 = 10_000_000.0;
+/// Linearity step 0.
+const OTHER_STEP_TENTHS: i32 = 0;
+
+/// What the driver prints for a request that the radio stalled, and for
+/// one that it failed.
+const STALL: &str = "AIRSPY_ERROR_LIBUSB (-1000): endpoint stalled";
+const FAULT: &str = "AIRSPY_ERROR_LIBUSB (-1000): hardware fault or protocol violation";
+/// The start of the report of a stop, after the receiver was unplugged
+/// and its stream ended.
+const UNPLUGGED: &str = "read failed: Airspy RX ended. USB device disconnected. Reconnect the \
+                         Airspy. Airspy RX shutdown failed";
+
+/// Fail the next `count` requests of one command with a stall.
+fn stall(radio: &SimulatedRadio, command: Command, count: usize) {
+    for _ in 0..count {
+        radio.fail_next(command, TransferError::Stall);
+    }
+}
+
+fn playing(radio: &SimulatedRadio) -> Result<AirspySource, SourceError> {
+    super::playing(radio, f64::from(PLAYING_HZ))
+}
+
+fn text<T>(result: Result<T, SourceError>) -> String {
+    match result {
+        Ok(_) => "no error".to_owned(),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// The driver's handle, with a stall armed just before one of the two AGC
+/// loops is switched on. A preset switches both loops off first, so
+/// `fail_next` alone cannot reach the request that switches one on.
+struct StallsAtAgc<'a> {
+    device: Device,
+    radio: &'a SimulatedRadio,
+    loop_command: Command,
+}
+
+impl StallsAtAgc<'_> {
+    fn arm(&self, command: Command) {
+        if self.loop_command == command {
+            stall(self.radio, command, 1);
+        }
+    }
+}
+
+impl GainDevice for StallsAtAgc<'_> {
+    fn linearity(&self, step: u8) -> Result<(), String> {
+        self.device.linearity(step)
+    }
+    fn enable_lna_agc(&self) -> Result<(), String> {
+        self.arm(Command::SetLnaAgc);
+        self.device.enable_lna_agc()
+    }
+    fn enable_mixer_agc(&self) -> Result<(), String> {
+        self.arm(Command::SetMixerAgc);
+        self.device.enable_mixer_agc()
+    }
+}
+
+/// A change from manual to automatic gain whose request to switch one loop
+/// on stalls. The previous preset is then restored.
+fn agc_refused(loop_command: Command) -> String {
+    let radio = SimulatedRadio::r2();
+    let device = StallsAtAgc {
+        device: radio.open(),
+        radio: &radio,
+        loop_command,
+    };
+    let manual = Profile::default();
+    let mut gain = GainState {
+        preference: manual,
+        confirmed: Some(manual),
+    };
+    let automatic = Profile {
+        manual: false,
+        ..manual
+    };
+    text(gain.update(Some(&device), automatic))
+}
+
+#[test]
+fn gain_errors_name_the_stage_and_carry_the_drivers_text() -> Result<(), SourceError> {
+    let step = Profile::default().step;
+
+    // The last stage of the new preset stalls. The old preset is restored.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetLnaGain, 1);
+    assert_eq!(
+        text(source.set_gain(OTHER_STEP_TENTHS)),
+        format!("invalid parameter: linearity step 0: {STALL}. Previous Airspy gain restored")
+    );
+
+    // The same stage stalls again while the old preset is restored.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetLnaGain, 2);
+    assert_eq!(
+        text(source.set_gain(OTHER_STEP_TENTHS)),
+        format!(
+            "Gain update failed (linearity step 0: {STALL}). Restoring the previous gain \
+             also failed (linearity step {step}: {STALL})"
+        )
+    );
+
+    assert_eq!(
+        agc_refused(Command::SetLnaAgc),
+        format!("invalid parameter: LNA AGC: {STALL}. Previous Airspy gain restored")
+    );
+    assert_eq!(
+        agc_refused(Command::SetMixerAgc),
+        format!("invalid parameter: mixer AGC: {STALL}. Previous Airspy gain restored")
+    );
+
+    // The preset of a start.
+    let radio = SimulatedRadio::r2();
+    stall(&radio, Command::SetVgaGain, 1);
+    assert_eq!(
+        text(closed(&radio).start()),
+        format!("device open failed: Airspy gain setup failed: linearity step {step}: {STALL}")
+    );
+    Ok(())
+}
+
+#[test]
+fn start_and_setting_errors_name_the_request_and_carry_the_drivers_text() -> Result<(), SourceError>
+{
+    // The request that starts reception.
+    let radio = SimulatedRadio::r2();
+    stall(&radio, Command::ReceiverMode, 1);
+    assert_eq!(
+        text(closed(&radio).start()),
+        format!("device open failed: start_rx: {STALL}")
+    );
+
+    // A frequency that the playing receiver does not take. The previous
+    // one is applied again.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetFreq, 1);
+    assert_eq!(
+        text(source.tune(f64::from(OTHER_HZ))),
+        format!("tune failed: Airspy {OTHER_HZ} Hz: {STALL}")
+    );
+
+    // Neither the new frequency nor the previous one is taken.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetFreq, 2);
+    assert_eq!(
+        text(source.tune(f64::from(OTHER_HZ))),
+        format!(
+            "tune failed: Airspy {OTHER_HZ} Hz: {STALL}. Restoring the previous frequency \
+             also failed (tune failed: Airspy {PLAYING_HZ} Hz: {STALL})"
+        )
+    );
+
+    // A sample rate that the playing receiver does not take.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    stall(&radio, Command::SetSamplerate, 1);
+    assert_eq!(
+        text(source.set_sample_rate(OTHER_RATE_HZ)),
+        format!("invalid parameter: Airspy rate index 0: {STALL}")
+    );
+    Ok(())
+}
+
+#[test]
+fn antenna_power_errors_carry_the_drivers_text() -> Result<(), SourceError> {
+    // Bias-T ON stalls, and the adapter switches power off.
+    let radio = SimulatedRadio::r2();
+    let mut source = play(&radio, named(&radio), f64::from(PLAYING_HZ))?;
+    stall(&radio, Command::GpioWrite, 1);
+    assert_eq!(
+        text(source.set_bias_tee(true)),
+        format!("tune failed: Airspy bias-T enable failed ({STALL}), bias-T switched off")
+    );
+
+    // Bias-T OFF stalls too, and again when it is retried.
+    let radio = SimulatedRadio::r2();
+    let mut source = play(&radio, named(&radio), f64::from(PLAYING_HZ))?;
+    stall(&radio, Command::GpioWrite, 3);
+    assert_eq!(
+        text(source.set_bias_tee(true)),
+        format!(
+            "tune failed: Airspy bias-T enable failed ({STALL}), tune failed: Airspy bias-T \
+             OFF unconfirmed after retry ({STALL}). Antenna power may still be on."
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn stop_errors_carry_the_drivers_text_of_each_different_off_failure() -> Result<(), SourceError> {
+    // The owner's receiver-OFF request fails.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+    assert_eq!(
+        text(source.stop()),
+        format!("read failed: Airspy RX shutdown failed (receiver OFF unconfirmed ({FAULT}))")
+    );
+
+    // The stream ends by itself and its own OFF request stalls. Then the
+    // owner's request fails in another way, and the report has both.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    radio.fail_next(Command::ReceiverMode, TransferError::Stall);
+    radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+    radio.fail_stream(TransferError::Disconnected);
+    wait_for_the_readers_off(&radio, &source);
+    assert_eq!(
+        text(source.stop()),
+        format!("{UNPLUGGED} (receiver OFF unconfirmed ({FAULT}). first OFF failure ({STALL}))")
+    );
+
+    // Both requests fail in the same way, and the report says it once.
+    let radio = SimulatedRadio::r2();
+    let mut source = playing(&radio)?;
+    radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+    radio.fail_next(Command::ReceiverMode, TransferError::Fault);
+    radio.fail_stream(TransferError::Disconnected);
+    wait_for_the_readers_off(&radio, &source);
+    assert_eq!(
+        text(source.stop()),
+        format!("{UNPLUGGED} (receiver OFF unconfirmed ({FAULT}))")
+    );
+    Ok(())
+}
