@@ -63,12 +63,11 @@ fn measurement_rates(actual: f64, supported: &[f64]) -> Vec<f64> {
 
 #[test]
 fn airspy_rate_discovery_accepts_a_different_initial_rate() {
-    let table = [6_000_000.0, 3_000_000.0, 6_000_000.0];
-    let actual = sdr_source_airspy::nearest_supported_rate(&table, AIRSPY_RATE).unwrap();
-    assert_eq!(
-        measurement_rates(actual, &table),
-        [3_000_000.0, 6_000_000.0]
-    );
+    // The receiver selects the rate of its table that is nearest to the
+    // request. For `AIRSPY_RATE` and this table that is 3 MS/s.
+    const SELECTED: f64 = 3_000_000.0;
+    let table = [6_000_000.0, SELECTED, 6_000_000.0];
+    assert_eq!(measurement_rates(SELECTED, &table), [SELECTED, 6_000_000.0]);
     let standard = sdr_source_airspy::DEFAULT_SAMPLE_RATES;
     assert_eq!(measurement_rates(AIRSPY_RATE, standard), standard);
 }

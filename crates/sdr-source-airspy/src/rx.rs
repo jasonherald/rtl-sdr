@@ -84,12 +84,12 @@ pub(super) struct Stream {
     /// Loss counted before the samples of the last nonempty read. A new run
     /// and a bias edit drop unread blocks, and move this to the loss counted
     /// so far.
-    pub read_loss: super::IqLoss,
+    read_loss: super::IqLoss,
     current: Option<PendingBlock>,
     gate: Arc<Mutex<Option<Settling>>>,
     dead: Arc<AtomicBool>,
-    pub losses: Arc<Counters>,
-    pub reported: bool,
+    losses: Arc<Counters>,
+    reported: bool,
 }
 
 impl Stream {
@@ -155,6 +155,22 @@ impl Stream {
         // What the dropped blocks lost stays counted. Move the marker past
         // it, as a new run does. The closed gate keeps the total still.
         self.read_loss = self.losses.snapshot().live;
+    }
+
+    /// Loss counted before the samples of the last nonempty read.
+    pub fn read_loss(&self) -> super::IqLoss {
+        self.read_loss
+    }
+
+    /// The loss counters of this run's session. The source keeps them
+    /// when the stream has ended.
+    pub fn losses(&self) -> &Arc<Counters> {
+        &self.losses
+    }
+
+    /// Whether a read has already told the reader why RX ended.
+    pub fn reported(&self) -> bool {
+        self.reported
     }
 
     pub fn resume(&self, bias_changed: bool) {

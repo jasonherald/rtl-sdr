@@ -13,6 +13,7 @@ mod bias_tee;
 mod changes;
 mod ending;
 mod gain;
+mod opener;
 mod outcomes;
 mod overrun;
 mod range;

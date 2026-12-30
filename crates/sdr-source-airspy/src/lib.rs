@@ -12,10 +12,10 @@
 //! the final driver total accounts for any losses without a delivery.
 //!
 //! The device streams `Float32Iq`, so a delivered block is already
-//! interleaved `[i0, q0, i1, q1, ..]` f32 — [`convert_samples`] pairs
+//! interleaved `[i0, q0, i1, q1, ..]` f32 — `convert_samples` pairs
 //! the values into [`Complex`] and rescales them to the pipeline's
 //! ±1.0 fullscale convention, because a full-scale tone arrives with
-//! magnitude 0.5 (see [`FLOAT32_FULLSCALE_SCALE`]); no DC offset step
+//! magnitude 0.5 (see `FLOAT32_FULLSCALE_SCALE`); no DC offset step
 //! is needed.
 
 mod bias;
@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
 use libairspy_rs::device::{AIRSPY_RX_FREQ_RANGE_HZ, Device};
+use libairspy_rs::{Error, SelectionError};
 use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, ReadOutcome, Source};
 use sdr_types::{Complex, OutOfTunerRange, SourceError};
 
@@ -51,13 +52,22 @@ pub const LINEARITY_GAIN_STEPS: u8 = libairspy_rs::device::LINEARITY_GAIN_MAX + 
 /// Encode step *N* as `N × 10` "tenths" so the existing gain plumbing
 /// (dispatch, persistence, `GainList`) round-trips the step exactly
 /// and the UI slider shows 0–21 in unit steps. Per issue #848.
-pub const LINEARITY_GAIN_TENTHS: [i32; LINEARITY_GAIN_STEPS as usize] = [
+const LINEARITY_GAIN_TENTHS: [i32; LINEARITY_GAIN_STEPS as usize] = [
     0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200,
     210,
 ];
 
+/// One linearity step in the "tenths" of the [`Source`] gain calls: step
+/// *N* travels as `N × 10` (see `LINEARITY_GAIN_TENTHS`). It goes when
+/// that encoding does (#1071).
+pub const TENTHS_PER_LINEARITY_STEP: i32 = 10;
+
 /// Default only for an unset Airspy preference. Step zero is a valid choice.
 pub const FIRST_TIME_LINEARITY_STEP: u8 = 14;
+
+/// What a source is tuned to before its first tune: 100 MHz, which is
+/// the controller's own default centre and inside the tuner's range.
+const DEFAULT_FREQUENCY_HZ: f64 = 100_000_000.0;
 
 /// R2 defaults before a device has been opened. Replaced by the
 /// device-reported list at `start()`.
@@ -92,13 +102,13 @@ const RECEIVER_NAME: &str = "Airspy";
 ///
 /// The factor is for the IQ sample types only. A real sample type has
 /// both sidebands, is not halved, and must not be scaled by it.
-pub const FLOAT32_FULLSCALE_SCALE: f32 = 2.0;
+const FLOAT32_FULLSCALE_SCALE: f32 = 2.0;
 
 /// Convert one interleaved `Float32Iq` block into [`Complex`]
 /// samples, rescaled to the pipeline's ±1.0 fullscale convention
 /// (see [`FLOAT32_FULLSCALE_SCALE`]). Returns the number of complex
 /// samples written (bounded by both the block and `output`).
-pub fn convert_samples(raw: &[f32], output: &mut [Complex]) -> usize {
+fn convert_samples(raw: &[f32], output: &mut [Complex]) -> usize {
     let count = (raw.len() / 2).min(output.len());
     for (i, out) in output.iter_mut().take(count).enumerate() {
         *out = Complex::new(
@@ -112,19 +122,16 @@ pub fn convert_samples(raw: &[f32], output: &mut [Complex]) -> usize {
 /// Map a trait-side gain dispatch (tenths, per
 /// [`LINEARITY_GAIN_TENTHS`]) back to a linearity step, clamped to
 /// the ladder.
-pub fn linearity_step_from_tenths(gain_tenths: i32) -> u8 {
-    let step = gain_tenths / 10;
+fn linearity_step_from_tenths(gain_tenths: i32) -> u8 {
+    let step = gain_tenths / TENTHS_PER_LINEARITY_STEP;
     u8::try_from(step.clamp(0, i32::from(LINEARITY_GAIN_STEPS - 1))).unwrap_or(0)
 }
 
-/// Pick the supported rate closest to `requested`. The requested rate
-/// need not be in this unit's table (a rate saved on an R2 and now
-/// played on a Mini, for example), so a mismatch clamps with a warning
-/// instead of failing `start()`.
-pub fn nearest_supported_rate(supported: &[f64], requested: f64) -> Option<f64> {
-    nearest_rate_entry(supported, requested).map(|(_, rate)| rate)
-}
-
+/// Pick the supported rate closest to `requested`, with its index in the
+/// table. The requested rate need not be in this unit's table (a rate
+/// saved on an R2 and now played on a Mini, for example), so a mismatch
+/// clamps with a warning instead of failing `start()`.
+///
 /// Keep the firmware's table order. The driver interprets requests below
 /// 1 MHz as indices, so selecting by index works for every listed rate.
 fn nearest_rate_entry(supported: &[f64], requested: f64) -> Option<(u32, f64)> {
@@ -146,12 +153,24 @@ type Opener = Box<dyn Fn(Option<NonZeroU64>) -> Result<Device, SourceError> + Se
 /// The driver's open calls. They scan the USB bus and cannot find a
 /// simulated radio, so tests replace the opener and never run this.
 fn open_usb(selected: Option<NonZeroU64>) -> Result<Device, SourceError> {
+    open_with(selected, Device::open, |serial| {
+        Device::open_verified(Some(serial)).map(|(device, _)| device)
+    })
+}
+
+/// Make the open call that a selection asks for: `first_available` for
+/// `None`, otherwise `by_serial` with the selected serial. A selected
+/// unit that cannot be opened is a failure with its serial, and never a
+/// reason to open another unit: antenna power is granted to a serial.
+fn open_with(
+    selected: Option<NonZeroU64>,
+    first_available: impl FnOnce() -> Result<Device, Error>,
+    by_serial: impl FnOnce(u64) -> Result<Device, SelectionError>,
+) -> Result<Device, SourceError> {
     let Some(serial) = selected.map(NonZeroU64::get) else {
-        return Device::open().map_err(|error| Failure::Open(error).into());
+        return first_available().map_err(|error| Failure::Open(error).into());
     };
-    Device::open_verified(Some(serial))
-        .map(|(device, _)| device)
-        .map_err(|error| Failure::Select { serial, error }.into())
+    by_serial(serial).map_err(|error| Failure::Select { serial, error }.into())
 }
 
 /// One delivered block plus the DSP-side read offset into it.
@@ -207,7 +226,7 @@ impl AirspySource {
             opener: Box::new(open_usb),
             device_serial: None,
             sample_rate: DEFAULT_SAMPLE_RATES[0],
-            frequency: 100_000_000.0,
+            frequency: DEFAULT_FREQUENCY_HZ,
             sample_rates: DEFAULT_SAMPLE_RATES.to_vec(),
             stream: None,
             losses: Arc::default(),
@@ -241,7 +260,10 @@ impl AirspySource {
     ) -> Result<(), SourceError> {
         // Keep the channel connected until stop_rx has requested stop and
         // joined. Otherwise a racing callback can turn Stop into a failure.
-        let report = self.stream.as_ref().is_some_and(|stream| !stream.reported);
+        let report = self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| !stream.reported());
         let result = session.map_or(Ok(()), |session| session.finish(report, Some(&self.losses)));
         self.stream = None;
         self.gain.confirmed = None;
@@ -272,7 +294,7 @@ impl AirspySource {
 
         // Clamp the requested rate to the firmware table (a rate that
         // is not in this unit's table must not fail Play — see
-        // `nearest_supported_rate`).
+        // `nearest_rate_entry`).
         let (index, rate) = nearest_rate_entry(&self.sample_rates, self.sample_rate)
             .ok_or_else(|| SourceError::OpenFailed("empty firmware rate table".into()))?;
         if (rate - self.sample_rate).abs() > RATE_MATCH_TOLERANCE_HZ {
@@ -459,7 +481,7 @@ impl Source for AirspySource {
             Stream::start,
         )?;
         stream.resume(self.bias_tee);
-        self.losses = Arc::clone(&stream.losses);
+        self.losses = Arc::clone(stream.losses());
         self.stream = Some(stream);
         self.gain.confirmed = Some(self.gain.preference);
         self.device = Some(session);
@@ -524,7 +546,7 @@ impl Source for AirspySource {
     fn iq_loss(&self) -> Option<IqLossSnapshot> {
         let mut snapshot = self.losses.snapshot();
         if let Some(stream) = &self.stream {
-            snapshot.read = stream.read_loss;
+            snapshot.read = stream.read_loss();
         }
         Some(snapshot)
     }
@@ -546,7 +568,8 @@ impl Source for AirspySource {
     }
 
     fn set_gain_mode(&mut self, manual: bool) -> Result<(), SourceError> {
-        self.set_gain_profile(manual, i32::from(self.gain.preference.step) * 10)
+        let tenths = i32::from(self.gain.preference.step) * TENTHS_PER_LINEARITY_STEP;
+        self.set_gain_profile(manual, tenths)
     }
 
     fn set_gain_profile(&mut self, manual: bool, gain_tenths: i32) -> Result<(), SourceError> {

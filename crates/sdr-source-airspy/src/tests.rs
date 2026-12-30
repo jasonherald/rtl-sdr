@@ -52,10 +52,9 @@ fn convert_samples_ignores_trailing_odd_value() {
 
 #[test]
 fn linearity_step_round_trips_through_tenths() {
-    for (i, &tenths) in LINEARITY_GAIN_TENTHS.iter().enumerate() {
-        #[allow(clippy::cast_possible_truncation, reason = "ladder has 22 entries")]
-        let expected = i as u8;
-        assert_eq!(linearity_step_from_tenths(tenths), expected);
+    for (step, &tenths) in (0_u8..).zip(&LINEARITY_GAIN_TENTHS) {
+        assert_eq!(tenths, i32::from(step) * TENTHS_PER_LINEARITY_STEP);
+        assert_eq!(linearity_step_from_tenths(tenths), step);
     }
 }
 
@@ -68,8 +67,8 @@ fn linearity_step_clamps_out_of_range_dispatches() {
 #[test]
 fn nearest_rate_exact_match() {
     assert_eq!(
-        nearest_supported_rate(R2_RATES, 10_000_000.0),
-        Some(10_000_000.0)
+        nearest_rate_entry(R2_RATES, 10_000_000.0),
+        Some((1, 10_000_000.0))
     );
 }
 
@@ -78,14 +77,14 @@ fn nearest_rate_clamps_rtl_era_persisted_value() {
     // A persisted RTL 2.4 Msps must map to the R2's 2.5 Msps, not
     // fail Play.
     assert_eq!(
-        nearest_supported_rate(R2_RATES, 2_400_000.0),
-        Some(2_500_000.0)
+        nearest_rate_entry(R2_RATES, 2_400_000.0),
+        Some((0, 2_500_000.0))
     );
 }
 
 #[test]
 fn nearest_rate_empty_table_is_none() {
-    assert_eq!(nearest_supported_rate(&[], 1.0), None);
+    assert_eq!(nearest_rate_entry(&[], 1.0), None);
 }
 
 #[test]
@@ -259,6 +258,19 @@ fn converter_offset_shifts_hardware_tune_only() {
         source.hardware_freq_hz(10_000_000.0).expect("in range"),
         130_000_000
     );
+}
+
+/// A source that nobody has tuned must not fail its first Play for a
+/// frequency that nobody chose. It is on 100 MHz, the controller's own
+/// default centre, which the tuner can reach.
+#[test]
+fn a_source_that_was_never_tuned_is_on_100_mhz_inside_the_tuner_range() {
+    let source = AirspySource::new();
+    // The check that a start makes: the tuner's range, not only whether
+    // the frequency is a `u32`.
+    let reached = AirspySource::tunable_hz(source.frequency, source.converter_offset_hz);
+    assert_eq!(reached.ok(), Some(100_000_000));
+    assert_eq!(source.frequency, 100_000_000.0);
 }
 
 #[test]
