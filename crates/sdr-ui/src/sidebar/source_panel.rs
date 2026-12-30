@@ -25,7 +25,7 @@ pub const DECIMATION_FACTORS: &[u32] = &[1, 2, 4, 8, 16];
 /// ([`load_favorites`]) also accepts legacy bare-string
 /// `hostname:port` entries from the PR #335 schema for backward
 /// compatibility; unknown / stale objects are skipped with a
-/// `tracing::warn!` so schema drift stays diagnosable.
+/// `tracing::warn!`; [`save_favorites`] says when they are kept.
 pub const KEY_RTL_TCP_CLIENT_FAVORITES: &str = "rtl_tcp_client_favorites";
 /// Config key for the persisted last-connected server. Stored as
 /// a JSON object `{ host, port, nickname }` so we can repopulate

@@ -277,7 +277,7 @@ fn favorites_loader_skips_corrupt_object_entries() {
     // Mixed-array case: a well-formed FavoriteEntry object
     // alongside a JSON blob that doesn't match the schema
     // (e.g. missing required fields). The bad entry is
-    // dropped; the good one survives — no "one bad apple
+    // skipped; the good one loads — no "one bad apple
     // spoils the list" failure mode.
     let config = make_config();
     config.write(|v| {
