@@ -230,6 +230,56 @@ fn the_next_recording_counts_from_its_own_first_block() {
     assert_eq!(blocks_in(&second), 2);
 }
 
+/// The lines of `lines` about the recording. The test engine has no
+/// audio device, and its log says so.
+fn about_the_recording(lines: Vec<String>) -> Vec<String> {
+    let about = |line: &String| line.contains("IQ recording");
+    lines.into_iter().filter(about).collect()
+}
+
+/// A reader that stays behind gets a possible gap with every transfer.
+/// The log has the first one when it occurs, and the total when the WAV
+/// closes.
+#[test]
+fn a_recordings_possible_gaps_are_logged_once_and_then_as_a_total() {
+    /// The first block of a WAV and the one after its first possible gap.
+    const TO_THE_FIRST_GAP: usize = 2;
+    const LATER: usize = 3;
+    /// Each block after the first follows a gap.
+    const GAPS: u64 = 4;
+    let mut session = Session::playing(&[AFTER_GAP; TO_THE_FIRST_GAP + LATER]);
+    let _wav = session.record("rtl-sdr-logged-gaps");
+
+    let ((), at_the_first) = logged::logged(|| session.read(TO_THE_FIRST_GAP));
+    assert_eq!(
+        about_the_recording(at_the_first),
+        ["WARN message=the receiver's stream may have a gap in the open IQ recording"]
+    );
+    let ((), after_it) = logged::logged(|| session.read(LATER));
+    let after_it = about_the_recording(after_it);
+    assert!(after_it.is_empty(), "{after_it:?}");
+    let (summary, at_the_close) = logged::logged(|| session.finish());
+    assert_eq!(summary, with_possible_gaps(GAPS));
+    assert_eq!(
+        about_the_recording(at_the_close),
+        ["WARN message=IQ recording closed with possible gaps possible_gaps=4"]
+    );
+}
+
+#[test]
+fn a_recording_without_a_possible_gap_logs_no_warning() {
+    const BLOCKS: usize = 3;
+    let mut session = Session::playing(&[CONTINUES; BLOCKS]);
+    let _wav = session.record("rtl-sdr-logged-steady");
+    let (summary, lines) = logged::logged(|| {
+        session.read(BLOCKS);
+        session.finish()
+    });
+    assert_eq!(summary, IqRecordingSummary::default());
+    let lines = about_the_recording(lines);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
 /// Every write that reaches this device fails with "no space left".
 #[cfg(target_os = "linux")]
 const ALWAYS_FULL_DEVICE: &str = "/dev/full";
@@ -280,9 +330,10 @@ fn a_write_error_is_named_before_the_possible_gaps() {
 }
 
 /// A count of lost pairs says more than a possible gap does. Its text
-/// does not change.
+/// does not change, and the possible gaps follow it. No receiver reports
+/// both today.
 #[test]
-fn counted_loss_keeps_its_own_warning() {
+fn counted_loss_is_named_before_the_possible_gaps() {
     let lost = crate::messages::IqLoss {
         driver: 123,
         bridge: 5,
@@ -297,5 +348,32 @@ fn counted_loss_keeps_its_own_warning() {
         lost,
         ..with_possible_gaps(2)
     };
-    assert_eq!(both.warning().as_deref(), Some(text));
+    assert_eq!(
+        both.warning().as_deref(),
+        Some(
+            "IQ recording has gaps. Reported IQ pair losses — driver 123, queue 5. \
+             The receiver also reported 2 possible gaps"
+        )
+    );
+    let ended_by_an_error = IqRecordingSummary {
+        write_error: Some(WRITE_FAILED.into()),
+        ..both
+    };
+    assert_eq!(
+        ended_by_an_error.warning().as_deref(),
+        Some(
+            "IQ recording write failed. Reported IQ pair losses — driver 123, queue 5. \
+             The receiver also reported 2 possible gaps"
+        )
+    );
+}
+
+/// A write error with nothing else to report is the whole warning.
+#[test]
+fn a_write_error_alone_is_the_warning() {
+    let summary = IqRecordingSummary {
+        write_error: Some(WRITE_FAILED.into()),
+        ..Default::default()
+    };
+    assert_eq!(summary.warning().as_deref(), Some(WRITE_FAILED));
 }

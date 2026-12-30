@@ -109,6 +109,7 @@ mod command_handlers;
 mod decoder_locks;
 mod frontend_vfo;
 mod lifecycle;
+mod logged;
 mod lrpt;
 mod orbcomm;
 mod rates;

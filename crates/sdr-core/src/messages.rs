@@ -27,24 +27,29 @@ pub struct IqRecordingSummary {
 
 impl IqRecordingSummary {
     /// What the user is told when the WAV closes, if anything. A count of
-    /// lost pairs says more than a possible gap, so it is named alone.
+    /// lost pairs says more than a possible gap, so it comes first.
     #[must_use]
     pub fn warning(&self) -> Option<String> {
-        let error = self.write_error.as_deref();
-        if self.lost != IqLoss::default() {
-            let action = error.unwrap_or("IQ recording has gaps");
-            return Some(format!(
-                "{action}. Reported IQ pair losses — driver {}, queue {}",
+        let counted = (self.lost != IqLoss::default()).then(|| {
+            format!(
+                "Reported IQ pair losses — driver {}, queue {}",
                 self.lost.driver, self.lost.bridge
-            ));
-        }
-        let places = match self.possible_gaps {
-            0 => return self.write_error.clone(),
-            1 => "1 possible gap".to_owned(),
-            gaps => format!("{gaps} possible gaps"),
+            )
+        });
+        let also = if counted.is_some() { " also" } else { "" };
+        let possible = match self.possible_gaps {
+            0 => None,
+            1 => Some(format!("The receiver{also} reported 1 possible gap")),
+            gaps => Some(format!("The receiver{also} reported {gaps} possible gaps")),
         };
-        let action = error.unwrap_or("IQ recording may have gaps");
-        Some(format!("{action}. The receiver reported {places}"))
+        let found = match (&counted, &possible) {
+            (None, None) => return self.write_error.clone(),
+            (Some(_), _) => "IQ recording has gaps",
+            (None, Some(_)) => "IQ recording may have gaps",
+        };
+        let action = self.write_error.as_deref().unwrap_or(found).to_owned();
+        let parts = [Some(action), counted, possible];
+        Some(parts.into_iter().flatten().collect::<Vec<_>>().join(". "))
     }
 }
 
