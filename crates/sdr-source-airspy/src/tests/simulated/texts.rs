@@ -1,7 +1,7 @@
 //! The whole text of each error that carries a driver error out of the
-//! adapter through one of its device seams (#1095). The driver's own
-//! wording, with its C constant, is part of these texts for as long as the
-//! adapter passes it on unchanged.
+//! adapter through one of its device seams (#1095). The driver's error is
+//! in these texts in plain words: its message without the C constant and
+//! the code that the driver's `Display` starts with.
 use super::*;
 use crate::gain::{GainDevice, GainState, Profile};
 use libairspy_rs::{Device, Error};
@@ -17,10 +17,10 @@ const OTHER_STEP_TENTHS: i32 = 0;
 const CONVERTER_HZ: f64 = 120_000_000.0;
 const SHORTWAVE_HZ: f64 = 14_200_000.0;
 
-/// What the driver prints for a request that the radio stalled, and for
+/// The driver's message for a request that the radio stalled, and for
 /// one that it failed.
-const STALL: &str = "AIRSPY_ERROR_LIBUSB (-1000): endpoint stalled";
-const FAULT: &str = "AIRSPY_ERROR_LIBUSB (-1000): hardware fault or protocol violation";
+const STALL: &str = "endpoint stalled";
+const FAULT: &str = "hardware fault or protocol violation";
 /// The start of the report of a stop, after the receiver was unplugged
 /// and its stream ended.
 const UNPLUGGED: &str = "read failed: Airspy RX ended. USB device disconnected. Reconnect the \
@@ -97,7 +97,7 @@ fn agc_refused(loop_command: Command) -> String {
 }
 
 #[test]
-fn gain_errors_name_the_stage_and_carry_the_drivers_text() -> Result<(), SourceError> {
+fn gain_errors_name_the_stage_and_say_why() -> Result<(), SourceError> {
     let step = Profile::default().step;
 
     // The last stage of the new preset stalls. The old preset is restored.
@@ -141,14 +141,13 @@ fn gain_errors_name_the_stage_and_carry_the_drivers_text() -> Result<(), SourceE
 }
 
 #[test]
-fn start_and_setting_errors_name_the_request_and_carry_the_drivers_text() -> Result<(), SourceError>
-{
+fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceError> {
     // The request that starts reception.
     let radio = SimulatedRadio::r2();
     stall(&radio, Command::ReceiverMode, 1);
     assert_eq!(
         text(closed(&radio).start()),
-        format!("device open failed: start_rx: {STALL}")
+        format!("device open failed: Could not start reception: {STALL}")
     );
 
     // A frequency that the playing receiver does not take. The previous
@@ -179,7 +178,7 @@ fn start_and_setting_errors_name_the_request_and_carry_the_drivers_text() -> Res
     stall(&radio, Command::SetSamplerate, 1);
     assert_eq!(
         text(source.set_sample_rate(OTHER_RATE_HZ)),
-        format!("invalid parameter: Airspy rate index 0: {STALL}")
+        format!("invalid parameter: Could not set the sample rate: {STALL}")
     );
     Ok(())
 }
@@ -187,21 +186,20 @@ fn start_and_setting_errors_name_the_request_and_carry_the_drivers_text() -> Res
 /// The requests of a start before reception: the rate table, the rate and
 /// the frequency. Each one fails the start, and the receiver is released.
 #[test]
-fn configuration_errors_at_a_start_name_the_step_and_carry_the_drivers_text()
--> Result<(), SourceError> {
+fn configuration_errors_at_a_start_name_the_step_and_say_why() -> Result<(), SourceError> {
     // The rate table could not be read when the receiver was opened.
     let radio = SimulatedRadio::r2();
     stall(&radio, Command::GetSamplerates, 1);
     assert_eq!(
         text(closed(&radio).start()),
-        format!("device open failed: Airspy rate discovery: {STALL}")
+        format!("device open failed: Could not read the sample rates: {STALL}")
     );
 
     let radio = SimulatedRadio::r2();
     stall(&radio, Command::SetSamplerate, 1);
     assert_eq!(
         text(closed(&radio).start()),
-        format!("device open failed: select_samplerate: {STALL}")
+        format!("device open failed: Could not set the sample rate: {STALL}")
     );
 
     let radio = SimulatedRadio::r2();
@@ -231,16 +229,15 @@ fn configuration_errors_at_a_start_name_the_step_and_carry_the_drivers_text()
     assert_eq!(
         text(closed(&radio).start()),
         format!(
-            "tune failed: 100.000 MHz: {STALL}. Receiver cleanup failed. read failed: tune \
-             failed: Airspy bias-T OFF unconfirmed after retry ({STALL}). Antenna power may \
-             still be on."
+            "tune failed: 100.000 MHz: {STALL}. Receiver cleanup failed. read failed: Airspy \
+             bias-T OFF unconfirmed after retry ({STALL}). Antenna power may still be on"
         )
     );
     Ok(())
 }
 
 #[test]
-fn antenna_power_errors_carry_the_drivers_text() -> Result<(), SourceError> {
+fn antenna_power_errors_say_why() -> Result<(), SourceError> {
     // Bias-T ON stalls, and the adapter switches power off.
     let radio = SimulatedRadio::r2();
     let mut source = play(&radio, named(&radio), f64::from(PLAYING_HZ))?;
@@ -257,15 +254,15 @@ fn antenna_power_errors_carry_the_drivers_text() -> Result<(), SourceError> {
     assert_eq!(
         text(source.set_bias_tee(true)),
         format!(
-            "tune failed: Airspy bias-T enable failed ({STALL}), tune failed: Airspy bias-T \
-             OFF unconfirmed after retry ({STALL}). Antenna power may still be on."
+            "tune failed: Airspy bias-T enable failed ({STALL}), Airspy bias-T OFF \
+             unconfirmed after retry ({STALL}). Antenna power may still be on"
         )
     );
     Ok(())
 }
 
 #[test]
-fn stop_errors_carry_the_drivers_text_of_each_different_off_failure() -> Result<(), SourceError> {
+fn stop_errors_say_why_for_each_different_off_failure() -> Result<(), SourceError> {
     // The owner's receiver-OFF request fails.
     let radio = SimulatedRadio::r2();
     let mut source = playing(&radio)?;
@@ -304,8 +301,8 @@ fn stop_errors_carry_the_drivers_text_of_each_different_off_failure() -> Result<
 
 #[test]
 fn a_stop_that_cannot_confirm_antenna_power_off_says_so() -> Result<(), SourceError> {
-    const POWER: &str = "tune failed: Airspy bias-T OFF unconfirmed after retry";
-    const WARNING: &str = "Antenna power may still be on.";
+    const POWER: &str = "Airspy bias-T OFF unconfirmed after retry";
+    const WARNING: &str = "Antenna power may still be on";
 
     // Bias-T is on, and OFF stalls twice at the stop.
     let radio = SimulatedRadio::r2();

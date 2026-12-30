@@ -26,6 +26,7 @@ mod rx;
 
 use bias::Session;
 use bridge::{Counters, bridge_transfer};
+pub use failure::ScanError;
 use failure::{Failure, Step};
 use rx::{Setting, Stream};
 use std::sync::Arc;
@@ -385,8 +386,21 @@ impl AirspySource {
 /// Enumerate the serial numbers of every connected Airspy device.
 /// Thin wrapper over the driver so callers (the controller) don't
 /// need a direct `libairspy_rs` dependency. Per #848 phase 5.
-pub fn list_device_serials() -> Result<Vec<u64>, SourceError> {
-    libairspy_rs::list_devices().map_err(|error| Failure::Scan(error).into())
+///
+/// # Errors
+///
+/// The search of the USB bus failed. Nothing was opened.
+pub fn list_device_serials() -> Result<Vec<u64>, ScanError> {
+    scanned(libairspy_rs::list_devices())
+}
+
+/// What a unit scan found. A failure reads in plain words, so the
+/// driver's own text goes to the log.
+fn scanned(scan: Result<Vec<u64>, libairspy_rs::Error>) -> Result<Vec<u64>, ScanError> {
+    scan.map_err(|error| {
+        tracing::warn!(%error, "Airspy unit scan failed");
+        ScanError(error)
+    })
 }
 
 /// Format a device serial the way `airspy_info` prints it: 16

@@ -9,6 +9,7 @@
 use libairspy_rs::conversion::Samples;
 
 use super::*;
+pub(crate) mod logged;
 mod simulated;
 
 /// Fixture rates mirroring the R2 firmware table (IQ, Hz).
@@ -373,11 +374,12 @@ mod power {
     use libairspy_rs::{Error, TransferError};
     use std::cell::{Cell, RefCell};
 
-    /// The driver's text for the failure that the mock gives each request:
-    /// bias-T ON stalls, bias-T OFF faults, and the stop finds the receiver
-    /// unplugged.
+    /// What the user reads for the failure that the mock gives each
+    /// request: bias-T ON stalls, bias-T OFF faults, and the stop finds the
+    /// receiver unplugged. A stall reads as the driver's message, and an
+    /// unplugged receiver in the adapter's own words.
     const ON_FAILED: &str = "endpoint stalled";
-    const STOP_FAILED: &str = "device disconnected";
+    const STOP_FAILED: &str = "The Airspy was unplugged";
 
     #[derive(Default)]
     struct Mock {

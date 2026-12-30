@@ -97,7 +97,7 @@ fn rollback_does_not_write_the_previous_setting_to_a_receiver_that_did_not_stop(
     .expect_err("RX did not start");
     assert!(
         matches!(&error, SourceError::TuneRestoreFailed { tune, restore }
-            if tune.contains("start_rx") && restore.contains("OFF unconfirmed")),
+            if tune.contains("Could not start reception") && restore.contains("OFF unconfirmed")),
         "{error}"
     );
     assert_eq!(
