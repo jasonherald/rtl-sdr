@@ -144,6 +144,7 @@ fn discarded(pairs: u64) -> IqLoss {
 fn gaps(pairs: u64) -> IqRecordingSummary {
     IqRecordingSummary {
         lost: discarded(pairs),
+        possible_gaps: 0,
         write_error: None,
     }
 }

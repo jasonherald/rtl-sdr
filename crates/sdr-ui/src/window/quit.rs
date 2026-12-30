@@ -362,6 +362,7 @@ mod recovery_tests {
                         driver: 3,
                         bridge: 7,
                     },
+                    possible_gaps: 0,
                     write_error: None,
                 }),
             ];
@@ -388,6 +389,7 @@ mod recovery_tests {
                     driver: 0,
                     bridge: 13,
                 },
+                possible_gaps: 0,
                 write_error: Some("IQ recording write failed".into()),
             }),
         ];

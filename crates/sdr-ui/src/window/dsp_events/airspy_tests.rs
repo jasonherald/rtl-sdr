@@ -347,6 +347,7 @@ fn airspy_loss_belongs_to_the_active_selection_and_completion_clears_the_switch(
     handle_dsp_message(
         DspToUi::IqRecordingStopped(IqRecordingSummary {
             lost,
+            possible_gaps: 0,
             write_error: None,
         }),
         &ctx,

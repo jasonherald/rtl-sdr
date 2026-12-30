@@ -13,26 +13,37 @@ use sdr_radio::{DeemphasisMode, af_chain::CtcssMode};
 use sdr_types::{DemodMode, Protocol, RtlTcpConnectionState};
 
 /// One completion per WAV. Count gaps between writes and a final overrun.
+/// A receiver that cannot count them reports where a gap may be.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IqRecordingSummary {
     pub lost: IqLoss,
+    /// Places in the WAV where samples may be missing, for a receiver
+    /// that cannot count what it lost: the times its continuity marker
+    /// changed between two blocks of this WAV (#1215).
+    pub possible_gaps: u64,
     pub write_error: Option<String>,
 }
 
 impl IqRecordingSummary {
+    /// What the user is told when the WAV closes, if anything. A count of
+    /// lost pairs says more than a possible gap, so it is named alone.
     #[must_use]
     pub fn warning(&self) -> Option<String> {
-        if self.lost == IqLoss::default() {
-            return self.write_error.clone();
+        let error = self.write_error.as_deref();
+        if self.lost != IqLoss::default() {
+            let action = error.unwrap_or("IQ recording has gaps");
+            return Some(format!(
+                "{action}. Reported IQ pair losses — driver {}, queue {}",
+                self.lost.driver, self.lost.bridge
+            ));
         }
-        let action = self
-            .write_error
-            .as_deref()
-            .unwrap_or("IQ recording has gaps");
-        Some(format!(
-            "{action}. Reported IQ pair losses — driver {}, queue {}",
-            self.lost.driver, self.lost.bridge
-        ))
+        let places = match self.possible_gaps {
+            0 => return self.write_error.clone(),
+            1 => "1 possible gap".to_owned(),
+            gaps => format!("{gaps} possible gaps"),
+        };
+        let action = error.unwrap_or("IQ recording may have gaps");
+        Some(format!("{action}. The receiver reported {places}"))
     }
 }
 

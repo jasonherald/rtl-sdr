@@ -113,6 +113,7 @@ mod lrpt;
 mod orbcomm;
 mod rates;
 mod recording_acars;
+mod rtl_sdr_gaps;
 mod rtl_tcp_loss;
 mod sstv;
 mod wefax;
