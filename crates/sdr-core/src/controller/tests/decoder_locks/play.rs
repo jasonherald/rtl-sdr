@@ -79,3 +79,34 @@ fn a_lock_released_without_a_play_gives_back_the_ratio_it_found() {
         assert_eq!(geometry(&state), user_geometry(), "{events:?}");
     }
 }
+
+/// A Play that fails chose nothing, also when the receiver had opened and
+/// only the rebuild after it failed. The lock still gives back the ratio
+/// it found.
+#[test]
+fn a_play_that_fails_leaves_the_ratio_an_orbcomm_lock_found() {
+    let (mut state, tx, rx) = stopped(|_| Box::new(r2()));
+    handle_command(&mut state, &tx, UiToDsp::SetDecimation(USER_DECIMATION));
+    handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(true));
+    let _ = drain(&rx);
+    // Only the VFO rebuild reads the bandwidth, and it cannot build a
+    // channel filter with no width, so Play fails after the open.
+    let bandwidth = std::mem::replace(&mut state.channel.bandwidth, 0.0);
+
+    handle_command(&mut state, &tx, UiToDsp::Start);
+
+    let events = drain(&rx);
+    assert!(!state.running, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DspToUi::Error(message) if message.contains("RxVfo build"))),
+        "{events:?}"
+    );
+    state.channel.bandwidth = bandwidth;
+
+    handle_command(&mut state, &tx, UiToDsp::SetOrbcommEnabled(false));
+
+    let events = drain(&rx);
+    assert_eq!(geometry(&state), user_geometry(), "{events:?}");
+}

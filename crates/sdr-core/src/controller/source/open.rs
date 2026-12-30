@@ -375,17 +375,11 @@ pub(in crate::controller) fn open_source(
 
     // Auto-adjust decimation for the source's actual sample rate. An
     // Orbcomm lock armed before Play holds the ratio at 1, because its
-    // decoder needs the whole span (#901). The choice made here is then
-    // what its release gives back (#1219). ACARS does both after the
-    // start.
+    // decoder needs the whole span (#901). ACARS takes the ratio back
+    // after the start.
     let if_rate = state.radio.demod_config().if_sample_rate;
     let auto_decim = auto_decimation_ratio(state.sample_rate, if_rate);
-    if let Some(prior) = state.orbcomm.pre_decim.as_mut() {
-        *prior = PriorDecimation {
-            ratio: auto_decim,
-            of_rate_hz: state.sample_rate,
-        };
-    } else if auto_decim != state.frontend.decim_ratio() {
+    if state.orbcomm.pre_decim.is_none() && auto_decim != state.frontend.decim_ratio() {
         tracing::info!(auto_decim, "auto-adjusting decimation for source rate");
         let _ = state.frontend.set_decimation(auto_decim);
     }
@@ -396,6 +390,14 @@ pub(in crate::controller) fn open_source(
         let receiver = bias::receiver_label(state);
         bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver);
         return Err(e);
+    }
+    // The open can no longer fail, so the choice made above is now what an
+    // Orbcomm lock's release gives back (#1219).
+    if let Some(prior) = state.orbcomm.pre_decim.as_mut() {
+        *prior = PriorDecimation {
+            ratio: auto_decim,
+            of_rate_hz: state.sample_rate,
+        };
     }
     // A fresh open can clamp the preference to this unit's table.
     // A decoder lock's snapshot needs the rate the unit runs at.
