@@ -8,14 +8,6 @@ const SIGNAL_AFTER: Duration = Duration::from_millis(30);
 /// Allow for CI scheduling.
 const TOLERANCE: Duration = Duration::from_millis(250);
 
-fn idle() -> (Mock, Stream) {
-    let mut receiver = Mock::default();
-    let mut stream = Stream::start(&mut receiver, 2_500_000).expect("start");
-    stream.resume(false);
-    settle(&mut receiver, &mut stream, false);
-    (receiver, stream)
-}
-
 #[test]
 fn short_block_arriving_during_a_wait_is_returned_without_waiting_for_more() {
     let (mut receiver, mut stream) = idle();

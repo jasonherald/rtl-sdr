@@ -53,6 +53,26 @@ fn block_arriving_during_a_wait_returns_promptly() -> Result<(), SourceError> {
     source.stop()
 }
 
+/// Blocks that arrived before the stream ended are still in the queue when
+/// it has ended. The reads hand all of them on, and only then report the
+/// end.
+#[test]
+fn samples_queued_before_the_stream_ended_are_delivered_before_its_cause() -> Result<(), SourceError>
+{
+    const QUEUED_BLOCKS: usize = 3;
+    let radio = SimulatedRadio::r2();
+    let mut source = idle(&radio)?;
+    radio.queue_blocks(QUEUED_BLOCKS);
+    radio.fail_stream(TransferError::Stall);
+    wait_for_the_end(&source);
+
+    let (pairs, error) = pairs_before_the_end(&mut source);
+    assert_eq!(pairs, QUEUED_BLOCKS * BLOCK_PAIRS);
+    assert!(error.to_string().contains("stall"), "{error}");
+    // The read has reported the failure, so the stop does not repeat it.
+    source.stop()
+}
+
 #[test]
 fn stream_ending_during_a_wait_ends_the_wait_with_its_cause() -> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();

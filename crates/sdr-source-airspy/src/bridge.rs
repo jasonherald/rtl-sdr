@@ -76,6 +76,12 @@ impl Counters {
     }
 
     pub fn snapshot(&self) -> IqLossSnapshot {
+        self.snapshot_after(std::hint::spin_loop)
+    }
+
+    /// Read both totals until no publish overlapped the reading. `refused`
+    /// runs after each reading that one did overlap.
+    fn snapshot_after(&self, mut refused: impl FnMut()) -> IqLossSnapshot {
         loop {
             let before = self.sequence.load(SeqCst);
             let total = self.live.load();
@@ -88,7 +94,7 @@ impl Counters {
                     read: IqLoss::default(),
                 };
             }
-            std::hint::spin_loop();
+            refused();
         }
     }
 }
@@ -126,6 +132,67 @@ pub(super) fn bridge_transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The callback publishes the live total and the queued total one
+    /// after the other. A reading that finds a publish half done is
+    /// refused, and the snapshot is the pair of the finished publish.
+    #[test]
+    fn airspy_snapshot_waits_for_a_publish_in_progress() {
+        let earlier = IqLoss {
+            driver: 1,
+            bridge: 2,
+        };
+        let later = IqLoss {
+            driver: 5,
+            bridge: 7,
+        };
+        let counts = Counters::default();
+        counts.publish(earlier, true);
+        // The callback has begun its next publish, and has stored the live
+        // total only.
+        counts.sequence.fetch_add(1, SeqCst);
+        counts.live.store(later);
+        let mut refused = 0;
+        let snapshot = counts.snapshot_after(|| {
+            refused += 1;
+            assert_eq!(refused, 1, "a finished publish was refused");
+            // The callback finishes while the reader waits.
+            counts.queued.store(later);
+            counts.sequence.fetch_add(1, SeqCst);
+        });
+        assert_eq!(refused, 1, "a publish that was half done was read");
+        assert_eq!((snapshot.live, snapshot.queued), (later, later));
+    }
+
+    /// A run counts at the join once a block has passed the gate, also
+    /// when the queue had no room for any of its blocks. What the driver
+    /// lost after its last callback is then still added.
+    #[test]
+    fn airspy_run_whose_blocks_all_found_the_queue_full_still_counts_at_the_join() {
+        const PAIRS: usize = 4;
+        const LOST_BEFORE_THE_BLOCK: u64 = 3;
+        const LOST_AFTER_IT: u64 = 7;
+        // A queue with no room: the bridge loses every block.
+        let (tx, _rx) = std::sync::mpsc::sync_channel(0);
+        let counts = Counters::default();
+        counts.reported(LOST_BEFORE_THE_BLOCK);
+        assert!(bridge_transfer(
+            &tx,
+            &Samples::Float32(&[0.0; PAIRS * 2]),
+            LOST_BEFORE_THE_BLOCK,
+            &counts
+        ));
+        counts.joined(Some(LOST_BEFORE_THE_BLOCK + LOST_AFTER_IT));
+        let totals = counts.snapshot();
+        assert_eq!(
+            totals.live,
+            IqLoss {
+                driver: LOST_BEFORE_THE_BLOCK,
+                bridge: PAIRS as u64
+            }
+        );
+        assert_eq!(totals.unplaced_driver, LOST_AFTER_IT);
+    }
 
     #[test]
     fn airspy_variable_blocks_include_final_overrun_without_a_later_callback() {

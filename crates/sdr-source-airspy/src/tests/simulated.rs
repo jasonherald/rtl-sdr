@@ -7,6 +7,7 @@ use libairspy_rs::test_util::{SimulatedRadio, VendorRequest};
 use libairspy_rs::{TransferError, commands::Command};
 use std::time::{Duration, Instant};
 
+mod between_requests;
 mod bias_tee;
 mod changes;
 mod ending;
@@ -14,6 +15,7 @@ mod gain;
 mod outcomes;
 mod overrun;
 mod range;
+mod rates;
 mod session;
 
 /// IQ pairs in one block from the simulated radio, as in one USB transfer.
@@ -111,12 +113,26 @@ fn settings(radio: &SimulatedRadio, command: Command) -> Vec<u16> {
         .collect()
 }
 
+/// The rate-table index of each sample-rate request.
+fn rate_indices(radio: &SimulatedRadio) -> Vec<u32> {
+    settings(radio, Command::SetSamplerate)
+        .into_iter()
+        .map(u32::from)
+        .collect()
+}
+
 /// End the stream behind the blocks queued so far, and count the pairs that
 /// reach the app before a read reports the end. The radio fails the transfer
 /// only once the callback has returned for every block before it, so the
 /// count does not depend on timing.
 fn pairs_until_the_stream_ends(radio: &SimulatedRadio, source: &mut AirspySource) -> usize {
     radio.fail_stream(TransferError::Stall);
+    pairs_before_the_end(source).0
+}
+
+/// Count the pairs that reach the app before a read reports the end of the
+/// stream, and return that report with them.
+fn pairs_before_the_end(source: &mut AirspySource) -> (usize, SourceError) {
     let mut buf = vec![Complex::default(); BLOCK_PAIRS];
     let deadline = Instant::now() + WAIT;
     let mut pairs = 0;
@@ -125,7 +141,7 @@ fn pairs_until_the_stream_ends(radio: &SimulatedRadio, source: &mut AirspySource
             Ok(outcome) => pairs += outcome.sample_count(),
             Err(error) => {
                 assert!(matches!(error, SourceError::ReadFailed(_)), "{error}");
-                return pairs;
+                return (pairs, error);
             }
         }
         assert!(Instant::now() < deadline, "the stream did not end");
