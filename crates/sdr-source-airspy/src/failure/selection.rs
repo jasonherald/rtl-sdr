@@ -82,13 +82,16 @@ mod tests {
     const NEIGHBOUR: u64 = 0x0000_0000_0000_0007;
     const SELECTED: &str = "Airspy 0123456789ABCDEF";
     const STALL: &str = "endpoint stalled";
+    /// Where the scan found the radio that an error names.
+    const BUS: &str = "001";
+    const ADDRESS: u8 = 9;
 
     fn stalled() -> Error {
         Error::from(TransferError::Stall)
     }
 
     fn at(serial: Option<u64>) -> UsbLocation {
-        UsbLocation::new("001", 9, serial)
+        UsbLocation::new(BUS, ADDRESS, serial)
     }
 
     /// The three stages that name a radio, each for a radio in `role`.
@@ -166,8 +169,8 @@ mod tests {
         }
         for (error, cause) in stages(RadioRole::Unknown, None) {
             let text = format!(
-                "An Airspy at USB bus 001 address 9 cannot be identified: {cause}. If it is not \
-                 the unit you want, unplug it"
+                "An Airspy at USB bus {BUS} address {ADDRESS} cannot be identified: {cause}. If \
+                 it is not the unit you want, unplug it"
             );
             all.push((error, text));
         }
@@ -243,10 +246,8 @@ mod tests {
         for (role, serial) in unexpected {
             for (error, _) in stages(role, serial) {
                 let text = said(SERIAL, &error);
-                assert!(
-                    text.starts_with("An Airspy at USB bus 001 address 9 "),
-                    "{text}"
-                );
+                let place = format!("An Airspy at USB bus {BUS} address {ADDRESS} ");
+                assert!(text.starts_with(&place), "{text}");
             }
         }
     }
