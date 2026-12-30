@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use libairspy_rs::commands::SampleType;
 use libairspy_rs::device::{AIRSPY_RX_FREQ_RANGE_HZ, Device};
+use libairspy_rs::{Error, SelectionError};
 use sdr_pipeline::source_manager::{IqLoss, IqLossSnapshot, ReadOutcome, Source};
 use sdr_types::{Complex, OutOfTunerRange, SourceError};
 
@@ -152,12 +153,24 @@ type Opener = Box<dyn Fn(Option<NonZeroU64>) -> Result<Device, SourceError> + Se
 /// The driver's open calls. They scan the USB bus and cannot find a
 /// simulated radio, so tests replace the opener and never run this.
 fn open_usb(selected: Option<NonZeroU64>) -> Result<Device, SourceError> {
+    open_with(selected, Device::open, |serial| {
+        Device::open_verified(Some(serial)).map(|(device, _)| device)
+    })
+}
+
+/// Make the open call that a selection asks for: `first_available` for
+/// `None`, otherwise `by_serial` with the selected serial. A selected
+/// unit that cannot be opened is a failure with its serial, and never a
+/// reason to open another unit: antenna power is granted to a serial.
+fn open_with(
+    selected: Option<NonZeroU64>,
+    first_available: impl FnOnce() -> Result<Device, Error>,
+    by_serial: impl FnOnce(u64) -> Result<Device, SelectionError>,
+) -> Result<Device, SourceError> {
     let Some(serial) = selected.map(NonZeroU64::get) else {
-        return Device::open().map_err(|error| Failure::Open(error).into());
+        return first_available().map_err(|error| Failure::Open(error).into());
     };
-    Device::open_verified(Some(serial))
-        .map(|(device, _)| device)
-        .map_err(|error| Failure::Select { serial, error }.into())
+    by_serial(serial).map_err(|error| Failure::Select { serial, error }.into())
 }
 
 /// One delivered block plus the DSP-side read offset into it.
