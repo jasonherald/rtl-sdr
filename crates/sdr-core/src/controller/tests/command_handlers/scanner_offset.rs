@@ -89,13 +89,15 @@ fn accepted_hop_clears_the_mixer_and_echoes_zero_before_the_channel() {
 /// `start_scan` is NFM.
 #[test]
 fn scanner_mode_hop_publishes_the_effective_rate() {
+    /// The frontend decimation of NFM at the rate of `start_scan`.
+    const NFM_DECIMATION: f64 = 32.0;
     let wideband = start_scan(SourceType::Airspy, DemodMode::Wfm, 0.0, false);
     let (state, events) = &wideband;
     assert_eq!(state.radio.current_mode(), DemodMode::Nfm);
     let narrowband_rate = state.frontend.effective_sample_rate();
     assert_eq!(
         narrowband_rate,
-        state.sample_rate / 32.0,
+        state.sample_rate / NFM_DECIMATION,
         "the hop changed it"
     );
     assert_eq!(rates_reported(events), [narrowband_rate]);

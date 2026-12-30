@@ -191,15 +191,20 @@ pub fn compute_grid_lines(start_hz: f64, end_hz: f64, max_lines: usize) -> Vec<(
     lines
 }
 
-/// The lines of one axis whose labels to draw: all of `lines` when a label
-/// `label_px` wide fits between two of them, on a plot that gives each
-/// hertz `px_per_hz`. Otherwise every second, fifth or tenth, counted from
-/// zero hertz, so that the choice does not change while the view pans.
+/// The lines of one axis whose labels to draw, on a plot that gives each
+/// hertz `px_per_hz` and ends at `end_hz`: all of `lines` when a label
+/// `label_px` wide fits between two of them. Otherwise every second, fifth
+/// or tenth, counted from zero hertz, so that the choice does not change
+/// while the view pans.
 ///
-/// A view of a few lines can hold none of those. It gets one label, on its
-/// middle line.
+/// A label that starts nearer to the plot's right edge than it is wide is
+/// cut there. A view can hold no chosen line whose label is seen whole, or
+/// no chosen line at all. It gets one label, on the middle one of the
+/// lines that have the room. A plot narrower than a label has no such
+/// line, and labels its first, which shows the most of the label.
 pub fn lines_to_label(
     lines: &[(f64, String)],
+    end_hz: f64,
     px_per_hz: f64,
     label_px: f64,
 ) -> Vec<&(f64, String)> {
@@ -219,10 +224,13 @@ pub fn lines_to_label(
         .iter()
         .filter(|(hz, _)| (hz % labelled_every_hz).abs() < step_hz / 2.0)
         .collect();
-    if chosen.is_empty() {
-        return lines.get(lines.len() / 2).into_iter().collect();
+    let has_room = |hz: f64| (end_hz - hz) * px_per_hz >= label_px;
+    if chosen.iter().any(|(hz, _)| has_room(*hz)) {
+        return chosen;
     }
-    chosen
+    // The lines ascend, so the ones with room come first.
+    let with_room = lines.partition_point(|(hz, _)| has_room(*hz));
+    lines.get(with_room / 2).into_iter().collect()
 }
 
 #[cfg(test)]
@@ -434,10 +442,12 @@ mod tests {
     }
 
     /// The frequencies, in megahertz, that get a label when each line of
-    /// `lines` has `spacing_px` and a label takes `label_px`.
+    /// `lines` has `spacing_px` and a label takes `label_px`. The view ends
+    /// half a step past its last line, as each view of these tests does.
     fn labelled_mhz(lines: &[(f64, String)], spacing_px: f64, label_px: f64) -> Vec<f64> {
         let step_hz = lines[1].0 - lines[0].0;
-        lines_to_label(lines, spacing_px / step_hz, label_px)
+        let end_hz = lines[lines.len() - 1].0 + step_hz / 2.0;
+        lines_to_label(lines, end_hz, spacing_px / step_hz, label_px)
             .into_iter()
             .map(|(hz, _)| hz / HZ_PER_MHZ)
             .collect()
@@ -459,17 +469,48 @@ mod tests {
             labelled_mhz(&lines, 79.0, LABEL_PX),
             [1089.0, 1090.0, 1091.0]
         );
+        // The label of 1091 MHz is cut by the plot's right edge here. It
+        // stays, as the others are seen whole.
         assert_eq!(
             labelled_mhz(&lines, 40.0, LABEL_PX),
             [1089.0, 1090.0, 1091.0]
         );
         assert_eq!(labelled_mhz(&lines, 39.0, LABEL_PX), [1090.0]);
-        assert_eq!(labelled_mhz(&lines, 16.0, LABEL_PX), [1090.0]);
-        // Every tenth line is the fewest. A plot that narrow shows two
-        // labels at the most.
-        assert_eq!(labelled_mhz(&lines, 15.0, LABEL_PX), [1090.0]);
-        assert_eq!(labelled_mhz(&lines, 0.0, LABEL_PX), [1090.0]);
-        assert_eq!(labelled_mhz(&lines, f64::NAN, LABEL_PX), [1090.0]);
+        // The narrowest plot that shows the label of 1090 MHz whole.
+        assert_eq!(labelled_mhz(&lines, 32.0, LABEL_PX), [1090.0]);
+    }
+
+    /// A label nearer to the plot's right edge than it is wide is cut
+    /// there. When every chosen label is, the axis would show none, so the
+    /// label goes to a line that has the room. A plot narrower than one
+    /// label labels its first line, which shows the most of it.
+    #[test]
+    fn a_label_cut_by_the_right_edge_moves_to_a_line_with_room() {
+        const LABEL_PX: f64 = 60.0;
+        const START_HZ: f64 = 1_088_200_000.0;
+        const END_HZ: f64 = 1_090_000_000.0;
+        // Lines every 200 kHz. Every tenth is a multiple of 2 MHz, which is
+        // 1090 MHz alone, on the right edge.
+        let lines = compute_grid_lines(START_HZ, END_HZ, PLOT_LINES);
+        assert_eq!(lines.len(), 10);
+        let labelled = |width_px: f64| -> Vec<f64> {
+            lines_to_label(&lines, END_HZ, width_px / (END_HZ - START_HZ), LABEL_PX)
+                .into_iter()
+                .map(|(hz, _)| hz / HZ_PER_MHZ)
+                .collect()
+        };
+
+        // The first three lines have the room. The label takes the middle one.
+        assert_eq!(labelled(80.0), [1088.4]);
+        assert_eq!(labelled(50.0), [1088.2]);
+        // A plot of no width, or of one that is not known, is narrower
+        // than any label.
+        assert_eq!(labelled(0.0), [1088.2]);
+        assert_eq!(labelled(f64::NAN), [1088.2]);
+
+        // The same on the usual view, of 1088.75 to 1091.25 MHz.
+        let lines = compute_grid_lines(1_088_750_000.0, 1_091_250_000.0, PLOT_LINES);
+        assert_eq!(labelled_mhz(&lines, 16.0, 80.0), [1089.0]);
     }
 
     /// A label belongs to a frequency, not to a place in the view: panning
@@ -495,24 +536,31 @@ mod tests {
     }
 
     /// Every fifth line counted from zero hertz can be a line that the
-    /// view does not hold. The view still gets a label, on its middle
-    /// line.
+    /// view does not hold. The view still gets a label, on a line that has
+    /// the room for it.
     #[test]
-    fn a_view_without_a_chosen_line_labels_its_middle_line() {
-        // Lines at 100.5, 101.0, 101.5 and 102.0 MHz, 30 px apart. Every
-        // fifth is a multiple of 2.5 MHz.
+    fn a_view_without_a_chosen_line_labels_a_line_with_room() {
+        // Lines at 100.5, 101.0, 101.5 and 102.0 MHz, 30 px apart, on a
+        // plot of 120 px. Every fifth is a multiple of 2.5 MHz. A label of
+        // 80 px is seen whole on the first line alone.
         let lines = compute_grid_lines(100_250_000.0, 102_250_000.0, PLOT_LINES);
         assert_eq!(lines.len(), 4);
-        assert_eq!(labelled_mhz(&lines, 30.0, 80.0), [101.5]);
+        assert_eq!(labelled_mhz(&lines, 30.0, 80.0), [100.5]);
+        // With room on every line, it is the middle one.
+        assert_eq!(
+            lines_to_label(&lines, f64::INFINITY, 30.0 / 500_000.0, 80.0),
+            [&lines[2]]
+        );
 
         // Every fifth of these is 1092.5 MHz, and no tenth is in view.
         let lines = compute_grid_lines(1_091_750_000.0, 1_094_250_000.0, PLOT_LINES);
         assert_eq!(labelled_mhz(&lines, 30.0, 80.0), [1092.5]);
-        assert_eq!(labelled_mhz(&lines, 15.0, 80.0), [1093.0]);
+        assert_eq!(labelled_mhz(&lines, 15.0, 80.0), [1092.0]);
     }
 
-    /// On any plot, wide or narrow, the axis has a label, and no label
-    /// reaches the next one.
+    /// On any plot, wide or narrow, the axis has a label that starts inside
+    /// it, and a whole one where a line has the room. No label reaches the
+    /// next one.
     #[test]
     fn labels_never_overlap_and_never_all_vanish() {
         const LABEL_PX: f64 = 80.0;
@@ -525,14 +573,19 @@ mod tests {
                     let lines = compute_grid_lines(start, start + span, PLOT_LINES);
                     for width_px in [40.0, 90.0, 150.0, 320.0, 700.0, 1600.0] {
                         let px_per_hz = width_px / span;
-                        let at_px: Vec<f64> = lines_to_label(&lines, px_per_hz, LABEL_PX)
-                            .into_iter()
-                            .map(|(hz, _)| hz * px_per_hz)
-                            .collect();
+                        let end = start + span;
+                        let chosen = lines_to_label(&lines, end, px_per_hz, LABEL_PX);
+                        let at_px: Vec<f64> = chosen.iter().map(|(hz, _)| hz * px_per_hz).collect();
                         let view = format!("{start} Hz, {span} Hz wide, {width_px} px");
-                        assert!(!at_px.is_empty(), "{view}");
                         assert!(
                             at_px.windows(2).all(|pair| pair[1] - pair[0] >= LABEL_PX),
+                            "{view}: {at_px:?}"
+                        );
+                        let whole = |hz: f64| (end - hz) * px_per_hz >= LABEL_PX;
+                        assert!(chosen.iter().any(|(hz, _)| *hz < end), "{view}");
+                        assert!(
+                            chosen.iter().any(|(hz, _)| whole(*hz))
+                                || !lines.iter().any(|(hz, _)| whole(*hz)),
                             "{view}: {at_px:?}"
                         );
                     }
@@ -544,8 +597,8 @@ mod tests {
     #[test]
     fn a_single_line_keeps_its_label() {
         let one = [(1_090_000_000.0, "1090.000 MHz".to_string())];
-        assert_eq!(lines_to_label(&one, 0.0, 80.0).len(), 1);
-        assert_eq!(lines_to_label(&[], 0.0, 80.0).len(), 0);
+        assert_eq!(lines_to_label(&one, 1_090_000_000.0, 0.0, 80.0).len(), 1);
+        assert_eq!(lines_to_label(&[], 1_090_000_000.0, 0.0, 80.0).len(), 0);
     }
 
     #[test]

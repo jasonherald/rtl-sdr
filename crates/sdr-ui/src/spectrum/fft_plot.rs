@@ -502,7 +502,7 @@ impl FftPlotRenderer {
             LABEL_COLOR[3],
         );
 
-        Self::draw_frequency_labels(cr, &grid_lines, abs_start, w / display_span);
+        Self::draw_frequency_labels(cr, &grid_lines, abs_start..abs_end, w / display_span);
         Self::draw_db_labels(cr, h, min_db, max_db);
     }
 
@@ -525,14 +525,15 @@ impl FftPlotRenderer {
     }
 
     /// Draw the labels of the vertical grid lines along the top, on a plot
-    /// that starts at `abs_start_hz` and gives each hertz `px_per_hz`.
+    /// that shows the frequencies of `shown_hz` and gives each hertz
+    /// `px_per_hz`.
     ///
     /// A narrow plot has no room for a label at every line, so it labels
     /// the lines that [`frequency_axis::lines_to_label`] chooses.
     fn draw_frequency_labels(
         cr: &cairo::Context,
         grid_lines: &[(f64, String)],
-        abs_start_hz: f64,
+        shown_hz: std::ops::Range<f64>,
         px_per_hz: f64,
     ) {
         // The labels of one axis share a format, and differ little in width.
@@ -542,8 +543,10 @@ impl FftPlotRenderer {
             .map(|extents| extents.x_advance())
             .fold(0.0, f64::max);
         let room = widest + FREQ_LABEL_GAP_PX;
-        for (freq_hz, label) in frequency_axis::lines_to_label(grid_lines, px_per_hz, room) {
-            let x = (freq_hz - abs_start_hz) * px_per_hz;
+        for (freq_hz, label) in
+            frequency_axis::lines_to_label(grid_lines, shown_hz.end, px_per_hz, room)
+        {
+            let x = (freq_hz - shown_hz.start) * px_per_hz;
             cr.move_to(x + FREQ_LABEL_LEFT_MARGIN_PX, FREQ_LABEL_TOP_MARGIN - 2.0);
             cr.show_text(label).ok();
         }

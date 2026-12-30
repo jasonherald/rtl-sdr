@@ -138,28 +138,48 @@ const GRID_ROWS: std::ops::Range<usize> = 105..106;
 /// labels at the left edge do not reach.
 const FREQ_LABEL_ROWS: std::ops::Range<usize> = 4..8;
 
-/// The columns that the grid has drawn on in `rows`, for a plot
-/// `width` px wide that shows 1088.75 to 1091.25 MHz.
-fn inked_columns(width: i32, rows: std::ops::Range<usize>) -> Vec<usize> {
+/// A plot for the grid to be drawn on.
+#[derive(Clone, Copy)]
+struct Plot {
+    width: i32,
+    /// The frequencies at its left and right edges.
+    shows_hz: (f64, f64),
+    /// The levels at its bottom and at its top.
+    levels_db: (f32, f32),
+}
+
+/// The plot of most tests: 1088.75 to 1091.25 MHz, and 100 dB high.
+fn plot(width: i32) -> Plot {
+    Plot {
+        width,
+        shows_hz: (1_088_750_000.0, 1_091_250_000.0),
+        levels_db: (-100.0, 0.0),
+    }
+}
+
+/// The columns that the grid of `plot` has drawn on in `rows`.
+fn inked_columns(plot: Plot, rows: std::ops::Range<usize>) -> Vec<usize> {
     const HEIGHT: i32 = 160;
     const BYTES_PER_PIXEL: usize = 4;
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, HEIGHT)
+    /// The frequencies of `Plot` are absolute ones.
+    const NO_CENTER_HZ: f64 = 0.0;
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, plot.width, HEIGHT)
         .expect("create test surface");
     {
         let cr = cairo::Context::new(&surface).expect("create test context");
         FftPlotRenderer::draw_grid(
             &cr,
-            f64::from(width),
+            f64::from(plot.width),
             f64::from(HEIGHT),
-            -100.0,
-            0.0,
-            -1_250_000.0,
-            1_250_000.0,
-            1_090_000_000.0,
+            plot.levels_db.0,
+            plot.levels_db.1,
+            plot.shows_hz.0,
+            plot.shows_hz.1,
+            NO_CENTER_HZ,
         );
     }
     let stride = usize::try_from(surface.stride()).expect("stride fits");
-    let columns = usize::try_from(width).expect("width fits");
+    let columns = usize::try_from(plot.width).expect("width fits");
     let data = surface.data().expect("read rendered pixels");
     let inked = |row: usize, column: usize| {
         data[row * stride + column * BYTES_PER_PIXEL..][..BYTES_PER_PIXEL]
@@ -173,30 +193,48 @@ fn inked_columns(width: i32, rows: std::ops::Range<usize>) -> Vec<usize> {
 
 /// The columns of the frequency labels' text, without the grid lines
 /// that run through the same rows.
-fn label_columns(width: i32) -> Vec<usize> {
-    let lines = inked_columns(width, GRID_ROWS);
-    inked_columns(width, FREQ_LABEL_ROWS)
+fn label_columns(plot: Plot) -> Vec<usize> {
+    let lines = inked_columns(plot, GRID_ROWS);
+    inked_columns(plot, FREQ_LABEL_ROWS)
         .into_iter()
         .filter(|column| !lines.contains(column))
         .collect()
+}
+
+/// The columns of the five lines on a plot of 500 px, and on one of 120.
+const WIDE_LINES: [usize; 5] = [50, 150, 250, 350, 450];
+const NARROW_LINES: [usize; 5] = [12, 36, 60, 84, 108];
+
+/// The first and the last column of the label of the line at `line`,
+/// counted from the line. The label ends before `next_line`.
+fn label_span(columns: &[usize], line: usize, next_line: usize) -> Option<(usize, usize)> {
+    let mut of_line = columns
+        .iter()
+        .filter(|&&column| (line..next_line).contains(&column))
+        .map(|column| column - line);
+    let first = of_line.next()?;
+    Some((first, of_line.next_back().unwrap_or(first)))
 }
 
 /// The grid has a line at each of 1089.0, 1089.5 … 1091.0 MHz, on a
 /// wide plot and on a narrow one (#1081).
 #[test]
 fn draw_grid_puts_a_line_at_each_grid_frequency() {
-    assert_eq!(inked_columns(500, GRID_ROWS), [50, 150, 250, 350, 450]);
-    assert_eq!(inked_columns(120, GRID_ROWS), [12, 36, 60, 84, 108]);
+    assert_eq!(inked_columns(plot(500), GRID_ROWS), WIDE_LINES);
+    assert_eq!(inked_columns(plot(120), GRID_ROWS), NARROW_LINES);
 }
 
-/// With 100 px to each line, every line has its label. With 24 px, a
-/// label has room at every fifth line only, which is 1090 MHz in the
-/// middle: the lines to its left stay bare.
+/// With 100 px to each line, every line has its label. With 24 px, there
+/// is room for one label, and the plot shows the whole of it: from its
+/// line it reaches as far as the label of the same line on the wide plot.
 #[test]
 fn draw_grid_labels_the_lines_that_have_room() {
     const LABEL_STARTS_WITHIN: usize = 30;
-    let wide = label_columns(500);
-    for line in [50, 150, 250, 350, 450] {
+    const WIDE_LINE_SPACING: usize = 100;
+    /// A grid line through the label's last column hides that column.
+    const HIDDEN_BY_A_LINE: usize = 1;
+    let wide = label_columns(plot(500));
+    for line in WIDE_LINES {
         assert!(
             wide.iter()
                 .any(|column| (line..line + LABEL_STARTS_WITHIN).contains(column)),
@@ -204,9 +242,70 @@ fn draw_grid_labels_the_lines_that_have_room() {
         );
     }
 
-    let narrow = label_columns(120);
+    let narrow = label_columns(plot(120));
+    let (first, last) = (narrow[0], narrow[narrow.len() - 1]);
+    let nth = NARROW_LINES
+        .iter()
+        .rposition(|&line| line <= first)
+        .expect("a label starts at its line");
+    let line = NARROW_LINES[nth];
+    let whole = label_span(&wide, WIDE_LINES[nth], WIDE_LINES[nth] + WIDE_LINE_SPACING)
+        .expect("the wide plot labels every line");
+    assert_eq!(first - line, whole.0, "{narrow:?}");
     assert!(
-        narrow.first().is_some_and(|&column| column > 60),
-        "{narrow:?}"
+        (last - line..=last - line + HIDDEN_BY_A_LINE).contains(&whole.1),
+        "the label is cut: {narrow:?}, whole it spans {whole:?}"
     );
+}
+
+/// Every tenth line of this view is 1090 MHz alone, on the plot's right
+/// edge, where its label would be written outside the plot. The label
+/// goes to a line that shows it.
+#[test]
+fn draw_grid_keeps_a_label_in_view_when_the_chosen_line_is_on_the_edge() {
+    const WIDTH: i32 = 80;
+    const LEFT_HALF: usize = 40;
+    let narrow = Plot {
+        shows_hz: (1_088_200_000.0, 1_090_000_000.0),
+        ..plot(WIDTH)
+    };
+
+    let label = label_columns(narrow);
+
+    assert!(
+        label.first().is_some_and(|&column| column < LEFT_HALF),
+        "{label:?}"
+    );
+}
+
+/// A plot whose top and bottom are one level, or the wrong way round, has
+/// no levels to write at its left edge. Its frequency grid is drawn all
+/// the same.
+#[test]
+fn draw_grid_without_a_level_range_keeps_the_frequency_grid() {
+    /// The rows of the level that is written above the line at row 40.
+    const LEVEL_LABEL_ROWS: std::ops::Range<usize> = 30..38;
+    /// The levels are written left of the first vertical line.
+    const FIRST_LINE: usize = WIDE_LINES[0];
+    let level_columns = |plot: Plot| {
+        inked_columns(plot, LEVEL_LABEL_ROWS)
+            .into_iter()
+            .filter(|&column| column < FIRST_LINE)
+            .count()
+    };
+    assert!(level_columns(plot(500)) > 0);
+
+    for levels_db in [(-50.0, -50.0), (0.0, -100.0)] {
+        let flat = Plot {
+            levels_db,
+            ..plot(500)
+        };
+        assert_eq!(level_columns(flat), 0, "{levels_db:?}");
+        assert_eq!(inked_columns(flat, GRID_ROWS), WIDE_LINES, "{levels_db:?}");
+        assert_eq!(
+            label_columns(flat),
+            label_columns(plot(500)),
+            "{levels_db:?}"
+        );
+    }
 }
