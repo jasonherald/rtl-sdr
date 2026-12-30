@@ -233,7 +233,7 @@ impl Search {
 
     fn step(&mut self, probe: Probe) {
         let before = self.now();
-        self.rig.state.audio_frames_written = 0;
+        self.rig.state.diag.audio_frames_written = 0;
         process_iq_block(&mut self.rig.state, &self.rig.tx, &self.rig.fft);
         assert!(self.now() > before && self.rig.state.scanner_active());
         let visit = self.visited;
@@ -256,11 +256,11 @@ impl Search {
         // Completing a quiet dwell publishes silence and clears the PCM
         // buffer when the next window takes over within the same read.
         if self.visited != visit {
-            assert!(self.rig.state.transcript_owner.is_none());
+            assert!(self.rig.state.transcription.owner.is_none());
             assert!(self.pending.is_none());
         } else if matches!(probe, Probe::Quiet | Probe::Blip) {
             assert_silence(&self.rig.state);
-            assert!(self.rig.state.transcript_owner.is_none());
+            assert!(self.rig.state.transcription.owner.is_none());
         } else if let Some(owner) = audible_owner(&self.rig.state) {
             assert_eq!(self.last_hit, Some(self.visited));
             assert_eq!(owner, self.window().channels_hz()[0]);

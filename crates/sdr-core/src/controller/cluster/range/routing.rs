@@ -135,7 +135,8 @@ impl Output {
         };
         transcription::set_owner(state, Some(&key));
         let transcript = state
-            .transcript_owner
+            .transcription
+            .owner
             .clone()
             .ok_or("Missing Range Search owner")?;
         self.send(

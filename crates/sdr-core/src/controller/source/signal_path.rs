@@ -8,7 +8,7 @@ use super::{DspState, DspToUi, IqFrontend, RxVfo, mpsc, reset_if_retuned};
 ///
 /// 1. The controller-side squelch-edge trackers
 ///    (`state.scanner_squelch` for the scanner +
-///    `state.transcription_squelch_was_open` for the offline
+///    `state.transcription.squelch_was_open` for the offline
 ///    transcription tap) — so a fresh `SquelchEdge::Open` at
 ///    the new channel isn't suppressed by the previous
 ///    channel's trailing open state. Originally added for the
@@ -28,7 +28,7 @@ use super::{DspState, DspToUi, IqFrontend, RxVfo, mpsc, reset_if_retuned};
 /// path. Cheap — three field writes plus an `if`-guarded reset.
 pub(in crate::controller) fn on_tune_change(state: &mut DspState) {
     state.scanner_squelch = sdr_scanner::SquelchState::Closed;
-    state.transcription_squelch_was_open = false;
+    state.transcription.squelch_was_open = false;
     state.radio.rearm_auto_squelch();
 }
 
@@ -38,8 +38,8 @@ pub(in crate::controller) fn rebuild_frontend(state: &mut DspState) -> Result<()
         state.sample_rate,
         state.frontend.decim_ratio(),
         state.frontend.fft_size(),
-        state.window_fn,
-        state.dc_blocking,
+        state.fft.window_fn,
+        state.conditioning.dc_blocking,
     )
     .map_err(|e| format!("frontend rebuild: {e}"))?;
 
@@ -51,10 +51,10 @@ pub(in crate::controller) fn rebuild_frontend(state: &mut DspState) -> Result<()
 /// Restore user settings after rebuilding the receive path. Display-only
 /// changes update the FFT in place and leave the signal path untouched.
 fn apply_persisted_frontend_settings(state: &DspState, frontend: &mut IqFrontend) {
-    frontend.set_invert_iq(state.invert_iq);
-    frontend.set_iq_correction(state.iq_correction);
-    frontend.set_fft_rate(state.fft_rate);
-    frontend.set_fft_enabled(state.fft_enabled);
+    frontend.set_invert_iq(state.conditioning.invert_iq);
+    frontend.set_iq_correction(state.conditioning.iq_correction);
+    frontend.set_fft_rate(state.fft.rate);
+    frontend.set_fft_enabled(state.fft.enabled);
 }
 
 /// Build or rebuild the `RxVfo` from the current frontend and demod configuration.
@@ -175,7 +175,7 @@ pub(in crate::controller) fn handle_set_fft_size(
     size: usize,
 ) {
     tracing::debug!(fft_size = size, "set FFT size");
-    match state.frontend.set_display_fft(size, state.window_fn) {
+    match state.frontend.set_display_fft(size, state.fft.window_fn) {
         Ok(()) => state.fft_buf.resize(size, 0.0),
         Err(e) => {
             tracing::warn!("set FFT size failed: {e}");
@@ -196,7 +196,7 @@ pub(in crate::controller) fn handle_set_window_function(
         .frontend
         .set_display_fft(state.frontend.fft_size(), window)
     {
-        Ok(()) => state.window_fn = window,
+        Ok(()) => state.fft.window_fn = window,
         Err(e) => {
             tracing::warn!("set window function failed: {e}");
             let _ = dsp_tx.send(DspToUi::Error(format!("Window function failed: {e}")));
@@ -207,7 +207,7 @@ pub(in crate::controller) fn handle_set_window_function(
 /// Handle `UiToDsp::SetDcBlocking`.
 pub(in crate::controller) fn handle_set_dc_blocking(state: &mut DspState, enabled: bool) {
     tracing::debug!(enabled, "set DC blocking");
-    state.dc_blocking = enabled;
+    state.conditioning.dc_blocking = enabled;
     if let Err(e) = state.frontend.set_dc_blocking(enabled) {
         tracing::warn!("set DC blocking failed: {e}");
     }
@@ -216,7 +216,7 @@ pub(in crate::controller) fn handle_set_dc_blocking(state: &mut DspState, enable
 /// Handle `UiToDsp::SetIqInversion`.
 pub(in crate::controller) fn handle_set_iq_inversion(state: &mut DspState, enabled: bool) {
     tracing::debug!(enabled, "set IQ inversion");
-    state.invert_iq = enabled;
+    state.conditioning.invert_iq = enabled;
     state.frontend.set_invert_iq(enabled);
 }
 
@@ -224,24 +224,24 @@ pub(in crate::controller) fn handle_set_iq_inversion(state: &mut DspState, enabl
 pub(in crate::controller) fn handle_set_iq_correction(state: &mut DspState, enabled: bool) {
     // Adaptive I/Q-imbalance (image) correction — its own
     // pipeline stage, NOT the DC blocker. The two used to share
-    // `state.dc_blocking`, so the startup replay of this switch
+    // `state.conditioning.dc_blocking`, so the startup replay of this switch
     // (default off) silently disabled DC blocking (default on)
     // on every launch. Per #692.
     tracing::debug!(enabled, "set IQ correction");
-    state.iq_correction = enabled;
+    state.conditioning.iq_correction = enabled;
     state.frontend.set_iq_correction(enabled);
 }
 
 /// Handle `UiToDsp::SetFftRate`.
 pub(in crate::controller) fn handle_set_fft_rate(state: &mut DspState, fps: f64) {
     tracing::debug!(fps, "set FFT rate");
-    state.fft_rate = fps;
+    state.fft.rate = fps;
     state.frontend.set_fft_rate(fps);
 }
 
 /// Handle `UiToDsp::SetFftEnabled`.
 pub(in crate::controller) fn handle_set_fft_enabled(state: &mut DspState, enabled: bool) {
     tracing::debug!(enabled, "set FFT enabled");
-    state.fft_enabled = enabled;
+    state.fft.enabled = enabled;
     state.frontend.set_fft_enabled(enabled);
 }

@@ -139,7 +139,7 @@ pub(super) fn stop_recording(
     tx: &mpsc::Sender<DspToUi>,
     write_error: Option<String>,
 ) -> bool {
-    let Some(writer) = state.iq_writer.take() else {
+    let Some(writer) = state.recording.iq_writer.take() else {
         return false;
     };
     // Freeze the boundary before WAV finalization or receiver shutdown can

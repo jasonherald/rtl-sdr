@@ -8,7 +8,7 @@ use super::{
 
 /// Poll the active source's projected `rtl_tcp_connection_state()`
 /// and emit `DspToUi::RtlTcpConnectionState` on edge (state changed
-/// since last emit). Throttled via `state.rtl_tcp_poll_at`.
+/// since last emit). Throttled via `state.rtl_tcp.poll_at`.
 ///
 /// Non-`RtlTcp` sources return `None` from the trait method — we
 /// map that to `Disconnected` so the UI can track the absence
@@ -19,10 +19,10 @@ pub(in crate::controller) fn poll_rtl_tcp_connection_state(
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) {
     let now = std::time::Instant::now();
-    if now < state.rtl_tcp_poll_at {
+    if now < state.rtl_tcp.poll_at {
         return;
     }
-    state.rtl_tcp_poll_at = now + RTL_TCP_STATE_POLL_INTERVAL;
+    state.rtl_tcp.poll_at = now + RTL_TCP_STATE_POLL_INTERVAL;
 
     let current = state
         .source
@@ -47,8 +47,8 @@ pub(in crate::controller) fn poll_rtl_tcp_connection_state(
     // emits twice a second during the backoff wait. That's what we
     // want — the UI renders a live countdown without the status
     // text going stale between attempt-counter bumps.
-    if state.last_rtl_tcp_state != current {
-        state.last_rtl_tcp_state = current.clone();
+    if state.rtl_tcp.last_state != current {
+        state.rtl_tcp.last_state = current.clone();
         let _ = dsp_tx.send(DspToUi::RtlTcpConnectionState(current));
     }
 }
@@ -66,8 +66,8 @@ pub(in crate::controller) fn poll_rtl_tcp_connection_state(
 /// the same instance replays its original hello — a newly entered
 /// auth key or a flipped role would never land on the wire until
 /// a full source tear-down (Stop + Play, source-type switch).
-/// Rebuilding picks up the current `state.rtl_tcp_requested_role`
-/// and `state.rtl_tcp_auth_key` for the next hello, which is the
+/// Rebuilding picks up the current `state.rtl_tcp.requested_role`
+/// and `state.rtl_tcp.auth_key` for the next hello, which is the
 /// behavior the UI expects after any denial arm.
 ///
 /// **Sticky-command cache:** the previous source's replay
@@ -102,14 +102,14 @@ fn rebuild_rtl_tcp_source(
     // come from state, and `request_takeover` is the caller's
     // one-shot choice.
     let rtl_tcp_config = sdr_source_network::rtl_tcp::RtlTcpConfig {
-        requested_role: state.rtl_tcp_requested_role,
-        auth_key: state.rtl_tcp_auth_key.clone(),
+        requested_role: state.rtl_tcp.requested_role,
+        auth_key: state.rtl_tcp.auth_key.clone(),
         request_takeover,
         ..Default::default()
     };
     let mut source: Box<dyn Source> = Box::new(sdr_source_network::RtlTcpSource::with_config(
-        &state.network_host,
-        state.network_port,
+        &state.network.host,
+        state.network.port,
         rtl_tcp_config,
     ));
     // Validate the new target before discarding a recoverable connection.
@@ -122,7 +122,7 @@ fn rebuild_rtl_tcp_source(
     {
         tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
     }
-    state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
+    state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
     if let Err(e) = source.start() {
         tracing::warn!(
             error = %e,
@@ -153,7 +153,7 @@ fn reapply_rtl_tcp_rate_and_tune(
     {
         source.rtl_tcp_restore_sticky_snapshot(&snapshot);
     }
-    if let Err(e) = source.set_sample_rate(state.configured_sample_rate) {
+    if let Err(e) = source.set_sample_rate(state.rates.configured) {
         tracing::warn!(
             error = %e,
             request_takeover,
@@ -183,8 +183,8 @@ pub(in crate::controller) fn handle_set_rtl_tcp_client_config(
         auth_key_set = auth_key.is_some(),
         "set rtl_tcp client config"
     );
-    state.rtl_tcp_requested_role = requested_role;
-    state.rtl_tcp_auth_key = auth_key;
+    state.rtl_tcp.requested_role = requested_role;
+    state.rtl_tcp.auth_key = auth_key;
     // Takes effect on the NEXT connect. An already-
     // running rtl_tcp session keeps its admitted role
     // until it disconnects — changing role mid-stream

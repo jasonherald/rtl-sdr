@@ -253,7 +253,7 @@ impl Rig {
         rebuild_vfo(&mut state).unwrap();
         state.radio.set_squelch(GATE_DB);
         state.radio.set_squelch_enabled(true);
-        state.audio_sink_offline = true;
+        state.sink.offline = true;
         state.running = true;
         let fft = SharedFftBuffer::new(state.frontend.fft_size());
         Self {

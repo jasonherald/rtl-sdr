@@ -102,20 +102,20 @@ fn set_iq_correction_does_not_alias_dc_blocking() {
     handle_command(&mut state, &dsp_tx, UiToDsp::SetDcBlocking(true));
     handle_command(&mut state, &dsp_tx, UiToDsp::SetIqCorrection(false));
     assert!(
-        state.dc_blocking,
+        state.conditioning.dc_blocking,
         "IQ correction off must leave DC blocking on"
     );
-    assert!(!state.iq_correction);
+    assert!(!state.conditioning.iq_correction);
     assert!(!state.frontend.iq_correction());
 
     handle_command(&mut state, &dsp_tx, UiToDsp::SetIqCorrection(true));
     handle_command(&mut state, &dsp_tx, UiToDsp::SetDcBlocking(false));
     assert!(
-        state.iq_correction,
+        state.conditioning.iq_correction,
         "DC blocking off must leave IQ correction on"
     );
     assert!(state.frontend.iq_correction());
-    assert!(!state.dc_blocking);
+    assert!(!state.conditioning.dc_blocking);
 }
 
 /// #692 — a frontend rebuild (sample-rate change) must carry the IQ-correction setting.

@@ -15,6 +15,34 @@ use sdr_pipeline::source_manager::IqLossSnapshot;
 mod post_demod;
 mod taps;
 
+/// Counters and the deadline of the periodic diagnostic log.
+pub(super) struct Diagnostics {
+    /// Diagnostic: total stereo frames handed to the audio sink
+    /// since the last `Start`. Paired with `diag.log_at` to emit
+    /// a periodic `info` log so we can confirm the pipeline is
+    /// actually producing audio without flooding the log every
+    /// DSP block.
+    pub(super) audio_frames_written: u64,
+    /// Diagnostic: total IQ samples read from the source since
+    /// the last `Start`. Logged alongside `diag.audio_frames_written`
+    /// so the ratio (expected: `source_sample_rate /
+    /// audio_sample_rate`) makes USB-vs-DSP bottlenecks visible.
+    pub(super) iq_samples_read: u64,
+    /// Next wall-clock deadline for the periodic diagnostic log.
+    pub(super) log_at: std::time::Instant,
+}
+
+impl Diagnostics {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            audio_frames_written: 0,
+            iq_samples_read: 0,
+            log_at: std::time::Instant::now(),
+        }
+    }
+}
+
 /// What one read produced.
 #[derive(Clone, Copy)]
 struct IqBlock {
@@ -96,7 +124,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
             let loss = source.iq_loss();
             state.iq_loss.observe(loss, dsp_tx, false, (state.clock)());
             let n = count.get();
-            state.iq_samples_read = state.iq_samples_read.saturating_add(n as u64);
+            state.diag.iq_samples_read = state.diag.iq_samples_read.saturating_add(n as u64);
             log_pipeline_rates(state);
             Some(IqBlock { count: n, loss })
         }
@@ -116,30 +144,30 @@ fn log_pipeline_rates(state: &mut DspState) {
     // drops below the configured source rate, USB is
     // starved; if audio drops below IQ/ratio, the DSP
     // chain is behind.
-    if state.diag_log_at.elapsed() >= DIAG_LOG_INTERVAL {
-        let elapsed = state.diag_log_at.elapsed().as_secs_f64().max(f64::EPSILON);
+    if state.diag.log_at.elapsed() >= DIAG_LOG_INTERVAL {
+        let elapsed = state.diag.log_at.elapsed().as_secs_f64().max(f64::EPSILON);
         #[allow(
             clippy::cast_precision_loss,
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss
         )]
-        let iq_rate_sps = (state.iq_samples_read as f64 / elapsed).round() as u64;
+        let iq_rate_sps = (state.diag.iq_samples_read as f64 / elapsed).round() as u64;
         #[allow(
             clippy::cast_precision_loss,
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss
         )]
-        let audio_rate_fps = (state.audio_frames_written as f64 / elapsed).round() as u64;
+        let audio_rate_fps = (state.diag.audio_frames_written as f64 / elapsed).round() as u64;
         tracing::info!(
-            iq_samples = state.iq_samples_read,
+            iq_samples = state.diag.iq_samples_read,
             iq_rate_sps,
-            audio_frames = state.audio_frames_written,
+            audio_frames = state.diag.audio_frames_written,
             audio_rate_fps,
             "pipeline rates"
         );
-        state.iq_samples_read = 0;
-        state.audio_frames_written = 0;
-        state.diag_log_at = std::time::Instant::now();
+        state.diag.iq_samples_read = 0;
+        state.diag.audio_frames_written = 0;
+        state.diag.log_at = std::time::Instant::now();
     }
 }
 
@@ -154,7 +182,7 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
         .and_then(|source| source.rtl_tcp_connection_state())
         .is_some_and(|s| s.needs_user_action())
     {
-        state.rtl_tcp_poll_at = std::time::Instant::now();
+        state.rtl_tcp.poll_at = std::time::Instant::now();
         poll_rtl_tcp_connection_state(state, dsp_tx);
         return;
     }
@@ -176,7 +204,7 @@ fn record_iq(
     loss: Option<IqLossSnapshot>,
 ) {
     // Write raw IQ samples to recording file (before any processing).
-    if let Some(writer) = &mut state.iq_writer {
+    if let Some(writer) = &mut state.recording.iq_writer {
         match writer.write_iq(&state.iq_buf[..iq_count]) {
             Ok(()) => state.iq_loss.written(loss),
             Err(e) => {

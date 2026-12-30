@@ -77,7 +77,7 @@ fn an_rtl_gain_edit_under_software_agc_reaches_the_live_tuner() {
     handle_command(&mut live.state, &live.tx, UiToDsp::SetGain(30.0));
     assert_eq!(*live.gains.lock().unwrap(), [300]);
     assert!(live.modes.lock().unwrap().is_empty());
-    assert_eq!(live.state.tuner_gain_tenths_db, 300);
+    assert_eq!(live.state.rtl.tuner_gain_tenths_db, 300);
     assert!(live.state.radio.if_chain().software_agc_enabled());
     assert!(
         !live

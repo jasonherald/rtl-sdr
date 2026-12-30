@@ -26,13 +26,13 @@ fn dsp_state_rtl_sdr_persist_fields_default_correctly() {
         state.bias.preferences,
         crate::messages::BiasPreferences::default()
     );
-    assert_eq!(state.direct_sampling_mode, 0);
-    assert!(!state.offset_tuning_enabled);
-    assert!(!state.rtl_agc_enabled);
-    assert!(!state.tuner_agc_auto);
-    assert_eq!(state.tuner_gain_tenths_db, 0);
-    assert!(state.tuner_gain_index.is_none());
-    assert_eq!(state.ppm_correction, 0);
+    assert_eq!(state.rtl.direct_sampling_mode, 0);
+    assert!(!state.rtl.offset_tuning_enabled);
+    assert!(!state.rtl.agc_enabled);
+    assert!(!state.rtl.tuner_agc_auto);
+    assert_eq!(state.rtl.tuner_gain_tenths_db, 0);
+    assert!(state.rtl.tuner_gain_index.is_none());
+    assert_eq!(state.rtl.ppm_correction, 0);
 }
 
 /// #693 — `DisconnectRtlTcp` must tear the session down through
@@ -44,7 +44,7 @@ fn disconnect_rtl_tcp_runs_cleanup() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
     state.source_type = SourceType::RtlTcp;
-    state.audio_sink_type = AudioSinkType::Network;
+    state.sink.kind = AudioSinkType::Network;
     let _ = drain(&dsp_rx);
     handle_command(&mut state, &dsp_tx, UiToDsp::DisconnectRtlTcp);
     let events = drain(&dsp_rx);
@@ -69,7 +69,7 @@ fn disconnect_rtl_tcp_runs_cleanup() {
 fn process_iq_block_without_source_runs_cleanup() {
     let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
     let mut state = DspState::new(dsp_tx.clone()).unwrap();
-    state.audio_sink_type = AudioSinkType::Network;
+    state.sink.kind = AudioSinkType::Network;
     state.running = true;
     state.source = None;
     let fft_shared = SharedFftBuffer::new(state.frontend.fft_size());

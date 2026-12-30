@@ -13,9 +13,9 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
         return;
     }
     tracing::info!("starting DSP pipeline");
-    state.audio_frames_written = 0;
-    state.iq_samples_read = 0;
-    state.diag_log_at = std::time::Instant::now();
+    state.diag.audio_frames_written = 0;
+    state.diag.iq_samples_read = 0;
+    state.diag.log_at = std::time::Instant::now();
     match open_source(state, dsp_tx) {
         Ok(()) => {
             start_audio_sink(state, dsp_tx);
@@ -55,20 +55,20 @@ pub(super) fn start_audio_sink(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
     // error path by sink type so the network status row in
     // the UI sees a real `NetworkSinkStatus::Error` event
     // instead of a generic toast.
-    let start_result = state.audio_sink.start();
+    let start_result = state.sink.slot.start();
     // Re-arm or latch the write path based on
     // the start outcome. See the
-    // `audio_sink_offline` docstring for the
+    // `sink.offline` docstring for the
     // full one-shot rationale — failed starts
     // must latch, otherwise the next DSP block
     // would re-fire the same terminal error
     // when `write_samples` hits the stopped
     // sink. Per CodeRabbit round 6 on PR #351.
-    state.audio_sink_offline = start_result.is_err();
-    let is_network = matches!(state.audio_sink_type, AudioSinkType::Network);
+    state.sink.offline = start_result.is_err();
+    let is_network = matches!(state.sink.kind, AudioSinkType::Network);
     if let Err(e) = start_result {
         tracing::warn!(
-            sink_type = ?state.audio_sink_type,
+            sink_type = ?state.sink.kind,
             "audio sink failed to start (spectrum still works): {e}"
         );
         if is_network {
@@ -87,8 +87,8 @@ pub(super) fn start_audio_sink(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
         // actually on the wire. Per CodeRabbit round 1 on
         // PR #351.
         let _ = dsp_tx.send(DspToUi::NetworkSinkStatus(NetworkSinkStatus::Active {
-            endpoint: format!("{}:{}", state.network_sink_host, state.network_sink_port),
-            protocol: state.network_sink_protocol,
+            endpoint: format!("{}:{}", state.sink.network_host, state.sink.network_port),
+            protocol: state.sink.network_protocol,
         }));
     }
 }
@@ -115,7 +115,7 @@ fn reassert_acars_geometry_post_start(
     // tap reads post-IqFrontend IQ at SOURCE rate
     // (decim=1). Reassert the full airband geometry
     // via `apply_acars_geometry` so frontend decim,
-    // configured_sample_rate, rebuild_frontend,
+    // rates.configured, rebuild_frontend,
     // rebuild_vfo, and on_tune_change all snap back
     // into the locked state. Then drop the bank for
     // lazy-rebuild at the now-coherent live rate.
@@ -216,7 +216,7 @@ fn acars_reassert_failed(
     if let Err(restore_err) = &live_restore {
         // Live restore failed too. Patch
         // in-memory state from snapshot
-        // anyway so configured_sample_rate
+        // anyway so rates.configured
         // reflects user intent for the
         // post-stop re-Start, even though
         // the current live graph won't
@@ -224,7 +224,7 @@ fn acars_reassert_failed(
         // may have left those fields
         // mid-update on its way to Err.)
         if let Some(snap) = &snapshot_clone {
-            state.configured_sample_rate = snap.source_rate_hz;
+            state.rates.configured = snap.source_rate_hz;
             state.center_freq = snap.center_freq_hz;
             state.vfo_offset = snap.vfo_offset_hz;
         }
@@ -331,7 +331,7 @@ pub(in crate::controller) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Se
     // Same treatment for the generic audio tap — the DSP pipeline
     // is tearing down and any registered FFI consumer is about to
     // see a `Disconnected` on their next pull regardless.
-    state.audio_tap_tx = None;
+    state.audio_tap.tx = None;
     // `cleanup` now emits `NetworkSinkStatus::Inactive` itself
     // when the active sink was Network — same path used by the
     // file-EOF, fatal-source-error, and source-type restart

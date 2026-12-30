@@ -13,7 +13,7 @@ fn setup() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_factory = Some(|_| Box::new(RecordingSource::default()));
-    state.audio_sink = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
+    state.sink.slot = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
     handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
     (state, tx, rx)
 }
@@ -143,8 +143,8 @@ fn failed_restore_stops_once_and_rejects_queued_edits_until_reopen() {
 #[test]
 fn invalid_steps_and_legacy_commands_do_not_overwrite_rtl_preferences() {
     let (mut state, tx, rx) = setup();
-    state.tuner_gain_index = Some(4);
-    state.tuner_gain_tenths_db = 149;
+    state.rtl.tuner_gain_index = Some(4);
+    state.rtl.tuner_gain_tenths_db = 149;
     handle_command(&mut state, &tx, UiToDsp::SetGainByIndex(21));
     handle_command(&mut state, &tx, UiToDsp::SetGain(14.9));
     handle_command(&mut state, &tx, request(1, GainEdit::Step(22)));
@@ -155,8 +155,8 @@ fn invalid_steps_and_legacy_commands_do_not_overwrite_rtl_preferences() {
     );
     handle_command(&mut state, &tx, UiToDsp::SetGain(0.0));
     assert_eq!(state.gain.airspy.step, 0);
-    assert_eq!(state.tuner_gain_index, Some(4));
-    assert_eq!(state.tuner_gain_tenths_db, 149);
+    assert_eq!(state.rtl.tuner_gain_index, Some(4));
+    assert_eq!(state.rtl.tuner_gain_tenths_db, 149);
 }
 
 fn assert_recovery_events(events: &[DspToUi]) {
@@ -247,8 +247,8 @@ fn restore_seeds_a_closed_controller_but_never_replaces_a_retained_or_live_sourc
         );
         assert_eq!(state.gain.airspy, saved);
         assert!(!state.radio.if_chain().software_agc_enabled());
-        assert!(state.tuner_agc_auto);
-        assert_eq!(state.tuner_gain_tenths_db, 149);
+        assert!(state.rtl.tuner_agc_auto);
+        assert_eq!(state.rtl.tuner_gain_tenths_db, 149);
     }
     assert!(gains.lock().unwrap().is_empty());
 }
@@ -283,7 +283,7 @@ fn idle_edits_seed_play_but_stopped_handles_and_wrong_sources_reject_them() {
     );
     assert_eq!(*gains.lock().unwrap(), [90]);
     assert_eq!(state.gain.airspy, saved);
-    assert!(!state.tuner_agc_auto);
+    assert!(!state.rtl.tuner_agc_auto);
 }
 
 #[test]

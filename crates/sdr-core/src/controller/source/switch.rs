@@ -43,15 +43,16 @@ pub(in crate::controller) fn handle_set_source_type(
     // Choose the new source's preference before it opens. A follow-up
     // setter would start at the previous rate and interrupt RX again.
     if state.acars.pre_lock.is_none() && state.orbcomm.pre_decim.is_none() {
-        state.configured_sample_rate = if source_type == SourceType::Airspy {
+        state.rates.configured = if source_type == SourceType::Airspy {
             state
-                .airspy_rate_hz
+                .rates
+                .airspy_hz
                 .unwrap_or(sdr_source_airspy::DEFAULT_SAMPLE_RATES[0])
         } else {
-            state.rtl_rate_hz
+            state.rates.rtl_hz
         };
         if !was_running {
-            state.sample_rate = state.configured_sample_rate;
+            state.sample_rate = state.rates.configured;
             apply_rate_to_frontend(state, dsp_tx);
         }
     }
@@ -76,11 +77,11 @@ fn clear_stale_rtl_tcp_status(
 ) {
     if source_type != SourceType::RtlTcp
         && !matches!(
-            state.last_rtl_tcp_state,
+            state.rtl_tcp.last_state,
             RtlTcpConnectionState::Disconnected
         )
     {
-        state.last_rtl_tcp_state = RtlTcpConnectionState::Disconnected;
+        state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
         let _ = dsp_tx.send(DspToUi::RtlTcpConnectionState(
             RtlTcpConnectionState::Disconnected,
         ));
@@ -120,7 +121,7 @@ fn auto_disable_acars_for_source_switch(
     // user-path disengage would be refused by the recording mutex
     // (#695) and emit a misleading failure for a switch that is
     // about to succeed.
-    let defer_to_cleanup = state.iq_writer.is_some() && state.running;
+    let defer_to_cleanup = state.recording.iq_writer.is_some() && state.running;
     // Identity-based, not capability-based: even a switch between two
     // ACARS-capable USB sources tears the lock down, because the
     // pre-lock snapshot belongs to the OLD hardware — restoring its

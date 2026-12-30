@@ -30,12 +30,12 @@ fn manual(gate: CtcssMode) -> (Rig, mpsc::Sender<replay::Burst>) {
 fn read(rig: &mut Rig, blocks: usize) {
     for _ in 0..blocks {
         read_block(rig);
-        assert!(rig.state.audio_frames_written > 0);
+        assert!(rig.state.diag.audio_frames_written > 0);
     }
 }
 
 fn assert_audible(rig: &Rig) {
-    let frames = rig.state.audio_frames_written as usize;
+    let frames = rig.state.diag.audio_frames_written as usize;
     assert!(
         rig.state.audio_buf[..frames]
             .iter()

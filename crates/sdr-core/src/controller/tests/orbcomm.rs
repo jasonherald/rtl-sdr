@@ -583,7 +583,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
     handle_set_orbcomm_enabled(&mut state, &dsp_tx, true);
     assert!(state.orbcomm.enabled, "test setup: orbcomm must be engaged");
     assert_eq!(state.frontend.decim_ratio(), 1, "test setup: decim forced");
-    let configured_before = state.configured_sample_rate;
+    let configured_before = state.rates.configured;
     let _ = drain(&dsp_rx);
 
     handle_command(&mut state, &dsp_tx, rate_request(1, NEW_RATE_HZ));
@@ -594,7 +594,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
         "a refused SetSampleRate must not touch decimation"
     );
     assert!(
-        (state.configured_sample_rate - configured_before).abs() < f64::EPSILON,
+        (state.rates.configured - configured_before).abs() < f64::EPSILON,
         "a refused SetSampleRate must not change the configured rate"
     );
     let events = drain(&dsp_rx);
@@ -613,7 +613,7 @@ fn set_sample_rate_refused_while_orbcomm_enabled() {
         "SetSampleRate must succeed after disable, got {events:?}"
     );
     assert!(
-        (state.configured_sample_rate - NEW_RATE_HZ).abs() < f64::EPSILON,
+        (state.rates.configured - NEW_RATE_HZ).abs() < f64::EPSILON,
         "SetSampleRate must actually apply after disable"
     );
 }

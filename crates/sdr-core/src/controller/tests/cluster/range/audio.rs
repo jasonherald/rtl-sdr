@@ -193,7 +193,7 @@ fn asr_overrun_inserts_a_boundary_before_more_speech_and_worker_loss_keeps_audio
     }
     drop(rx);
     read(&mut rig, 3, Input::Upper);
-    assert!(rig.state.transcription_tx.is_none());
+    assert!(rig.state.transcription.tx.is_none());
     assert!(
         rig.state
             .audio_buf
@@ -216,7 +216,7 @@ fn a_full_queue_still_ends_the_hit_and_reports_failure() {
     assert!(
         matches!(changes.as_slice(), [.., Event::HitEnded {target, ..}, Event::Failed(reason)] if *target == hit.target && reason.contains("queue full"))
     );
-    assert!(rig.state.cluster.is_none() && rig.state.transcript_owner.is_none());
+    assert!(rig.state.cluster.is_none() && rig.state.transcription.owner.is_none());
     assert_eq!(rig.state.audio_buf.len(), 0);
 }
 
@@ -258,7 +258,7 @@ fn rejected_voice_gate_never_owns_the_transcript() {
         .collect();
     feed(&mut rig, &iq.repeat(80));
     assert!(hits(&events).is_empty());
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn saturated_status_queue_preserves_an_accepted_lockout_before_terminal_failure(
     assert!(
         matches!(changes.as_slice(), [.., Event::HitEnded {target,..}, Event::LockedOut(UPPER), Event::Failed(reason)] if *target == hit.target && reason.contains("queue full"))
     );
-    assert!(rig.state.cluster.is_none() && rig.state.transcript_owner.is_none());
+    assert!(rig.state.cluster.is_none() && rig.state.transcription.owner.is_none());
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn muted_calls_have_bounded_live_measurements_without_fft_or_transcription() {
     let mut rig = Rig::new(None);
     rig.command(UiToDsp::SetVolume(0.0));
     rig.command(UiToDsp::SetFftEnabled(false));
-    assert!(rig.state.transcription_tx.is_none());
+    assert!(rig.state.transcription.tx.is_none());
     let events = start(&mut rig, pair());
     read(&mut rig, 20, Input::Quiet);
     assert!(events.take_progress().is_none());

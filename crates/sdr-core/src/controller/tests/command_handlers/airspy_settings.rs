@@ -6,8 +6,8 @@ use super::*;
 fn airspy_pre_start_dispatches_mode_before_gain() {
     let (dsp_tx, _rx) = mpsc::channel();
     let mut state = DspState::new(dsp_tx).unwrap();
-    state.tuner_agc_auto = false;
-    state.tuner_gain_tenths_db = 149; // A fractional RTL preference must not leak.
+    state.rtl.tuner_agc_auto = false;
+    state.rtl.tuner_gain_tenths_db = 149; // A fractional RTL preference must not leak.
     let mut source = RecordingSource::default();
     let (modes, gains) = (
         std::sync::Arc::clone(&source.gain_modes),
@@ -184,8 +184,8 @@ fn rtl_sdr_failed_live_rate_write_retries_the_selection_on_next_play() {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_type = SourceType::RtlSdr;
-    state.configured_sample_rate = 2_400_000.0;
-    state.sample_rate = state.configured_sample_rate;
+    state.rates.configured = 2_400_000.0;
+    state.sample_rate = state.rates.configured;
     state.running = true;
     state.source = Some(Box::new(RecordingSource {
         rate_error: Some("USB stalled"),
@@ -197,7 +197,7 @@ fn rtl_sdr_failed_live_rate_write_retries_the_selection_on_next_play() {
             rates: &[1_024_000.0, 2_400_000.0],
         })
     });
-    state.audio_sink = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
+    state.sink.slot = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
     handle_command(&mut state, &tx, rate_request(0, 1_024_000.0));
     assert!(
         rx.try_iter()

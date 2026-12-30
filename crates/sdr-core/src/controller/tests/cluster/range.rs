@@ -213,7 +213,7 @@ fn silent_hold_retires_once_and_a_new_call_gets_its_own_marker() {
     assert!(!interrupted && last_open < end);
     assert!(*active > 30 * READ_LEN as u64 && *active < *end - hit.start_sample);
     assert!(peak.is_some_and(|p| p.is_finite() && p < 0.0));
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
     let new = acquire(&mut rig, &events, Input::Upper);
     assert_ne!(new.target, hit.target);
     assert!(!std::sync::Arc::ptr_eq(&new.transcript, &hit.transcript));
@@ -236,7 +236,7 @@ fn range_search_wraps_and_stops_without_retaining_audio_or_old_visits() {
             rig.tunes.try_iter().for_each(drop);
             assert!(rig.state.scanner_active());
             assert_eq!(rig.state.audio_buf.capacity(), capacity);
-            assert!(rig.state.transcript_owner.is_none());
+            assert!(rig.state.transcription.owner.is_none());
             assert!(events.take_progress().is_none());
             for event in events.try_iter() {
                 match event.kind {

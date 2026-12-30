@@ -379,7 +379,7 @@ fn lrpt_failed_scheduled_start_releases_manual_image() {
         assert_eq!(image.awaiting_scheduled_rows(), !from_wefax);
         if !from_wefax {
             state.source_type = SourceType::File;
-            state.file_path.clear();
+            state.file.path.clear();
             handle_command(&mut state, &tx, UiToDsp::Start);
             assert!(
                 rx.try_iter()

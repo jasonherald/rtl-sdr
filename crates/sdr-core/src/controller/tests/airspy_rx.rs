@@ -154,7 +154,7 @@ fn airspy_fatal_read_closes_the_wav_before_failed_stop_adds_session_loss() {
     handle_command(&mut state, &tx, UiToDsp::StartIqRecording(wav.path()));
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
     process_iq_block(&mut state, &tx, &fft);
-    assert!(!state.running && state.source.is_none() && state.iq_writer.is_none());
+    assert!(!state.running && state.source.is_none() && state.recording.iq_writer.is_none());
     let mut alerts = vec![];
     let mut summaries = vec![];
     let mut stopped = 0;

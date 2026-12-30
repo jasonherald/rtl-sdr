@@ -216,7 +216,7 @@ fn hot_switch_reports_failed_cleanup_even_if_the_new_source_fails_to_open() {
         },
     );
     assert_eq!(*writes.lock().unwrap(), [true]);
-    state.file_path = std::path::PathBuf::new();
+    state.file.path = std::path::PathBuf::new();
     handle_command(&mut state, &tx, select_source(1, SourceType::File));
     assert!(
         rx.try_iter()

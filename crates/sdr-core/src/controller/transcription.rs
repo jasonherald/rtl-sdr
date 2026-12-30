@@ -6,12 +6,53 @@ use super::{DspState, TRANSCRIPTION_FULL_WARN_INTERVAL};
 use sdr_transcription::{TranscriptChannel, TranscriptionInput};
 use std::sync::Arc;
 
+/// The transcription tap: its channel to the worker and what it has sent.
+pub(super) struct State {
+    /// Transcription audio tap — when Some, audio is copied to this channel.
+    pub(super) tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,
+    /// Current confirmed visit, retained if transcription starts mid-call.
+    pub(super) owner: sdr_transcription::TranscriptOwner,
+    pub(super) boundary_pending: bool,
+    /// At least one PCM block reached the worker since the last boundary.
+    pub(super) pcm_sent: bool,
+    /// Last known squelch gate state, used by the TRANSCRIPTION audio
+    /// tap to decide when to emit `TranscriptionInput::SquelchOpened`
+    /// / `SquelchClosed` edge messages. Independent of
+    /// `scanner_squelch` so toggling the transcription tap (which
+    /// resets this tracker) doesn't fire a spurious scanner edge on
+    /// the next block. Per `CodeRabbit` round 1 on PR #558.
+    pub(super) squelch_was_open: bool,
+    /// Most recent warning about a pending channel change or squelch edge.
+    pub(super) full_warn_at: std::time::Instant,
+    /// Count of warnings suppressed by the throttle since the
+    /// last emitted warning. Logged alongside the next warn so
+    /// the operator can see how bad the backpressure burst was
+    /// rather than "one per second forever" obscuring the
+    /// magnitude.
+    pub(super) full_suppressed: u32,
+}
+
+impl State {
+    /// The state of a new engine.
+    pub(super) fn new() -> Self {
+        Self {
+            tx: None,
+            owner: None,
+            boundary_pending: false,
+            pcm_sent: false,
+            squelch_was_open: false,
+            full_warn_at: std::time::Instant::now(),
+            full_suppressed: 0,
+        }
+    }
+}
+
 /// Stop the transcription tap. Returns `true` if it was active.
 pub(super) fn stop_transcription(state: &mut DspState) -> bool {
-    state.transcript_boundary_pending = false;
-    state.transcript_pcm_sent = false;
-    state.transcription_squelch_was_open = false;
-    state.transcription_tx.take().is_some()
+    state.transcription.boundary_pending = false;
+    state.transcription.pcm_sent = false;
+    state.transcription.squelch_was_open = false;
+    state.transcription.tx.take().is_some()
 }
 
 /// Handler for `UiToDsp::EnableTranscription`, extracted from `handle_command`
@@ -45,10 +86,10 @@ pub(super) fn handle_enable_transcription(
     // on the next block once the mutex was removed (the two
     // are now designed to coexist). Per CodeRabbit round 1 on
     // PR #558.
-    state.transcript_pcm_sent = false;
-    state.transcription_squelch_was_open = false;
-    state.transcription_tx = Some(tx);
-    state.transcript_boundary_pending = state.transcript_owner.is_some();
+    state.transcription.pcm_sent = false;
+    state.transcription.squelch_was_open = false;
+    state.transcription.tx = Some(tx);
+    state.transcription.boundary_pending = state.transcription.owner.is_some();
     send_pending_boundary(state);
     tracing::info!("transcription audio tap enabled");
 }
@@ -65,32 +106,32 @@ pub(super) fn handle_disable_transcription(state: &mut DspState) {
 /// Called only for a confirmed hop or a return to manual reception.
 /// Repeated selection of the same bookmark keeps its Auto Break tail.
 pub(super) fn set_owner(state: &mut DspState, key: Option<&sdr_scanner::ChannelKey>) {
-    match (state.transcript_owner.as_deref(), key) {
+    match (state.transcription.owner.as_deref(), key) {
         (None, None) => return,
         (Some(old), Some(new)) if old.name == new.name && old.frequency_hz == new.frequency_hz => {
             return;
         }
         _ => {}
     }
-    state.transcript_owner = key.map(|key| {
+    state.transcription.owner = key.map(|key| {
         Arc::new(TranscriptChannel {
             name: key.name.clone(),
             frequency_hz: key.frequency_hz,
             switched_at: std::time::SystemTime::now(),
         })
     });
-    state.transcript_boundary_pending = state.transcription_tx.is_some();
-    state.transcript_pcm_sent = false;
-    state.transcription_squelch_was_open = false;
+    state.transcription.boundary_pending = state.transcription.tx.is_some();
+    state.transcription.pcm_sent = false;
+    state.transcription.squelch_was_open = false;
     send_pending_boundary(state);
 }
 
 /// Even an entirely silent scan interrupts the parked manual stream.
 /// Finish its utterance before the gap, without inventing a channel.
 pub(super) fn park_manual(state: &mut DspState) {
-    if std::mem::take(&mut state.transcript_pcm_sent) {
-        state.transcript_boundary_pending = true;
-        state.transcription_squelch_was_open = false;
+    if std::mem::take(&mut state.transcription.pcm_sent) {
+        state.transcription.boundary_pending = true;
+        state.transcription.squelch_was_open = false;
         send_pending_boundary(state);
     }
 }
@@ -98,18 +139,18 @@ pub(super) fn park_manual(state: &mut DspState) {
 // Only the latest unsent visit is needed. No edges or PCM from any
 // intervening visit can enter the queue while a boundary is pending.
 fn send_pending_boundary(state: &mut DspState) -> bool {
-    if state.transcript_boundary_pending {
-        let change = TranscriptionInput::ChannelChanged(state.transcript_owner.clone());
+    if state.transcription.boundary_pending {
+        let change = TranscriptionInput::ChannelChanged(state.transcription.owner.clone());
         if !try_send(state, change) {
             return false;
         }
-        state.transcript_boundary_pending = false;
+        state.transcription.boundary_pending = false;
     }
     true
 }
 
 fn try_send(state: &mut DspState, input: TranscriptionInput) -> bool {
-    let Some(tx) = &state.transcription_tx else {
+    let Some(tx) = &state.transcription.tx else {
         return false;
     };
     match tx.try_send(input) {
@@ -129,23 +170,23 @@ fn try_send(state: &mut DspState, input: TranscriptionInput) -> bool {
 }
 
 fn warn_full(state: &mut DspState) {
-    if state.transcription_full_warn_at.elapsed() >= TRANSCRIPTION_FULL_WARN_INTERVAL {
-        let suppressed = std::mem::take(&mut state.transcription_full_suppressed);
+    if state.transcription.full_warn_at.elapsed() >= TRANSCRIPTION_FULL_WARN_INTERVAL {
+        let suppressed = std::mem::take(&mut state.transcription.full_suppressed);
         tracing::warn!(
             suppressed_in_window = suppressed,
             "transcription queue full, retrying boundary next block"
         );
-        state.transcription_full_warn_at = std::time::Instant::now();
+        state.transcription.full_warn_at = std::time::Instant::now();
     } else {
-        state.transcription_full_suppressed = state.transcription_full_suppressed.saturating_add(1);
+        state.transcription.full_suppressed = state.transcription.full_suppressed.saturating_add(1);
     }
 }
 
 fn ready(state: &mut DspState, open: bool, nfm: bool) -> bool {
-    if state.transcription_tx.is_none() || !send_pending_boundary(state) {
+    if state.transcription.tx.is_none() || !send_pending_boundary(state) {
         return false;
     }
-    if open != state.transcription_squelch_was_open && nfm {
+    if open != state.transcription.squelch_was_open && nfm {
         let edge = if open {
             TranscriptionInput::SquelchOpened
         } else {
@@ -155,7 +196,7 @@ fn ready(state: &mut DspState, open: bool, nfm: bool) -> bool {
             return false;
         }
     }
-    state.transcription_squelch_was_open = open;
+    state.transcription.squelch_was_open = open;
     true
 }
 
@@ -168,16 +209,16 @@ pub(super) fn send_cluster(state: &mut DspState, audible: bool, audio: &[sdr_typ
         }
         let samples = audio.iter().flat_map(|s| [s.l, s.r]).collect();
         if try_send(state, TranscriptionInput::Samples(samples)) {
-            state.transcript_pcm_sent = true;
+            state.transcription.pcm_sent = true;
             return;
         }
     }
     // Never splice speech across a queue overrun. Before the first
     // successful packet there is nothing to split. Repeating the owner
     // and open edge at that point could starve PCM on a small queue.
-    if std::mem::take(&mut state.transcript_pcm_sent) {
-        state.transcript_boundary_pending = true;
-        state.transcription_squelch_was_open = false;
+    if std::mem::take(&mut state.transcription.pcm_sent) {
+        state.transcription.boundary_pending = true;
+        state.transcription.squelch_was_open = false;
     }
 }
 
@@ -200,6 +241,6 @@ pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
         .flat_map(|s| [s.l, s.r])
         .collect();
     if try_send(state, TranscriptionInput::Samples(samples)) {
-        state.transcript_pcm_sent = true;
+        state.transcription.pcm_sent = true;
     }
 }

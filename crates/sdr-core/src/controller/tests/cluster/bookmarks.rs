@@ -48,7 +48,8 @@ impl Rig {
                 );
                 assert_eq!(
                     self.state
-                        .transcript_owner
+                        .transcription
+                        .owner
                         .as_ref()
                         .map(|owner| owner.frequency_hz),
                     Some(bookmark(expected).key.frequency_hz)
@@ -107,7 +108,7 @@ fn panel_uses_confirmed_nfm_ownership_for_pre_volume_asr_and_manual_return() {
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
     assert_eq!(rig.state.radio.current_mode(), DemodMode::Wfm);
     assert_eq!(rig.tunes.try_iter().count(), 1);
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
 }
 
 #[test]
@@ -228,7 +229,7 @@ fn edits_replan_after_retiring_the_previous_owner_and_tag_frames_at_the_new_cent
             }
         ]
     ));
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
     rig.command(UiToDsp::UpdateScannerChannels(vec![bookmark(4_000_000)]));
     let visits = rig.statuses();
     assert!(matches!(
@@ -275,15 +276,15 @@ fn a_manual_boundary_delayed_by_a_full_queue_retries_when_the_scan_is_silent() {
     rig.command(UiToDsp::EnableTranscription(tx));
     rig.read(Input::Quiet);
     rig.bookmarks(vec![bookmark(-OFFSET)]);
-    assert!(rig.state.transcript_boundary_pending);
+    assert!(rig.state.transcription.boundary_pending);
     assert!(matches!(worker.try_recv(), Ok(Samples(_))));
     for _ in 0..MAX_PROBE_READS {
         rig.read(Input::Quiet);
     }
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
-    assert!(!rig.state.transcript_boundary_pending);
+    assert!(!rig.state.transcription.boundary_pending);
     assert!(worker.try_recv().is_err());
-    assert!(rig.state.transcript_owner.is_none());
+    assert!(rig.state.transcription.owner.is_none());
 }
 
 #[test]
@@ -357,7 +358,7 @@ fn rejected_first_window_keeps_the_audio_recording() {
         rig.statuses().as_slice(),
         [ClusterStatus::Failed(_)]
     ));
-    assert!(rig.state.audio_writer.is_some());
+    assert!(rig.state.recording.audio_writer.is_some());
     assert!(!rig.state.scanner_active());
     rig.command(UiToDsp::StopAudioRecording);
 }

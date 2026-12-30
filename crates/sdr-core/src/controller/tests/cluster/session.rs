@@ -199,7 +199,7 @@ fn an_active_audio_tap_or_incompatible_filter_prevents_cluster_takeover() {
     let (tx, _audio) = mpsc::sync_channel(1);
     rig.command(UiToDsp::EnableAudioTap(tx));
     rig.request(|_| {}).assert_rejected();
-    assert!(rig.state.audio_tap_tx.is_some());
+    assert!(rig.state.audio_tap.tx.is_some());
     rig.command(UiToDsp::DisableAudioTap);
     rig.command(UiToDsp::SetFmIfNrEnabled(true));
     rig.request(|_| {}).assert_rejected();

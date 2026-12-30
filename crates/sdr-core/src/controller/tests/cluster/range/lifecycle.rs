@@ -130,7 +130,7 @@ fn manual_tune_supersedes_parked_center_and_scheduled_recording_stays_protected(
     req.center_hz = 137_900_000;
     rig.command(UiToDsp::StartRangeSearch(Box::new(req)));
     rejected(&rx);
-    assert!(rig.state.audio_writer.is_some());
+    assert!(rig.state.recording.audio_writer.is_some());
     assert!(rig.tunes.try_recv().is_err());
 }
 
@@ -274,7 +274,7 @@ fn a_delayed_confirmation_does_not_publish_early_or_claim_an_abandoned_request()
             assert!(tunes.try_recv().is_err());
         } else {
             assert_eq!(tunes.try_recv(), Ok(f64::from(CENTER)));
-            assert!(rig.state.transcript_owner.is_none());
+            assert!(rig.state.transcription.owner.is_none());
         }
     }
 }

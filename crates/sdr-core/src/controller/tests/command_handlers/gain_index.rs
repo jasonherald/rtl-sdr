@@ -84,7 +84,7 @@ fn gain_index_rejected_by_local_table() {
     assert_eq!(errs.len(), 1, "expected exactly one rejection: {errs:?}");
     assert!(errs[0].contains("out of range"), "{errs:?}");
     // Persisted regardless — replay bounds-checks again at open time.
-    assert_eq!(state.tuner_gain_index, Some(3));
+    assert_eq!(state.rtl.tuner_gain_index, Some(3));
 }
 
 #[test]

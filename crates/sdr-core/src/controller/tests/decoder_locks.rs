@@ -87,7 +87,7 @@ fn stopped(
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_factory = Some(factory);
     // Starts without an audio server, which a test machine may not have.
-    state.audio_sink = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
+    state.sink.slot = AudioSinkSlot::network("127.0.0.1", 0, sdr_types::Protocol::TcpClient);
     for command in [
         UiToDsp::RestoreSampleRates {
             rtl_hz: DEFAULT_SAMPLE_RATE,

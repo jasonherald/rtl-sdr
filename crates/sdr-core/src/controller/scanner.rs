@@ -226,8 +226,8 @@ fn tune_scanner_channel(
         apply_mode();
         state.vfo = Some(vfo);
         // Audio taps cannot span demodulators or reuse the prior phase.
-        state.audio_tap_tx = None;
-        state.audio_tap_phase = 0;
+        state.audio_tap.tx = None;
+        state.audio_tap.phase = 0;
     }
     state.bandwidth = bandwidth;
     state.radio.set_bandwidth(bandwidth);

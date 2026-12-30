@@ -69,10 +69,10 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // restart paths all emit the matching `Inactive` event
     // alongside the explicit `UiToDsp::Stop` path. Per
     // `CodeRabbit` round 6 on PR #351.
-    let was_network_sink = matches!(state.audio_sink_type, AudioSinkType::Network);
+    let was_network_sink = matches!(state.sink.kind, AudioSinkType::Network);
 
     // Stop the audio sink so it doesn't try to read stale data.
-    if let Err(e) = state.audio_sink.stop() {
+    if let Err(e) = state.sink.slot.stop() {
         tracing::debug!("audio sink stop: {e}");
     }
 
@@ -108,7 +108,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // so the synthetic disengage can physically retune the live
     // source back to the user's pre-lock rate/center via
     // `apply_acars_geometry`. Without this, `Stop → Start` would
-    // re-open at the airband-locked `configured_sample_rate`
+    // re-open at the airband-locked `rates.configured`
     // but with `acars.bank == None`, which makes
     // `process_iq_block`'s tap a permanent no-op until the user
     // toggles ACARS off and on again — the half-enabled state
@@ -146,7 +146,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // airband geometry (since apply_acars_geometry's restore
         // failed and the best-effort re-apply re-engages
         // airband). Without this restore, the next Start would
-        // reopen at the airband-locked `configured_sample_rate`
+        // reopen at the airband-locked `rates.configured`
         // even though ACARS is now off. CR round 8 on PR #584.
         if let Some(snapshot) = state.acars.pre_lock.as_ref() {
             acars_forced_off = true;
@@ -157,14 +157,14 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
                 "ACARS disengage Err'd during cleanup; restoring snapshot to \
                  controller state + forcing UI off via Ok(false) ack"
             );
-            state.configured_sample_rate = snapshot.source_rate_hz;
+            state.rates.configured = snapshot.source_rate_hz;
             state.center_freq = snapshot.center_freq_hz;
             state.vfo_offset = snapshot.vfo_offset_hz;
             // sample_rate stays at whatever apply_acars_geometry
             // last wrote (likely the airband rate from the
             // best-effort re-engage). It'll be overwritten on
             // the next Start when open_source picks up
-            // configured_sample_rate. No live source means we
+            // rates.configured. No live source means we
             // can't read back hardware rate here either way.
         }
     }

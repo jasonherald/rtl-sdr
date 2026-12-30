@@ -46,7 +46,7 @@ fn geometry(state: &DspState) -> Result<ReceiverGeometry, Preflight> {
     }
     match state.source_type {
         SourceType::Airspy if source.iq_loss().is_some() => (),
-        SourceType::RtlSdr if state.direct_sampling_mode != 0 => {
+        SourceType::RtlSdr if state.rtl.direct_sampling_mode != 0 => {
             return Err(Preflight::DirectSampling);
         }
         SourceType::RtlSdr if source.read_segment().is_some() => (),

@@ -25,7 +25,7 @@ fn accept_receiver(listener: &TcpListener, state: &DspState) -> TcpStream {
     let (mut peer, _) = wait_until(|| listener.accept().ok());
     peer.set_nonblocking(false).unwrap();
     peer.set_read_timeout(Some(TIMEOUT)).unwrap();
-    let extension = if state.rtl_tcp_requested_role == Role::Listen {
+    let extension = if state.rtl_tcp.requested_role == Role::Listen {
         let mut buf = [0; CLIENT_HELLO_LEN];
         peer.read_exact(&mut buf).unwrap();
         let hello = ClientHello::from_bytes(&buf).expect("listener hello");
@@ -74,10 +74,10 @@ fn passive_open_and_retry_ignore_an_inapplicable_converter() {
     let mut state = DspState::new(tx.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    state.network_host = "127.0.0.1".into();
-    state.network_port = listener.local_addr().unwrap().port();
+    state.network.host = "127.0.0.1".into();
+    state.network.port = listener.local_addr().unwrap().port();
     state.source_type = SourceType::RtlTcp;
-    state.rtl_tcp_requested_role = Role::Listen;
+    state.rtl_tcp.requested_role = Role::Listen;
     state.center_freq = 4_235_000.0;
     state.converter_offset_hz = -20_000_000.0;
     source::open_source(&mut state, &tx).unwrap();
@@ -150,8 +150,8 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     let mut state = DspState::new(tx.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    state.network_host = "127.0.0.1".into();
-    state.network_port = listener.local_addr().unwrap().port();
+    state.network.host = "127.0.0.1".into();
+    state.network.port = listener.local_addr().unwrap().port();
     state.source_type = SourceType::RtlTcp;
     state.center_freq = f64::from(RF);
     handle_command(
@@ -224,7 +224,7 @@ fn queue_return_during_outage(tx: &mpsc::Sender<DspToUi>, state: &mut DspState) 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    state.network_port = port;
+    state.network.port = port;
     state.source_type = SourceType::RtlTcp;
     let mut source = sdr_source_network::RtlTcpSource::new("127.0.0.1", port);
     source.start().unwrap();

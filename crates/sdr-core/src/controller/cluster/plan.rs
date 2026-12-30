@@ -74,7 +74,7 @@ pub(super) fn check_engine(
     if audio::recording_active(state) {
         return Err(StartError::Recording);
     }
-    if state.transcription_tx.is_some() {
+    if state.transcription.tx.is_some() {
         return Err(StartError::Transcription);
     }
     if request
@@ -122,7 +122,7 @@ fn check_ownership(state: &DspState) -> Result<(), StartError> {
         || state.wefax.image.is_some()
         || state.sstv.image.is_some()
         || state.lrpt.image.is_some()
-        || state.audio_tap_tx.is_some()
+        || state.audio_tap.tx.is_some()
     {
         return Err(StartError::Busy);
     }

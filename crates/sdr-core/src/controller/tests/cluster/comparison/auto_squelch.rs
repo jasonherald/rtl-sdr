@@ -108,7 +108,7 @@ fn cluster_does_not_select_stationary_noise() {
         read_block(&mut scan.rig);
         assert!(scan.rig.state.cluster.is_some());
         assert_silence(&scan.rig.state);
-        assert!(scan.rig.state.transcript_owner.is_none());
+        assert!(scan.rig.state.transcription.owner.is_none());
     }
     assert!(
         scan.transcript

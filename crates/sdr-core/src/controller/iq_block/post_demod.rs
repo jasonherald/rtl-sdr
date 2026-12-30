@@ -97,7 +97,7 @@ fn feed_audio_tap(state: &mut DspState, audio_count: usize) {
     // a slow consumer. A recognizer can tolerate
     // occasional frame drops; audio underruns are
     // much worse.
-    if let Some(ref tx) = state.audio_tap_tx {
+    if let Some(ref tx) = state.audio_tap.tx {
         // Upper bound on output size — the phase-
         // carrying resampler may write fewer than
         // this depending on the carried phase, so
@@ -110,7 +110,7 @@ fn feed_audio_tap(state: &mut DspState, audio_count: usize) {
         match sdr_dsp::convert::stereo_48k_to_mono_16k(
             &state.audio_buf[..audio_count],
             &mut mono,
-            &mut state.audio_tap_phase,
+            &mut state.audio_tap.phase,
         ) {
             Ok(n) => {
                 mono.truncate(n);
@@ -131,7 +131,7 @@ fn feed_audio_tap(state: &mut DspState, audio_count: usize) {
                             tracing::debug!("audio tap channel full; dropping chunk");
                         }
                         Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                            state.audio_tap_tx = None;
+                            state.audio_tap.tx = None;
                             tracing::info!("audio tap receiver disconnected, disabling");
                         }
                     }
@@ -143,7 +143,7 @@ fn feed_audio_tap(state: &mut DspState, audio_count: usize) {
                 // resampler's own calculation, so
                 // this arm should be unreachable.
                 // Log once and disable the tap.
-                state.audio_tap_tx = None;
+                state.audio_tap.tx = None;
                 tracing::error!(?e, "audio tap resampler failed");
             }
         }
@@ -162,11 +162,11 @@ fn record_audio(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, audio_coun
     // recording is independent of the volume knob,
     // matching the APT decoder tap (line ~2632)
     // which is also pre-volume.
-    if let Some(writer) = &mut state.audio_writer
+    if let Some(writer) = &mut state.recording.audio_writer
         && let Err(e) = writer.write_stereo(&state.audio_buf[..audio_count])
     {
         tracing::warn!("audio recording write error: {e}");
-        state.audio_writer = None;
+        state.recording.audio_writer = None;
         let _ = dsp_tx.send(DspToUi::Error(recording_write_error_message("Audio", &e)));
         let _ = dsp_tx.send(DspToUi::AudioRecordingStopped);
     }

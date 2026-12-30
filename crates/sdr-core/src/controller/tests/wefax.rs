@@ -87,7 +87,7 @@ fn set_up_phasing_replay(state: &mut DspState, path: &std::path::Path) {
     state.source = Some(Box::new(phasing_source(path)));
     state.source_type = SourceType::File;
     state.running = true;
-    state.audio_sink_offline = true;
+    state.sink.offline = true;
     state.frontend = IqFrontend::new(
         WEFAX_TEST_INPUT_RATE_HZ,
         1,

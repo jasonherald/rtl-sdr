@@ -21,14 +21,14 @@ pub(in crate::controller) fn handle_set_gain(
     let gain_tenths = (gain_db * 10.0) as i32;
     // Persist FIRST so a dispatch with no live source
     // survives until `open_source` runs. Per #551.
-    state.tuner_gain_tenths_db = gain_tenths;
+    state.rtl.tuner_gain_tenths_db = gain_tenths;
     // Clear the indexed-gain cache so this dB value is
     // authoritative on the next reopen. The replay
     // helper applies dB then index, so a leftover
     // `Some(index)` from a prior `SetGainByIndex`
     // dispatch would otherwise overwrite the newer dB
     // value. Per CR round 2 on PR #553.
-    state.tuner_gain_index = None;
+    state.rtl.tuner_gain_index = None;
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_gain(gain_tenths)
     {
@@ -51,7 +51,7 @@ pub(in crate::controller) fn handle_set_file_looping(
     // EOF. Non-file sources silently accept per the
     // trait default. Per issue #236.
     tracing::debug!(looping, "set file looping");
-    state.file_looping = looping;
+    state.file.looping = looping;
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_looping(looping)
     {
@@ -80,7 +80,7 @@ pub(in crate::controller) fn handle_set_direct_sampling(
     if (DIRECT_SAMPLING_MIN..=DIRECT_SAMPLING_MAX).contains(&mode) {
         // Persist FIRST so a dispatch with no live source
         // survives until `open_source` runs. Per #551.
-        state.direct_sampling_mode = mode;
+        state.rtl.direct_sampling_mode = mode;
         if let Some(source) = &mut state.source
             && let Err(e) = source.set_direct_sampling(mode)
         {
@@ -117,7 +117,7 @@ pub(in crate::controller) fn handle_set_gain_by_index(
     // table, so we can only validate when a source is
     // present — replay also bounds-checks against the
     // freshly-opened source. Per #551.
-    state.tuner_gain_index = Some(index);
+    state.rtl.tuner_gain_index = Some(index);
     if let Some(source) = &mut state.source {
         // Bounds-check the index. Two sources of truth for
         // the legal count:
@@ -172,15 +172,15 @@ pub(in crate::controller) fn handle_set_network_config(
     protocol: sdr_types::Protocol,
 ) {
     tracing::debug!(%hostname, port, ?protocol, "set network config");
-    state.network_host = hostname;
-    state.network_port = port;
-    state.network_protocol = protocol;
+    state.network.host = hostname;
+    state.network.port = port;
+    state.network.protocol = protocol;
 }
 
 /// Handle `UiToDsp::SetFilePath`.
 pub(in crate::controller) fn handle_set_file_path(state: &mut DspState, path: std::path::PathBuf) {
     tracing::debug!(?path, "set file path");
-    state.file_path = path;
+    state.file.path = path;
 }
 
 /// Handle `UiToDsp::SetAirspyUnit`.
@@ -204,7 +204,7 @@ pub(in crate::controller) fn handle_set_offset_tuning(
     tracing::debug!(enabled, "set offset tuning");
     // Persist FIRST so a dispatch with no live source
     // survives until `open_source` runs. Per #551.
-    state.offset_tuning_enabled = enabled;
+    state.rtl.offset_tuning_enabled = enabled;
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_offset_tuning(enabled)
     {
@@ -222,7 +222,7 @@ pub(in crate::controller) fn handle_set_rtl_agc(
     tracing::debug!(enabled, "set RTL AGC");
     // Persist FIRST so a dispatch with no live source
     // survives until `open_source` runs. Per #551.
-    state.rtl_agc_enabled = enabled;
+    state.rtl.agc_enabled = enabled;
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_rtl_agc(enabled)
     {
@@ -240,7 +240,7 @@ pub(in crate::controller) fn handle_set_ppm_correction(
     tracing::debug!(ppm, "set PPM correction");
     // Persist FIRST so a dispatch with no live source
     // survives until `open_source` runs. Per #551.
-    state.ppm_correction = ppm;
+    state.rtl.ppm_correction = ppm;
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_ppm_correction(ppm)
     {

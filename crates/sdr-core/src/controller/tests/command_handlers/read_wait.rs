@@ -10,7 +10,7 @@ fn idle_reads_still_publish_rtl_tcp_connection_updates() {
         rtl_tcp_status: Some(RtlTcpConnectionState::Connecting),
         ..Default::default()
     }));
-    state.rtl_tcp_poll_at = std::time::Instant::now();
+    state.rtl_tcp.poll_at = std::time::Instant::now();
     let fft = SharedFftBuffer::new(state.frontend.fft_size());
     let (commands, queue) = mpsc::channel();
     let ui = std::thread::spawn(move || {

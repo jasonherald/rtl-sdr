@@ -21,7 +21,7 @@ fn wefax_return_keeps_denied_rtl_tcp_sessions_available_for_retry() {
         handle_command(&mut state, &tx, UiToDsp::RestoreSatelliteTune(14_230_000.0));
         // A denial must be delivered even when the 500 ms status poll
         // is not yet due and the manager has already exited.
-        state.rtl_tcp_poll_at = std::time::Instant::now() + RTL_TCP_STATE_POLL_INTERVAL;
+        state.rtl_tcp.poll_at = std::time::Instant::now() + RTL_TCP_STATE_POLL_INTERVAL;
         let fft = SharedFftBuffer::new(state.frontend.fft_size());
         process_iq_block(&mut state, &tx, &fft);
         poll_rtl_tcp_connection_state(&mut state, &tx);
@@ -120,7 +120,7 @@ fn wefax_deferred_audio_requires_the_same_live_handoff_at_file_creation() {
             UiToDsp::StartSatelliteAudioRecording(path.clone()),
         );
         assert_eq!(path.exists(), !fail_read);
-        assert_eq!(state.audio_writer.is_some(), !fail_read);
+        assert_eq!(state.recording.audio_writer.is_some(), !fail_read);
         assert_eq!(
             drain(&rx)
                 .iter()

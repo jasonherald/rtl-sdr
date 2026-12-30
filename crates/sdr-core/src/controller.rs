@@ -25,10 +25,7 @@ use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_pipeline::source_manager::{ReadOutcome, Source};
 use sdr_radio::lrpt_decoder::{LrptDecoder, LrptDownlink};
 
-use crate::sink_slot::{
-    AudioSinkSlot, AudioSinkType, DEFAULT_NETWORK_SINK_HOST, DEFAULT_NETWORK_SINK_PORT,
-    DEFAULT_NETWORK_SINK_PROTOCOL, NetworkSinkStatus,
-};
+use crate::sink_slot::{AudioSinkSlot, AudioSinkType, NetworkSinkStatus};
 use sdr_radio::RadioModule;
 // `AudioSink` and `NetworkSink` are no longer used directly here —
 // both live behind `AudioSinkSlot` (see `crate::sink_slot`) so the
@@ -165,7 +162,7 @@ fn run_controller(
         // A finished rtl_tcp manager cannot deliver any more IQ. Leave
         // the session available for an explicit retry, stop or takeover.
         let waiting_for_retry =
-            state.source_type == SourceType::RtlTcp && state.last_rtl_tcp_state.needs_user_action();
+            state.source_type == SourceType::RtlTcp && state.rtl_tcp.last_state.needs_user_action();
         let cmd = if state.running && !waiting_for_retry {
             match ui_rx.try_recv() {
                 Ok(cmd) => cmd,
@@ -193,7 +190,7 @@ fn run_controller(
     }
     if let Some(reply) = state.shutdown_reply.take() {
         let mut report = state.bias.take_shutdown_report();
-        report.airspy_rate_hz = state.airspy_rate_hz;
+        report.airspy_rate_hz = state.rates.airspy_hz;
         report.airspy_gain = state.gain.last_accepted;
         let _ = reply.send(report);
     }
@@ -285,7 +282,8 @@ enum WefaxHandoff {
 /// This is a god-struct that holds every piece of DSP-thread state by
 /// design — the DSP thread owns everything exclusively. The
 /// `struct_excessive_bools` lint triggers at 4 bools (`running`,
-/// `dc_blocking`, `invert_iq`, `scanner_muted`); splitting them
+/// `scanner_muted`, `scanner_retune_failed`, `ctcss_was_sustained`,
+/// `voice_squelch_was_open`); splitting them
 /// into an enum state machine would be a significant refactor for
 /// zero runtime benefit, so suppress locally.
 #[allow(clippy::struct_excessive_bools)]
@@ -293,36 +291,8 @@ struct DspState {
     source: Option<Box<dyn Source>>,
     frontend: IqFrontend,
     radio: RadioModule,
-    audio_sink: AudioSinkSlot,
-    /// Which sink variant is currently active. Mirror of
-    /// `audio_sink.kind()` kept on the state so handlers can
-    /// branch on type without matching the enum every time. Per
-    /// issue #247.
-    audio_sink_type: AudioSinkType,
-    /// Last user-picked local audio device UID (`PipeWire` node
-    /// name on Linux, `AudioDevice` UID on macOS). Empty string =
-    /// system default. Persisted across sink-type swaps so a
-    /// Network → Local switch reapplies the user's prior device
-    /// pick instead of falling back to default.
-    audio_device_uid: String,
-    /// Network sink hostname. Defaults to `localhost` to match
-    /// the GTK source-network panel's defaults so switching to
-    /// the network sink without an explicit configure step still
-    /// produces a usable bind.
-    network_sink_host: String,
-    /// Network sink port. Defaults to `1234` matching the
-    /// existing IQ source-network port default.
-    network_sink_port: u16,
-    /// Network sink protocol. Defaults to TCP server.
-    network_sink_protocol: sdr_types::Protocol,
-    /// Latched after a terminal `write_samples` failure
-    /// (`SinkError::Disconnected` / `NotRunning`) so the next
-    /// audio block doesn't re-fire the same warning + status
-    /// event. Cleared on every successful `audio_sink.start()`
-    /// — which means a sink-type swap, a network reconfig
-    /// rebuild, or a fresh engine `Start` all rearm the path.
-    /// Per `CodeRabbit` round 2 on PR #351.
-    audio_sink_offline: bool,
+    /// Where the audio goes: the sink in use, and the settings of both kinds of sink.
+    sink: audio::Sink,
     running: bool,
     /// Set by the terminal command. Only the controller loop replies, after cleanup.
     shutdown_reply: Option<mpsc::Sender<crate::messages::ShutdownReport>>,
@@ -331,18 +301,10 @@ struct DspState {
     volume: f32,
 
     // Persisted frontend settings (restored after rebuild)
-    dc_blocking: bool,
-    /// IQ-imbalance correction engaged (independent of `dc_blocking`; #692).
-    iq_correction: bool,
-    invert_iq: bool,
-    window_fn: FftWindow,
-    fft_rate: f64,
-    /// Master FFT compute gate. Mirrors `IqFrontend::fft_enabled` and
-    /// is reapplied to any newly-built frontend so a frontend rebuild
-    /// (e.g. on source switch / decimation change) doesn't silently
-    /// resume the waterfall when the user had it toggled off. Driven
-    /// by `UiToDsp::SetFftEnabled` (#646 / #647).
-    fft_enabled: bool,
+    /// IQ conditioning that the user chose, applied again to every rebuilt front end.
+    conditioning: source::Conditioning,
+    /// FFT settings that the user chose, applied again to every rebuilt front end.
+    fft: source::Fft,
     /// Current channel bandwidth (persisted so VFO rebuilds use it, not mode default).
     bandwidth: f64,
 
@@ -352,36 +314,18 @@ struct DspState {
     vfo_offset: f64,
 
     // Source type and configuration
-    /// Rate used on the next open, including any temporary geometry lock.
-    configured_sample_rate: f64,
-    /// Keep preferences on the controller thread so a quick switch away
-    /// and back observes the last accepted edit even before GTK handles it.
-    airspy_rate_hz: Option<f64>,
-    rtl_rate_hz: f64,
+    /// The sample rate of the next open, and the rate chosen for each kind of receiver.
+    rates: source::Rates,
     source_id: crate::messages::SourceSelectionId,
     #[cfg(test)]
     source_factory: Option<fn(SourceType) -> Box<dyn Source>>,
     source_type: SourceType,
-    network_host: String,
-    network_port: u16,
-    network_protocol: sdr_types::Protocol,
-    /// Role the `rtl_tcp` client requests in its `ClientHello`.
-    /// Default `Role::Control` matches the pre-#392 single-
-    /// client flow every legacy client assumes; UI flips this
-    /// to `Role::Listen` when the user picks the Listen option
-    /// in the connection-role combo row. Per #396.
-    rtl_tcp_requested_role: sdr_server_rtltcp::extension::Role,
-    /// Pre-shared key (#394) to send eagerly on `rtl_tcp`
-    /// connect. `None` disables the auth gate; `Some(bytes)`
-    /// activates the eager-auth path. Per #396.
-    rtl_tcp_auth_key: Option<Vec<u8>>,
-    file_path: std::path::PathBuf,
-    /// Loop-on-EOF flag for the file playback source. Default
-    /// `false` (stop at EOF). Updated by `UiToDsp::SetFileLooping`
-    /// and applied both to the currently-running source (if any)
-    /// and to the newly-opened source when the source is rebuilt
-    /// from a path or source-type change. Per issue #236.
-    file_looping: bool,
+    /// Address of the network IQ source.
+    network: source::Network,
+    /// The `rtl_tcp` client: what it asks of the server, and its last reported connection state.
+    rtl_tcp: source::RtlTcp,
+    /// The file playback source: its path and whether it loops.
+    file: source::File,
     /// Power preferences and acknowledgements for the current USB session.
     bias: bias::Power,
     /// Lists the connected Airspy units on a thread of its own.
@@ -391,30 +335,9 @@ struct DspState {
     converter_offset_hz: f64,
     /// Selection for the next Airspy open.
     airspy_unit: crate::messages::AirspyUnit,
-    /// RTL-SDR direct-sampling mode (0 = disabled, 1 = I, 2 = Q).
-    direct_sampling_mode: i32,
-    /// RTL-SDR tuner offset-tuning toggle (E4000-only, harmless
-    /// no-op on other tuners). Per issue `#551`.
-    offset_tuning_enabled: bool,
-    /// RTL2832U digital AGC (separate from the tuner AGC tracked
-    /// by `tuner_agc_auto`). Per issue `#551`.
-    rtl_agc_enabled: bool,
-    /// Tuner gain mode — `true` = automatic (AGC), `false` =
-    /// manual (caller-supplied gain). Per issue `#551`.
-    tuner_agc_auto: bool,
+    /// Settings of an RTL-SDR, replayed to the source on every open.
+    rtl: source::Rtl,
     gain: gain::Preferences,
-    /// Manual tuner gain in tenths of a dB (librtlsdr units).
-    /// Only meaningful when `tuner_agc_auto` is `false` — applied
-    /// unconditionally on replay because librtlsdr ignores it
-    /// while AGC is on. Per issue `#551`.
-    tuner_gain_tenths_db: i32,
-    /// Manual gain index for `UiToDsp::SetGainByIndex` (FFI-side
-    /// alternative to `tuner_gain_tenths_db`). `None` until the
-    /// caller has explicitly chosen one — replay skipped while
-    /// `None`. Per issue `#551`.
-    tuner_gain_index: Option<u32>,
-    /// Clock PPM correction. Per issue `#551`.
-    ppm_correction: i32,
 
     // Pre-allocated buffers
     iq_buf: Vec<Complex>,
@@ -423,34 +346,17 @@ struct DspState {
     audio_buf: Vec<Stereo>,
 
     // Recording state
-    audio_writer: Option<WavWriter>,
-    iq_writer: Option<WavWriter>,
+    /// The WAV writers of the audio and IQ recordings that are running.
+    recording: audio::Recording,
     iq_loss: iq_loss::Status,
     /// The time as the loss status sees it.
     clock: iq_loss::Clock,
 
-    /// Transcription audio tap — when Some, audio is copied to this channel.
-    transcription_tx: Option<std::sync::mpsc::SyncSender<sdr_transcription::TranscriptionInput>>,
-    /// Current confirmed visit, retained if transcription starts mid-call.
-    transcript_owner: sdr_transcription::TranscriptOwner,
-    transcript_boundary_pending: bool,
-    /// At least one PCM block reached the worker since the last boundary.
-    transcript_pcm_sent: bool,
+    /// The transcription tap: its channel to the worker and what it has sent.
+    transcription: transcription::State,
 
-    /// Generic audio tap — when Some, post-demod audio is downsampled
-    /// to 16 kHz mono f32 and dropped into this channel. Distinct
-    /// from `transcription_tx` so embedders can receive
-    /// recognizer-ready samples without pulling in the
-    /// sdr-transcription dependency.
-    audio_tap_tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>>,
-
-    /// Decimation phase carried across `stereo_48k_to_mono_16k`
-    /// calls on the audio tap path. Without it, successive DSP
-    /// blocks whose lengths aren't multiples of 3 would produce
-    /// duplicate / dropped samples at block boundaries. Reset on
-    /// `EnableAudioTap` so a fresh session starts at phase 0. Per
-    /// `CodeRabbit` round 1 on PR #349.
-    audio_tap_phase: usize,
+    /// The generic audio tap: its channel and its decimation phase.
+    audio_tap: audio::Tap,
 
     /// Last known squelch gate state, used by the SCANNER edge detector
     /// to emit one `ScannerEvent::SquelchEdge` per transition instead
@@ -462,16 +368,8 @@ struct DspState {
     /// field used to be reset by `EnableTranscription` /
     /// `DisableTranscription`, which now perturbs the scanner's edge
     /// detection. The transcription tap has its own
-    /// `transcription_squelch_was_open` tracker below.
+    /// `transcription.squelch_was_open` tracker below.
     scanner_squelch: sdr_scanner::SquelchState,
-
-    /// Last known squelch gate state, used by the TRANSCRIPTION audio
-    /// tap to decide when to emit `TranscriptionInput::SquelchOpened`
-    /// / `SquelchClosed` edge messages. Independent of
-    /// `scanner_squelch` so toggling the transcription tap (which
-    /// resets this tracker) doesn't fire a spurious scanner edge on
-    /// the next block. Per `CodeRabbit` round 1 on PR #558.
-    transcription_squelch_was_open: bool,
 
     /// Last observed CTCSS sustained-gate state, used to emit
     /// `DspToUi::CtcssSustainedChanged` only on edges so the UI
@@ -480,28 +378,8 @@ struct DspState {
     /// match the detector's initial closed state.
     ctcss_was_sustained: bool,
 
-    /// Diagnostic: total stereo frames handed to the audio sink
-    /// since the last `Start`. Paired with `diag_log_at` to emit
-    /// a periodic `info` log so we can confirm the pipeline is
-    /// actually producing audio without flooding the log every
-    /// DSP block.
-    audio_frames_written: u64,
-    /// Diagnostic: total IQ samples read from the source since
-    /// the last `Start`. Logged alongside `audio_frames_written`
-    /// so the ratio (expected: `source_sample_rate /
-    /// audio_sample_rate`) makes USB-vs-DSP bottlenecks visible.
-    iq_samples_read: u64,
-    /// Next wall-clock deadline for the periodic diagnostic log.
-    diag_log_at: std::time::Instant,
-
-    /// Most recent warning about a pending channel change or squelch edge.
-    transcription_full_warn_at: std::time::Instant,
-    /// Count of warnings suppressed by the throttle since the
-    /// last emitted warning. Logged alongside the next warn so
-    /// the operator can see how bad the backpressure burst was
-    /// rather than "one per second forever" obscuring the
-    /// magnitude.
-    transcription_full_suppressed: u32,
+    /// Counters and the deadline of the periodic diagnostic log.
+    diag: iq_block::Diagnostics,
 
     /// Last observed voice-squelch open state. Mirrors the CTCSS
     /// tracker pattern — we only emit edge events, and the UI
@@ -511,22 +389,6 @@ struct DspState {
     /// the user picks Syllabic or Snr and the fresh detector
     /// reports closed.
     voice_squelch_was_open: bool,
-
-    /// Last emitted `rtl_tcp` connection state. Edge-filters the
-    /// `DspToUi::RtlTcpConnectionState` emissions so we don't
-    /// flood the channel at poll cadence when the state is static
-    /// (Connected for a long session, Retrying between attempts,
-    /// etc.). Initialized to `Disconnected` — matches the initial
-    /// UI render and the state of a freshly-constructed
-    /// `RtlTcpSource` before its first `start()`.
-    last_rtl_tcp_state: RtlTcpConnectionState,
-    /// Next wall-clock deadline for polling the active source's
-    /// connection state. We poll at ~2 Hz (500 ms) rather than on
-    /// every IQ block because the underlying state is a
-    /// `Mutex<ConnectionState>` lock — cheap but not free, and the
-    /// UI cadence doesn't need sub-second resolution to render the
-    /// "Connecting… / Connected / Retrying in N s" text.
-    rtl_tcp_poll_at: std::time::Instant,
 
     /// Scanner state machine. Fed sample ticks + squelch edges
     /// from the IQ loop + UI command events from `handle_command`.
@@ -598,83 +460,45 @@ impl DspState {
             source: None,
             frontend,
             radio,
-            audio_sink: AudioSinkSlot::local_default(),
-            audio_sink_type: AudioSinkType::Local,
-            audio_device_uid: String::new(),
-            network_sink_host: DEFAULT_NETWORK_SINK_HOST.to_string(),
-            network_sink_port: DEFAULT_NETWORK_SINK_PORT,
-            network_sink_protocol: DEFAULT_NETWORK_SINK_PROTOCOL,
-            audio_sink_offline: false,
+            sink: audio::Sink::new(),
             running: false,
             shutdown_reply: None,
             center_freq: DEFAULT_CENTER_FREQ,
             sample_rate: DEFAULT_SAMPLE_RATE,
-            configured_sample_rate: DEFAULT_SAMPLE_RATE,
-            airspy_rate_hz: None,
-            rtl_rate_hz: DEFAULT_SAMPLE_RATE,
+            rates: source::Rates::new(),
             source_id: crate::messages::SourceSelectionId::default(),
             #[cfg(test)]
             source_factory: None,
             volume: 1.0,
-            dc_blocking: true,
-            iq_correction: false,
-            invert_iq: false,
-            window_fn: FftWindow::Nuttall,
-            fft_rate: DEFAULT_FFT_RATE,
-            // Default-on so existing setup paths that don't explicitly
-            // toggle the gate keep historical behavior. UI is the only
-            // caller that turns this off (Display sidebar toggle for
-            // #646; window-minimize handler for #647).
-            fft_enabled: true,
+            conditioning: source::Conditioning::new(),
+            fft: source::Fft::new(),
             bandwidth: initial_bandwidth,
             vfo: None,
             vfo_buf: Vec::new(),
             vfo_offset: 0.0,
             source_type: SourceType::RtlSdr,
-            network_host: "127.0.0.1".to_string(),
-            network_port: 1234,
-            network_protocol: sdr_types::Protocol::TcpClient,
-            rtl_tcp_requested_role: sdr_server_rtltcp::extension::Role::Control,
-            rtl_tcp_auth_key: None,
-            file_path: std::path::PathBuf::new(),
-            file_looping: false,
+            network: source::Network::new(),
+            rtl_tcp: source::RtlTcp::new(),
+            file: source::File::new(),
             bias: bias::Power::new(),
             unit_scan: unit_scan::UnitScan::unavailable(),
             converter_offset_hz: 0.0,
             airspy_unit: crate::messages::AirspyUnit::default(),
-            direct_sampling_mode: 0,
-            offset_tuning_enabled: false,
-            rtl_agc_enabled: false,
-            tuner_agc_auto: false,
+            rtl: source::Rtl::new(),
             gain: gain::Preferences::default(),
-            tuner_gain_tenths_db: 0,
-            tuner_gain_index: None,
-            ppm_correction: 0,
             iq_buf: vec![Complex::default(); IQ_READ_PAIRS],
             processed_buf: vec![Complex::default(); IQ_READ_PAIRS],
             fft_buf: vec![0.0; DEFAULT_FFT_SIZE],
             audio_buf: Vec::new(),
-            audio_writer: None,
-            iq_writer: None,
+            recording: audio::Recording::new(),
             iq_loss: iq_loss::Status::default(),
             clock: std::time::Instant::now,
-            transcription_tx: None,
-            transcript_owner: None,
-            transcript_boundary_pending: false,
-            transcript_pcm_sent: false,
-            audio_tap_tx: None,
-            audio_tap_phase: 0,
+            transcription: transcription::State::new(),
+            audio_tap: audio::Tap::new(),
             scanner_squelch: sdr_scanner::SquelchState::Closed,
-            transcription_squelch_was_open: false,
             ctcss_was_sustained: false,
             voice_squelch_was_open: true,
-            audio_frames_written: 0,
-            iq_samples_read: 0,
-            diag_log_at: std::time::Instant::now(),
-            transcription_full_warn_at: std::time::Instant::now(),
-            transcription_full_suppressed: 0,
-            last_rtl_tcp_state: RtlTcpConnectionState::Disconnected,
-            rtl_tcp_poll_at: std::time::Instant::now(),
+            diag: iq_block::Diagnostics::new(),
             scanner: sdr_scanner::Scanner::new(),
             cluster: None,
             last_range_session: None,

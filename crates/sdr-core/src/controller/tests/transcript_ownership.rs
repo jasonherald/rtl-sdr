@@ -27,7 +27,7 @@ fn full_tap_retries_latest_visit_before_its_edge_and_samples() {
     let (tap, worker) = mpsc::sync_channel(1);
     handle_command(&mut state, &tx, UiToDsp::EnableTranscription(tap));
     set_owner(&mut state, Some(&channel("A")));
-    let first = state.transcript_owner.clone().unwrap();
+    let first = state.transcription.owner.clone().unwrap();
     // A's boundary occupies the only slot while the scanner hops twice.
     set_owner(&mut state, Some(&channel("B")));
     send_block(&mut state, true, 1);
@@ -47,8 +47,8 @@ fn full_tap_retries_latest_visit_before_its_edge_and_samples() {
     assert!(matches!(worker.try_recv(), Ok(Samples(pcm)) if pcm == [0.25, 0.5]));
     drop(worker);
     set_owner(&mut state, None);
-    assert!(state.transcription_tx.is_none());
-    assert!(!state.transcript_boundary_pending);
+    assert!(state.transcription.tx.is_none());
+    assert!(!state.transcription.boundary_pending);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn attaching_mid_call_preserves_owner_and_manual_reception_clears_it() {
     let (tx, _ui) = mpsc::channel();
     let mut state = receiver(&tx);
     set_owner(&mut state, Some(&channel("A")));
-    let a = state.transcript_owner.clone().unwrap();
+    let a = state.transcription.owner.clone().unwrap();
     let (tap, worker) = mpsc::sync_channel(12);
     handle_command(&mut state, &tx, UiToDsp::EnableTranscription(tap));
     send_block(&mut state, true, 1);

@@ -195,7 +195,9 @@ fn failed_manual_restore_stops_playback_and_prevents_recording_the_wrong_window(
         assert_eq!(rig.tunes.try_recv(), Ok(f64::from(CENTER)));
         assert!(matches!(out.events.try_recv(), Ok(ClusterEvent::Failed(_))));
         assert!(!rig.state.running && rig.state.source.is_none());
-        assert!(rig.state.iq_writer.is_none() && rig.state.audio_writer.is_none());
+        assert!(
+            rig.state.recording.iq_writer.is_none() && rig.state.recording.audio_writer.is_none()
+        );
         let messages: Vec<_> = rig.ui.try_iter().collect();
         assert!(
             messages

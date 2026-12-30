@@ -129,12 +129,12 @@ fn reset_mode_session_boundaries(
     // corrupt the transcript across the mode
     // transition. Per CodeRabbit round 1 on PR
     // #349.
-    state.audio_tap_tx = None;
+    state.audio_tap.tx = None;
     // Reset the decimation phase so a subsequent
     // EnableAudioTap starts at a clean 3:1
     // alignment instead of carrying a stale phase
     // from before the mode switch.
-    state.audio_tap_phase = 0;
+    state.audio_tap.phase = 0;
     state.scanner_squelch = sdr_scanner::SquelchState::Closed;
     // Mode switch rebuilds the AF chain + CTCSS
     // detector + voice squelch — edge trackers

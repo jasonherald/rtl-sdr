@@ -88,16 +88,16 @@ fn stopped(
     let mut state = DspState::new(tx.clone()).unwrap();
     state.source_factory = Some(factory);
     // Starts without an audio server, which a test machine may not have.
-    state.audio_sink =
+    state.sink.slot =
         AudioSinkSlot::network(SINK_HOST, ANY_FREE_PORT, sdr_types::Protocol::TcpClient);
     (state, tx, rx)
 }
 
 /// Point the controller's network sink at `port` and make it the sink in use.
 fn select_network_sink(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, port: u16) {
-    SINK_HOST.clone_into(&mut state.network_sink_host);
-    state.network_sink_port = port;
-    state.network_sink_protocol = sdr_types::Protocol::TcpClient;
+    SINK_HOST.clone_into(&mut state.sink.network_host);
+    state.sink.network_port = port;
+    state.sink.network_protocol = sdr_types::Protocol::TcpClient;
     handle_command(state, tx, UiToDsp::SetAudioSinkType(AudioSinkType::Network));
 }
 
@@ -198,7 +198,7 @@ fn a_started_network_sink_is_announced_before_the_receiver() {
         )
     });
     assert!(active < position(&events, is_device_info), "{events:?}");
-    assert!(!state.audio_sink_offline);
+    assert!(!state.sink.offline);
 }
 
 /// The spectrum does not need audio: a sink that cannot start is reported
@@ -220,7 +220,7 @@ fn a_network_sink_that_cannot_start_is_reported_and_the_receiver_still_plays() {
         )
     });
     assert!(failed < position(&events, is_device_info), "{events:?}");
-    assert!(state.running && state.audio_sink_offline);
+    assert!(state.running && state.sink.offline);
     drop(holder);
 }
 
@@ -232,7 +232,7 @@ fn a_local_sink_that_cannot_start_is_reported_as_an_audio_error() {
     let (mut state, tx, rx) = stopped(|_| StartedSource::boxed(no_rate));
     // Stands in for a missing audio server: the sink type stays Local
     // while the sink behind it cannot start.
-    state.audio_sink = AudioSinkSlot::network(SINK_HOST, port, sdr_types::Protocol::TcpClient);
+    state.sink.slot = AudioSinkSlot::network(SINK_HOST, port, sdr_types::Protocol::TcpClient);
 
     handle_command(&mut state, &tx, UiToDsp::Start);
 
@@ -248,7 +248,7 @@ fn a_local_sink_that_cannot_start_is_reported_as_an_audio_error() {
             .any(|event| matches!(event, DspToUi::NetworkSinkStatus(_))),
         "{events:?}"
     );
-    assert!(state.running && state.audio_sink_offline);
+    assert!(state.running && state.sink.offline);
     drop(holder);
 }
 
@@ -326,7 +326,7 @@ fn an_acars_reassert_that_cannot_be_undone_stops_the_receiver() {
     assert!(!state.running && state.source.is_none() && state.acars.pre_lock.is_none());
     assert_eq!(
         (
-            state.configured_sample_rate.to_bits(),
+            state.rates.configured.to_bits(),
             state.center_freq.to_bits()
         ),
         (
