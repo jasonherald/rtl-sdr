@@ -6,6 +6,7 @@ use super::{
     acars_lock_rejects_geometry_change, bias, mpsc, on_tune_change, stop_source,
     vfo_reachable_offset_hz,
 };
+use sdr_types::{GainState, SourceError};
 
 /// Whether `error` from a change to the receiver says that an Airspy has
 /// no usable stream left: its rollback failed, it was unplugged, or its
@@ -27,10 +28,44 @@ pub(in crate::controller) fn airspy_stream_lost(
         )
 }
 
+/// `error` as a sentence of its own.
+pub(in crate::controller) fn sentence(error: &SourceError) -> String {
+    let text = error.to_string();
+    let mut rest = text.chars();
+    let first = rest.next().map(|first| first.to_uppercase().to_string());
+    first.unwrap_or_default() + rest.as_str()
+}
+
+/// The commands that write another setting too: the gain after direct
+/// sampling, and the tune under a converter.
+pub(in crate::controller) const DIRECT_SAMPLING: &str = "Direct sampling";
+const CONVERTER_OFFSET: &str = "Converter offset";
+
+/// What the user reads when a setting was not taken. A failed gain or rate,
+/// and a failed restore, say themselves what failed. The command stands
+/// before that only if it was for another setting. `{what} failed` is said
+/// of every other error.
+pub(in crate::controller) fn refusal(what: &str, error: &SourceError) -> String {
+    let named = match what {
+        DIRECT_SAMPLING | CONVERTER_OFFSET => format!("{what}: {error}"),
+        _ => sentence(error),
+    };
+    match error {
+        SourceError::Gain {
+            state: GainState::Unknown,
+            ..
+        } => format!("{named}. The receiver's gain is unknown"),
+        SourceError::Gain { .. }
+        | SourceError::SampleRate { .. }
+        | SourceError::TuneRestoreFailed { .. } => named,
+        _ => format!("{what} failed: {error}"),
+    }
+}
+
 /// A change that the receiver refused. An Airspy's failed rollback or
 /// worker exit, and any receiver's unplug, leave no usable stream: stop
 /// before queued commands can act on a source with an unknown tune or
-/// rate. `what` is said of every error but a lost connection, which has a
+/// rate. The text is that of [`refusal`], but a lost connection has a
 /// message of its own.
 pub(in crate::controller) fn change_failed(
     state: &mut DspState,
@@ -38,14 +73,14 @@ pub(in crate::controller) fn change_failed(
     what: &str,
     error: &sdr_types::SourceError,
 ) {
-    tracing::warn!("{what}: {error}");
+    tracing::warn!("{what} failed: {error}");
     let ended = matches!(error, sdr_types::SourceError::Disconnected { .. })
         || airspy_stream_lost(state.source_type, error);
     if ended {
         bias::stop_after(state, tx, error);
     }
     if !bias::lost_told(state) {
-        let _ = tx.send(DspToUi::Error(format!("{what}: {error}")));
+        let _ = tx.send(DspToUi::Error(refusal(what, error)));
     }
 }
 
@@ -106,7 +141,7 @@ pub(in crate::controller) fn handle_tune(
         {
             stop_source(state, dsp_tx);
         }
-        change_failed(state, dsp_tx, "Tune failed", &e);
+        change_failed(state, dsp_tx, "Tune", &e);
         return;
     }
     let _ = dsp_tx.send(DspToUi::TuneResult { id, result: Ok(()) });
@@ -397,7 +432,7 @@ pub(in crate::controller) fn handle_set_converter_offset(
         // rejected configuration on every later open. Per CR
         // round 4 on PR #851.
         state.converter_offset_hz = previous_offset_hz;
-        change_failed(state, dsp_tx, "Converter offset failed", &e);
+        change_failed(state, dsp_tx, CONVERTER_OFFSET, &e);
     } else {
         reset_if_retuned(state, previous_offset_hz, offset_hz);
         if previous_offset_hz.to_bits() != offset_hz.to_bits() {

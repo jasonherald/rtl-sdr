@@ -105,7 +105,7 @@ fn gain_errors_name_the_stage_and_say_why() -> Result<(), SourceError> {
     stall(&radio, Command::SetLnaGain, 1);
     assert_eq!(
         text(source.set_gain(OTHER_STEP_TENTHS)),
-        format!("invalid parameter: linearity step 0: {STALL}. Previous Airspy gain restored")
+        format!("gain change failed: linearity step 0: {STALL}. Previous Airspy gain restored")
     );
 
     // The same stage stalls again while the old preset is restored.
@@ -122,11 +122,11 @@ fn gain_errors_name_the_stage_and_say_why() -> Result<(), SourceError> {
 
     assert_eq!(
         agc_refused(Command::SetLnaAgc),
-        format!("invalid parameter: LNA AGC: {STALL}. Previous Airspy gain restored")
+        format!("gain change failed: LNA AGC: {STALL}. Previous Airspy gain restored")
     );
     assert_eq!(
         agc_refused(Command::SetMixerAgc),
-        format!("invalid parameter: mixer AGC: {STALL}. Previous Airspy gain restored")
+        format!("gain change failed: mixer AGC: {STALL}. Previous Airspy gain restored")
     );
 
     // The preset of a start.
@@ -166,8 +166,8 @@ fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceE
     assert_eq!(
         text(source.tune(f64::from(OTHER_HZ))),
         format!(
-            "tune failed: 107.000 MHz: {STALL}. Restoring the previous frequency also failed \
-             (tune failed: 100.000 MHz: {STALL})"
+            "tune failed: 107.000 MHz: {STALL}. The previous setting could not be restored \
+             (100.000 MHz: {STALL})"
         )
     );
 
@@ -177,13 +177,12 @@ fn start_and_setting_errors_name_the_request_and_say_why() -> Result<(), SourceE
     stall(&radio, Command::SetSamplerate, 1);
     assert_eq!(
         text(source.set_sample_rate(OTHER_RATE_HZ)),
-        format!("invalid parameter: Could not set the sample rate to 10.0 Msps: {STALL}")
+        format!("sample rate change failed: 10.0 Msps: {STALL}")
     );
     Ok(())
 }
 
-/// Each of the two rates is named. The words around them are the shared
-/// error's, which speaks of a frequency for every failed restore.
+/// Each of the two rates is named, and what failed is said once.
 #[test]
 fn rate_change_that_cannot_be_undone_names_both_rates() -> Result<(), SourceError> {
     let radio = SimulatedRadio::r2();
@@ -192,9 +191,8 @@ fn rate_change_that_cannot_be_undone_names_both_rates() -> Result<(), SourceErro
     assert_eq!(
         text(source.set_sample_rate(OTHER_RATE_HZ)),
         format!(
-            "invalid parameter: Could not set the sample rate to 10.0 Msps: {STALL}. Restoring \
-             the previous frequency also failed (invalid parameter: Could not set the sample \
-             rate to 2.5 Msps: {STALL})"
+            "sample rate change failed: 10.0 Msps: {STALL}. The previous setting could not be \
+             restored (2.5 Msps: {STALL})"
         )
     );
     Ok(())
@@ -220,7 +218,7 @@ fn refused_converter_change_names_the_frequency_on_display() -> Result<(), Sourc
     stall(&radio, Command::SetFreq, 2);
     assert_eq!(
         text(source.set_converter_offset(CONVERTER_HZ)),
-        format!("{refused}. Restoring the previous frequency also failed ({refused})")
+        format!("{refused}. The previous setting could not be restored (100.000 MHz: {STALL})")
     );
     Ok(())
 }
@@ -262,10 +260,7 @@ fn refused_tune_under_a_converter_names_the_frequency_on_display() -> Result<(),
     stall(&radio, Command::SetFreq, 2);
     assert_eq!(
         text(source.tune(SHORTWAVE_HZ)),
-        format!(
-            "{refused}. Restoring the previous frequency also failed (tune failed: 7.100 MHz: \
-             {STALL})"
-        )
+        format!("{refused}. The previous setting could not be restored (7.100 MHz: {STALL})")
     );
 
     // A start that fails at the same frequency.

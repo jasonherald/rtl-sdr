@@ -47,9 +47,9 @@ pub(super) use state::{Airspy, Channel, Conditioning, Fft, File, Network, Rates,
 pub(super) use switch::handle_set_source_type;
 use tune::reset_if_retuned;
 pub(super) use tune::{
-    airspy_stream_lost, change_failed, commit_center_tune, handle_satellite_restore,
-    handle_satellite_tune, handle_set_converter_offset, handle_set_vfo_offset, handle_tune,
-    handle_wefax_tune,
+    DIRECT_SAMPLING, airspy_stream_lost, change_failed, commit_center_tune,
+    handle_satellite_restore, handle_satellite_tune, handle_set_converter_offset,
+    handle_set_vfo_offset, handle_tune, handle_wefax_tune, refusal, sentence,
 };
 
 // Only the controller's tests call these from outside this module.

@@ -104,7 +104,7 @@ impl RecordingSource {
     fn check_restore(&self) -> Result<(), sdr_types::SourceError> {
         if self.fail_restore {
             return Err(sdr_types::SourceError::TuneRestoreFailed {
-                tune: "PLL unlocked".into(),
+                tune: "tune failed: PLL unlocked".into(),
                 restore: "device lost".into(),
             });
         }
@@ -161,7 +161,8 @@ impl Source for RecordingSource {
     }
     fn set_sample_rate(&mut self, _rate: f64) -> Result<(), sdr_types::SourceError> {
         if let Some(error) = self.rate_error {
-            return Err(sdr_types::SourceError::InvalidParameter(error.into()));
+            let cause = error.into();
+            return Err(sdr_types::SourceError::SampleRate { cause });
         }
         self.check_restore()
     }

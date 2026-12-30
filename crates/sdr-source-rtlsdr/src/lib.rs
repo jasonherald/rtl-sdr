@@ -522,7 +522,7 @@ fn tune_with_recovery(
         Err(lost @ SourceError::Disconnected { .. }) => Err(lost),
         Err(restore) => Err(SourceError::TuneRestoreFailed {
             tune: error.to_string(),
-            restore: restore.to_string(),
+            restore: restore.into_cause(),
         }),
     }
 }
@@ -761,12 +761,12 @@ impl Source for RtlSdrSource {
     }
 
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), SourceError> {
-        // Same commit-after-accept rule as `tune`; a live setter
-        // rejection is an invalid parameter, not an open failure (#742).
+        // Same commit-after-accept rule as `tune`; a failed live write
+        // is not an open failure (#742).
         if let Some(device) = &mut self.device {
             device
                 .set_sample_rate(rate as u32)
-                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
+                .map_err(|e| control::rate_failed(rate, &e))?;
         }
         self.sample_rate = rate;
         Ok(())
@@ -860,7 +860,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_tuner_gain(gain_tenths)
-                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
+                .map_err(|e| control::tuner_gain_failed(gain_tenths, &e))?;
         }
         Ok(())
     }
@@ -880,7 +880,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &mut self.device {
             device
                 .set_tuner_gain_mode(manual)
-                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
+                .map_err(|e| control::gain_failed(control::GAIN_MODE, &e))?;
         }
         Ok(())
     }
@@ -903,7 +903,7 @@ impl Source for RtlSdrSource {
         if let Some(device) = &self.device {
             device
                 .set_agc_mode(enabled)
-                .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
+                .map_err(|e| control::gain_failed(control::DIGITAL_AGC, &e))?;
         }
         Ok(())
     }
@@ -1061,12 +1061,12 @@ impl Source for RtlSdrSource {
             if let Some(manual) = self.last_gain_manual {
                 device
                     .set_tuner_gain_mode(manual)
-                    .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
+                    .map_err(|e| control::gain_failed(control::GAIN_MODE, &e))?;
             }
             if let Some(gain) = self.last_tuner_gain_tenths_db {
                 device
                     .set_tuner_gain(gain)
-                    .map_err(|e| control::failed(&e, SourceError::InvalidParameter))?;
+                    .map_err(|e| control::tuner_gain_failed(gain, &e))?;
             }
         }
         // Persist only after the device accepted the mode AND the gain

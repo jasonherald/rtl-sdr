@@ -337,9 +337,8 @@ impl Stream {
                 let end = stream.end(device);
                 *slot = None;
                 return Err(end.cause().map_or(SourceError::NotRunning, |why| {
-                    end.error(why, |tune| SourceError::TuneRestoreFailed {
-                        tune,
-                        restore: "RX is no longer running".into(),
+                    end.error(why, |why| {
+                        not_restored(why, requested, "RX is no longer running".into())
                     })
                 }));
             }
@@ -365,10 +364,7 @@ impl Stream {
             if failed.unplugged {
                 return failed.into();
             }
-            SourceError::TuneRestoreFailed {
-                tune: "Could not pause Airspy RX".into(),
-                restore: failed.report,
-            }
+            not_restored("Could not pause Airspy RX".into(), requested, failed.report)
         })?;
         match Self::restart(device, requested, rate, &losses) {
             Ok(stream) => {
@@ -377,6 +373,7 @@ impl Stream {
                 Ok(applied)
             }
             Err(error) => {
+                let why = error.into_cause();
                 // start_rx may have failed after the control succeeded.
                 let restored = super::diagnostics::join(device, Some(&losses), None)
                     .1
@@ -384,31 +381,30 @@ impl Stream {
                     .and_then(|()| Self::restart(device, previous, rate, &losses))
                     .map_err(|restore| match restore {
                         gone @ SourceError::Disconnected { .. } => gone,
-                        restore => SourceError::TuneRestoreFailed {
-                            tune: error.to_string(),
-                            restore: restore.to_string(),
-                        },
+                        restore => not_restored(why.clone(), requested, restore.into_cause()),
                     })?;
                 *slot = Some(restored);
-                Err(refused(error, requested))
+                // The receiver took the previous setting and plays, so it
+                // is open and connected, whatever the failed request said.
+                Err(refused(why, requested))
             }
         }
     }
 }
 
-/// The error of a change whose previous setting is in force again. The
-/// receiver took that one and plays, so it is connected, whatever the
-/// failed request said.
-fn refused(error: SourceError, requested: Request) -> SourceError {
-    match (error, requested) {
-        (SourceError::Disconnected { cause }, Request::Frequency { .. }) => {
-            SourceError::TuneFailed(cause)
-        }
-        (SourceError::Disconnected { cause }, Request::Rate { .. }) => {
-            SourceError::InvalidParameter(cause)
-        }
-        (error, _) => error,
+/// A failed change, named after the setting that was asked for, whichever
+/// step of it failed.
+fn refused(cause: String, requested: Request) -> SourceError {
+    match requested {
+        Request::Frequency { .. } => SourceError::TuneFailed(cause),
+        Request::Rate { .. } => SourceError::SampleRate { cause },
     }
+}
+
+/// A failed change that has left no stream at the previous setting.
+fn not_restored(cause: String, requested: Request, restore: String) -> SourceError {
+    let tune = refused(cause, requested).to_string();
+    SourceError::TuneRestoreFailed { tune, restore }
 }
 
 #[cfg(test)]

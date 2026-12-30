@@ -1,8 +1,8 @@
 //! Per-receiver settings: gain, direct sampling, device list, file looping.
 
 use super::{
-    AirspyUnit, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN, DspState, DspToUi, SourceType, bias,
-    change_failed, mpsc,
+    AirspyUnit, DIRECT_SAMPLING, DIRECT_SAMPLING_MAX, DIRECT_SAMPLING_MIN, DspState, DspToUi,
+    SourceType, bias, change_failed, mpsc,
 };
 
 /// Handler for `UiToDsp::SetGain`, extracted from `handle_command`
@@ -33,7 +33,7 @@ pub(in crate::controller) fn handle_set_gain(
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_gain(gain_tenths)
     {
-        change_failed(state, dsp_tx, "Set gain failed", &e);
+        change_failed(state, dsp_tx, "Set gain", &e);
     }
 }
 
@@ -84,7 +84,7 @@ pub(in crate::controller) fn handle_set_direct_sampling(
         if let Some(source) = &mut state.source
             && let Err(e) = source.set_direct_sampling(mode)
         {
-            change_failed(state, dsp_tx, "Direct sampling failed", &e);
+            change_failed(state, dsp_tx, DIRECT_SAMPLING, &e);
         }
     } else {
         tracing::warn!(
@@ -157,7 +157,7 @@ pub(in crate::controller) fn handle_set_gain_by_index(
                 "Gain index {index} out of range (source has {max} gains)"
             )));
         } else if let Err(e) = source.set_gain_by_index(index) {
-            change_failed(state, dsp_tx, "Set gain failed", &e);
+            change_failed(state, dsp_tx, "Set gain", &e);
         }
     }
 }
@@ -206,7 +206,7 @@ pub(in crate::controller) fn handle_set_offset_tuning(
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_offset_tuning(enabled)
     {
-        change_failed(state, dsp_tx, "Offset tuning failed", &e);
+        change_failed(state, dsp_tx, "Offset tuning", &e);
     }
 }
 
@@ -223,7 +223,7 @@ pub(in crate::controller) fn handle_set_rtl_agc(
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_rtl_agc(enabled)
     {
-        change_failed(state, dsp_tx, "RTL AGC failed", &e);
+        change_failed(state, dsp_tx, "RTL AGC", &e);
     }
 }
 
@@ -240,6 +240,6 @@ pub(in crate::controller) fn handle_set_ppm_correction(
     if let Some(source) = &mut state.source
         && let Err(e) = source.set_ppm_correction(ppm)
     {
-        change_failed(state, dsp_tx, "PPM correction failed", &e);
+        change_failed(state, dsp_tx, "PPM correction", &e);
     }
 }

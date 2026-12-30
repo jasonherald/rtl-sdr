@@ -68,7 +68,10 @@ fn equivalent_tune_after_a_block_in_another_format_names_the_format() -> Result<
     let error = source.tune(PLAYING_HZ).expect_err("the stream had ended");
     assert_eq!(
         error.to_string(),
-        format!("{CAUSE}. Restoring the previous frequency also failed (RX is no longer running)")
+        format!(
+            "tune failed: {CAUSE}. The previous setting could not be restored (RX is no longer \
+             running)"
+        )
     );
     assert_eq!(tunes(&radio), [], "nothing to tune");
     // The tune has reported the end, so the stop does not repeat it.
@@ -85,10 +88,38 @@ fn tune_after_a_block_in_another_format_names_the_format() -> Result<(), SourceE
     assert_eq!(
         error.to_string(),
         format!(
-            "Could not pause Airspy RX. Restoring the previous frequency also failed ({CAUSE})"
+            "tune failed: Could not pause Airspy RX. The previous setting could not be restored \
+             ({CAUSE})"
         )
     );
     assert_eq!(tunes(&radio), [], "the receiver is not retuned");
     // The tune has reported the end, so the stop does not repeat it.
     source.stop()
+}
+
+/// A change of the rate meets the end in the same two ways, and says that
+/// it was a rate that failed.
+#[test]
+fn rate_change_after_a_block_in_another_format_names_the_rate() -> Result<(), SourceError> {
+    /// The rate in force after the default start, and the other one.
+    const RATES_HZ: [f64; 2] = [2_500_000.0, 10_000_000.0];
+    let [unchanged, changed] = [
+        "Airspy RX ended. unexpected sample format. The previous setting could not be restored \
+         (RX is no longer running)"
+            .to_owned(),
+        format!("Could not pause Airspy RX. The previous setting could not be restored ({CAUSE})"),
+    ];
+    for (hz, text) in RATES_HZ.into_iter().zip([unchanged, changed]) {
+        let radio = SimulatedRadio::r2();
+        let mut source = ended_by_a_format(&radio)?;
+        let error = source
+            .set_sample_rate(hz)
+            .expect_err("the stream had ended");
+        assert_eq!(
+            error.to_string(),
+            format!("sample rate change failed: {text}")
+        );
+        source.stop()?;
+    }
+    Ok(())
 }

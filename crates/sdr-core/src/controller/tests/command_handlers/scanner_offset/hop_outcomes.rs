@@ -121,8 +121,11 @@ fn an_airspy_hop_that_cannot_restore_its_tune_stops_the_scan_and_the_source() {
         let (state, events) = start_scan_on(SourceType::Airspy, Box::new(lost), mode, 0.0);
 
         assert_scan_lost(&state, &events, mode);
-        let text = lost_text(&events);
-        assert!(text.starts_with("Scanner stopped. ") && text.contains("device lost"));
+        assert_eq!(
+            lost_text(&events),
+            "Scanner stopped. Tune failed: PLL unlocked. \
+             The previous setting could not be restored (device lost)"
+        );
         assert_eq!(*tunes.lock().unwrap(), [CHANNEL_HZ], "tuned once");
     }
 }

@@ -102,8 +102,8 @@ fn airspy_every_partial_write_restores_all_stages_and_allows_retry() {
             let before = device.stages.borrow().clone();
             let err = gain.update(Some(&device), request).unwrap_err();
             assert!(
-                matches!(&err, SourceError::InvalidParameter(why)
-                    if why.starts_with(&stage(request, fail)) && why.contains(STALLED)),
+                matches!(&err, SourceError::Gain { state: sdr_types::GainState::Restored, cause }
+                    if cause.starts_with(&stage(request, fail)) && cause.contains(STALLED)),
                 "{err}"
             );
             assert_eq!(*device.stages.borrow(), before);

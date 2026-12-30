@@ -13,8 +13,8 @@ pub use complex::Complex;
 pub use constants::*;
 pub use enums::{DemodMode, Protocol, SampleFormat};
 pub use error::{
-    ConfigError, DspError, OutOfTunerRange, PipelineError, PowerState, RtlsdrError, SinkError,
-    SourceError,
+    ConfigError, DspError, GainState, OutOfTunerRange, PipelineError, PowerState, RtlsdrError,
+    SinkError, SourceError,
 };
 pub use rtl_tcp_connection_state::RtlTcpConnectionState;
 pub use satellite_overrides::SatelliteOverrides;

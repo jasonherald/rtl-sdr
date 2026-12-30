@@ -9,6 +9,14 @@ fn request(id: u64, edit: GainEdit) -> UiToDsp {
     }
 }
 
+/// A refused edit whose previous gain is in force again.
+fn restored(cause: &str) -> SourceError {
+    SourceError::Gain {
+        state: sdr_types::GainState::Restored,
+        cause: cause.into(),
+    }
+}
+
 fn setup() -> (DspState, mpsc::Sender<DspToUi>, mpsc::Receiver<DspToUi>) {
     let (tx, rx) = mpsc::channel();
     let mut state = DspState::new(tx.clone()).unwrap();
@@ -73,7 +81,7 @@ fn live_switches_replay_separate_agc_and_gain_preferences() {
 fn rejected_hardware_agc_keeps_software_agc_and_retries_the_complete_profile() {
     let (mut state, tx, rx) = setup();
     let source = RecordingSource {
-        gain_error: Some(SourceError::InvalidParameter("USB stall, restored".into())),
+        gain_error: Some(restored("USB stall")),
         ..Default::default()
     };
     let calls = source.gain_calls();
@@ -298,7 +306,7 @@ fn idle_edits_seed_play_but_stopped_handles_and_wrong_sources_reject_them() {
 fn recalled_profile_is_validated_and_applied_as_a_single_edit() {
     let (mut state, tx, rx) = setup();
     let source = RecordingSource {
-        gain_error: Some(SourceError::InvalidParameter("restored".into())),
+        gain_error: Some(restored("USB stall")),
         ..Default::default()
     };
     let calls = source.gain_calls();
