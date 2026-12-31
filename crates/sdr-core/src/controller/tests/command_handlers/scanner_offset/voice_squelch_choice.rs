@@ -75,6 +75,25 @@ impl Scan {
         assert_eq!(hops, Some(vec![FIRST_HZ + index * CHANNEL_STEP_HZ]));
     }
 
+    /// Let the dwell run out, up to the hop to the channel at `index`, and
+    /// return the voice squelch that the hop reports as the channel's own.
+    fn reported_on_hop_to(&mut self, index: u64) -> Option<VoiceSquelchMode> {
+        let hop = (0..MAX_TICKS).find_map(|_| {
+            self.tick();
+            self.rx.try_iter().find_map(|event| match event {
+                DspToUi::ScannerActiveChannelChanged {
+                    key: Some(key),
+                    voice_squelch,
+                    ..
+                } => Some((key.frequency_hz, voice_squelch)),
+                _ => None,
+            })
+        });
+        let (frequency_hz, reported) = hop.expect("a hop within the tick limit");
+        assert_eq!(frequency_hz, FIRST_HZ + index * CHANNEL_STEP_HZ);
+        reported
+    }
+
     /// The setting, which must be the one that gates the audio too.
     fn voice(&self) -> VoiceSquelchMode {
         let gate = self.state.radio.af_chain().voice_squelch_mode();
@@ -273,6 +292,20 @@ fn a_rejected_hop_keeps_the_voice_squelch_of_the_channel_before() {
         rejected, expected,
         "two rejected hops within {MAX_TICKS} ticks"
     );
+}
+
+/// A bookmark edited by hand can hold a threshold that the detector refuses.
+/// The user's setting stays in force then, and the hop has to say so: the
+/// UI shows what the hop reports.
+#[test]
+fn a_hop_reports_no_voice_squelch_of_the_channels_own_if_the_detector_refused_it() {
+    const REFUSED: VoiceSquelchMode = Syllabic { threshold: -1.0 };
+    let mut scan = Scan::new(&[None, Some(REFUSED), Some(CHOICES[1])]);
+    scan.command(UiToDsp::SetVoiceSquelchMode(CHOICES[0]));
+    for (index, own) in [(1, None), (2, Some(CHOICES[1]))] {
+        assert_eq!(scan.reported_on_hop_to(index), own, "channel {index}");
+        assert_eq!(scan.voice(), own.unwrap_or(CHOICES[0]), "channel {index}");
+    }
 }
 
 #[test]

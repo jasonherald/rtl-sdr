@@ -147,6 +147,13 @@ impl RadioModule {
         self.voice_gate.preference
     }
 
+    /// The voice squelch of the scanned channel while it overrides the
+    /// caller's own. `None` without one, after an edit by the caller, and
+    /// for a channel whose setting was refused.
+    pub fn voice_squelch_override(&self) -> Option<VoiceSquelchMode> {
+        self.voice_gate.channel
+    }
+
     /// Returns the voice-squelch gate state: `true` when the
     /// detector has opened (speech-like content present) or when
     /// the mode is `Off` (gate permanently open). `false` when

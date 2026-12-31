@@ -408,14 +408,13 @@ pub(super) fn emit_scanner_active_channel(
                 c.bandwidth
             },
             name: c.key.name.clone(),
-            // CTCSS + voice-squelch mirror the channel record
-            // verbatim (including `None`). The UI decides how to
-            // interpret `None` — CTCSS forces the row to Off to
-            // match the scanner's engine-side behavior;
-            // voice-squelch shows the user's own setting, which the
-            // engine has put back in force.
+            // CTCSS mirrors the channel record verbatim (including
+            // `None`, for which the UI forces the row to Off, as the
+            // engine does). The voice squelch is the channel's own only
+            // if it is in force: without one, and for one that the
+            // detector refused, the UI shows the user's own setting.
             ctcss: c.ctcss,
-            voice_squelch: c.voice_squelch,
+            voice_squelch: state.radio.voice_squelch_override(),
             key: Some(c.key),
         },
         None => DspToUi::ScannerActiveChannelChanged {

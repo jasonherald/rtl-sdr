@@ -11,6 +11,7 @@ fn nfm(users: VoiceSquelchMode, channel: VoiceSquelchMode) -> RadioModule {
     radio.set_voice_squelch_mode(users).unwrap();
     radio.set_voice_squelch_override(Some(channel)).unwrap();
     assert_settings(&radio, channel, users);
+    assert_eq!(radio.voice_squelch_override(), Some(channel));
     radio
 }
 
@@ -54,6 +55,7 @@ fn a_channel_with_an_invalid_voice_squelch_leaves_the_users_in_force() {
     };
     assert!(radio.set_voice_squelch_override(Some(invalid)).is_err());
     assert_settings(&radio, USERS, USERS);
+    assert_eq!(radio.voice_squelch_override(), None);
 }
 
 #[test]
