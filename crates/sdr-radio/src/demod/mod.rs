@@ -105,6 +105,12 @@ pub struct DemodConfig {
     pub high_pass_allowed: bool,
     /// Whether squelch is applicable.
     pub squelch_allowed: bool,
+    /// Whether signals of this mode have a steady envelope or a carrier as
+    /// a rule, so that auto-squelch can tell static by the lack of one: FM
+    /// and AM. Speech in SSB, and CW, have neither. Nor do some signals of
+    /// the modes that are said to, such as pulsed digital ones in NFM: see
+    /// [`sdr_dsp::noise::PowerSquelch::set_carrier_expected`].
+    pub carrier_expected: bool,
 }
 
 /// Trait for all demodulator implementations.

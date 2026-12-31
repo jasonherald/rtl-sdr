@@ -1,7 +1,18 @@
+use super::auto_squelch::NOISE_FLOOR_INITIAL_DB;
 use super::*;
 use rustfft::FftPlanner;
 
 mod calibration;
+mod quiet_level;
+mod static_limits;
+mod static_noise;
+
+/// The rate of the blocks in tests that do not depend on the time.
+const ANY_RATE_HZ: f64 = 48_000.0;
+
+fn power_squelch(level_db: f32) -> PowerSquelch {
+    PowerSquelch::new(level_db, SampleRate::new(ANY_RATE_HZ).unwrap())
+}
 
 /// Minimum energy ratio for NR tone preservation test.
 const MIN_ENERGY_RATIO: f32 = 0.05;
@@ -47,7 +58,7 @@ const ENV_STEREO_SAMPLE_AMP: f32 = 1.0;
 
 #[test]
 fn test_squelch_opens_on_strong_signal() {
-    let mut squelch = PowerSquelch::new(-30.0);
+    let mut squelch = power_squelch(-30.0);
     let input = vec![Complex::new(1.0, 0.0); 100];
     let mut output = vec![Complex::default(); 100];
     squelch.process(&input, &mut output).unwrap();
@@ -62,7 +73,7 @@ fn test_squelch_opens_on_strong_signal() {
 fn power_squelch_can_gate_without_muting() {
     const HIGH_THRESHOLD_DB: f32 = 10.0;
     const WEAK_AMPLITUDE: f32 = 0.001;
-    let mut sq = PowerSquelch::new(HIGH_THRESHOLD_DB);
+    let mut sq = power_squelch(HIGH_THRESHOLD_DB);
     sq.set_mute_closed(false);
     let input = vec![Complex::new(WEAK_AMPLITUDE, 0.0); 64];
     let mut output = vec![Complex::default(); 64];
@@ -73,7 +84,7 @@ fn power_squelch_can_gate_without_muting() {
 
 #[test]
 fn test_squelch_closes_on_weak_signal() {
-    let mut squelch = PowerSquelch::new(10.0); // very high threshold
+    let mut squelch = power_squelch(10.0); // very high threshold
     let input = vec![Complex::new(0.001, 0.0); 100];
     let mut output = vec![Complex::default(); 100];
     squelch.process(&input, &mut output).unwrap();
@@ -90,18 +101,17 @@ fn test_squelch_closes_on_weak_signal() {
 /// audio block sizes.
 const STUCK_RECOVERY_BLOCK_LEN: usize = 128;
 
-/// Number of post-settle blocks to drive through a
-/// persistent strong carrier to exercise the slow-creep
-/// recovery path. Sized so the EMA climbs measurably
-/// (~35 dB at `NOISE_FLOOR_STUCK_RECOVERY_ALPHA = 0.002`)
-/// while keeping the test fast.
-const STUCK_RECOVERY_BLOCKS: usize = 500;
+/// The rate of those blocks: 50 per second.
+const STUCK_RECOVERY_RATE_HZ: f64 = 6_400.0;
 
-/// Minimum noise-floor climb (dB) that the post-settle
-/// creep path must produce over `STUCK_RECOVERY_BLOCKS` of
-/// persistent signal. Picked as a conservative floor under
-/// the empirical ≈ 35 dB climb so minor tuning of the
-/// recovery alpha doesn't rewrite the test.
+/// Number of post-settle blocks to drive through a persistent strong
+/// carrier: a second more than the 120 s after which an open gate is
+/// taken for stuck.
+const STUCK_RECOVERY_BLOCKS: usize = 121 * 50;
+
+/// Minimum noise-floor climb (dB) that the recovery must produce
+/// over `STUCK_RECOVERY_BLOCKS` of persistent signal. Far below
+/// the 55 dB between the settled floor and the carrier.
 const STUCK_RECOVERY_MIN_CLIMB_DB: f32 = 10.0;
 
 /// Signal amplitude used as the "persistent carrier" in the
@@ -110,11 +120,10 @@ const STUCK_RECOVERY_MIN_CLIMB_DB: f32 = 10.0;
 const STUCK_RECOVERY_CARRIER_AMPLITUDE: f32 = 0.1;
 
 /// Signal amplitude used as "silence" in the recovery-then-
-/// close assertion. Well below the floor after recovery so
-/// the EMA clearly drops and the gate closes.
+/// close assertion. Well below the floor after recovery.
 const STUCK_RECOVERY_SILENCE_AMPLITUDE: f32 = 0.000_01;
 
-/// Number of silence blocks to drive after the creep window
+/// Number of silence blocks to drive after the recovery
 /// to verify the gate closes. Order-of-magnitude matches
 /// `NOISE_FLOOR_SETTLE_BLOCKS` so we're not timing-sensitive.
 const STUCK_RECOVERY_SILENCE_BLOCKS: usize = 50;
@@ -131,26 +140,21 @@ fn test_auto_squelch_recovers_from_overshoot_settle() {
     // Regression for issue #348.
     //
     // Scenario: user enables auto-squelch while a strong
-    // carrier is on the channel. The 50-block settle window
-    // pulls `noise_floor_db` UP to the carrier level, so
-    // post-settle the gate correctly reports open. Before
-    // the slow-creep recovery fix, `noise_floor_db` then
-    // locked at that elevated value because the post-settle
-    // update rule only fired when the gate was closed OR
-    // the measurement was within the close margin — neither
-    // is true for a persistent carrier above the close
-    // margin. The gate stayed open forever.
+    // carrier is on the channel, and the settled floor is
+    // far from the carrier level. Nothing is learned while
+    // the gate is open, so without a limit the gate would
+    // stay open forever.
     //
     // This test: enable auto-squelch with strong signal
     // throughout the settle window, then keep the same
-    // signal running for enough post-settle blocks to
-    // exercise the slow-creep path. Assert `noise_floor_db`
-    // visibly creeps toward the signal level — proving the
-    // recovery path is active — and that after enough time
-    // it's climbed far enough that a subsequent drop below
-    // the original floor closes the gate.
-    let mut squelch = PowerSquelch::new(STUCK_RECOVERY_IDLE_LEVEL_DB);
+    // signal running past the limit. Assert that the gate
+    // closes on it, that `noise_floor_db` has climbed toward
+    // the signal level, and that a subsequent drop below
+    // the original floor leaves the gate closed.
+    let rate = SampleRate::new(STUCK_RECOVERY_RATE_HZ).unwrap();
+    let mut squelch = PowerSquelch::new(STUCK_RECOVERY_IDLE_LEVEL_DB, rate);
     squelch.set_auto_squelch(true);
+    squelch.set_carrier_expected(true);
 
     let strong =
         vec![Complex::new(STUCK_RECOVERY_CARRIER_AMPLITUDE, 0.0); STUCK_RECOVERY_BLOCK_LEN];
@@ -167,27 +171,24 @@ fn test_auto_squelch_recovers_from_overshoot_settle() {
     );
 
     // Now STUCK_RECOVERY_BLOCKS of the same strong signal.
-    // With the fix the slow-creep alpha pulls the floor
-    // upward toward the signal level; without it the floor
-    // stays frozen at the settle value forever.
     for _ in 0..STUCK_RECOVERY_BLOCKS {
         squelch.process(&strong, &mut out).unwrap();
     }
-    let floor_after_creep = squelch.noise_floor_db();
+    assert!(
+        !squelch.is_open(),
+        "a carrier that never goes away must not hold the gate open"
+    );
+    let floor_after_recovery = squelch.noise_floor_db();
 
-    let climb_db = floor_after_creep - floor_after_settle;
+    let climb_db = floor_after_recovery - floor_after_settle;
     assert!(
         climb_db > STUCK_RECOVERY_MIN_CLIMB_DB,
         "stuck-recovery must pull noise_floor up under persistent signal; \
          observed climb of only {climb_db:.2} dB \
-         ({floor_after_settle:.2} dB → {floor_after_creep:.2} dB) (#348)"
+         ({floor_after_settle:.2} dB → {floor_after_recovery:.2} dB) (#348)"
     );
 
-    // Drop the signal well below the new floor. With the
-    // fix the gate closes promptly because the floor has
-    // already climbed (so the close-margin gate of the EMA
-    // update fires + fast track-down), returning the squelch
-    // to its normal closed-on-silence behavior.
+    // Drop the signal well below the new floor.
     let silence =
         vec![Complex::new(STUCK_RECOVERY_SILENCE_AMPLITUDE, 0.0); STUCK_RECOVERY_BLOCK_LEN];
     for _ in 0..STUCK_RECOVERY_SILENCE_BLOCKS {
@@ -195,13 +196,13 @@ fn test_auto_squelch_recovers_from_overshoot_settle() {
     }
     assert!(
         !squelch.is_open(),
-        "after recovery + silence the gate must close"
+        "after recovery + silence the gate must stay closed"
     );
 }
 
 #[test]
 fn test_squelch_empty_input() {
-    let mut squelch = PowerSquelch::new(-50.0);
+    let mut squelch = power_squelch(-50.0);
     let input: &[Complex] = &[];
     let mut output: Vec<Complex> = vec![];
     let count = squelch.process(input, &mut output).unwrap();
@@ -215,7 +216,7 @@ fn test_squelch_db_scale_regression() {
     // A threshold at -15 dB should close, -25 dB should open.
     let input = vec![Complex::new(SQUELCH_REG_AMPLITUDE, 0.0); SQUELCH_REG_BLOCK_LEN];
 
-    let mut squelch_close = PowerSquelch::new(SQUELCH_REG_CLOSE_DB);
+    let mut squelch_close = power_squelch(SQUELCH_REG_CLOSE_DB);
     let mut output = vec![Complex::default(); SQUELCH_REG_BLOCK_LEN];
     squelch_close.process(&input, &mut output).unwrap();
     assert!(
@@ -223,7 +224,7 @@ fn test_squelch_db_scale_regression() {
         "amplitude 0.1 (-20 dB) should be below -15 dB threshold"
     );
 
-    let mut squelch_open = PowerSquelch::new(SQUELCH_REG_OPEN_DB);
+    let mut squelch_open = power_squelch(SQUELCH_REG_OPEN_DB);
     squelch_open.process(&input, &mut output).unwrap();
     assert!(
         squelch_open.is_open(),
@@ -659,7 +660,7 @@ fn test_fm_if_nr_buffer_too_small() {
 
 #[test]
 fn test_buffer_too_small() {
-    let mut squelch = PowerSquelch::new(-50.0);
+    let mut squelch = power_squelch(-50.0);
     let input = [Complex::default(); 10];
     let mut output = [Complex::default(); 5];
     assert!(squelch.process(&input, &mut output).is_err());
@@ -700,7 +701,7 @@ const REARM_SETTLED_MARGIN_DB: f32 = 1.0;
 fn auto_squelch_ready_only_after_first_threshold_decision() {
     // Quiet enough for the capped floor estimate to converge during warmup.
     const QUIET_AMPLITUDE: f32 = 1e-4;
-    let mut squelch = PowerSquelch::new(REARM_DISABLED_MANUAL_DB);
+    let mut squelch = power_squelch(REARM_DISABLED_MANUAL_DB);
     assert!(squelch.is_ready());
     squelch.set_auto_squelch(true);
     assert!(!squelch.is_ready());
@@ -729,7 +730,7 @@ fn auto_squelch_ready_only_after_first_threshold_decision() {
 
 #[test]
 fn test_auto_squelch_tracks_noise_floor() {
-    let mut squelch = PowerSquelch::new(-100.0);
+    let mut squelch = power_squelch(-100.0);
     squelch.set_auto_squelch(true);
     assert!(squelch.auto_squelch_enabled());
 
@@ -755,7 +756,7 @@ fn test_auto_squelch_tracks_noise_floor() {
 /// and is otherwise ignored.
 #[test]
 fn test_auto_squelch_ignores_non_finite_blocks() {
-    let mut squelch = PowerSquelch::new(-100.0);
+    let mut squelch = power_squelch(-100.0);
     squelch.set_auto_squelch(true);
     let noise = vec![Complex::new(NOISE_AMP, 0.0); TEST_BLOCK_LEN];
     let mut output = vec![Complex::default(); TEST_BLOCK_LEN];
@@ -788,7 +789,7 @@ fn test_auto_squelch_ignores_non_finite_blocks() {
 
 #[test]
 fn test_auto_squelch_opens_on_signal() {
-    let mut squelch = PowerSquelch::new(-100.0);
+    let mut squelch = power_squelch(-100.0);
     squelch.set_auto_squelch(true);
 
     // Settle noise floor with weak signal.
@@ -807,7 +808,7 @@ fn test_auto_squelch_opens_on_signal() {
 
 #[test]
 fn test_auto_squelch_hysteresis() {
-    let mut squelch = PowerSquelch::new(-100.0);
+    let mut squelch = power_squelch(-100.0);
     squelch.set_auto_squelch(true);
 
     // Settle noise floor.
@@ -836,7 +837,7 @@ fn test_auto_squelch_hysteresis() {
 
 #[test]
 fn test_auto_squelch_ignores_manual_level() {
-    let mut squelch = PowerSquelch::new(100.0); // impossibly high manual threshold
+    let mut squelch = power_squelch(100.0); // impossibly high manual threshold
     squelch.set_auto_squelch(true);
 
     // Settle noise floor.
@@ -854,7 +855,7 @@ fn test_auto_squelch_ignores_manual_level() {
 
 #[test]
 fn test_auto_squelch_disable_reverts_to_manual() {
-    let mut squelch = PowerSquelch::new(100.0); // impossibly high manual threshold
+    let mut squelch = power_squelch(100.0); // impossibly high manual threshold
     squelch.set_auto_squelch(true);
 
     // Settle noise floor and open with signal.
@@ -885,7 +886,7 @@ fn test_rearm_auto_squelch_resets_floor_without_toggling_enabled() {
     // back to the initial sentinel so the next block starts
     // re-converging from scratch — while leaving
     // `auto_squelch_enabled` untouched.
-    let mut squelch = PowerSquelch::new(REARM_MANUAL_FLOOR_DB);
+    let mut squelch = power_squelch(REARM_MANUAL_FLOOR_DB);
     squelch.set_auto_squelch(true);
 
     // Settle band A's noise floor via repeated blocks.
@@ -930,7 +931,7 @@ fn test_rearm_auto_squelch_is_no_op_when_disabled() {
     // buggy implementation that unconditionally resets to
     // sentinel would false-pass (sentinel → sentinel). The
     // pre-rearm assertion below enforces this precondition.
-    let mut squelch = PowerSquelch::new(REARM_DISABLED_MANUAL_DB);
+    let mut squelch = power_squelch(REARM_DISABLED_MANUAL_DB);
     squelch.set_auto_squelch(true);
     let noise = vec![Complex::new(NOISE_AMP, 0.0); TEST_BLOCK_LEN];
     let mut output = vec![Complex::default(); TEST_BLOCK_LEN];

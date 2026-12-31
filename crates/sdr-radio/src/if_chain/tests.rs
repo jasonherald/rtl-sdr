@@ -2,9 +2,16 @@ use super::*;
 
 mod gate_lines;
 
+/// Only auto-squelch depends on the rate, and no test here on its time.
+const ANY_RATE_HZ: f64 = 48_000.0;
+
+fn new_chain() -> Result<IfChain, DspError> {
+    IfChain::new(SampleRate::new(ANY_RATE_HZ)?)
+}
+
 #[test]
 fn test_if_chain_passthrough_when_disabled() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     let input = vec![Complex::new(1.0, 2.0); 100];
     let mut output = vec![Complex::default(); 100];
     let count = chain.process(&input, &mut output).unwrap();
@@ -50,7 +57,7 @@ fn nr_test_tone(len: usize) -> Vec<Complex> {
 fn fm_if_nr_toggle_resets_buffered_state() {
     let signal = nr_test_tone(NR_SIGNAL_LEN);
 
-    let mut toggled = IfChain::new().unwrap();
+    let mut toggled = new_chain().unwrap();
     toggled.set_fm_if_nr_enabled(true);
     let mut scratch = vec![Complex::default(); NR_PARTIAL_CHUNK];
     toggled
@@ -61,7 +68,7 @@ fn fm_if_nr_toggle_resets_buffered_state() {
     let mut out_toggled = vec![Complex::default(); NR_SIGNAL_LEN];
     let n_toggled = toggled.process(&signal, &mut out_toggled).unwrap();
 
-    let mut fresh = IfChain::new().unwrap();
+    let mut fresh = new_chain().unwrap();
     fresh.set_fm_if_nr_enabled(true);
     let mut out_fresh = vec![Complex::default(); NR_SIGNAL_LEN];
     let n_fresh = fresh.process(&signal, &mut out_fresh).unwrap();
@@ -86,7 +93,7 @@ fn fm_if_nr_toggle_resets_buffered_state() {
 fn fm_if_nr_flush_completes_the_stream() {
     let signal = nr_test_tone(NR_PARTIAL_CHUNK);
 
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_fm_if_nr_enabled(true);
     let mut out = vec![Complex::default(); NR_PARTIAL_CHUNK];
     let n = chain.process(&signal, &mut out).unwrap();
@@ -98,7 +105,7 @@ fn fm_if_nr_flush_completes_the_stream() {
     let flushed = chain.flush(&mut tail).unwrap();
     assert_eq!(n + flushed, NR_PARTIAL_CHUNK);
 
-    let mut plain = IfChain::new().unwrap();
+    let mut plain = new_chain().unwrap();
     assert_eq!(
         plain.flush(&mut tail).unwrap(),
         0,
@@ -108,7 +115,7 @@ fn fm_if_nr_flush_completes_the_stream() {
 
 #[test]
 fn test_if_chain_squelch_enabled() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(10.0); // very high threshold
 
@@ -129,7 +136,7 @@ fn test_if_chain_squelch_enabled() {
 /// able to keep the gate state without zeroing IQ.
 #[test]
 fn squelch_can_gate_without_muting_iq() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(10.0); // very high threshold
     chain.set_squelch_mutes_iq(false);
@@ -144,7 +151,7 @@ fn squelch_can_gate_without_muting_iq() {
 
 #[test]
 fn test_if_chain_squelch_opens_on_strong_signal() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(-50.0);
 
@@ -157,7 +164,7 @@ fn test_if_chain_squelch_opens_on_strong_signal() {
 
 #[test]
 fn test_if_chain_nb_enabled() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_nb_enabled(true);
     assert!(chain.nb_enabled());
 
@@ -171,7 +178,7 @@ fn test_if_chain_nb_enabled() {
 
 #[test]
 fn test_if_chain_fm_if_nr_enabled() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_fm_if_nr_enabled(true);
     assert!(chain.fm_if_nr_enabled());
 
@@ -186,7 +193,7 @@ fn test_if_chain_fm_if_nr_enabled() {
 
 #[test]
 fn test_if_chain_all_enabled() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_nb_enabled(true);
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(-50.0);
@@ -200,14 +207,14 @@ fn test_if_chain_all_enabled() {
 
 #[test]
 fn test_if_chain_set_nb_level() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     assert!(chain.set_nb_level(10.0).is_ok());
     assert!(chain.set_nb_level(0.5).is_err()); // below minimum of 1.0
 }
 
 #[test]
 fn test_if_chain_squelch_reports_open_when_disabled() {
-    let chain = IfChain::new().unwrap();
+    let chain = new_chain().unwrap();
     // When squelch is disabled, squelch_open should return true
     assert!(chain.squelch_open());
 }
@@ -215,7 +222,7 @@ fn test_if_chain_squelch_reports_open_when_disabled() {
 #[test]
 fn squelch_ready_requires_an_active_gate_past_warmup() {
     use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     assert!(!chain.squelch_ready());
     chain.set_squelch_enabled(true);
     assert!(chain.squelch_ready());
@@ -242,7 +249,7 @@ fn squelch_ready_requires_an_active_gate_past_warmup() {
 
 #[test]
 fn test_if_chain_buffer_too_small() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     let input = [Complex::default(); 10];
     let mut output = [Complex::default(); 5];
     assert!(chain.process(&input, &mut output).is_err());
@@ -302,7 +309,7 @@ const AGC_STRONG_MAX_RESIDUAL: f32 = 0.5;
 /// short-circuit covers the no-op fast path.
 #[test]
 fn software_agc_off_by_default() {
-    let chain = IfChain::new().unwrap();
+    let chain = new_chain().unwrap();
     assert!(!chain.software_agc_enabled());
 }
 
@@ -314,7 +321,7 @@ fn software_agc_off_by_default() {
 /// input, a too-aggressive one would overshoot.
 #[test]
 fn software_agc_amplifies_weak_signal() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_software_agc_enabled(true);
 
     let n = AGC_CONVERGENCE_BLOCK_LEN;
@@ -339,7 +346,7 @@ fn software_agc_amplifies_weak_signal() {
 /// amplification test.
 #[test]
 fn software_agc_attenuates_strong_signal() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_software_agc_enabled(true);
 
     let n = AGC_CONVERGENCE_BLOCK_LEN;
@@ -365,7 +372,7 @@ fn software_agc_attenuates_strong_signal() {
 /// would leave the AGC stage silently active.
 #[test]
 fn software_agc_disable_reverts_to_passthrough() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_software_agc_enabled(true);
 
     let n = AGC_SHORT_BLOCK_LEN;
@@ -394,7 +401,7 @@ fn software_agc_disable_reverts_to_passthrough() {
 /// Pins the processing order documented on `IfChain`.
 #[test]
 fn software_agc_after_squelch_preserves_gating() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_software_agc_enabled(true);
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(AGC_SQUELCH_TEST_THRESHOLD_DB);
@@ -430,7 +437,7 @@ fn software_agc_after_squelch_preserves_gating() {
 /// cap or beyond.
 #[test]
 fn software_agc_survives_squelch_cycle_without_burst() {
-    let mut chain = IfChain::new().unwrap();
+    let mut chain = new_chain().unwrap();
     chain.set_software_agc_enabled(true);
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(AGC_SQUELCH_TEST_THRESHOLD_DB);

@@ -15,17 +15,19 @@ use super::{DspState, DspToUi, IqFrontend, RxVfo, mpsc, reset_if_retuned};
 ///    scanner retune path (PR #372 round 3); the same risk
 ///    applies to every manual tune / mode / bandwidth change.
 ///
-/// 2. Auto-squelch noise-floor tracking
-///    (`state.radio.rearm_auto_squelch`) — the floor estimate
-///    settles over seconds; carrying it from one band to
-///    another leaves the threshold pinned to the wrong value,
-///    so the new channel hard-opens (old floor was louder) or
-///    stays hard-closed (old floor was quieter). No-op when
-///    auto-squelch is disabled. Per issue #374.
+/// 2. The quiet level that auto-squelch learned
+///    (`state.radio.rearm_auto_squelch`) — it rises only after
+///    a minute with the gate closed; carrying it from one band
+///    to another leaves the threshold at the wrong value, so
+///    the new channel opens on noise (old band was quieter) or
+///    stays closed on a signal (old band was louder). No-op
+///    when auto-squelch is disabled. Per issue #374.
 ///
-/// Call from every UI-origin retune site (`UiToDsp::Tune`,
-/// `SetDemodMode`, `SetBandwidth`) and the scanner retune
-/// path. Cheap — three field writes plus an `if`-guarded reset.
+/// Call from every retune of the center frequency
+/// (`UiToDsp::Tune`, the scanner, a scheduled pass, the ACARS
+/// lock, a cluster), from `SetDemodMode` and `SetBandwidth`,
+/// and when a cluster resets the manual path. Cheap — three
+/// field writes plus an `if`-guarded reset.
 pub(in crate::controller) fn on_tune_change(state: &mut DspState) {
     state.scan.squelch = sdr_scanner::SquelchState::Closed;
     state.transcription.squelch_was_open = false;

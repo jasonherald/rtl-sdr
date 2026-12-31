@@ -1,11 +1,16 @@
 //! Regression cases for the first measured auto-squelch decision (#1172).
 use super::*;
 
-struct Background(u32);
+/// Noise at a set level. The next sample does not depend on the block length.
+pub(super) struct Background(u32);
 
 impl Background {
-    fn new() -> Self {
-        Self(0x452f_3d90)
+    pub(super) fn new() -> Self {
+        Self::from_seed(0x452f_3d90)
+    }
+
+    pub(super) fn from_seed(seed: u32) -> Self {
+        Self(seed)
     }
 
     fn component(&mut self) -> f32 {
@@ -14,7 +19,7 @@ impl Background {
         f32::from(i16::from_be_bytes([a, b]))
     }
 
-    fn fill(&mut self, input: &mut [Complex], db: f32) {
+    pub(super) fn fill(&mut self, input: &mut [Complex], db: f32) {
         // Mean magnitude of two independent uniform components is ~0.765.
         let scale = 10_f32.powf(db / 20.0) / (0.765 * 32_768.0);
         for sample in input {
@@ -24,7 +29,7 @@ impl Background {
 }
 
 fn automatic() -> PowerSquelch {
-    let mut gate = PowerSquelch::new(-40.0);
+    let mut gate = power_squelch(-40.0);
     gate.set_auto_squelch(true);
     gate
 }

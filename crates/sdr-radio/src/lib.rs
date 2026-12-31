@@ -19,6 +19,7 @@ pub mod wefax_image;
 
 use sdr_dsp::filter::{DEEMPHASIS_TAU_EU, DEEMPHASIS_TAU_US};
 use sdr_dsp::multirate::RationalResampler;
+use sdr_dsp::noise::SampleRate;
 use sdr_types::{Complex, DemodMode, DspError, Stereo};
 
 use af_chain::{AfChain, CtcssMode};
@@ -172,11 +173,13 @@ impl RadioModule {
     pub fn new(audio_sample_rate: f64) -> Result<Self, RadioError> {
         let mode = DemodMode::Wfm;
         let demod = create_demodulator(mode)?;
-        let mut if_chain = IfChain::new()?;
+        let mut if_chain = IfChain::new(SampleRate::new(demod.config().if_sample_rate)?)?;
         // The power squelch only tracks the gate here; the exact-zero
         // mute is applied post-demod in `process` so the imaging taps
         // can read ungated audio via `pre_gate_audio` (#734).
         if_chain.set_squelch_mutes_iq(false);
+        let if_switches = IfSwitches::default();
+        if_switches.apply(demod.config(), &mut if_chain);
         let af_chain = AfChain::new(demod.config().af_sample_rate, audio_sample_rate)?;
         // Audio-path envelope for smoothing squelch open / close
         // transitions. Runs at the final `audio_sample_rate`
@@ -194,7 +197,7 @@ impl RadioModule {
             mode,
             demod,
             if_chain,
-            if_switches: IfSwitches::default(),
+            if_switches,
             af_chain,
             deemp_mode: DeemphasisMode::None,
             software_agc_enabled: false,
@@ -250,7 +253,14 @@ impl RadioModule {
         } else {
             None
         };
+        // The IF chain comes before the resampler.
+        let if_chain_rate = SampleRate::new(if self.input_sample_rate > 0.0 {
+            self.input_sample_rate
+        } else {
+            if_rate
+        })?;
         self.input_resampler = resampler;
+        self.if_chain.set_sample_rate(if_chain_rate);
         self.install_mode(mode, demod, af_chain);
         Ok(())
     }
@@ -268,9 +278,11 @@ impl RadioModule {
     ) -> Result<(DemodConfig, impl FnOnce() + '_), RadioError> {
         let (demod, af_chain) = self.build_mode(mode)?;
         let config = demod.config().clone();
+        let if_chain_rate = SampleRate::new(config.if_sample_rate)?;
         Ok((config, move || {
             self.input_sample_rate = demod.config().if_sample_rate;
             self.input_resampler = None;
+            self.if_chain.set_sample_rate(if_chain_rate);
             self.install_mode(mode, demod, af_chain);
         }))
     }
@@ -590,7 +602,8 @@ impl RadioModule {
     ///
     /// # Errors
     ///
-    /// Returns `RadioError` if the resampler cannot be created.
+    /// Returns `RadioError` if the rate is invalid or the resampler cannot
+    /// be created.
     pub fn set_input_sample_rate(&mut self, rate: f64) -> Result<(), RadioError> {
         let if_rate = self.demod.config().if_sample_rate;
         let resampler = if (rate - if_rate).abs() < RATE_TOLERANCE {
@@ -598,9 +611,11 @@ impl RadioModule {
         } else {
             Some(RationalResampler::new(rate, if_rate).map_err(RadioError::Dsp)?)
         };
+        let if_chain_rate = SampleRate::new(rate)?;
         // Commit state only after the resampler is successfully built.
         self.input_sample_rate = rate;
         self.input_resampler = resampler;
+        self.if_chain.set_sample_rate(if_chain_rate);
         Ok(())
     }
 
@@ -638,11 +653,11 @@ impl RadioModule {
         self.if_chain.set_fm_if_nr_enabled(enabled && allowed);
     }
 
-    /// Enable or disable auto-squelch (noise floor tracking).
+    /// Enable or disable auto-squelch.
     ///
-    /// When enabled, the squelch threshold is automatically derived from
-    /// the tracked noise floor with hysteresis. The manual squelch level
-    /// is ignored while auto-squelch is active. Remembered like
+    /// When enabled, the squelch threshold is a margin above the level of
+    /// the quiet channel, which the squelch learns by itself. The manual
+    /// squelch level is ignored while auto-squelch is active. Remembered like
     /// [`Self::set_squelch_enabled`]. Where the mode allows squelch, "on"
     /// starts the calibration again, also when it is on already; a mode
     /// change between two modes that allow it does not.
@@ -652,12 +667,21 @@ impl RadioModule {
         self.if_chain.set_auto_squelch_enabled(enabled && allowed);
     }
 
-    /// Re-arm auto-squelch noise-floor tracking so it re-converges
-    /// at the current tuning context. No-op when auto-squelch is
-    /// disabled. Call on every engine-side retune — frequency
-    /// change, demod switch, bandwidth change — so the tracker
-    /// doesn't carry a prior channel's settled floor into a new
-    /// noise environment. Per issue #374.
+    /// Make auto-squelch settle and learn the quiet level again. No-op
+    /// when auto-squelch is disabled. Per issue #374.
+    ///
+    /// The engine calls it on every tune of the center frequency (by the
+    /// user, the scanner, a scheduled pass, the ACARS lock or a cluster), on
+    /// every demod mode and bandwidth command, and when a cluster resets the
+    /// manual path.
+    ///
+    /// Not on anything else that can move the background, such as the gain,
+    /// the antenna power, a start or a step of the VFO offset: settling in
+    /// the middle of a weak call takes the call for the background and mutes
+    /// the rest of it (#1246). There, auto-squelch corrects itself: it closes
+    /// a gate that passes static, and follows a background that falls. See
+    /// [`sdr_dsp::noise::PowerSquelch::set_carrier_expected`]. The receivers
+    /// of a cluster have squelches of their own and are not re-armed.
     pub fn rearm_auto_squelch(&mut self) {
         self.if_chain.rearm_auto_squelch();
     }

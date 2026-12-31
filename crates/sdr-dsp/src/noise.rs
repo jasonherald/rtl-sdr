@@ -8,58 +8,18 @@ use std::sync::Arc;
 
 use sdr_types::{Complex, DspError};
 
+mod auto_squelch;
 mod diagnostic;
+mod envelope;
+mod quiet_level;
+mod sample_rate;
+mod static_noise;
+
+pub use auto_squelch::NOISE_FLOOR_SETTLE_BLOCKS;
 pub use diagnostic::PowerSquelchDiagnostic;
+pub use sample_rate::SampleRate;
 
-/// Exponential moving average alpha for noise floor tracking.
-///
-/// Small values track slowly, avoiding false adaptation to transient signals.
-const NOISE_FLOOR_ALPHA: f32 = 0.02;
-
-/// Slow-creep EMA coefficient used when auto-squelch is open
-/// AND the measured signal sits well above the tracked noise
-/// floor. Without this, the "only update when closed or near
-/// noise" rule below locks `noise_floor_db` at whatever it
-/// converged to at the end of the settle window. On a channel
-/// with a persistent carrier that settle often overshoots, and
-/// the gate stays open forever.
-///
-/// Picked so a carrier 25 dB above noise pulls the floor close
-/// enough to the close-margin in ~7 seconds (25 dB * 0.002 per
-/// block * 50 blocks/sec ≈ 2.5 dB/sec → needs ~8s to close the
-/// gap to the 6 dB close margin). Slow enough that a 1-2 sec
-/// voice burst doesn't materially shift the floor (EMA rise in
-/// 2s at this alpha ≈ 0.2 * gap → negligible for short bursts).
-/// Per issue #348.
-const NOISE_FLOOR_STUCK_RECOVERY_ALPHA: f32 = 0.002;
-
-/// Fast alpha used during the initial convergence period.
-///
-/// Allows the noise floor to quickly reach the actual noise level from the
-/// default initial estimate.
-const NOISE_FLOOR_FAST_ALPHA: f32 = 0.3;
-
-/// Initial noise floor estimate in dB (very low so squelch starts open
-/// until enough samples have been observed).
-const NOISE_FLOOR_INITIAL_DB: f32 = -120.0;
-
-/// Number of blocks required before the noise floor estimate is considered
-/// settled and the slow alpha is used.
-pub const NOISE_FLOOR_SETTLE_BLOCKS: u32 = 50;
-
-/// Cap the input to the settling EMA on large upward steps. With the
-/// fast alpha this limits the rise to 0.9 dB per block. Independent
-/// envelope measurements below can lift that estimate at handoff.
-const NOISE_FLOOR_MAX_RISE_DB_PER_BLOCK: f32 = 3.0;
-
-/// Margin above the noise floor (dB) for squelch-open threshold.
-const AUTO_SQUELCH_OPEN_MARGIN_DB: f32 = 10.0;
-
-/// Margin above the noise floor (dB) for squelch-close threshold (hysteresis).
-///
-/// Lower than the open margin so that once a signal opens the squelch,
-/// it stays open until it drops closer to the noise floor.
-const AUTO_SQUELCH_CLOSE_MARGIN_DB: f32 = 6.0;
+use auto_squelch::{AutoSquelch, Block, NOISE_FLOOR_INITIAL_DB};
 
 /// Attack time constant for the squelch gain envelope, in seconds.
 ///
@@ -253,117 +213,21 @@ impl SquelchAudioEnvelope {
     }
 }
 
-/// Even if each valid read contains only one sample, warmup supplies
-/// enough samples to measure at least one full window.
-const MIN_CALIBRATION_SAMPLES: usize = NOISE_FLOOR_SETTLE_BLOCKS as usize;
-
-/// A typical background level observed during the existing warmup.
-struct NoiseCalibration {
-    levels: [f32; NOISE_FLOOR_SETTLE_BLOCKS as usize],
-    len: usize,
-    pending: [Complex; MIN_CALIBRATION_SAMPLES],
-    pending_len: usize,
-}
-
-impl NoiseCalibration {
-    fn new() -> Self {
-        Self {
-            levels: [0.0; NOISE_FLOOR_SETTLE_BLOCKS as usize],
-            len: 0,
-            pending: [Complex::default(); MIN_CALIBRATION_SAMPLES],
-            pending_len: 0,
-        }
-    }
-
-    /// Take at most one estimate per valid read. Pool tiny reads into
-    /// contiguous windows to measure phase as well as amplitude.
-    fn observe(&mut self, input: &[Complex]) {
-        if input.len() >= MIN_CALIBRATION_SAMPLES {
-            self.pending_len = 0;
-            self.levels[self.len] = background_amplitude(input);
-        } else {
-            let take = (MIN_CALIBRATION_SAMPLES - self.pending_len).min(input.len());
-            self.pending[self.pending_len..self.pending_len + take].copy_from_slice(&input[..take]);
-            self.pending_len += take;
-            if self.pending_len < MIN_CALIBRATION_SAMPLES {
-                return;
-            }
-            self.levels[self.len] = background_amplitude(&self.pending);
-            self.pending_len = input.len() - take;
-            self.pending[..self.pending_len].copy_from_slice(&input[take..]);
-        }
-        self.len += 1;
-    }
-
-    /// The median rejects short bursts and filter startup transients.
-    fn median_db(&mut self) -> f32 {
-        let (_, median, _) =
-            self.levels[..self.len].select_nth_unstable_by(self.len / 2, f32::total_cmp);
-        20.0 * median.max(f32::MIN_POSITIVE).log10()
-    }
-}
-
-/// A steady FM envelope or a coherent AM carrier can be present for
-/// the entire warmup. In either case only the residual variation is
-/// evidence of background. For noise, use the mean amplitude as usual.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn background_amplitude(input: &[Complex]) -> f32 {
-    let (first, second) = input.split_at(input.len() / 2);
-    let mut sum = 0.0;
-    let mut squares = 0.0;
-    let mut products = 0.0;
-    let mut correlation = RustFftComplex::<f64>::default();
-    // A fixed lag gives an AM carrier the same phase advance across
-    // every pair, even off center. Use half a window to avoid mistaking
-    // correlation between adjacent filtered noise samples for a carrier.
-    for (&a, &b) in first.iter().zip(second) {
-        let x = f64::from(a.amplitude());
-        let y = f64::from(b.amplitude());
-        sum += x + y;
-        squares += x * x + y * y;
-        products += x * y;
-        let pair = a.conj() * b;
-        correlation.re += f64::from(pair.re);
-        correlation.im += f64::from(pair.im);
-    }
-    let n = (2 * first.len()) as f64;
-    let mean = sum / n;
-    let power = mean * mean;
-    let variance = (squares / n - power).max(0.0);
-    // Normalize by the sum of pair magnitudes so the modulation
-    // itself doesn't count as noise. Coherent pairs add in phase.
-    let coherence = if products > 0.0 {
-        (correlation.norm() / products).min(1.0)
-    } else {
-        0.0
-    };
-    let residual = variance.min(power * (1.0 - coherence));
-    let ratio = 10_f64.powf(f64::from(AUTO_SQUELCH_OPEN_MARGIN_DB) / 10.0);
-    if power > ratio * residual {
-        residual.sqrt() as f32
-    } else {
-        mean as f32
-    }
-}
-
 /// Power squelch — gates signal based on average power level.
 ///
 /// Ports SDR++ `dsp::noise_reduction::PowerSquelch`. Computes the mean
 /// power of the input block and compares against a threshold in dB.
 /// If below threshold, the entire block is zeroed.
 ///
-/// Supports an auto-squelch mode that tracks the noise floor with an
-/// exponential moving average and applies hysteresis margins.
+/// Supports an auto-squelch mode that learns how quiet the channel is while
+/// nobody transmits, and opens and closes at fixed margins above that. Its
+/// time is counted in samples, so it needs their rate.
 pub struct PowerSquelch {
     level_db: f32,
     open: bool,
     auto_squelch: bool,
-    /// Running noise floor estimate in dB (EMA-filtered).
-    noise_floor_db: f32,
-    /// Number of blocks processed since auto-squelch was enabled.
-    /// Used to detect the initial convergence period.
-    settle_count: u32,
-    calibration: NoiseCalibration,
+    auto: AutoSquelch,
+    sample_rate: SampleRate,
     /// Last `measured_db` this processor computed. Exposed via
     /// `diagnostic_snapshot` for issue #348 investigation; no
     /// behavioral effect.
@@ -381,18 +245,62 @@ impl PowerSquelch {
     /// Create a new power squelch.
     ///
     /// - `level_db`: threshold in dB (e.g., -50.0). Signal below this is muted.
-    pub fn new(level_db: f32) -> Self {
+    /// - `sample_rate`: of the blocks that [`Self::process`] will be given.
+    pub fn new(level_db: f32, sample_rate: SampleRate) -> Self {
         Self {
             level_db,
             open: false,
             auto_squelch: false,
-            noise_floor_db: NOISE_FLOOR_INITIAL_DB,
-            settle_count: 0,
-            calibration: NoiseCalibration::new(),
+            auto: AutoSquelch::new(),
+            sample_rate,
             last_measured_db: NOISE_FLOOR_INITIAL_DB,
             last_threshold_db: level_db,
             mute_closed: true,
         }
+    }
+
+    /// Tell the squelch that the blocks come at another rate from now on.
+    /// What auto-squelch learned is then no more than a start value. The
+    /// same rate again changes nothing.
+    pub fn set_sample_rate(&mut self, sample_rate: SampleRate) {
+        if !self.sample_rate.is_same(sample_rate) {
+            self.sample_rate = sample_rate;
+            self.auto.restart_tracking();
+        }
+    }
+
+    /// Tell auto-squelch whether the signals of this mode have a carrier:
+    /// FM and AM do, SSB and CW do not. It is not expected at first.
+    ///
+    /// Where it is, a gate that has been open for three seconds without a
+    /// trace of a carrier has opened on static. That level is then taken for
+    /// the quiet level, and the gate closes. A real carrier that never goes
+    /// away is taken for that after 120 seconds.
+    ///
+    /// Some signals read as static too:
+    /// - an FM call, or an AM call with pauses as speech has, that is less
+    ///   than about 7 dB above the background. That is hardly above the
+    ///   margin at which the gate closes anyway.
+    /// - an AM call with a steady tone and without a pause, up to about
+    ///   14 dB at 90 % depth and 19 dB at 100 %. It depends on how the tone
+    ///   fits into a block, and can be as low as for speech.
+    /// - pulsed signals, as many digital ones are,
+    /// - two AM carriers of about the same strength a few kilohertz apart, at
+    ///   any level,
+    /// - a weak call without a pause that is far off its channel or deviates
+    ///   too much for the filter,
+    /// - a call without a pause that fades many times a second.
+    ///
+    /// And static can read as a carrier, so that this never acts: behind a
+    /// very narrow filter, when a block is no longer than about one cycle of
+    /// its bandwidth, such as 1 ms at 1 kHz. A high sample rate makes for such
+    /// blocks.
+    ///
+    /// Where no carrier is expected, static cannot be told from speech. There
+    /// a gate that has been open for 10 seconds without a break closes,
+    /// whatever it passes.
+    pub fn set_carrier_expected(&mut self, expected: bool) {
+        self.auto.set_carrier_expected(expected);
     }
 
     /// Choose whether a closed gate zeroes the block (`true`, the
@@ -412,7 +320,7 @@ impl PowerSquelch {
     /// settling block, including the last one, so consumers must wait
     /// for the next valid block before trusting [`Self::is_open`].
     pub fn is_ready(&self) -> bool {
-        !self.auto_squelch || self.settle_count > NOISE_FLOOR_SETTLE_BLOCKS
+        !self.auto_squelch || self.auto.is_ready()
     }
 
     /// Update the squelch threshold.
@@ -420,62 +328,29 @@ impl PowerSquelch {
         self.level_db = level_db;
     }
 
-    /// Reset the auto-squelch tracking state — noise floor back
-    /// to the initial sentinel, settle counter to zero — so the
-    /// next block starts converging from scratch. Shared between
-    /// `set_auto_squelch(true)` (enabling the tracker) and
-    /// `rearm_auto_squelch` (re-converging on a new band without
-    /// flipping the enabled flag).
-    fn reset_auto_squelch_tracking(&mut self) {
-        self.noise_floor_db = NOISE_FLOOR_INITIAL_DB;
-        self.settle_count = 0;
-        self.calibration = NoiseCalibration::new();
-    }
-
-    /// Enable or disable auto-squelch (noise floor tracking).
+    /// Enable or disable auto-squelch.
     ///
     /// When enabled, the manual `level_db` is ignored and the threshold
-    /// is derived from the tracked noise floor plus a margin.
+    /// is the learned quiet level plus a margin.
     pub fn set_auto_squelch(&mut self, enabled: bool) {
         self.auto_squelch = enabled;
         if enabled {
-            // Reset the noise floor estimate so it adapts to the current band.
-            self.reset_auto_squelch_tracking();
+            // Forget the last band.
+            self.auto.forget();
         }
     }
 
-    /// Re-arm auto-squelch: reset the noise floor estimate and
-    /// settle counter without flipping the enabled state.
+    /// Re-arm auto-squelch: forget the quiet level and settle again,
+    /// without flipping the enabled state.
     ///
-    /// Call this whenever the tuning context changes — a retune
-    /// to a new frequency, a demod-mode switch, or a bandwidth
-    /// change — so the auto-squelch tracker re-converges on the
-    /// new band's floor instead of carrying the previous
-    /// channel's settled estimate into a potentially very
-    /// different noise environment. No-op when auto-squelch is
-    /// disabled (manual threshold doesn't track floor).
+    /// Call this whenever the level of the background can have changed
+    /// at once and nobody is transmitting, such as on a retune, so that
+    /// the gate does not judge the new background by the old one. The gate
+    /// is held open while it settles. No-op when auto-squelch is disabled
+    /// (a manual threshold does not depend on it).
     pub fn rearm_auto_squelch(&mut self) {
         if self.auto_squelch {
-            self.reset_auto_squelch_tracking();
-        }
-    }
-
-    fn settle(&mut self, input: &[Complex], measured_db: f32) {
-        let capped_db = if measured_db > self.noise_floor_db + AUTO_SQUELCH_OPEN_MARGIN_DB * 2.0 {
-            self.noise_floor_db + NOISE_FLOOR_MAX_RISE_DB_PER_BLOCK
-        } else {
-            measured_db
-        };
-        self.noise_floor_db = NOISE_FLOOR_FAST_ALPHA.mul_add(
-            capped_db,
-            (1.0 - NOISE_FLOOR_FAST_ALPHA) * self.noise_floor_db,
-        );
-
-        self.calibration.observe(input);
-        // The capped tracker alone can still be tens of dB below a loud
-        // background on the first measured block (#1172).
-        if self.settle_count == NOISE_FLOOR_SETTLE_BLOCKS {
-            self.noise_floor_db = self.noise_floor_db.max(self.calibration.median_db());
+            self.auto.forget();
         }
     }
 
@@ -484,9 +359,10 @@ impl PowerSquelch {
         self.auto_squelch
     }
 
-    /// Returns the current noise floor estimate in dB.
+    /// The quiet level in dB that the auto-squelch thresholds stand on, or
+    /// the estimate so far while it settles.
     pub fn noise_floor_db(&self) -> f32 {
-        self.noise_floor_db
+        self.auto.noise_floor_db()
     }
 
     /// Process complex samples. Passes or zeros the entire block.
@@ -531,9 +407,9 @@ impl PowerSquelch {
         let mean_amplitude = sum / input.len() as f32;
 
         // A non-finite sample (an overloaded or broken source) must not
-        // reach the noise-floor tracker: +inf would pin the floor at
-        // +inf for good and NaN drags it off during settling. Close the
-        // gate for this block and leave every estimate untouched (#775).
+        // reach the quiet level: it would never recover from an infinite
+        // or NaN reading. Close the gate for this block and leave every
+        // estimate untouched (#775).
         if !mean_amplitude.is_finite() {
             self.last_measured_db = f32::NAN;
             output[..input.len()].fill(Complex::default());
@@ -542,65 +418,10 @@ impl PowerSquelch {
         }
         let measured_db = 20.0 * mean_amplitude.max(f32::MIN_POSITIVE).log10();
         self.last_measured_db = measured_db;
+        self.decide(input, measured_db);
 
-        self.last_threshold_db = if self.auto_squelch {
-            // During the initial settling period, use a fast alpha so the
-            // noise floor converges quickly from the default initial value.
-            // After settling, use the slow alpha and only update when the
-            // squelch is closed or the level is below the close margin,
-            // preventing active signals from corrupting the estimate.
-            let settling = self.settle_count < NOISE_FLOOR_SETTLE_BLOCKS;
-            self.settle_count = self.settle_count.saturating_add(1);
-            if settling {
-                self.settle(input, measured_db);
-            } else if !self.open || measured_db < self.noise_floor_db + AUTO_SQUELCH_CLOSE_MARGIN_DB
-            {
-                // Near-noise regime: gate is closed or the
-                // signal is within close-margin of the tracked
-                // floor. Track at the normal alpha; this is the
-                // hot path whenever the channel is actually
-                // quiet.
-                self.noise_floor_db = NOISE_FLOOR_ALPHA
-                    .mul_add(measured_db, (1.0 - NOISE_FLOOR_ALPHA) * self.noise_floor_db);
-            } else {
-                // Gate is open AND signal is well above the
-                // tracked floor — typical mid-transmission
-                // case. Previous behavior: skip the update
-                // entirely (keeps the floor from being dragged
-                // up by a brief signal). Problem: on a channel
-                // with a persistent carrier, OR when the
-                // settle window happened to capture live
-                // signal, the floor never recovers and the
-                // gate is stuck open forever. Fix: creep
-                // upward at a much slower alpha so a truly
-                // persistent signal pulls the floor close
-                // enough to the close margin within ~7
-                // seconds, restoring normal gate dynamics.
-                // Brief voice bursts barely move the floor at
-                // this rate. Per issue #348.
-                self.noise_floor_db = NOISE_FLOOR_STUCK_RECOVERY_ALPHA.mul_add(
-                    measured_db,
-                    (1.0 - NOISE_FLOOR_STUCK_RECOVERY_ALPHA) * self.noise_floor_db,
-                );
-            }
-
-            // During settling, keep squelch open (pass audio through) so
-            // users don't experience a silent startup period.
-            if settling {
-                f32::NEG_INFINITY
-            } else if self.open {
-                // Apply hysteresis: close threshold is lower than open threshold.
-                self.noise_floor_db + AUTO_SQUELCH_CLOSE_MARGIN_DB
-            } else {
-                self.noise_floor_db + AUTO_SQUELCH_OPEN_MARGIN_DB
-            }
-        } else {
-            self.level_db
-        };
-
-        if measured_db >= self.last_threshold_db || !self.mute_closed {
+        if self.open || !self.mute_closed {
             output[..input.len()].copy_from_slice(input);
-            self.open = measured_db >= self.last_threshold_db;
         } else {
             // Hard-zero the IQ on closed state — FM discriminators
             // are amplitude-invariant (they read atan2 of the phase
@@ -614,9 +435,27 @@ impl PowerSquelch {
             // where it can act on post-demod audio regardless of
             // modulation type.
             output[..input.len()].fill(Complex::default());
-            self.open = false;
         }
         Ok(input.len())
+    }
+
+    /// Open or close the gate for a block that measured `measured_db`.
+    fn decide(&mut self, input: &[Complex], measured_db: f32) {
+        let was_open = self.open;
+        self.last_threshold_db = if self.auto_squelch {
+            self.auto.threshold_db(input, measured_db, was_open)
+        } else {
+            self.level_db
+        };
+        self.open = measured_db >= self.last_threshold_db;
+        if self.auto_squelch {
+            let block = Block {
+                level_db: measured_db,
+                duration: self.sample_rate.duration_of(input.len()),
+                samples: input,
+            };
+            self.auto.learn(&block, was_open, self.open);
+        }
     }
 
     /// Snapshot of squelch internals for callers that want to
@@ -626,8 +465,8 @@ impl PowerSquelch {
         PowerSquelchDiagnostic {
             auto_squelch: self.auto_squelch,
             open: self.open,
-            noise_floor_db: self.noise_floor_db,
-            settle_count: self.settle_count,
+            noise_floor_db: self.auto.noise_floor_db(),
+            settle_count: self.auto.settle_count(),
             level_db: self.level_db,
             last_measured_db: self.last_measured_db,
             last_threshold_db: self.last_threshold_db,

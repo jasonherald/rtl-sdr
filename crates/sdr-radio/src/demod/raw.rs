@@ -40,6 +40,7 @@ impl RawDemodulator {
             nb_allowed: false,
             high_pass_allowed: false,
             squelch_allowed: false,
+            carrier_expected: false,
         };
         Self { config }
     }

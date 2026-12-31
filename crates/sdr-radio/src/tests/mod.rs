@@ -108,4 +108,6 @@ mod ctcss_voice_squelch;
 mod mode_switches;
 mod modes;
 mod squelch;
+mod squelch_static;
+mod squelch_time;
 mod voice_override;
