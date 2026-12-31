@@ -254,9 +254,10 @@ fn a_rejected_hop_keeps_the_voice_squelch_of_the_channel_before() {
         reject_tune: true,
         ..Default::default()
     }));
-    let mut rejected = Vec::new();
     // The channel with `Off`, then the one without a setting of its own.
-    while rejected.len() < 2 {
+    let expected = [2, 3].map(|index| key(index).frequency_hz);
+    let mut rejected = Vec::new();
+    for _ in 0..MAX_TICKS {
         scan.tick();
         for event in scan.rx.try_iter() {
             if let DspToUi::ScannerRetuneFailed(key) = event {
@@ -264,8 +265,14 @@ fn a_rejected_hop_keeps_the_voice_squelch_of_the_channel_before() {
             }
         }
         assert_eq!(scan.voice(), CHOICES[1]);
+        if rejected.len() >= expected.len() {
+            break;
+        }
     }
-    assert_eq!(rejected, [2, 3].map(|index| key(index).frequency_hz));
+    assert_eq!(
+        rejected, expected,
+        "two rejected hops within {MAX_TICKS} ticks"
+    );
 }
 
 #[test]
@@ -357,6 +364,7 @@ fn a_threshold_edit_that_meets_an_override_without_one_does_not_switch_the_squel
 fn open_the_gate(scan: &mut Scan) {
     /// About 1 kHz at the 50 kHz of NFM audio.
     const CYCLE_SAMPLES: u16 = 48;
+    /// About a second of the tone, well past the time the gate takes to open.
     const CYCLES: usize = 1_000;
     let tone: Vec<_> = (0..CYCLE_SAMPLES)
         .map(|n| std::f32::consts::TAU * f32::from(n) / f32::from(CYCLE_SAMPLES))

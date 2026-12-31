@@ -70,11 +70,13 @@ fn a_refused_edit_keeps_the_override_and_the_users_setting() {
 fn open_the_gate(radio: &mut RadioModule) {
     /// About 1 kHz at the 50 kHz of NFM audio.
     const CYCLE_SAMPLES: u16 = 48;
+    /// About a second of the tone, well past the time the gate takes to open.
+    const CYCLES: usize = 1_000;
     let tone: Vec<_> = (0..CYCLE_SAMPLES)
         .map(|n| std::f32::consts::TAU * f32::from(n) / f32::from(CYCLE_SAMPLES))
         .map(|phase| Stereo::mono(phase.sin()))
         .collect::<Vec<_>>()
-        .repeat(1_000);
+        .repeat(CYCLES);
     let mut output = vec![Stereo::default(); radio.max_output_samples(tone.len())];
     radio.af_chain_mut().process(&tone, &mut output).unwrap();
     assert!(radio.voice_squelch_open());
