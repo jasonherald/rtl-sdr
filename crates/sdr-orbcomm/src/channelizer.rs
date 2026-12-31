@@ -183,7 +183,9 @@ struct ResamplePlan {
 /// and construction fails outright. The same collapse hits 5 and 10 Msps
 /// (identical intermediate rate, larger power-of-two pre-decimation). 2.5 and
 /// 10 Msps are the Airspy R2's two rates; no Airspy offers 5 Msps. The Mini's
-/// 3 and 6 Msps construct directly.
+/// 3 and 6 Msps leave a fractional intermediate too (23 437.5 Hz), but their
+/// 890 625-tap prototype is under the limit: they construct directly, with
+/// the ratio rounded (#1037).
 ///
 /// # The plan
 ///

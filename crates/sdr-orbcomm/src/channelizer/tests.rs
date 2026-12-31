@@ -300,8 +300,11 @@ fn bank_constructs_at_airspy_rates() {
     // inside `RationalResampler` with a 1 484 375-tap prototype, because
     // its power-of-two pre-decimation leaves a fractional 19 531.25 Hz
     // intermediate rate that shares no factor with 19 200. The Mini's two
-    // and the three RTL-SDR rates below them must stay green — they take
-    // the unchanged direct chain.
+    // rates leave a fractional intermediate as well (23 437.5 Hz), but
+    // their 890 625-tap prototype is under the limit, so today they
+    // construct on the direct chain with the ratio rounded (#1037). The
+    // three RTL-SDR rates below them must stay green — they take the
+    // unchanged direct chain.
     for rate_hz in [
         AIRSPY_RATE_HZ,
         AIRSPY_R2_HIGH_RATE_HZ,
@@ -326,14 +329,14 @@ fn predecimation_engages_only_where_the_direct_chain_fails() {
     // Rates that already worked must keep the exact chain they had —
     // notably 1.2288 Msps, the reference captures' rate, where the direct
     // plan reduces to a pure power-of-two decimation with no polyphase
-    // stage at all.
+    // stage at all. The Airspy Mini's rates are left out on purpose: the
+    // direct plan they get today rounds a fractional intermediate rate
+    // (#1037), so it is not a plan to hold them to.
     for rate_hz in [
         250_000.0_f64,
         1_228_800.0,
         2_400_000.0,
         3_200_000.0,
-        AIRSPY_MINI_LOW_RATE_HZ,
-        AIRSPY_MINI_HIGH_RATE_HZ,
         SOURCE_RATE_HZ,
     ] {
         let plan = plan_resampling(rate_hz).expect("direct chain constructs");
