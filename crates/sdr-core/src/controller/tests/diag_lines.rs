@@ -223,6 +223,38 @@ fn a_tone_or_voice_gate_that_is_switched_off_while_closed_is_logged() {
     );
 }
 
+/// The syllabic detector compares a ratio, the SNR detector decibels.
+#[test]
+fn a_voice_gate_line_has_the_threshold_of_its_detector() {
+    const SYLLABIC_THRESHOLD: f32 = 0.25;
+    const SNR_THRESHOLD_DB: f32 = 6.0;
+    let (mut state, tx, _rx) = engine();
+    state.radio.set_mode(DemodMode::Nfm).unwrap();
+    let mut switch_to = |voice| {
+        let ((), lines) = capture(DIAGNOSTIC, || {
+            state.radio.set_voice_squelch_mode(voice).unwrap();
+            radio::publish_squelch_status(&mut state, &tx);
+        });
+        let names = ["transition", "mode", "threshold_ratio", "threshold_db"];
+        let of = |line| fields(line, GATE_LINE, names).map(|value| value.map(str::to_owned));
+        lines.iter().map(of).collect::<Vec<_>>()
+    };
+    let text = |value: &str| Some(value.to_owned());
+    let syllabic = switch_to(VoiceSquelchMode::Syllabic {
+        threshold: SYLLABIC_THRESHOLD,
+    });
+    assert_eq!(
+        syllabic,
+        [[text("gating_on"), text("syllabic"), text("0.25"), None]]
+    );
+    let off = switch_to(VoiceSquelchMode::Off);
+    assert_eq!(off, [[text("gating_off"), text("off"), None, None]]);
+    let snr = switch_to(VoiceSquelchMode::Snr {
+        threshold_db: SNR_THRESHOLD_DB,
+    });
+    assert_eq!(snr, [[text("gating_on"), text("snr"), None, text("6.0")]]);
+}
+
 /// A mode change builds new gates, and tells the UI nothing.
 #[test]
 fn a_mode_change_that_closes_an_open_tone_gate_is_logged() {

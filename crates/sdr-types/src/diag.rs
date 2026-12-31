@@ -34,8 +34,9 @@ pub type GateLine = (&'static str, u64);
 ///
 /// - `gating_on`, `gating_off`: the gate starts or stops gating. A gate that
 ///   does not gate lets everything through.
-/// - `open`, `closed`: an edge of a gate that gates. A gate that has had no
-///   edge is closed.
+/// - `open`, `closed`: an edge of a gate that gates. A gate is closed when
+///   it starts to gate, so a `gating_on` with no `open` after it means
+///   closed, whatever came before.
 /// - `still_open`, `still_closed`, or `gating_off` again: the state after
 ///   lines were suppressed, once their window is over.
 #[derive(Debug)]
@@ -79,7 +80,9 @@ impl GateLog {
     ) -> [Option<GateLine>; 2] {
         let switched = self.gating.replace(gating).is_some_and(|was| was != gating);
         let moved = gating && open != self.open;
-        self.open ^= moved;
+        // A gate that stops gating is not open: when it gates again it
+        // starts closed, and says `open` if it is.
+        self.open = gating && open;
         if !(switched || moved || self.limit.is_pending()) {
             return [None; 2];
         }
@@ -179,6 +182,26 @@ mod tests {
         // The count was told, and the window starts at the admitted line.
         assert_eq!(limit.admit(just_before + LIMIT_WINDOW), Some(0));
         assert_eq!(limit.admit(just_before + LIMIT_WINDOW), None);
+    }
+
+    /// A reader of the log need not look before a `gating_on`: the gate
+    /// starts closed there, and says so if it is open.
+    #[test]
+    fn a_gate_that_starts_gating_again_while_open_says_open_again() {
+        let start = Instant::now();
+        let mut log = GateLog::not_gating();
+        let mut step = 0;
+        let mut names = |gating, open| {
+            step += 1;
+            let now = || Some(start + LIMIT_WINDOW * step);
+            log.observe(gating, open, now)
+                .map(|line| line.map(|(name, _)| name))
+        };
+        assert_eq!(names(true, true), [Some("gating_on"), Some("open")]);
+        assert_eq!(names(false, true), [Some("gating_off"), None]);
+        assert_eq!(names(true, true), [Some("gating_on"), Some("open")]);
+        assert_eq!(names(false, true), [Some("gating_off"), None]);
+        assert_eq!(names(true, false), [Some("gating_on"), None]);
     }
 
     /// The filter that the documentation names, against the real targets.

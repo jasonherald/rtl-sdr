@@ -5,12 +5,14 @@
 //! - Of the filter only its targets and levels count, as in
 //!   `info,diag=debug`. A capture asks `EnvFilter::enabled` alone, so a
 //!   directive for a span or a field does not do what it does in `RUST_LOG`.
-//! - The first capture of a test binary installs its subscriber. `tracing`
-//!   settles a call site that is reached before then as "never", so the
-//!   installation asks about all of them again. What remains is a thread
-//!   that is inside the registration of a call site during all of that. It
-//!   can still store its "never" afterwards, and that one call site then
-//!   stays off for the test binary.
+//! - The first capture of a test binary installs its subscriber. The test
+//!   harness has no hook that runs before the tests, so it cannot be
+//!   installed earlier. `tracing` settles a call site that is reached before
+//!   then as "never", so every capture starts by asking about all of them
+//!   again. What remains is a thread that is inside the registration of a
+//!   call site while the subscriber is installed. It can still store its
+//!   "never" afterwards, and that one call site is then off until the next
+//!   capture starts.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -130,9 +132,6 @@ fn install() {
             installed.is_ok(),
             "this test binary has another global subscriber"
         );
-        // A call site that another thread reached just before this has its
-        // answer from no subscriber, which is "never". Ask about all again.
-        tracing::callsite::rebuild_interest_cache();
     });
 }
 
@@ -156,6 +155,11 @@ impl Drop for EndOnDrop {
 /// another global subscriber.
 pub fn capture<T>(filter: &str, run: impl FnOnce() -> T) -> (T, Vec<LogLine>) {
     install();
+    // A call site that a thread reached before the subscriber was installed
+    // has its answer from no subscriber, which is "never". Ask about all
+    // again, at every capture: a "never" that was stored late is then gone
+    // at the next one.
+    tracing::callsite::rebuild_interest_cache();
     assert!(
         RUNNING.with_borrow(Option::is_none),
         "a capture already runs on this thread"
