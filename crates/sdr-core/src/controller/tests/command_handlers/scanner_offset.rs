@@ -4,6 +4,7 @@ use sdr_radio::af_chain::CtcssMode;
 use sdr_types::DemodMode;
 
 mod hop_outcomes;
+mod voice_squelch_choice;
 
 fn start_scan(
     source: SourceType,
@@ -266,8 +267,9 @@ fn scanner_stop_reports_actual_settings_before_the_next_tune_even_when_already_i
         vfo_hz: 0.0,
         ctcss: CtcssMode::Tone(123.0),
         ctcss_sustained: false,
-        voice_squelch: VoiceSquelchMode::Snr { threshold_db: 8.0 },
-        voice_squelch_open: false,
+        // The user's own setting: the channel's ended with the scan.
+        voice_squelch: VoiceSquelchMode::Off,
+        voice_squelch_open: true,
     };
     let after = crate::messages::ScannerTune {
         center_hz: 162_550_000.0,

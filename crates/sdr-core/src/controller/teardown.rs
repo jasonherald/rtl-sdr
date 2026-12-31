@@ -31,6 +31,9 @@ pub(super) fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
 /// Stop the source and release resources.
 pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     cluster::retire(state);
+    // A channel's own voice squelch stays in force: the scanner stays on that
+    // channel across Stop and Play and across a source switch. The end of the
+    // scan clears it.
     // Stop recordings FIRST (Drop patches the WAV header sizes) and tell
     // the UI via `AudioRecordingStopped` / `IqRecordingStopped` so its
     // recording-active flags clear — `SourceStopped` alone does not.

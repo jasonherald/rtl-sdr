@@ -14,6 +14,7 @@ use crate::messages::UiToDsp;
 
 pub mod range_search;
 mod scanner;
+mod voice_choice;
 pub(crate) use scanner::{ScannerHandoff, ScannerStop};
 
 /// Default center frequency in Hz (100 MHz — FM broadcast band).

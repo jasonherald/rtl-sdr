@@ -18,6 +18,7 @@ mod rtl;
 mod session;
 mod squelch_settings;
 pub(super) mod unplugged;
+mod voice_choice;
 
 const TUNER_BAND: std::ops::RangeInclusive<u32> = 24_000_000..=1_750_000_000;
 const CENTER: u32 = 146_000_000;

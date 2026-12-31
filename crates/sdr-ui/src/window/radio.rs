@@ -411,6 +411,7 @@ fn wire_voice_mode(panels: &SidebarPanels, state: &Rc<AppState>) {
                 sidebar::radio_panel::RadioPanel::voice_squelch_default_threshold_for_index(idx);
             let mode =
                 sidebar::radio_panel::RadioPanel::voice_squelch_mode_from_index(idx, threshold);
+            state_vs_mode.scanner_handoff.voice.select(mode);
             state_vs_mode.send_dsp(UiToDsp::SetVoiceSquelchMode(mode));
             radio_for_vs.apply_voice_squelch_mode_ui(mode);
             radio_for_vs.set_voice_squelch_open(false);
@@ -420,6 +421,7 @@ fn wire_voice_mode(panels: &SidebarPanels, state: &Rc<AppState>) {
 fn wire_voice_threshold(panels: &SidebarPanels, state: &Rc<AppState>) {
     let state_vs_thresh = Rc::clone(state);
     let voice_selector = panels.radio.voice_squelch_row.clone();
+    let scanner_switch = panels.scanner.master_switch.clone();
     panels
         .radio
         .voice_squelch_threshold_row
@@ -429,13 +431,16 @@ fn wire_voice_threshold(panels: &SidebarPanels, state: &Rc<AppState>) {
             }
             #[allow(clippy::cast_possible_truncation)]
             let threshold = row.value() as f32;
+            let mode = sidebar::radio_panel::RadioPanel::voice_squelch_mode_from_index(
+                voice_selector.selected(),
+                threshold,
+            );
+            state_vs_thresh.scanner_handoff.voice.select(mode);
             // A queued hop may have changed detector types. Keep this
             // edit in the units of the mode the operator actually saw.
-            let cmd = if state_vs_thresh.scanner_handoff.pending() {
-                let mode = sidebar::radio_panel::RadioPanel::voice_squelch_mode_from_index(
-                    voice_selector.selected(),
-                    threshold,
-                );
+            let hop_queued =
+                state_vs_thresh.scanner_handoff.pending() || scanner_switch.is_active();
+            let cmd = if hop_queued {
                 UiToDsp::SetVoiceSquelchMode(mode)
             } else {
                 UiToDsp::SetVoiceSquelchThreshold(threshold)

@@ -118,13 +118,8 @@ impl RadioPanel {
         self.voice_squelch_row.set_visible(voice_squelch_allowed);
         self.voice_squelch_status_row
             .set_visible(voice_squelch_allowed);
-        // Threshold row visibility depends on BOTH the demod
-        // mode (must allow voice squelch) AND the current voice
-        // squelch mode (must be active, not Off). When the mode
-        // is Off the row is hidden even on NFM.
         let voice_squelch_active = self.voice_squelch_row.selected() != VOICE_SQUELCH_OFF_IDX;
-        self.voice_squelch_threshold_row
-            .set_visible(voice_squelch_allowed && voice_squelch_active);
+        self.show_voice_threshold_row(voice_squelch_active);
         // On re-entry to NFM with a cached active voice-squelch
         // mode, the status row subtitle might still say
         // "Signal present — gate open" from the last session if
@@ -284,6 +279,14 @@ impl RadioPanel {
         }
     }
 
+    /// The only place that shows the threshold row. It needs a voice squelch
+    /// that is on, and a demod mode that allows one, which is when
+    /// [`Self::apply_demod_visibility`] shows the selector.
+    fn show_voice_threshold_row(&self, voice_on: bool) {
+        self.voice_squelch_threshold_row
+            .set_visible(voice_on && self.voice_squelch_row.get_visible());
+    }
+
     /// Reconfigure the threshold spin row's adjustment for the
     /// given mode — each voice-squelch variant uses different
     /// units (normalized ratio vs dB) and different ranges.
@@ -291,15 +294,14 @@ impl RadioPanel {
     ///
     /// The threshold spin row is hidden in Off mode (nothing to
     /// tune) and shown in Syllabic / Snr mode with the right
-    /// subtitle and adjustment range.
+    /// subtitle and adjustment range. Outside NFM it stays hidden.
     pub fn apply_voice_squelch_mode_ui(&self, mode: VoiceSquelchMode) {
+        self.show_voice_threshold_row(mode.is_active());
         match mode {
             VoiceSquelchMode::Off => {
-                self.voice_squelch_threshold_row.set_visible(false);
                 self.voice_squelch_status_row.set_subtitle("Off");
             }
             VoiceSquelchMode::Syllabic { threshold } => {
-                self.voice_squelch_threshold_row.set_visible(true);
                 self.voice_squelch_threshold_row
                     .set_subtitle("Envelope ratio (0.05 = permissive, 0.5 = strict)");
                 let adj = gtk4::Adjustment::new(
@@ -316,7 +318,6 @@ impl RadioPanel {
                     .set_subtitle("Waiting for speech");
             }
             VoiceSquelchMode::Snr { threshold_db } => {
-                self.voice_squelch_threshold_row.set_visible(true);
                 self.voice_squelch_threshold_row
                     .set_subtitle("dB above noise floor (0 = permissive, 20 = strict)");
                 let adj = gtk4::Adjustment::new(

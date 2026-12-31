@@ -471,6 +471,8 @@ fn restore_bookmark_voice_squelch(
         // updates through different code paths.
         state.send_dsp(UiToDsp::SetVoiceSquelchThreshold(threshold));
         radio.apply_voice_squelch_mode_ui(mode);
+        // The rows report nothing if a scanned channel had them there already.
+        state.scanner_handoff.voice.select(mode);
     }
 }
 

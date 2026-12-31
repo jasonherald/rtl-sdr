@@ -65,8 +65,9 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         sync_scanner_channel_gates(
             ctx,
             Some((ctcss.unwrap_or(sdr_radio::af_chain::CtcssMode::Off), false)),
-            voice_squelch.map(|mode| (mode, false)),
+            None,
         );
+        show_channel_voice(ctx, voice_squelch, false);
         scanner_panel.lockout_row.set_visible(true);
     } else {
         // Scanner went idle but lock stays engaged
@@ -77,6 +78,7 @@ pub(super) fn on_scanner_active_channel_changed(ctx: &DspEventCtx, msg: DspToUi)
         // Per `CodeRabbit` round 1 on PR #562.
         spectrum_handle.clear_scanner_active_channel();
         clear_scanner_active_channel_ui(scanner_panel, state);
+        show_channel_voice(ctx, None, false);
     }
 }
 
@@ -215,6 +217,18 @@ fn sync_scanner_channel_gates(
     ctx.state.suppress_gate_notify.set(previous);
 }
 
+/// Show the voice squelch in force on a channel: its own, or the user's again
+/// if it has none. Without a channel, the user's.
+fn show_channel_voice(
+    ctx: &DspEventCtx,
+    own: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
+    open: bool,
+) {
+    if let Some(mode) = ctx.state.scanner_handoff.voice.on_channel(own) {
+        sync_scanner_channel_gates(ctx, None, Some((mode, open)));
+    }
+}
+
 /// Discard the previous pass without restoring its reference onto the
 /// scanner channel, even if it happens to match the same downlink.
 fn end_previous_pass(ctx: &DspEventCtx) {
@@ -239,6 +253,7 @@ pub(super) fn on_scanner_tune_lost(ctx: &DspEventCtx, message: Option<String>) {
 /// scanner labels, lockout target or Doppler state.
 pub(super) fn on_scanner_stopped(ctx: &DspEventCtx, tune: crate::messages::ScannerTune) {
     let state = &ctx.state;
+    show_channel_voice(ctx, None, tune.voice_squelch_open);
     let voice = (tune.voice_squelch, tune.voice_squelch_open);
     let edits = match state.scanner_handoff.finish() {
         None => return,
