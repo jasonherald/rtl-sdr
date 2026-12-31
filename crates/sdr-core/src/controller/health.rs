@@ -86,10 +86,6 @@ use sdr_types::Complex;
 use sdr_types::diag::{self, HEALTH_STALL, HealthLevels, HealthLine, HealthLog, hundredths};
 use std::time::Instant;
 
-/// The most IQ pairs of a block that are measured, spread evenly over it.
-/// The level of that much noise varies by about 0.1 dB.
-pub(super) const MAX_MEASURED_PAIRS: usize = 1024;
-
 /// A block of fewer pairs, as a network source can give, does not count for
 /// the peak: the level of its noise alone varies by 0.4 dB and more.
 pub(super) const MIN_PEAK_PAIRS: usize = 128;
@@ -139,11 +135,11 @@ pub(super) fn observe(
     let health = &mut state.health;
     health.divide(&context, now);
     health.wideband.add(&state.bufs.iq[..iq_count]);
-    health.last = Some((now, context));
     health.untold = true;
     if health.log.is_due(now) {
-        health.look(now);
+        health.look(&context, now);
     }
+    health.last = Some((now, context));
 }
 
 /// Call when the source stops, before anything is tuned back.
@@ -161,21 +157,22 @@ pub(super) fn stop(state: &mut DspState) {
 
 impl State {
     /// Ends the running period if the block that has come does not belong
-    /// to it.
+    /// to it. Takes what was known at the last block: `observe` puts the
+    /// new block in its place.
     fn divide(&mut self, next: &Context, now: Instant) {
-        let Some((at, was)) = &self.last else {
+        let Some((at, was)) = self.last.take() else {
             return;
         };
         let was_hz = was.center_hz;
         let new_center = was_hz.to_bits() != next.center_hz.to_bits();
         let new_channel = was.freq_hz.to_bits() != next.freq_hz.to_bits();
-        if now.saturating_duration_since(*at) > HEALTH_STALL {
+        if now.saturating_duration_since(at) > HEALTH_STALL {
             let (_, peak_db) = std::mem::take(&mut self.wideband).levels();
             self.peak = louder(self.peak, peak_db, was_hz);
             self.summary_peak = louder(self.summary_peak, peak_db, was_hz);
             self.log.restart(now);
         } else if new_center {
-            self.look(now);
+            self.look(&was, now);
         }
         if new_center {
             self.log.center_changed();
@@ -186,16 +183,14 @@ impl State {
         }
     }
 
-    /// Ends the running period and writes the lines that are due.
-    fn look(&mut self, now: Instant) {
+    /// Ends the running period and writes the lines that are due, with what
+    /// was known at its last block.
+    fn look(&mut self, context: &Context, now: Instant) {
         if self.wideband.blocks == 0 {
             return self.log.restart(now);
         }
         let (mean_db, peak_db) = std::mem::take(&mut self.wideband).levels();
         self.mean_db = mean_db;
-        let Some((_, context)) = &self.last else {
-            return;
-        };
         self.peak = louder(self.peak, peak_db, context.center_hz);
         self.summary_peak = louder(self.summary_peak, peak_db, context.center_hz);
         let levels = HealthLevels {
@@ -245,14 +240,12 @@ impl Wideband {
     /// out.
     pub(super) fn add(&mut self, block: &[Complex]) {
         self.blocks = self.blocks.saturating_add(1);
-        let Some((power, measured)) = mean_power(block) else {
+        let Some((power, pairs)) = mean_power(block) else {
             return;
         };
-        // No block is as long as a `u16` holds.
-        let pairs = f32::from(u16::try_from(block.len()).unwrap_or(u16::MAX));
         self.energy += power * pairs;
         self.pairs += pairs;
-        if measured >= MIN_PEAK_PAIRS {
+        if block.len() >= MIN_PEAK_PAIRS {
             self.peak = Some(self.peak.map_or(power, |peak| peak.max(power)));
         }
     }
@@ -267,16 +260,18 @@ impl Wideband {
     }
 }
 
-/// The mean power of at most [`MAX_MEASURED_PAIRS`] of the pairs, and how
-/// many were measured.
-fn mean_power(pairs: &[Complex]) -> Option<(f32, usize)> {
-    let step = pairs.len().div_ceil(MAX_MEASURED_PAIRS).max(1);
-    let measured = pairs.len().div_ceil(step);
-    let count = u16::try_from(measured).ok().filter(|count| *count > 0)?;
-    let power = |pair: &Complex| pair.re * pair.re + pair.im * pair.im;
-    let sum: f32 = pairs.iter().step_by(step).map(power).sum();
-    let mean = sum / f32::from(count);
-    mean.is_finite().then_some((mean, measured))
+/// The mean power of the pairs, and how many they are. Every pair is
+/// measured: a slice at a fixed step would be blind to a pattern that
+/// repeats in that step. Each pair adds its share, so huge samples that are
+/// finite have a finite mean. `None` for no pairs, and for more than a
+/// `u16` counts, which no read has.
+fn mean_power(pairs: &[Complex]) -> Option<(f32, f32)> {
+    let count = u16::try_from(pairs.len()).ok().filter(|count| *count > 0)?;
+    let count = f32::from(count);
+    let share = count.recip();
+    let power = |pair: &Complex| (pair.re * pair.re + pair.im * pair.im) * share;
+    let mean: f32 = pairs.iter().map(power).sum();
+    mean.is_finite().then_some((mean, count))
 }
 
 /// A level, unless it is no number that a line can say.

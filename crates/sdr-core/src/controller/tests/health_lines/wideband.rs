@@ -48,21 +48,19 @@ fn a_short_block_counts_for_the_mean_by_its_length_and_only_from_a_size_for_the_
     assert!(is_near(peak, LOUD_DB), "{peak:?}");
 }
 
-/// The slice is 1024 pairs, spread evenly: of a full read each 16th pair.
-/// All others are far louder, and half of those 16th have no power, so a
-/// slice of more pairs, of fewer or of other ones has another level.
+/// Every pair is measured. Here one pair in 16 of a full read has the
+/// power of a tone of amplitude 1 and all others have none: a slice at that
+/// step would see a full tone, or with another start silence.
 #[test]
-fn no_more_and_no_fewer_than_1024_pairs_of_a_full_read_are_measured() {
-    const MEASURED: usize = 1024;
-    const STEP: usize = BLOCK_PAIRS / MEASURED;
-    const HALF_OF_LOUD_DB: f64 = LOUD_DB - 3.01;
-    let amplitude = |n: usize| match n % (2 * STEP) {
-        0 => 0.0,
-        STEP => LOUD,
-        _ => 1.0,
-    };
-    let block = (0..BLOCK_PAIRS).map(|n| Complex::new(amplitude(n), 0.0));
-    let levels = wideband(&[block.collect()]);
-    let near = levels.map(|level| is_near(level, HALF_OF_LOUD_DB));
-    assert_eq!(near, [true; 2], "{levels:?}");
+fn a_pattern_in_step_with_the_block_is_measured_whole() {
+    const STEP: usize = 16;
+    /// A sixteenth of the power of a tone of amplitude 1.
+    const SIXTEENTH_DB: f64 = -12.04;
+    for start in 0..STEP {
+        let amplitude = |n: usize| if n % STEP == start { 1.0 } else { 0.0 };
+        let block = (0..BLOCK_PAIRS).map(|n| Complex::new(amplitude(n), 0.0));
+        let levels = wideband(&[block.collect()]);
+        let near = levels.map(|level| is_near(level, SIXTEENTH_DB));
+        assert_eq!(near, [true; 2], "start {start}: {levels:?}");
+    }
 }
