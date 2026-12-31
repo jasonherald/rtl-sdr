@@ -3,7 +3,8 @@
 
 use super::{
     AudioSinkType, DspState, DspToUi, NetworkSinkStatus, SstvPassStats, WefaxHandoff, bias,
-    cluster, handle_set_acars_enabled, handle_set_orbcomm_enabled, mpsc, stop_any_recording,
+    cluster, handle_set_acars_enabled, handle_set_orbcomm_enabled, health, mpsc,
+    stop_any_recording,
 };
 
 /// Detach exactly once, whether source stop or scheduled LOS arrives first.
@@ -30,6 +31,9 @@ pub(super) fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) 
 
 /// Stop the source and release resources.
 pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    // The end of a session, however it stopped: this also clears what the
+    // next one must not be compared with.
+    health::stop(state);
     cluster::retire(state);
     // A channel's own voice squelch stays in force: the scanner stays on that
     // channel across Stop and Play and across a source switch. The end of the

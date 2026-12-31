@@ -216,6 +216,7 @@ mod bias;
 mod cluster;
 mod commands;
 mod gain;
+mod health;
 mod iq_block;
 mod iq_loss;
 mod lrpt;
@@ -345,6 +346,8 @@ struct DspState {
     gates: radio::Gates,
     /// Counters and the deadline of the periodic diagnostic log.
     diag: iq_block::Diagnostics,
+    /// When the receiver's health was measured and logged.
+    health: health::State,
 
     /// NOAA APT decode tap: its decoder and scratch buffers.
     apt: apt::State,
@@ -422,6 +425,7 @@ impl DspState {
             scan: scanner::State::new(),
             gates: radio::Gates::new(),
             diag: iq_block::Diagnostics::new(),
+            health: health::State::default(),
             apt: apt::State::default(),
             lrpt: lrpt::State::default(),
             sstv: sstv::State::default(),

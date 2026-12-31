@@ -6,6 +6,12 @@
 
 use std::time::{Duration, Instant};
 
+mod health;
+pub use health::{
+    HEALTH_JUMP_DB, HEALTH_MEASURE_INTERVAL, HEALTH_STALL, HEALTH_SUMMARY_INTERVAL, HealthLevels,
+    HealthLine, HealthLog, MAX_JUMP_LINES_PER_WINDOW,
+};
+
 /// A squelch gate opens or closes, or starts or stops gating.
 pub const GATE: &str = "diag::gate";
 
@@ -161,7 +167,13 @@ impl RateLimit {
             return None;
         }
         self.admitted += 1;
-        Some(std::mem::take(&mut self.suppressed))
+        Some(self.take_suppressed())
+    }
+
+    /// How many lines were suppressed since the last one that was written,
+    /// for a line that this limit does not count.
+    fn take_suppressed(&mut self) -> u64 {
+        std::mem::take(&mut self.suppressed)
     }
 }
 

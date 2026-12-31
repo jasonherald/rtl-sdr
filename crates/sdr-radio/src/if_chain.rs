@@ -161,10 +161,18 @@ impl IfChain {
         self.squelch.diagnostic_snapshot().level_db
     }
 
-    /// The tracker state behind the gate.
-    #[cfg(test)]
-    pub(crate) fn squelch_diagnostic(&self) -> sdr_dsp::noise::PowerSquelchDiagnostic {
+    /// What the gate measured and decided on the last block, for a log line.
+    pub fn squelch_diagnostic(&self) -> sdr_dsp::noise::PowerSquelchDiagnostic {
         self.squelch.diagnostic_snapshot()
+    }
+
+    /// The `mode` of the power squelch in a log line.
+    pub fn squelch_mode_name(&self) -> &'static str {
+        match (self.squelch_active(), self.squelch.auto_squelch_enabled()) {
+            (false, _) => "off",
+            (true, true) => "auto",
+            (true, false) => "manual",
+        }
     }
 
     /// Set the squelch threshold in dB.
@@ -298,16 +306,11 @@ impl IfChain {
         let gate = self.squelch.diagnostic_snapshot();
         let gating = self.squelch_active();
         let auto = gate.auto_squelch;
-        let mode = match (gating, auto) {
-            (false, _) => "off",
-            (true, true) => "auto",
-            (true, false) => "manual",
-        };
         tracing::debug!(
             target: diag::GATE,
             gate = "power",
             transition,
-            mode,
+            mode = self.squelch_mode_name(),
             // Without a gate no block is measured. The threshold is the last
             // one that was in force.
             measured_db = gating.then(|| hundredths(gate.last_measured_db)),
