@@ -80,7 +80,7 @@ pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeRece
             Some("Stop the active scanner, decoder or satellite capture first".into())
         }
         Err(error) => Some(error.to_string()),
-        Ok(()) if !state.radio.if_chain().squelch_active() => {
+        Ok(()) if !state.radio.any_squelch_preference() => {
             Some("Enable manual or automatic squelch before starting Range Search".into())
         }
         Ok(()) => None,

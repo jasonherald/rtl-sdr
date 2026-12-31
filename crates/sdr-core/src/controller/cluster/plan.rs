@@ -5,11 +5,10 @@ use std::ops::RangeInclusive;
 
 pub(super) fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
     let radio = &state.radio;
-    let gate = radio.if_chain();
-    let squelch = if gate.auto_squelch_enabled() {
+    let squelch = if radio.auto_squelch_preference() {
         ClusterSquelch::Auto
-    } else if gate.squelch_enabled() {
-        ClusterSquelch::Manual(gate.squelch_level())
+    } else if radio.squelch_preference() {
+        ClusterSquelch::Manual(radio.if_chain().squelch_level())
     } else {
         ClusterSquelch::Disabled
     };
@@ -183,4 +182,31 @@ pub(super) fn prepare(
     )
     .map_err(|e| e.to_string())?;
     Ok(rotation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdr_types::DemodMode;
+
+    /// Differs from the default level.
+    const USER_LEVEL_DB: f32 = -42.0;
+
+    #[test]
+    fn a_cluster_plan_made_in_a_mode_without_squelch_carries_the_users_squelch() {
+        for (manual, auto, expected) in [
+            (true, false, ClusterSquelch::Manual(USER_LEVEL_DB)),
+            (false, true, ClusterSquelch::Auto),
+            (true, true, ClusterSquelch::Auto),
+            (false, false, ClusterSquelch::Disabled),
+        ] {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let mut state = DspState::new(tx).expect("state");
+            state.radio.set_squelch(USER_LEVEL_DB);
+            state.radio.set_squelch_enabled(manual);
+            state.radio.set_auto_squelch_enabled(auto);
+            state.radio.set_mode(DemodMode::Cw).expect("CW");
+            assert_eq!(profile(&state, false).squelch, expected);
+        }
+    }
 }

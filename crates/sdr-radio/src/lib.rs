@@ -9,6 +9,7 @@ pub mod apt_image;
 pub mod apt_telemetry;
 pub mod demod;
 pub mod if_chain;
+mod if_switches;
 pub mod lrpt_decoder;
 pub mod lrpt_image;
 pub mod sstv_decoder;
@@ -26,6 +27,7 @@ use sdr_dsp::voice_squelch::VoiceSquelchMode;
 /// Tolerance for considering two sample rates equal (skip resampling).
 const RATE_TOLERANCE: f64 = 1.0;
 use if_chain::IfChain;
+use if_switches::IfSwitches;
 
 /// Default audio output sample rate (Hz).
 const DEFAULT_AUDIO_SAMPLE_RATE: f64 = 48_000.0;
@@ -108,6 +110,7 @@ pub struct RadioModule {
     mode: DemodMode,
     demod: Box<dyn Demodulator + Send>,
     if_chain: IfChain,
+    if_switches: IfSwitches,
     af_chain: AfChain,
     deemp_mode: DeemphasisMode,
     high_pass_enabled: bool,
@@ -190,6 +193,7 @@ impl RadioModule {
             mode,
             demod,
             if_chain,
+            if_switches: IfSwitches::default(),
             af_chain,
             deemp_mode: DeemphasisMode::None,
             software_agc_enabled: false,
@@ -224,10 +228,10 @@ impl RadioModule {
     /// This reconfigures the demodulator, IF chain feature flags, and AF chain
     /// (including resampler) to match the new mode's requirements.
     ///
-    /// IF chain features (noise blanker, squelch, FM IF NR) are **only disabled**
-    /// when the new mode doesn't support them. They are not automatically
-    /// re-enabled on mode switch, preserving the user's explicit disable choice.
-    /// Call `set_squelch_enabled(true)` etc. to re-enable after switching.
+    /// Entering a mode that does not allow the squelch (manual and auto), the
+    /// noise blanker or the FM IF noise reduction switches it off. Entering one
+    /// that does applies the caller's last setting, so nothing has to be sent
+    /// again (#1240). Auto-squelch that comes back this way calibrates again.
     ///
     /// # Errors
     ///
@@ -368,15 +372,7 @@ impl RadioModule {
     ) {
         let cfg = new_demod.config();
         // Update IF chain feature flags based on new mode capabilities
-        if !cfg.fm_if_nr_allowed {
-            self.if_chain.set_fm_if_nr_enabled(false);
-        }
-        if !cfg.nb_allowed {
-            self.if_chain.set_nb_enabled(false);
-        }
-        if !cfg.squelch_allowed {
-            self.if_chain.set_squelch_enabled(false);
-        }
+        self.if_switches.apply(cfg, &mut self.if_chain);
         // The software IF AGC follows the user's preference only in
         // modes that allow it — Raw / LRPT / CW hand the IQ through
         // with its amplitude intact (#738).
@@ -622,18 +618,43 @@ impl RadioModule {
         self.if_chain.set_squelch_level(level_db);
     }
 
-    /// Enable or disable the squelch.
+    /// Enable or disable the manual squelch. The setting is remembered, and
+    /// acts only in modes that allow squelch (see [`Self::set_mode`]).
     pub fn set_squelch_enabled(&mut self, enabled: bool) {
-        self.if_chain.set_squelch_enabled(enabled);
+        self.if_switches.squelch.manual = enabled;
+        let allowed = self.demod.config().squelch_allowed;
+        self.if_chain.set_squelch_enabled(enabled && allowed);
+    }
+
+    /// Enable or disable the noise blanker. The setting is remembered, and
+    /// comes back after a mode that does not allow it. Unlike the other
+    /// switches it also acts at once in such a mode, until the next mode
+    /// change, as it always has: its row is shown in every mode (#1243).
+    pub fn set_nb_enabled(&mut self, enabled: bool) {
+        self.if_switches.nb = enabled;
+        self.if_chain.set_nb_enabled(enabled);
+    }
+
+    /// Enable or disable the FM IF noise reduction, remembered like the
+    /// manual squelch.
+    pub fn set_fm_if_nr_enabled(&mut self, enabled: bool) {
+        self.if_switches.fm_if_nr = enabled;
+        let allowed = self.demod.config().fm_if_nr_allowed;
+        self.if_chain.set_fm_if_nr_enabled(enabled && allowed);
     }
 
     /// Enable or disable auto-squelch (noise floor tracking).
     ///
     /// When enabled, the squelch threshold is automatically derived from
     /// the tracked noise floor with hysteresis. The manual squelch level
-    /// is ignored while auto-squelch is active.
+    /// is ignored while auto-squelch is active. Remembered like
+    /// [`Self::set_squelch_enabled`]. Where the mode allows squelch, "on"
+    /// starts the calibration again, also when it is on already; a mode
+    /// change between two modes that allow it does not.
     pub fn set_auto_squelch_enabled(&mut self, enabled: bool) {
-        self.if_chain.set_auto_squelch_enabled(enabled);
+        self.if_switches.squelch.auto = enabled;
+        let allowed = self.demod.config().squelch_allowed;
+        self.if_chain.set_auto_squelch_enabled(enabled && allowed);
     }
 
     /// Re-arm auto-squelch noise-floor tracking so it re-converges
@@ -650,6 +671,22 @@ impl RadioModule {
     /// current mode does not support the corresponding filter.
     pub fn software_agc_preference(&self) -> bool {
         self.software_agc_enabled
+    }
+
+    /// The manual squelch as the caller set it. What gates at this moment is
+    /// [`IfChain::squelch_active`], which is off in a mode without squelch.
+    pub fn squelch_preference(&self) -> bool {
+        self.if_switches.squelch.manual
+    }
+
+    /// Auto-squelch as the caller set it, see [`Self::squelch_preference`].
+    pub fn auto_squelch_preference(&self) -> bool {
+        self.if_switches.squelch.auto
+    }
+
+    /// Whether the caller has a squelch on, manual or auto.
+    pub fn any_squelch_preference(&self) -> bool {
+        self.squelch_preference() || self.auto_squelch_preference()
     }
 
     pub fn high_pass_preference(&self) -> bool {
@@ -891,6 +928,9 @@ impl RadioModule {
     }
 
     /// Get a mutable reference to the IF chain for direct configuration.
+    /// Its squelch, auto-squelch, noise blanker, FM IF noise reduction and
+    /// software AGC switches cannot be reached from another crate here: the
+    /// next mode change would overwrite them. Use the setters of this type.
     pub fn if_chain_mut(&mut self) -> &mut IfChain {
         &mut self.if_chain
     }

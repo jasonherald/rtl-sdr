@@ -472,7 +472,7 @@ fn rejected_scanner_hop_does_not_advertise_an_unlocked_channel() {
     )));
 }
 
-fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
+pub(super) fn lrpt_scanner_channels(dwell_ms: u32) -> [sdr_scanner::ScannerChannel; 2] {
     const HANG_MS: u32 = 250;
     [
         (137_900_000, sdr_types::DemodMode::Lrpt),

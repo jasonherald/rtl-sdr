@@ -146,7 +146,7 @@ fn begin(
     let rate = state.frontend.effective_sample_rate();
     let started = ClusterEvent::Started {
         effective_rate_hz: rate,
-        dwell_only: !state.radio.if_chain().squelch_active(),
+        dwell_only: !state.radio.any_squelch_preference(),
     };
     if events.send(started).is_err() || (announce && events.send(visit).is_err()) {
         let _ = restore(state, tx, home);

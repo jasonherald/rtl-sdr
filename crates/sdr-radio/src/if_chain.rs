@@ -127,7 +127,7 @@ impl IfChain {
     }
 
     /// Enable or disable the noise blanker.
-    pub fn set_nb_enabled(&mut self, enabled: bool) {
+    pub(crate) fn set_nb_enabled(&mut self, enabled: bool) {
         self.nb_enabled = enabled;
     }
 
@@ -147,7 +147,7 @@ impl IfChain {
     }
 
     /// Enable or disable the power squelch.
-    pub fn set_squelch_enabled(&mut self, enabled: bool) {
+    pub(crate) fn set_squelch_enabled(&mut self, enabled: bool) {
         self.squelch_enabled = enabled;
     }
 
@@ -159,6 +159,12 @@ impl IfChain {
     /// Configured manual threshold for a separate, fresh receive path.
     pub fn squelch_level(&self) -> f32 {
         self.squelch.diagnostic_snapshot().level_db
+    }
+
+    /// The tracker state behind the gate.
+    #[cfg(test)]
+    pub(crate) fn squelch_diagnostic(&self) -> sdr_dsp::noise::PowerSquelchDiagnostic {
+        self.squelch.diagnostic_snapshot()
     }
 
     /// Set the squelch threshold in dB.
@@ -181,7 +187,7 @@ impl IfChain {
     ///
     /// When enabled, the squelch threshold is automatically derived from
     /// the tracked noise floor. The manual squelch level is ignored.
-    pub fn set_auto_squelch_enabled(&mut self, enabled: bool) {
+    pub(crate) fn set_auto_squelch_enabled(&mut self, enabled: bool) {
         self.squelch.set_auto_squelch(enabled);
     }
 
@@ -230,7 +236,7 @@ impl IfChain {
     /// this and the tuner's hardware AGC via the Linux / Mac UI
     /// selector shipping in #356 / #357; the engine-level flag
     /// starts at `false` so nothing changes until the UI wires in.
-    pub fn set_software_agc_enabled(&mut self, enabled: bool) {
+    pub(crate) fn set_software_agc_enabled(&mut self, enabled: bool) {
         if self.software_agc_enabled != enabled {
             // Reset the envelope tracker on toggle so a stale
             // gain state from the previous enabled run doesn't
@@ -248,7 +254,7 @@ impl IfChain {
     }
 
     /// Enable or disable FM IF noise reduction.
-    pub fn set_fm_if_nr_enabled(&mut self, enabled: bool) {
+    pub(crate) fn set_fm_if_nr_enabled(&mut self, enabled: bool) {
         if self.fm_if_nr_enabled != enabled {
             // The block-based NR holds partial input and queued output;
             // never let a pre-toggle remainder leak into the new session.

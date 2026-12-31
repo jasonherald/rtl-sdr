@@ -475,6 +475,31 @@ pub(super) fn scanner_carrier_present(gating: bool, open: bool) -> bool {
     gating && open
 }
 
+/// Why a scan that starts now can never stop on activity, if so. Without a
+/// gating squelch there is no carrier detection, so the scanner can only hop
+/// on dwell timeouts. Tell the user instead of looking broken (#755).
+fn no_gate_warning(state: &DspState) -> Option<&'static str> {
+    if !state.radio.any_squelch_preference() {
+        return Some(
+            "Scanner: enable manual or auto squelch so it can detect activity; \
+             without it the scanner will only cycle through channels.",
+        );
+    }
+    // The lookup builds a demodulator, so ask once for each mode.
+    let modes: std::collections::HashSet<_> = state
+        .scan
+        .channels
+        .iter()
+        .filter(|channel| !state.scan.scanner.is_locked_out(&channel.key))
+        .map(|channel| channel.demod_mode)
+        .collect();
+    let gated = |mode| sdr_radio::demod::squelch_allowed_for_mode(mode).unwrap_or(true);
+    (!modes.is_empty() && !modes.into_iter().any(gated)).then_some(
+        "Scanner: no channel in the scan has a mode with squelch, \
+         so it cannot detect activity and will only cycle through channels.",
+    )
+}
+
 /// Handler for `UiToDsp::SetScannerEnabled`, extracted from `handle_command`
 /// (#816 PR B).
 pub(super) fn handle_set_scanner_enabled(
@@ -514,16 +539,8 @@ pub(super) fn handle_set_scanner_enabled(
     if enabled {
         handoff_recording(state, dsp_tx);
     }
-    // Without a gating squelch there is no carrier detection,
-    // so the scanner can only hop on dwell timeouts and never
-    // stop on activity. Tell the user instead of looking
-    // broken. Per #755.
-    if enabled && !state.radio.if_chain().squelch_active() {
-        let _ = dsp_tx.send(DspToUi::Error(
-            "Scanner: enable manual or auto squelch so it can detect activity; \
-             without it the scanner will only cycle through channels."
-                .to_string(),
-        ));
+    if enabled && let Some(warning) = no_gate_warning(state) {
+        let _ = dsp_tx.send(DspToUi::Error(warning.to_string()));
     }
     // Scanner ↔ transcription mutex was REMOVED — the two
     // are designed to coexist (issue #517).
