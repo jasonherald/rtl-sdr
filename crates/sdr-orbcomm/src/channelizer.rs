@@ -9,7 +9,7 @@
 //!    discontinuity.
 //! 2. **[`RationalResampler`]** down to [`CHANNEL_SAMPLE_RATE_HZ`], optionally
 //!    behind an integer pre-decimation stage ([`plan_resampling`], engaged only
-//!    for source rates that defeat a direct chain — the Airspy's 2.5 / 5 /
+//!    for source rates that defeat a direct chain — the Airspy R2's 2.5 and
 //!    10 Msps among them). The final stage is also the channel filter: its
 //!    lowpass is `min(in, out) / 2 = 9.6 kHz`
 //!    with a ~960 Hz transition, so a neighbour at the real 20 kHz Orbcomm
@@ -181,8 +181,11 @@ struct ResamplePlan {
 /// coprime. The polyphase prototype is then designed at
 /// `19531.25 × 19200 = 375 MHz` with a 960 Hz transition, i.e. 1 484 375 taps,
 /// and construction fails outright. The same collapse hits 5 and 10 Msps
-/// (identical intermediate rate, larger power-of-two pre-decimation) — every
-/// native Airspy R2 rate.
+/// (identical intermediate rate, larger power-of-two pre-decimation). 2.5 and
+/// 10 Msps are the Airspy R2's two rates; no Airspy offers 5 Msps. The Mini's
+/// 3 and 6 Msps leave a fractional intermediate too (23 437.5 Hz), but their
+/// 890 625-tap prototype is under the limit: they construct directly, with
+/// the ratio rounded (#1037).
 ///
 /// # The plan
 ///

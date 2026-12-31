@@ -467,19 +467,21 @@ pub enum DspToUi {
     OrbcommChannelStats(Box<[sdr_orbcomm::ChannelStats]>),
     /// Ack for `UiToDsp::SetOrbcommEnabled`, carrying the state the
     /// engine actually settled on — which is not always the state
-    /// the UI asked for. An enable is refused synchronously in two
-    /// cases, and both ack `false` after a `DspToUi::Error`
+    /// the UI asked for. An enable is refused synchronously in these
+    /// cases, and each acks `false` after a `DspToUi::Error`
     /// explaining why:
     ///
-    /// - the scanner is running (the two are mutually exclusive —
-    ///   the scanner writes frontend decimation directly);
+    /// - a satellite pass has not yet returned the receiver;
+    /// - the scanner, a cluster scan or Range Search is running
+    ///   (they and Orbcomm are mutually exclusive);
+    /// - ACARS is on (it forces the decimation too);
     /// - forcing frontend decimation to 1 failed (`engage_orbcomm`
     ///   rolls the ratio back before acking).
     ///
     /// Unlike `AcarsEnabledChanged` this is a plain `bool` rather
     /// than a `Result`: the refusal reason is already a user-facing
     /// `DspToUi::Error`, and the UI switch only needs the settled
-    /// state to follow. A *bank-init* failure is a third, later
+    /// state to follow. A *bank-init* failure is a later
     /// failure mode that this ack never carries at all — it happens
     /// on the first block after engage and surfaces through the
     /// tap's own one-shot `DspToUi::Error` latch (mirrors the LRPT
@@ -1058,13 +1060,19 @@ pub enum UiToDsp {
     /// source is power-cycled. Per issue #544.
     ResetImagingDecoders,
     /// Engage or release the ACARS airband lock. `true` snapshots
-    /// the prior source config and forces (2.5 `MSps`, 130.3375 MHz,
-    /// frontend decim=1); `false` restores the snapshot.
+    /// the prior source config and forces the active region's center
+    /// ([`crate::acars_airband_lock::AcarsRegion::center_hz`]), the
+    /// source rate that [`crate::acars_airband_lock::lock_rate_hz`]
+    /// picks for the receiver, and frontend decim=1; `false` restores
+    /// the snapshot.
     SetAcarsEnabled(bool),
-    /// Enable or disable the Orbcomm decode tap. Unlike ACARS,
-    /// this does not force source geometry — it decodes whatever
+    /// Enable or disable the Orbcomm decode tap. While on, it
+    /// holds the frontend decimation at 1 and refuses the commands
+    /// that would change it (`SetDemodMode`, `SetSampleRate`,
+    /// `SetDecimation`). Unlike ACARS, it does not force the source
+    /// rate or center — it decodes whatever
     /// channels of `sdr_orbcomm::ORBCOMM_CHANNELS_HZ` fall inside
-    /// the currently live source span. `true`/`false` both clear
+    /// the currently live source span. Engaging and releasing both clear
     /// the bank + init-failure latch + tracked geometry so the next
     /// tap call picks up the live geometry fresh. Issue #865.
     SetOrbcommEnabled(bool),
@@ -1078,7 +1086,7 @@ pub enum UiToDsp {
     /// Update the feeder host:port. Issue #578.
     SetAcarsNetworkAddr(String),
     /// Switch the ACARS channel set / region (issue #581). The
-    /// DSP records this on `DspState::acars_region`; the next
+    /// DSP records this on `state.acars.region`; the next
     /// `SetAcarsEnabled(true)` consults it to pick channels and
     /// the source center frequency. No-op while engaged (the
     /// airband lock rejects geometry mutations); the user

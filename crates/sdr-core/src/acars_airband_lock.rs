@@ -23,8 +23,9 @@ pub use rate::{AIRSPY_CLEAN_NYQUIST_FRACTION, lock_rate_hz};
 /// picks the rate for an open Airspy.
 pub const ACARS_SOURCE_RATE_HZ: f64 = 2_500_000.0;
 
-/// Locked source center frequency when ACARS is on. Midpoint
-/// of the US-6 cluster (129.125–131.550 MHz).
+/// Locked source center frequency for the US-6 region. Midpoint
+/// of its cluster (129.125–131.550 MHz). The lock takes the active
+/// region's center from [`AcarsRegion::center_hz`].
 pub const ACARS_CENTER_HZ: f64 = 130_337_500.0;
 
 /// `IqFrontend` decimation when ACARS is on. Forces the
@@ -37,10 +38,9 @@ pub const ACARS_FRONTEND_DECIM: u32 = 1;
 pub const ACARS_RECENT_DEFAULT_KEEP: u32 = 500;
 
 /// Cardinality of every named ACARS channel set. All
-/// predefined regions ship with exactly this many channels so
-/// the per-channel UI widgets and `[ChannelStats; N]` arrays
-/// stay const-sized. Custom channel sets (issue follow-up to
-/// #581) will pad / mask to this width too.
+/// predefined regions ship with exactly this many channels.
+/// An [`AcarsRegion::Custom`] set (#592) has its own length:
+/// [`validate_custom_channels`] takes 1 to [`MAX_CUSTOM_CHANNELS`].
 pub const ACARS_CHANNEL_COUNT: usize = 6;
 
 /// US-6 channel set (Hz). Default for North-American operation.
@@ -142,14 +142,14 @@ pub fn validate_custom_channels(chans: &[f64]) -> Result<(), CustomChannelError>
     Ok(())
 }
 
-/// Predefined ACARS channel set. Issue #581. The DSP layer
+/// ACARS channel set, predefined (issue #581) or user-defined
+/// ([`Self::Custom`], issue #592). The DSP layer
 /// (`sdr_acars::ChannelBank`) is region-agnostic — all this
-/// type does is pick which fixed array to feed it and where
-/// to center the source. Custom (user-defined) channel sets
-/// are a deferred follow-up (#592).
+/// type does is pick which channels to feed it and where
+/// to center the source.
 ///
-/// `#[non_exhaustive]` so a future region addition (e.g. AU,
-/// or the deferred `Custom` variant) is a non-breaking change
+/// `#[non_exhaustive]` so a future region addition (e.g. AU)
+/// is a non-breaking change
 /// for downstream crates: external consumers can no longer
 /// rely on exhaustive matching, which is exactly the contract
 /// this enum needs given its forward-compat plan. CR round 1
@@ -223,8 +223,7 @@ impl AcarsRegion {
 
     /// Inverse of `config_id`. Falls back to default on
     /// unrecognised strings. Returns `Custom(Box::new([]))`
-    /// for `"custom"` — the load-side caller in
-    /// `window.rs::startup_replay` populates the actual
+    /// for `"custom"` — the caller populates the actual
     /// frequencies from `acars_custom_channels`.
     #[must_use]
     pub fn from_config_id(id: &str) -> Self {
@@ -429,7 +428,8 @@ pub fn engage(
     // Reject empty / invalid Custom regions before computing
     // geometry. `from_config_id("custom")` builds a placeholder
     // `Custom(Box::new([]))` that should never reach engage —
-    // window.rs::startup_replay validates and falls back to the
+    // `load_initial_region` in `sdr-ui`'s `window/aviation.rs`
+    // validates the saved channels and falls back to the
     // default region on stale config, but defending here keeps
     // an `target_center_hz = 0.0` from leaking through if any
     // future path constructs an empty Custom and dispatches it.
