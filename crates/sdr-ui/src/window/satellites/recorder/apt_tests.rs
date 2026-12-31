@@ -120,3 +120,51 @@ fn gtk_pass_log_distinguishes_empty_apt_from_failed_png() {
     }
     assert_eq!(std::fs::read(&path).unwrap(), b"keep");
 }
+
+/// A pass under hardware AGC finds the squelch rows greyed out. Switching
+/// them must still reach the engine.
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn gtk_a_pass_switches_greyed_squelch_rows_off_and_on_again() {
+    use crate::messages::UiToDsp;
+    adw::init().unwrap();
+    let panels = sidebar::build_panels();
+    let (tx, rx) = mpsc::channel();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let state = AppState::new_shared(tx, Arc::new(config));
+    let force_disable = Rc::new(crate::window::ScannerForceDisable {
+        master_switch: panels.scanner.master_switch.downgrade(),
+        toast_overlay: glib::WeakRef::new(),
+    });
+    let radio = panels.radio.clone();
+    radio.squelch_enabled_row.set_active(true);
+    radio.auto_squelch_row.set_active(true);
+    crate::window::radio::connect_radio_panel(&panels, &state, &force_disable);
+    let deps = RecorderDeps {
+        state,
+        radio: radio.clone(),
+        ..recorder_without_parent()
+    };
+    radio.set_squelch_lock(Some("locked"));
+    let saved = sidebar::satellites_recorder::SavedTune {
+        squelch_enabled: true,
+        auto_squelch_enabled: true,
+        ..crate::sidebar::satellites_recorder::default_tune()
+    };
+    let assert_sent = |on: bool| {
+        assert!(!radio.squelch_enabled_row.is_sensitive());
+        assert!(!radio.auto_squelch_row.is_sensitive());
+        let sent: Vec<_> = rx.try_iter().collect();
+        let squelch = |m: &UiToDsp| matches!(m, UiToDsp::SetSquelchEnabled(v) if *v == on);
+        let auto = |m: &UiToDsp| matches!(m, UiToDsp::SetAutoSquelch(v) if *v == on);
+        assert!(sent.iter().any(squelch), "squelch {on}: {sent:?}");
+        assert!(sent.iter().any(auto), "auto-squelch {on}: {sent:?}");
+    };
+    force_audio_chain_off(&deps);
+    assert_sent(false);
+    restore_audio_chain(&deps, &saved);
+    assert_sent(true);
+}

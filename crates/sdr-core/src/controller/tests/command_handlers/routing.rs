@@ -69,6 +69,8 @@ fn demodulator_settings_reach_the_radio() {
     let (mut state, tx, _events) = fresh_state();
     for cmd in [
         UiToDsp::SetSquelch(ROUTED_SQUELCH_DB),
+        // The default mode does not allow the noise blanker.
+        UiToDsp::SetDemodMode(sdr_types::DemodMode::Am),
         UiToDsp::SetNbEnabled(true),
         UiToDsp::SetNotchEnabled(true),
         UiToDsp::SetNotchFrequency(ROUTED_NOTCH_HZ),

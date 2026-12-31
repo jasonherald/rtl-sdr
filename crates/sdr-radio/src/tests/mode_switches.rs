@@ -109,40 +109,36 @@ fn a_switch_that_is_on_stays_on_between_modes_that_allow_it() {
     }
 }
 
-/// The noise blanker's row is shown in every mode, and switching it on has
-/// always acted at once, until the next mode change. That stays until its
-/// rule is decided (#1243).
-#[test]
-fn a_noise_blanker_switched_on_where_it_is_not_allowed_acts_until_the_mode_changes() {
-    const ALSO_REFUSED: DemodMode = DemodMode::Wfm;
-    let live = NOISE_BLANKER.live;
-    let mut radio = radio_in(NOISE_BLANKER.refused);
-    radio.set_nb_enabled(true);
-    assert!(live(&radio), "acts at once, as before");
-    enter(&mut radio, ALSO_REFUSED);
-    assert!(!live(&radio), "off after a mode change, as before");
-    enter(&mut radio, NOISE_BLANKER.allowed);
-    assert!(live(&radio), "back where it is allowed");
-}
-
-/// A setter applies its own switch, and no other.
+/// A setter applies its own switch, and no other: with all four on, setting
+/// one of them again, on or off, leaves the other three on.
 #[test]
 fn setting_one_switch_leaves_the_others_as_they_are() {
-    let mut radio = radio_in(NOISE_BLANKER.refused);
-    radio.set_nb_enabled(true);
-    radio.set_squelch_enabled(true);
-    radio.set_auto_squelch_enabled(true);
-    radio.set_fm_if_nr_enabled(true);
-    assert!(
-        (NOISE_BLANKER.live)(&radio),
-        "the noise blanker was touched"
-    );
+    // AM refuses the FM IF noise reduction and NFM the noise blanker, so a
+    // setter that switches a refused one on shows as well.
+    for mode in [DemodMode::Am, DemodMode::Nfm] {
+        for (index, switch) in SWITCHES.iter().enumerate() {
+            for on in [true, false] {
+                let mut radio = radio_in(DemodMode::Usb);
+                for other in &SWITCHES {
+                    (other.set)(&mut radio, true);
+                }
+                enter(&mut radio, mode);
+                let before = SWITCHES.map(|other| (other.live)(&radio));
+                (switch.set)(&mut radio, on);
+                for (i, other) in SWITCHES.iter().enumerate().filter(|(i, _)| *i != index) {
+                    let (set, name) = (switch.name, other.name);
+                    let live = (other.live)(&radio);
+                    assert_eq!(live, before[i], "{set} to {on} moved {name} in {mode:?}");
+                }
+            }
+        }
+    }
 }
 
 /// A bookmark recall sends the mode first and the switches after it.
 #[test]
 fn a_switch_set_in_a_mode_that_does_not_allow_it_waits_for_one_that_does() {
-    for switch in &[SQUELCH, AUTO_SQUELCH, FM_IF_NR] {
+    for switch in &SWITCHES {
         let mut radio = radio_in(switch.refused);
         (switch.set)(&mut radio, true);
         assert!(!(switch.live)(&radio), "{}: acts at once", switch.name);

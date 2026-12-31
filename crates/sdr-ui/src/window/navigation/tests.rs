@@ -49,3 +49,55 @@ fn bookmark_add_and_save_keep_the_live_station_until_storage_recovers() {
     assert_eq!(saved.borrow()[0].frequency, 150_012_500);
     assert_eq!(changes.get(), 3);
 }
+
+/// With the rows greyed out, by the mode or by a lock, a bookmark still sets
+/// the switches, and each change reaches the engine from the row itself.
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn a_bookmark_sets_the_switches_of_greyed_rows() {
+    use sdr_types::DemodMode;
+    adw::init().expect("GTK display");
+    let panels = sidebar::build_panels();
+    let radio = &panels.radio;
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let (tx, rx) = mpsc::channel();
+    let state = AppState::new_shared(tx, config.into());
+    let force_disable = Rc::new(crate::window::ScannerForceDisable {
+        master_switch: panels.scanner.master_switch.downgrade(),
+        toast_overlay: gtk4::glib::WeakRef::new(),
+    });
+    crate::window::radio::connect_radio_panel(&panels, &state, &force_disable);
+    // RAW greys the noise blanker, the lock greys the squelches.
+    radio.apply_demod_visibility(DemodMode::Raw);
+    radio.set_squelch_lock(Some("locked"));
+    let rows = [
+        &radio.squelch_enabled_row,
+        &radio.auto_squelch_row,
+        &radio.noise_blanker_row,
+    ];
+    let mut bookmark =
+        sidebar::navigation_panel::Bookmark::new("RAW", 1_000_000, DemodMode::Raw, 10_000.0);
+    for on in [true, false] {
+        bookmark.squelch_enabled = Some(on);
+        bookmark.auto_squelch_enabled = Some(on);
+        bookmark.nb_enabled = Some(on);
+        let (gain, agc) = (&panels.source.gain_row, &panels.source.agc_row);
+        let volume = gtk4::ScaleButton::builder().build();
+        restore_bookmark_profile(&bookmark, &state, radio, gain, agc, &volume);
+        for row in rows {
+            assert!(!row.is_sensitive(), "{} greyed", row.title());
+            assert_eq!(row.is_active(), on, "{}", row.title());
+        }
+        let mut sent = [0; 3];
+        for msg in rx.try_iter() {
+            match msg {
+                UiToDsp::SetSquelchEnabled(v) if v == on => sent[0] += 1,
+                UiToDsp::SetAutoSquelch(v) if v == on => sent[1] += 1,
+                UiToDsp::SetNbEnabled(v) if v == on => sent[2] += 1,
+                _ => {}
+            }
+        }
+        // Once from the restore itself, once from the row's own handler.
+        assert_eq!(sent, [2; 3], "squelch, auto-squelch, noise blanker {on}");
+    }
+}

@@ -106,6 +106,7 @@ fn assemble_panel(s: RadioSections) -> RadioPanel {
         squelch_enabled_row: s.squelch.squelch_enabled_row,
         squelch_level_row: s.squelch.squelch_level_row,
         auto_squelch_row: s.squelch.auto_squelch_row,
+        squelch_state: std::rc::Rc::default(),
         deemphasis_row: s.deemphasis_row,
         noise_blanker_row: s.filters.noise_blanker_row,
         nb_level_row: s.filters.nb_level_row,
