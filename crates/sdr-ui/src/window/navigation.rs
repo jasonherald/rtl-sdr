@@ -302,14 +302,14 @@ fn capture_tuning_profile(
         )),
         #[allow(clippy::cast_possible_truncation)]
         ctcss_threshold: Some(radio.ctcss_threshold_row.value() as f32),
-        voice_squelch_mode: Some({
+        voice_squelch_mode: sidebar::navigation_panel::own_voice_squelch(Some({
             #[allow(clippy::cast_possible_truncation)]
             let t = radio.voice_squelch_threshold_row.value() as f32;
             sidebar::radio_panel::RadioPanel::voice_squelch_mode_from_index(
                 radio.voice_squelch_row.selected(),
                 t,
             )
-        }),
+        })),
     }
 }
 
@@ -454,7 +454,7 @@ fn restore_bookmark_voice_squelch(
     // inline, so a single field captures both. Dispatch to the
     // DSP first, then update the UI combo + threshold row to
     // reflect the restored state.
-    if let Some(mode) = bookmark.voice_squelch_mode {
+    if let Some(mode) = sidebar::navigation_panel::own_voice_squelch(bookmark.voice_squelch_mode) {
         state.send_dsp(UiToDsp::SetVoiceSquelchMode(mode));
         let idx = sidebar::radio_panel::RadioPanel::voice_squelch_index_from_mode(mode);
         radio.voice_squelch_row.set_selected(idx);
@@ -471,7 +471,8 @@ fn restore_bookmark_voice_squelch(
         // updates through different code paths.
         state.send_dsp(UiToDsp::SetVoiceSquelchThreshold(threshold));
         radio.apply_voice_squelch_mode_ui(mode);
-        // The rows report nothing if a scanned channel had them there already.
+        // The rows need not report a change if a scanned channel had them
+        // there already, so the recall says it itself.
         state.scanner_handoff.voice.select(mode);
     }
 }

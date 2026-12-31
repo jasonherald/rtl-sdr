@@ -6,7 +6,7 @@
 
 use crate::messages::UiToDsp;
 
-use super::bookmarks::{Bookmark, parse_demod_mode};
+use super::bookmarks::{Bookmark, own_voice_squelch, parse_demod_mode};
 
 // ---------------------------------------------------------------------------
 // Scanner projection — bookmark list → `Vec<ScannerChannel>`
@@ -42,7 +42,7 @@ pub fn project_scanner_channels(
                 demod_mode,
                 bandwidth: clamp_bandwidth_for_mode(b.bandwidth, demod_mode, &b.name),
                 ctcss: b.ctcss_mode,
-                voice_squelch: b.voice_squelch_mode,
+                voice_squelch: own_voice_squelch(b.voice_squelch_mode),
                 priority: b.priority,
                 dwell_ms: b.dwell_ms_override.unwrap_or(default_dwell_ms),
                 hang_ms: b.hang_ms_override.unwrap_or(default_hang_ms),

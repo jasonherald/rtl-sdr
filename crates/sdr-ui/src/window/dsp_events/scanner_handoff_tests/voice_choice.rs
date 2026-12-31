@@ -359,12 +359,59 @@ fn a_hop_event_that_arrives_after_an_edit_does_not_change_the_users_setting() {
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn a_recalled_voice_squelch_is_the_users_setting_even_if_the_selector_showed_it() {
-    // The rows of the second case report no change at all.
-    for (mode, recalled) in [(SNR, SYLLABIC), (SYLLABIC, VoiceSquelchMode::Off)] {
+    // The selector shows the recalled mode already. Whether its rows report
+    // a change then is up to GTK; `window/navigation/tests.rs` has the case
+    // where none does.
+    for (mode, recalled) in [(SNR, SYLLABIC), (SYLLABIC, SNR)] {
         let (ctx, _rx) = on_an_override(mode, recalled);
         recall(&ctx, recalled);
         handle_dsp_message(hop_with(Some(SNR)), &ctx);
         handle_dsp_message(hop_with(None), &ctx);
         assert_eq!(shown(&ctx), recalled);
     }
+}
+
+/// Off is not a setting of a bookmark's own, so recalling such a bookmark
+/// leaves the voice squelch as the user has it.
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn recalling_a_bookmark_stored_with_the_voice_squelch_off_leaves_the_users_setting() {
+    let (ctx, rx) = scanning();
+    assert_sent(&select(&ctx, &rx, SNR), SNR);
+    recall(&ctx, VoiceSquelchMode::Off);
+    assert_eq!(shown(&ctx), SNR);
+    let touched_voice = rx.try_iter().any(|command| {
+        matches!(
+            command,
+            UiToDsp::SetVoiceSquelchMode(_) | UiToDsp::SetVoiceSquelchThreshold(_)
+        )
+    });
+    assert!(
+        !touched_voice,
+        "the recall says nothing about the voice squelch"
+    );
+}
+
+/// The scanner sits on a channel with its own setting when a bookmark
+/// stored with Off is recalled: the selector goes on showing the channel's,
+/// and the end of the scan shows the user's.
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn recalling_a_bookmark_stored_off_on_an_overriding_channel_keeps_the_users_setting() {
+    let (ctx, rx) = on_an_override(SYLLABIC, SNR);
+    recall(&ctx, VoiceSquelchMode::Off);
+    assert_eq!(shown(&ctx), SNR);
+    let touched_voice = rx.try_iter().any(|command| {
+        matches!(
+            command,
+            UiToDsp::SetVoiceSquelchMode(_) | UiToDsp::SetVoiceSquelchThreshold(_)
+        )
+    });
+    assert!(
+        !touched_voice,
+        "the recall says nothing about the voice squelch"
+    );
+    ctx.scanner_panel.master_switch.set_active(false);
+    handle_dsp_message(stopped_with(SYLLABIC), &ctx);
+    assert_eq!(shown(&ctx), SYLLABIC);
 }

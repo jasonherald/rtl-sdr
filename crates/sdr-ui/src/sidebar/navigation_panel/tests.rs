@@ -343,6 +343,22 @@ fn project_scanner_channels_override_wins_over_default() {
     assert_eq!(channels[1].hang_ms, TEST_DEFAULT_HANG_MS);
 }
 
+/// Off is not a setting of a bookmark's own: in a scan such a bookmark
+/// follows the user's voice squelch.
+#[test]
+fn a_bookmark_stored_with_the_voice_squelch_off_has_none_of_its_own_in_a_scan() {
+    const FREQUENCY_HZ: u64 = 146_520_000;
+    const BANDWIDTH_HZ: f64 = 12_500.0;
+    let mut bm = Bookmark::new("Stored off", FREQUENCY_HZ, DemodMode::Nfm, BANDWIDTH_HZ);
+    bm.scan_enabled = true;
+    bm.voice_squelch_mode = Some(sdr_dsp::voice_squelch::VoiceSquelchMode::Off);
+
+    let channels = project_scanner_channels(&[bm], TEST_DEFAULT_DWELL_MS, TEST_DEFAULT_HANG_MS);
+
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].voice_squelch, None);
+}
+
 #[test]
 fn project_scanner_channels_propagates_priority_and_squelch() {
     let mut bm = Bookmark::new("Priority", 146_520_000, DemodMode::Nfm, 12_500.0);

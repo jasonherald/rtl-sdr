@@ -68,7 +68,7 @@ mod store;
 
 pub use bookmarks::{
     Bookmark, TuningProfile, demod_mode_to_string, format_frequency, load_bookmarks,
-    parse_demod_mode, save_bookmarks,
+    own_voice_squelch, parse_demod_mode, save_bookmarks,
 };
 pub use list::{BookmarkListCtx, rebuild_bookmark_list};
 pub use panel::{build_navigation_panel, connect_preset_to_bookmarks};
