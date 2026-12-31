@@ -122,6 +122,15 @@ pub(super) fn publish_squelch_status(state: &mut DspState, dsp_tx: &mpsc::Sender
     }
 }
 
+/// Say the voice gate's state again, moved or not. The UI redraws the voice
+/// squelch when a scan ends and shows its gate as closed; a gate that stayed
+/// open through the end sends no edge to put that right.
+pub(super) fn republish_voice_gate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    let voice = state.radio.voice_squelch_open();
+    let _ = dsp_tx.send(DspToUi::VoiceSquelchOpenChanged(voice));
+    state.gates.voice_squelch_was_open = voice;
+}
+
 /// Handler for `UiToDsp::SetDemodMode`, extracted from `handle_command`
 /// (#816 PR B).
 pub(super) fn handle_set_demod_mode(

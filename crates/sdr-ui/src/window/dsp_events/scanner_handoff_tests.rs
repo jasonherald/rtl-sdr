@@ -479,3 +479,4 @@ mod transcript;
 
 mod cluster;
 mod range_panel;
+mod voice_choice;

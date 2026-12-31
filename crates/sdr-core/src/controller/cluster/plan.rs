@@ -14,7 +14,7 @@ pub(super) fn profile(state: &DspState, priority_interruption: bool) -> ClusterC
     };
     ClusterConfig {
         squelch,
-        device_voice: radio.voice_squelch_mode(),
+        device_voice: radio.voice_squelch_preference(),
         ctcss_threshold: radio.ctcss_threshold(),
         software_agc: radio.software_agc_preference(),
         high_pass: radio.high_pass_preference(),
@@ -207,6 +207,23 @@ mod tests {
             state.radio.set_auto_squelch_enabled(auto);
             state.radio.set_mode(DemodMode::Cw).expect("CW");
             assert_eq!(profile(&state, false).squelch, expected);
+        }
+    }
+
+    /// The paths are other channels than the one with the override.
+    #[test]
+    fn a_plan_made_while_a_channel_overrides_the_voice_squelch_goes_by_the_users() {
+        use sdr_dsp::voice_squelch::VoiceSquelchMode::{Off, Snr, Syllabic};
+        let users = Snr { threshold_db: 9.0 };
+        for channel in [Off, Syllabic { threshold: 0.15 }] {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let mut state = DspState::new(tx).expect("state");
+            state.radio.set_mode(DemodMode::Nfm).expect("NFM");
+            state.radio.set_voice_squelch_mode(users).expect("valid");
+            let over = state.radio.set_voice_squelch_override(Some(channel));
+            over.expect("valid");
+            assert_eq!(state.radio.voice_squelch_mode(), channel);
+            assert_eq!(profile(&state, false).device_voice, users);
         }
     }
 }

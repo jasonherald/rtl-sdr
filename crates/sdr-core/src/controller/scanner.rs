@@ -164,7 +164,16 @@ fn report_hop(
         }
         key => {
             state.scan.retune_failed = false;
+            let ended = key.is_none();
+            if ended {
+                // Every end of a scan comes through here: switched off, no
+                // channel left, a lost tune, a recording that takes over.
+                state.radio.clear_voice_squelch_override();
+            }
             emit_scanner_active_channel(state, dsp_tx, key);
+            if ended {
+                super::radio::republish_voice_gate(state, dsp_tx);
+            }
         }
     }
 }
@@ -279,13 +288,10 @@ fn handle_scanner_retune(
     if let Err(e) = state.radio.set_ctcss_mode(ctcss_mode) {
         tracing::warn!(?e, "scanner retune: set_ctcss_mode failed");
     }
-    // Voice squelch is device-level — preserve
-    // current setting when the channel doesn't
-    // override it.
-    if let Some(m) = voice_squelch
-        && let Err(e) = state.radio.set_voice_squelch_mode(m)
-    {
-        tracing::warn!(?e, "scanner retune: set_voice_squelch_mode failed");
+    // Voice squelch is device-level. A channel with its own overrides the
+    // user's setting for this visit, and one without puts it back in force.
+    if let Err(e) = state.radio.set_voice_squelch_override(voice_squelch) {
+        tracing::warn!(?e, "scanner retune: set_voice_squelch_override failed");
     }
     // An inherited voice setting keeps its mode and threshold, but the
     // new bookmark must not inherit the old detector's 500 ms hold.
@@ -406,8 +412,8 @@ pub(super) fn emit_scanner_active_channel(
             // verbatim (including `None`). The UI decides how to
             // interpret `None` — CTCSS forces the row to Off to
             // match the scanner's engine-side behavior;
-            // voice-squelch leaves the row alone, also matching
-            // the scanner's "no override → preserve" contract.
+            // voice-squelch shows the user's own setting, which the
+            // engine has put back in force.
             ctcss: c.ctcss,
             voice_squelch: c.voice_squelch,
             key: Some(c.key),

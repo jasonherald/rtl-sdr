@@ -365,10 +365,10 @@ pub enum DspToUi {
         /// by setting the CTCSS row to Off. `Some(mode)` maps
         /// directly.
         ctcss: Option<CtcssMode>,
-        /// Per-channel voice-squelch mode. `None` means "don't
-        /// override" — both engine and UI keep the current value.
-        /// `Some(mode)` gets applied by the scanner retune and
-        /// reflected on the voice-squelch widget.
+        /// Per-channel voice-squelch mode. `Some(mode)` is in force
+        /// for this visit and shown on the voice-squelch widget.
+        /// `None` means "don't override": the user's own setting is
+        /// in force and shown, also after a channel that had one.
         voice_squelch: Option<VoiceSquelchMode>,
     },
     /// Scanner phase transition — UI updates the state label.

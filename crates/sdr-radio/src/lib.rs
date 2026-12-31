@@ -14,6 +14,7 @@ pub mod lrpt_decoder;
 pub mod lrpt_image;
 pub mod sstv_decoder;
 pub mod sstv_image;
+mod voice_gate;
 pub mod wefax_image;
 
 use sdr_dsp::filter::{DEEMPHASIS_TAU_EU, DEEMPHASIS_TAU_US};
@@ -22,12 +23,12 @@ use sdr_types::{Complex, DemodMode, DspError, Stereo};
 
 use af_chain::{AfChain, CtcssMode};
 use demod::{DemodConfig, Demodulator, create_demodulator};
-use sdr_dsp::voice_squelch::VoiceSquelchMode;
 
 /// Tolerance for considering two sample rates equal (skip resampling).
 const RATE_TOLERANCE: f64 = 1.0;
 use if_chain::IfChain;
 use if_switches::IfSwitches;
+use voice_gate::VoiceGate;
 
 /// Default audio output sample rate (Hz).
 const DEFAULT_AUDIO_SAMPLE_RATE: f64 = 48_000.0;
@@ -127,10 +128,10 @@ pub struct RadioModule {
     /// Persisted CTCSS detection threshold, paired with
     /// `ctcss_mode`. Same reapply-on-rebuild pattern.
     ctcss_threshold: f32,
-    /// Persisted voice-activity squelch mode (Off / Syllabic /
-    /// Snr). Reapplied to the new AF chain on mode switch the
-    /// same way CTCSS is.
-    voice_squelch_mode: VoiceSquelchMode,
+    /// Persisted voice-activity squelch (Off / Syllabic / Snr).
+    /// Reapplied to the new AF chain on mode switch the same way
+    /// CTCSS is.
+    voice_gate: VoiceGate,
     audio_sample_rate: f64,
     /// Input sample rate from the IQ frontend (Hz).
     input_sample_rate: f64,
@@ -202,7 +203,7 @@ impl RadioModule {
             notch_frequency: sdr_dsp::filter::DEFAULT_NOTCH_FREQ_HZ,
             ctcss_mode: CtcssMode::Off,
             ctcss_threshold: sdr_dsp::tone_detect::CTCSS_DEFAULT_THRESHOLD,
-            voice_squelch_mode: VoiceSquelchMode::Off,
+            voice_gate: VoiceGate::new(),
             audio_sample_rate,
             input_sample_rate: 0.0,
             input_resampler: None,
@@ -334,7 +335,7 @@ impl RadioModule {
         // speaker on WFM, we force the live AF chain to Off for
         // any non-NFM mode.
         //
-        // **Important**: we do NOT clear `self.voice_squelch_mode`
+        // **Important**: we do NOT clear `self.voice_gate`
         // here — the cached setting is preserved across the
         // mode switch. When the user returns to NFM later, the
         // cached mode is reapplied live and their tuning
@@ -350,13 +351,8 @@ impl RadioModule {
         // isn't currently live. Their cached selection is
         // preserved in the combo row as well so the roundtrip
         // is seamless.
-        let live_voice_squelch_mode = if mode == DemodMode::Nfm {
-            self.voice_squelch_mode
-        } else {
-            VoiceSquelchMode::Off
-        };
         af_chain
-            .set_voice_squelch_mode(live_voice_squelch_mode)
+            .set_voice_squelch_mode(self.voice_gate.live_in(mode))
             .map_err(|e| {
                 RadioError::ModeSwitchFailed(format!("failed to set voice squelch mode: {e}"))
             })?;
@@ -790,88 +786,6 @@ impl RadioModule {
     /// Returns the current CTCSS detection threshold.
     pub fn ctcss_threshold(&self) -> f32 {
         self.ctcss_threshold
-    }
-
-    /// Set the voice-activity squelch mode. `Off` is the default
-    /// (audio passes through unchanged). `Syllabic(threshold)` runs
-    /// a ~4 Hz envelope-modulation detector for speech-cadence
-    /// detection. `Snr(threshold_db)` runs a voice-band vs out-of-
-    /// voice-band power ratio detector. Persists across mode
-    /// changes.
-    ///
-    /// See [`sdr_dsp::voice_squelch`] for the underlying DSP.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RadioError::Dsp`] if the mode carries a non-
-    /// finite or otherwise invalid threshold.
-    pub fn set_voice_squelch_mode(&mut self, mode: VoiceSquelchMode) -> Result<(), RadioError> {
-        // Same NFM-only invariant `set_mode` enforces: cache the
-        // user's choice unconditionally, but only arm the detector
-        // live on NFM. Bookmark recall dispatches the demod mode and
-        // then the voice-squelch mode, so applying it live on WFM
-        // muted broadcast audio with the control hidden (#737).
-        //
-        // Validate first: forcing `Off` live on non-NFM would otherwise
-        // let an invalid threshold skip the DSP check, enter the cache
-        // and fail on NFM re-entry (CR round 1 on PR #790).
-        mode.validate()?;
-        let live_mode = if self.mode == DemodMode::Nfm {
-            mode
-        } else {
-            VoiceSquelchMode::Off
-        };
-        self.af_chain.set_voice_squelch_mode(live_mode)?;
-        self.voice_squelch_mode = mode;
-        Ok(())
-    }
-
-    /// Returns the current voice-squelch mode.
-    pub fn voice_squelch_mode(&self) -> VoiceSquelchMode {
-        self.voice_squelch_mode
-    }
-
-    /// Returns the voice-squelch gate state: `true` when the
-    /// detector has opened (speech-like content present) or when
-    /// the mode is `Off` (gate permanently open). `false` when
-    /// an active detector has the gate closed.
-    pub fn voice_squelch_open(&self) -> bool {
-        self.af_chain.voice_squelch_open()
-    }
-
-    /// Update the voice-squelch threshold. The interpretation of
-    /// `threshold` depends on the currently active mode: for
-    /// `Syllabic` it's a normalized envelope-ratio value
-    /// (positive, unitless), for `Snr` it's dB. No-op when the
-    /// mode is `Off`.
-    ///
-    /// Updates the persisted mode's inline threshold so
-    /// subsequent mode reloads (e.g. on `set_mode`) carry the
-    /// tuned value forward.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RadioError::Dsp`] if the threshold is non-finite
-    /// or (for syllabic) non-positive.
-    pub fn set_voice_squelch_threshold(&mut self, threshold: f32) -> Result<(), RadioError> {
-        // Build and validate the candidate cached mode FIRST: while the
-        // live chain is forced `Off` (non-NFM, #737) the AF-chain
-        // setter below is a no-op and would not reject a bad value,
-        // which would then be replayed on NFM re-entry (CR round 2 on
-        // PR #790). `Off` carries no threshold — nothing to update.
-        let candidate = match self.voice_squelch_mode {
-            VoiceSquelchMode::Off => VoiceSquelchMode::Off,
-            VoiceSquelchMode::Syllabic { .. } => VoiceSquelchMode::Syllabic { threshold },
-            VoiceSquelchMode::Snr { .. } => VoiceSquelchMode::Snr {
-                threshold_db: threshold,
-            },
-        };
-        candidate.validate()?;
-        self.af_chain.set_voice_squelch_threshold(threshold)?;
-        // Mirror the update into the cached mode so set_mode's
-        // reapply picks up the tuned value.
-        self.voice_squelch_mode = candidate;
-        Ok(())
     }
 
     /// Enable or disable WFM stereo decode.
