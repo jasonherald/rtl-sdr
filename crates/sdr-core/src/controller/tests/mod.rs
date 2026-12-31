@@ -107,9 +107,9 @@ use crate::acars_airband_lock::{ACARS_CENTER_HZ, ACARS_SOURCE_RATE_HZ, US_SIX_CH
 mod cluster;
 mod command_handlers;
 mod decoder_locks;
+mod diag_lines;
 mod frontend_vfo;
 mod lifecycle;
-mod logged;
 mod lrpt;
 mod orbcomm;
 mod rates;

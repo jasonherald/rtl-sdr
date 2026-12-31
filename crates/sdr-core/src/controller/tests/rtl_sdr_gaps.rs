@@ -5,6 +5,7 @@
 use super::*;
 use crate::messages::IqRecordingSummary;
 use sdr_types::SourceError;
+use sdr_types::log_capture::{LogLine, capture};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -230,11 +231,23 @@ fn the_next_recording_counts_from_its_own_first_block() {
     assert_eq!(blocks_in(&second), 2);
 }
 
-/// The lines of `lines` about the recording. The test engine has no
-/// audio device, and its log says so.
-fn about_the_recording(lines: Vec<String>) -> Vec<String> {
-    let about = |line: &String| line.contains("IQ recording");
-    lines.into_iter().filter(about).collect()
+/// The lines of `lines` about the recording, each as its level, message
+/// and fields. The test engine has no audio device, and its log says so.
+fn about_the_recording(lines: Vec<LogLine>) -> Vec<String> {
+    let about = |line: &LogLine| line.message.contains("IQ recording");
+    let text = |line: LogLine| {
+        let fields = line
+            .fields
+            .iter()
+            .map(|(name, value)| format!(" {name}={value}"));
+        format!(
+            "{} {}{}",
+            line.level,
+            line.message,
+            fields.collect::<String>()
+        )
+    };
+    lines.into_iter().filter(about).map(text).collect()
 }
 
 /// A reader that stays behind gets a possible gap with every transfer.
@@ -250,19 +263,19 @@ fn a_recordings_possible_gaps_are_logged_once_and_then_as_a_total() {
     let mut session = Session::playing(&[AFTER_GAP; TO_THE_FIRST_GAP + LATER]);
     let _wav = session.record("rtl-sdr-logged-gaps");
 
-    let ((), at_the_first) = logged::logged(|| session.read(TO_THE_FIRST_GAP));
+    let ((), at_the_first) = capture("warn", || session.read(TO_THE_FIRST_GAP));
     assert_eq!(
         about_the_recording(at_the_first),
-        ["WARN message=the receiver's stream may have a gap in the open IQ recording"]
+        ["WARN the receiver's stream may have a gap in the open IQ recording"]
     );
-    let ((), after_it) = logged::logged(|| session.read(LATER));
+    let ((), after_it) = capture("warn", || session.read(LATER));
     let after_it = about_the_recording(after_it);
     assert!(after_it.is_empty(), "{after_it:?}");
-    let (summary, at_the_close) = logged::logged(|| session.finish());
+    let (summary, at_the_close) = capture("warn", || session.finish());
     assert_eq!(summary, with_possible_gaps(GAPS));
     assert_eq!(
         about_the_recording(at_the_close),
-        ["WARN message=IQ recording closed with possible gaps possible_gaps=4"]
+        ["WARN IQ recording closed with possible gaps possible_gaps=4"]
     );
 }
 
@@ -271,7 +284,7 @@ fn a_recording_without_a_possible_gap_logs_no_warning() {
     const BLOCKS: usize = 3;
     let mut session = Session::playing(&[CONTINUES; BLOCKS]);
     let _wav = session.record("rtl-sdr-logged-steady");
-    let (summary, lines) = logged::logged(|| {
+    let (summary, lines) = capture("warn", || {
         session.read(BLOCKS);
         session.finish()
     });

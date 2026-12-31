@@ -3286,6 +3286,8 @@ dependencies = [
  "bytemuck",
  "serde",
  "thiserror 2.0.24",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

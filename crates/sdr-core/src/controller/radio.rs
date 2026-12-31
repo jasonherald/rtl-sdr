@@ -5,7 +5,10 @@ use super::{
     on_tune_change, orbcomm_lock_rejects_geometry_change, rebuild_vfo_echoing,
     report_rate_and_span,
 };
+use sdr_dsp::voice_squelch::VoiceSquelchMode;
+use sdr_radio::af_chain::CtcssMode;
 use sdr_types::DemodMode;
+use sdr_types::diag::{self, GateLine, GateLog, hundredths};
 
 /// The last state of the CTCSS and voice-squelch gates that the UI was told.
 pub(super) struct Gates {
@@ -23,6 +26,8 @@ pub(super) struct Gates {
     /// the user picks Syllabic or Snr and the fresh detector
     /// reports closed.
     pub(super) voice_squelch_was_open: bool,
+    tone_log: GateLog,
+    voice_log: GateLog,
 }
 
 impl Gates {
@@ -31,13 +36,80 @@ impl Gates {
         Self {
             ctcss_was_sustained: false,
             voice_squelch_was_open: true,
+            tone_log: GateLog::not_gating(),
+            voice_log: GateLog::not_gating(),
         }
     }
+}
+
+/// Log what the tone and voice gates decided, and why, if it has changed.
+fn log_gates(state: &mut DspState) {
+    let clock = state.clock;
+    let now = || tracing::enabled!(target: diag::GATE, tracing::Level::DEBUG).then(clock);
+    let gating = state.radio.ctcss_mode() != CtcssMode::Off;
+    let open = state.radio.ctcss_sustained();
+    for line in state
+        .gates
+        .tone_log
+        .observe(gating, open, now)
+        .into_iter()
+        .flatten()
+    {
+        log_tone_gate(state, line);
+    }
+    let gating = state.radio.af_chain().voice_squelch_mode().is_active();
+    let open = state.radio.voice_squelch_open();
+    for line in state
+        .gates
+        .voice_log
+        .observe(gating, open, now)
+        .into_iter()
+        .flatten()
+    {
+        log_voice_gate(state, line);
+    }
+}
+
+fn log_tone_gate(state: &DspState, (transition, suppressed): GateLine) {
+    let (mode, tone_hz) = match state.radio.ctcss_mode() {
+        CtcssMode::Off => ("off", None),
+        CtcssMode::Tone(hz) => ("tone", Some(hundredths(hz))),
+    };
+    tracing::debug!(
+        target: diag::GATE,
+        gate = "tone",
+        transition,
+        mode,
+        tone_hz,
+        threshold_ratio = hundredths(state.radio.ctcss_threshold()),
+        suppressed,
+        "gate transition"
+    );
+}
+
+fn log_voice_gate(state: &DspState, (transition, suppressed): GateLine) {
+    // The mode in force: outside NFM it is off, whatever is chosen.
+    let (mode, threshold_ratio, threshold_db) = match state.radio.af_chain().voice_squelch_mode() {
+        VoiceSquelchMode::Off => ("off", None, None),
+        VoiceSquelchMode::Syllabic { threshold } => ("syllabic", Some(threshold), None),
+        VoiceSquelchMode::Snr { threshold_db } => ("snr", None, Some(threshold_db)),
+    };
+    tracing::debug!(
+        target: diag::GATE,
+        gate = "voice",
+        transition,
+        mode,
+        threshold_ratio = threshold_ratio.map(hundredths),
+        threshold_db = threshold_db.map(hundredths),
+        suppressed,
+        "gate transition"
+    );
 }
 
 /// Publish detector edges after processing audio or changing station.
 /// A retune can close a gate before the next IQ block arrives.
 pub(super) fn publish_squelch_status(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    log_gates(state);
     let tone = state.radio.ctcss_sustained();
     if tone != state.gates.ctcss_was_sustained {
         let _ = dsp_tx.send(DspToUi::CtcssSustainedChanged(tone));
@@ -167,6 +239,7 @@ fn reset_mode_session_boundaries(
     // Mode switch rebuilds the AF chain + CTCSS
     // detector + voice squelch — edge trackers
     // must match the new closed state.
+    log_gates(state);
     state.gates.ctcss_was_sustained = false;
     // Voice squelch reset to closed in an active
     // mode; in Off mode it's still "open" so the
