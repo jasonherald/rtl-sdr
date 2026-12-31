@@ -1,7 +1,13 @@
 use super::*;
 use crate::sidebar::navigation_panel::BookmarkChange;
 use crate::sidebar::{bookmarks_panel::build_with_store, navigation_panel::BookmarkStore};
+use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use std::{cell::Cell, fs, sync::mpsc};
+
+const SNR: VoiceSquelchMode = VoiceSquelchMode::Snr { threshold_db: 6.0 };
+const SYLLABIC: VoiceSquelchMode = VoiceSquelchMode::Syllabic { threshold: 0.15 };
+const FREQUENCY_HZ: u64 = 150_000_000;
+const BANDWIDTH_HZ: f64 = 12_500.0;
 
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
@@ -108,8 +114,6 @@ fn a_bookmark_sets_the_switches_of_greyed_rows() {
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn a_profile_captured_with_the_voice_squelch_off_has_none_of_its_own() {
-    use sdr_dsp::voice_squelch::VoiceSquelchMode;
-    const SNR: VoiceSquelchMode = VoiceSquelchMode::Snr { threshold_db: 6.0 };
     adw::init().expect("GTK display");
     let panels = sidebar::build_panels();
     let radio = &panels.radio;
@@ -123,4 +127,49 @@ fn a_profile_captured_with_the_voice_squelch_off_has_none_of_its_own() {
     radio.voice_squelch_row.set_selected(index);
     radio.apply_voice_squelch_mode_ui(SNR);
     assert_eq!(captured(), Some(SNR));
+}
+
+/// Saving a bookmark again with the selector at Off takes a voice squelch
+/// of its own away, a stored Off as well as a stored mode.
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn saving_with_the_voice_squelch_off_removes_a_stored_one() {
+    adw::init().expect("GTK display");
+    let panels = sidebar::build_panels();
+    let source = &panels.source;
+    let profile = capture_tuning_profile(&panels.radio, &source.gain_row, &source.agc_row);
+    for stored in [VoiceSquelchMode::Off, SNR] {
+        let mode = sdr_types::DemodMode::Nfm;
+        let mut bookmark =
+            sidebar::navigation_panel::Bookmark::new("Net", FREQUENCY_HZ, mode, BANDWIDTH_HZ);
+        bookmark.voice_squelch_mode = Some(stored);
+        apply_profile_to_bookmark(&mut bookmark, FREQUENCY_HZ, mode, BANDWIDTH_HZ, &profile);
+        assert_eq!(bookmark.voice_squelch_mode, None, "{stored:?}");
+    }
+}
+
+/// A recall makes the bookmark's voice squelch the user's choice by itself.
+/// No row handler is wired here, so no row can report the change: that is
+/// what happens where the selector shows the recalled mode already and GTK
+/// does not notify for it.
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn a_recalled_voice_squelch_is_the_users_choice_without_a_row_reporting_it() {
+    adw::init().expect("GTK display");
+    let panels = sidebar::build_panels();
+    let config = sdr_config::ConfigManager::in_memory(&serde_json::json!({}));
+    let (tx, _rx) = mpsc::channel();
+    let state = AppState::new_shared(tx, config.into());
+    let mode = sdr_types::DemodMode::Nfm;
+    let mut bookmark =
+        sidebar::navigation_panel::Bookmark::new("Net", FREQUENCY_HZ, mode, BANDWIDTH_HZ);
+    bookmark.voice_squelch_mode = Some(SNR);
+
+    restore_bookmark_voice_squelch(&bookmark, &state, &panels.radio);
+
+    // A channel with its own setting, then one without: the selector goes
+    // back to the user's choice.
+    let voice = &state.scanner_handoff.voice;
+    assert_eq!(voice.on_channel(Some(SYLLABIC)), Some(SYLLABIC));
+    assert_eq!(voice.on_channel(None), Some(SNR));
 }
