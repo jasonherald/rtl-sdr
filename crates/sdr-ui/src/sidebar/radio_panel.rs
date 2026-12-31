@@ -207,6 +207,8 @@ pub struct RadioPanel {
     pub squelch_level_row: adw::SpinRow,
     /// Auto-squelch toggle (noise floor tracking).
     pub auto_squelch_row: adw::SwitchRow,
+    /// The lock and the note on the squelch rows, shared between clones.
+    squelch_state: Rc<availability::SquelchRowState>,
     /// De-emphasis filter selector.
     pub deemphasis_row: adw::ComboRow,
     /// Noise blanker toggle.
@@ -308,6 +310,7 @@ const MEGAMETRE_ROUND_KM: f64 = 10.0;
 /// literal `1_000.0` with `KM_THRESHOLD_M`.
 const METRES_PER_KM: f64 = 1_000.0;
 
+mod availability;
 mod build;
 mod distance;
 mod modes;

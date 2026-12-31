@@ -72,25 +72,13 @@ fn apply_agc_gain_mutex(gain: &adw::SpinRow, locked: bool, airspy: bool) {
 /// time" the moment they enable AGC while squelch is on.
 ///
 /// Same UX pattern as `apply_agc_gain_mutex`: gray the rows,
-/// set a subtitle on the first row explaining why, restore
-/// sensitivity when hardware AGC turns off. Both mutexes share the
+/// set a subtitle on the first row explaining why, lift the lock
+/// when hardware AGC turns off. The panel keeps this lock apart
+/// from its note on the mode (#1243). Both mutexes share the
 /// `AGC_MUTEX_SUBTITLE` string so the explanation reads
 /// identically across the panel.
-pub(super) fn apply_agc_squelch_mutex(
-    squelch_enabled_row: &adw::SwitchRow,
-    squelch_level_row: &adw::SpinRow,
-    auto_squelch_row: &adw::SwitchRow,
-    locked: bool,
-) {
-    squelch_enabled_row.set_sensitive(!locked);
-    squelch_level_row.set_sensitive(!locked);
-    auto_squelch_row.set_sensitive(!locked);
-    // Only one subtitle — the squelch-enabled row is the
-    // "header" of this group in the Radio panel, so that's
-    // where the explanation lands. The other two rows stay
-    // grayed without extra text to avoid repeating the
-    // message three times in a row.
-    squelch_enabled_row.set_subtitle(if locked { AGC_MUTEX_SUBTITLE } else { "" });
+fn apply_agc_squelch_mutex(radio: &sidebar::RadioPanel, locked: bool) {
+    radio.set_squelch_lock(locked.then_some(AGC_MUTEX_SUBTITLE));
 }
 
 const AGC_SUBTITLE: &str = "Automatic gain control";
@@ -108,7 +96,6 @@ pub(in crate::window::source) fn wire_gain_and_agc_rows(
     });
 
     let source = &panels.source;
-    let radio = &panels.radio;
     select_source(
         state,
         &source.gain_row,
@@ -118,9 +105,7 @@ pub(in crate::window::source) fn wire_gain_and_agc_rows(
     if let Some(mode) = panel::agc_type_from_selected(source.agc_row.selected()) {
         apply_agc_mutexes(
             &source.gain_row,
-            &radio.squelch_enabled_row,
-            &radio.squelch_level_row,
-            &radio.auto_squelch_row,
+            &panels.radio,
             agc_locks(mode),
             state.gain.airspy.get(),
         );
@@ -131,7 +116,6 @@ pub(in crate::window::source) fn wire_gain_and_agc_rows(
 
 fn connect_gain_edits(panels: &SidebarPanels, state: &Rc<AppState>) {
     let source = &panels.source;
-    let radio = &panels.radio;
     let gain_state = Rc::clone(state);
     let agc = source.agc_row.downgrade();
     source.gain_row.connect_value_notify(move |row| {
@@ -144,15 +128,13 @@ fn connect_gain_edits(panels: &SidebarPanels, state: &Rc<AppState>) {
 
     let state = Rc::clone(state);
     let gain = source.gain_row.clone();
-    let enabled = radio.squelch_enabled_row.clone();
-    let level = radio.squelch_level_row.clone();
-    let auto = radio.auto_squelch_row.clone();
+    let radio = panels.radio.clone();
     source.agc_row.connect_selected_notify(move |row| {
         let Some(mode) = panel::agc_type_from_selected(row.selected()) else {
             return;
         };
         let airspy = state.gain.airspy.get();
-        apply_agc_mutexes(&gain, &enabled, &level, &auto, agc_locks(mode), airspy);
+        apply_agc_mutexes(&gain, &radio, agc_locks(mode), airspy);
         if state.gain.refreshing.get() {
             return;
         }
@@ -328,19 +310,12 @@ fn agc_flags(agc_type: sidebar::source_panel::AgcType) -> (bool, bool) {
 /// initial selection and subsequent updates.
 fn apply_agc_mutexes(
     gain_row: &adw::SpinRow,
-    squelch_enabled_row: &adw::SwitchRow,
-    squelch_level_row: &adw::SpinRow,
-    auto_squelch_row: &adw::SwitchRow,
+    radio: &sidebar::RadioPanel,
     locks: AgcLocks,
     airspy: bool,
 ) {
     apply_agc_gain_mutex(gain_row, locks.gain, airspy);
-    apply_agc_squelch_mutex(
-        squelch_enabled_row,
-        squelch_level_row,
-        auto_squelch_row,
-        locks.squelch,
-    );
+    apply_agc_squelch_mutex(radio, locks.squelch);
 }
 
 #[cfg(test)]

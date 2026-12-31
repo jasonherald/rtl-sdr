@@ -626,13 +626,12 @@ impl RadioModule {
         self.if_chain.set_squelch_enabled(enabled && allowed);
     }
 
-    /// Enable or disable the noise blanker. The setting is remembered, and
-    /// comes back after a mode that does not allow it. Unlike the other
-    /// switches it also acts at once in such a mode, until the next mode
-    /// change, as it always has: its row is shown in every mode (#1243).
+    /// Enable or disable the noise blanker, remembered like the manual
+    /// squelch.
     pub fn set_nb_enabled(&mut self, enabled: bool) {
         self.if_switches.nb = enabled;
-        self.if_chain.set_nb_enabled(enabled);
+        let allowed = self.demod.config().nb_allowed;
+        self.if_chain.set_nb_enabled(enabled && allowed);
     }
 
     /// Enable or disable the FM IF noise reduction, remembered like the

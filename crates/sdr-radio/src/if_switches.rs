@@ -6,9 +6,8 @@ use crate::if_chain::IfChain;
 /// The caller's last setting of each IF switch that not every mode allows.
 /// The IF chain gets `setting && allowed` on every mode change, so a switch
 /// comes back by itself after a mode that does not allow it (#1240, #1242).
-/// The setters of the squelches and the FM IF noise reduction apply the same
-/// rule, so those never act in such a mode. The noise blanker's setter does
-/// not (#1243).
+/// The setters apply the same rule, so a switch never acts in such a mode
+/// (#1243).
 #[derive(Default)]
 pub(crate) struct IfSwitches {
     pub(crate) squelch: SquelchSwitches,

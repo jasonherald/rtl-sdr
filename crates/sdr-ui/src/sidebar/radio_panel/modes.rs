@@ -49,11 +49,13 @@ impl DemodVisibility {
 }
 
 impl RadioPanel {
-    /// Update mode-specific control visibility for the given demod mode.
+    /// Update mode-specific control visibility for the given demod mode, and
+    /// show which switches the mode does not use.
     ///
     /// Centralizes FM/WFM visibility policy so startup and mode-switch
     /// handlers stay in sync.
     pub fn apply_demod_visibility(&self, mode: sdr_types::DemodMode) {
+        self.apply_mode_availability(mode);
         let policy = DemodVisibility::for_mode(mode);
         let is_fm = policy.fm_controls;
         // De-emphasis group: hide the whole section on AM / SSB /

@@ -3,6 +3,7 @@
 // submodule; the consts stay at the panel root.
 use super::MAX_MEANINGFUL_DISTANCE_M;
 use super::distance::DistanceDisplay;
+use libadwaita::{self as adw, prelude::*};
 
 /// Compile-time validation that bandwidth constants are consistent.
 const _: () = {
@@ -229,5 +230,58 @@ fn demod_visibility_policy_per_mode() {
             !v.fm_controls && !v.stereo && !v.ctcss,
             "{mode:?} must hide all FM-specific controls"
         );
+    }
+}
+
+// ─── What the mode does to the rows (#1243) ───────────────
+
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn the_noise_blanker_rows_are_greyed_out_in_a_mode_that_does_not_allow_it() {
+    use sdr_types::DemodMode::{Am, Nfm};
+    const REASON: &str = "Not available in this mode";
+    adw::init().expect("GTK display");
+    let panel = super::build_radio_panel();
+    let (switch, level) = (&panel.noise_blanker_row, &panel.nb_level_row);
+    for on in [true, false] {
+        switch.set_active(on);
+        for (mode, usable) in [(Nfm, false), (Am, true), (Nfm, false)] {
+            panel.apply_demod_visibility(mode);
+            assert_eq!(switch.is_sensitive(), usable, "switch in {mode:?}");
+            assert_eq!(level.is_sensitive(), usable, "level in {mode:?}");
+            let caption = if usable { "" } else { REASON };
+            assert_eq!(switch.subtitle().unwrap_or_default(), caption, "{mode:?}");
+            assert_eq!(switch.is_active(), on, "state in {mode:?}");
+        }
+    }
+}
+
+/// A cluster scan or a Range Search gates its own channels by these rows,
+/// whatever the mode of the main receiver.
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn a_mode_without_squelch_leaves_the_squelch_rows_usable_and_notes_it() {
+    use sdr_types::DemodMode::{Cw, Nfm};
+    const NOTE: &str = "Not used in this mode · setting kept";
+    adw::init().expect("GTK display");
+    let panel = super::build_radio_panel();
+    let (manual, auto) = (&panel.squelch_enabled_row, &panel.auto_squelch_row);
+    for on in [true, false] {
+        manual.set_active(on);
+        auto.set_active(on);
+        for (mode, note) in [(Cw, NOTE), (Nfm, ""), (Cw, NOTE)] {
+            panel.apply_demod_visibility(mode);
+            assert!(manual.is_sensitive(), "squelch in {mode:?}");
+            assert!(auto.is_sensitive(), "auto-squelch in {mode:?}");
+            assert!(panel.squelch_level_row.is_sensitive(), "level in {mode:?}");
+            assert_eq!(manual.subtitle().unwrap_or_default(), note, "{mode:?}");
+            assert_eq!((manual.is_active(), auto.is_active()), (on, on), "{mode:?}");
+        }
     }
 }

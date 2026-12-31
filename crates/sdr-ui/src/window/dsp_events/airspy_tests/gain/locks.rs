@@ -135,3 +135,37 @@ fn a_source_switch_applies_the_lock_of_the_receiver_it_selects() {
     assert_eq!(ctx.agc_row.selected(), panel::AGC_TYPE_HARDWARE_IDX);
     assert_rows(&ctx, &panels, true, "Linearity step");
 }
+
+/// The AGC lock alone greys the squelch rows. A mode without squelch adds a
+/// note, which gives way to the reason of the lock and comes back after it.
+#[gtk4::test]
+#[cfg_attr(
+    not(feature = "gtk-tests"),
+    ignore = "requires a GTK display and sdr-ui/gtk-tests"
+)]
+fn the_agc_lock_greys_the_squelch_rows_and_the_mode_only_adds_a_note() {
+    use sdr_types::DemodMode::{Cw, Nfm};
+    const NOTE: &str = "Not used in this mode · setting kept";
+    let (ctx, panels, _rx) = setup(Some(AgcType::Off));
+    let radio = &panels.radio;
+    let assert_squelch = |usable: bool, caption: &str| {
+        assert_eq!(radio.squelch_enabled_row.is_sensitive(), usable);
+        assert_eq!(radio.squelch_level_row.is_sensitive(), usable);
+        assert_eq!(radio.auto_squelch_row.is_sensitive(), usable);
+        let shown = radio.squelch_enabled_row.subtitle().unwrap_or_default();
+        assert_eq!(shown, caption);
+    };
+    for (mode, note) in [(Cw, NOTE), (Nfm, ""), (Cw, NOTE)] {
+        radio.apply_demod_visibility(mode);
+        assert_squelch(true, note);
+        ctx.agc_row.set_selected(panel::AGC_TYPE_HARDWARE_IDX);
+        assert_squelch(false, REASON);
+        // A mode change under the lock does not lift it.
+        for under_lock in [Nfm, Cw, mode] {
+            radio.apply_demod_visibility(under_lock);
+            assert_squelch(false, REASON);
+        }
+        ctx.agc_row.set_selected(panel::AGC_TYPE_OFF_IDX);
+        assert_squelch(true, note);
+    }
+}

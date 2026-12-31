@@ -219,6 +219,16 @@ pub fn squelch_allowed_for_mode(mode: sdr_types::DemodMode) -> Result<bool, DspE
     Ok(create_demodulator(mode)?.config().squelch_allowed)
 }
 
+/// Whether the given mode allows the noise blanker. Companion to
+/// [`max_bandwidth_for_mode`], with the same caveats.
+///
+/// # Errors
+///
+/// See [`max_bandwidth_for_mode`].
+pub fn nb_allowed_for_mode(mode: sdr_types::DemodMode) -> Result<bool, DspError> {
+    Ok(create_demodulator(mode)?.config().nb_allowed)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -310,6 +320,18 @@ mod tests {
                 "{mode:?}: max_bandwidth_for_mode {max} != DemodConfig {}",
                 cfg.max_bandwidth,
             );
+        }
+    }
+
+    #[test]
+    fn nb_allowed_for_mode_pins_known_values() {
+        for (mode, allowed) in [
+            (DemodMode::Am, true),
+            (DemodMode::Dsb, true),
+            (DemodMode::Nfm, false),
+            (DemodMode::Cw, false),
+        ] {
+            assert_eq!(nb_allowed_for_mode(mode).unwrap(), allowed, "{mode:?}");
         }
     }
 

@@ -280,6 +280,12 @@ The **AGC** row next to it has three choices:
   disables **Gain**, **Squelch**, **Squelch Level** and
   **Auto Squelch** while it is on.
 
+The demod mode matters to two of the Radio panel's rows as well.
+**Noise Blanker** is greyed out in modes that do not allow it, such as
+NFM and WFM. In a mode without squelch, such as CW, **Squelch** stays
+usable but says that the mode does not use it and that your setting is
+kept.
+
 ---
 
 ## SNR and the noise floor
