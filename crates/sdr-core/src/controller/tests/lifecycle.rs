@@ -137,3 +137,66 @@ fn enabling_scanner_without_squelch_warns() {
         "unexpected error: {events:?}"
     );
 }
+
+/// #1242 — the squelch the user has on comes back with the first channel
+/// that allows it, so a receiver that sits in CW is no reason to warn.
+#[test]
+fn enabling_scanner_in_a_mode_without_squelch_warns_only_when_the_user_has_it_off() {
+    for (manual, auto, warns) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
+        let mut state = DspState::new(dsp_tx.clone()).unwrap();
+        for cmd in [
+            UiToDsp::SetSquelchEnabled(manual),
+            UiToDsp::SetAutoSquelch(auto),
+            UiToDsp::SetDemodMode(sdr_types::DemodMode::Cw),
+        ] {
+            handle_command(&mut state, &dsp_tx, cmd);
+        }
+        let _ = drain(&dsp_rx);
+        handle_command(&mut state, &dsp_tx, UiToDsp::SetScannerEnabled(true));
+        let warned = drain(&dsp_rx)
+            .iter()
+            .any(|e| matches!(e, DspToUi::Error(text) if text.contains("squelch")));
+        assert_eq!(warned, warns, "manual {manual}, auto {auto}");
+    }
+}
+
+/// With a squelch on, a scan still finds nothing to stop on when no channel
+/// it visits has a mode with squelch.
+#[test]
+fn enabling_scanner_warns_when_no_channel_has_a_mode_with_squelch() {
+    use sdr_types::DemodMode::{Cw, Dsb, Nfm};
+    const DWELL_MS: u32 = 500;
+    for (modes, locked_out, warns) in [
+        ([Cw, Dsb], None, true),
+        ([Cw, Nfm], None, false),
+        ([Cw, Nfm], Some(1), true),
+    ] {
+        let (dsp_tx, dsp_rx) = mpsc::channel::<DspToUi>();
+        let mut state = DspState::new(dsp_tx.clone()).unwrap();
+        let mut channels = command_handlers::lrpt_scanner_channels(DWELL_MS);
+        for (channel, mode) in channels.iter_mut().zip(modes) {
+            channel.demod_mode = mode;
+        }
+        let locked = locked_out.map(|i: usize| channels[i].key.clone());
+        handle_command(&mut state, &dsp_tx, UiToDsp::SetSquelchEnabled(true));
+        handle_command(
+            &mut state,
+            &dsp_tx,
+            UiToDsp::UpdateScannerChannels(channels.to_vec()),
+        );
+        if let Some(key) = locked {
+            handle_command(&mut state, &dsp_tx, UiToDsp::LockoutScannerChannel(key));
+        }
+        let _ = drain(&dsp_rx);
+        handle_command(&mut state, &dsp_tx, UiToDsp::SetScannerEnabled(true));
+        let warned = drain(&dsp_rx)
+            .iter()
+            .any(|e| matches!(e, DspToUi::Error(text) if text.contains("squelch")));
+        assert_eq!(warned, warns, "{modes:?}, locked out {locked_out:?}");
+    }
+}

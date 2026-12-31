@@ -344,13 +344,13 @@ pub(super) fn handle_set_deemphasis(
 /// Handle `UiToDsp::SetNbEnabled`.
 pub(super) fn handle_set_nb_enabled(state: &mut DspState, enabled: bool) {
     tracing::debug!(enabled, "set noise blanker");
-    state.radio.if_chain_mut().set_nb_enabled(enabled);
+    state.radio.set_nb_enabled(enabled);
 }
 
 /// Handle `UiToDsp::SetFmIfNrEnabled`.
 pub(super) fn handle_set_fm_if_nr_enabled(state: &mut DspState, enabled: bool) {
     tracing::debug!(enabled, "set FM IF NR");
-    state.radio.if_chain_mut().set_fm_if_nr_enabled(enabled);
+    state.radio.set_fm_if_nr_enabled(enabled);
 }
 
 /// Handle `UiToDsp::SetNbLevel`.

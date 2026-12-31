@@ -209,6 +209,16 @@ pub fn min_bandwidth_for_mode(mode: sdr_types::DemodMode) -> Result<f64, DspErro
     Ok(create_demodulator(mode)?.config().min_bandwidth)
 }
 
+/// Whether the given mode allows squelch, manual or auto. Companion to
+/// [`max_bandwidth_for_mode`], with the same caveats.
+///
+/// # Errors
+///
+/// See [`max_bandwidth_for_mode`].
+pub fn squelch_allowed_for_mode(mode: sdr_types::DemodMode) -> Result<bool, DspError> {
+    Ok(create_demodulator(mode)?.config().squelch_allowed)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

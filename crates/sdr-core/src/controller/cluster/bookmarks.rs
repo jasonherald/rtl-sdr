@@ -169,7 +169,7 @@ fn try_start(
                 keys,
                 priority,
                 restarting: false,
-                dwell_only: !state.radio.if_chain().squelch_active(),
+                dwell_only: !state.radio.any_squelch_preference(),
             };
             super::begin(state, tx, rotation, events, None, true);
         }

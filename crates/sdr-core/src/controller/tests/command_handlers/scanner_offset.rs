@@ -337,3 +337,25 @@ fn lrpt_scanner_stops_on_lost_rtl_tune_without_publishing_the_failed_hop() {
         DspToUi::ScannerActiveChannelChanged { key: Some(_), .. }
     )));
 }
+
+/// #1240 — a hop sets the channel's mode and never sends the squelch, and a
+/// squelch that is off reports no carrier to the scanner.
+#[test]
+fn a_scan_hop_through_a_mode_without_squelch_keeps_the_squelch_for_the_next_channel() {
+    let (mut state, _) = start_scan(SourceType::Airspy, DemodMode::Nfm, 0.0, false);
+    let (tx, _rx) = mpsc::channel();
+    handle_command(&mut state, &tx, UiToDsp::SetSquelchEnabled(true));
+    for channel in lrpt_scanner_channels(500) {
+        let squelch_allowed = channel.demod_mode == DemodMode::Nfm;
+        let hop = sdr_scanner::ScannerCommand::Retune {
+            freq_hz: channel.key.frequency_hz,
+            demod_mode: channel.demod_mode,
+            bandwidth: channel.bandwidth,
+            ctcss: None,
+            voice_squelch: None,
+        };
+        apply_scanner_commands(&mut state, &tx, vec![hop]);
+        assert_eq!(state.radio.current_mode(), channel.demod_mode);
+        assert_eq!(state.radio.if_chain().squelch_active(), squelch_allowed);
+    }
+}

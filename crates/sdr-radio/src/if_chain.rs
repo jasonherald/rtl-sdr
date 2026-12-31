@@ -161,6 +161,12 @@ impl IfChain {
         self.squelch.diagnostic_snapshot().level_db
     }
 
+    /// The tracker state behind the gate.
+    #[cfg(test)]
+    pub(crate) fn squelch_diagnostic(&self) -> sdr_dsp::noise::PowerSquelchDiagnostic {
+        self.squelch.diagnostic_snapshot()
+    }
+
     /// Set the squelch threshold in dB.
     pub fn set_squelch_level(&mut self, db: f32) {
         self.squelch.set_level(db);

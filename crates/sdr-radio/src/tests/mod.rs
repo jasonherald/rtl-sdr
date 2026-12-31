@@ -105,5 +105,6 @@ fn peak(s: &[Stereo]) -> f32 {
 // reconstruct-the-AF-chain-on-set_mode code path.
 
 mod ctcss_voice_squelch;
+mod mode_switches;
 mod modes;
 mod squelch;
