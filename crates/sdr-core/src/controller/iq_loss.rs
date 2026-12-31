@@ -69,6 +69,11 @@ impl Status {
         })
     }
 
+    /// What the session has lost so far, for a receiver that counts it.
+    pub fn total(&self, current: Option<IqLossSnapshot>) -> Option<IqLoss> {
+        self.session(current).map(IqLossSnapshot::total)
+    }
+
     /// Call for a receiver that has stopped and that another replaces in
     /// this session, with its final count. The exact total is reported.
     pub fn carry(
@@ -127,10 +132,9 @@ impl Status {
         now: Instant,
     ) {
         self.sampled = Some(now);
-        let Some(snapshot) = self.session(current) else {
+        let Some(lost) = self.total(current) else {
             return;
         };
-        let lost = snapshot.total();
         if lost == self.last {
             return;
         }

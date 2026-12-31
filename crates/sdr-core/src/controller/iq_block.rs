@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use super::{
     Complex, DEFAULT_FFT_SIZE, DIAG_LOG_INTERVAL, DspState, DspToUi, IQ_READ_PAIRS,
     ORBCOMM_STATS_INTERVAL, ReadOutcome, SOURCE_READ_WAIT, SharedFftBuffer, SourceType, Stereo,
-    VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, bias, cluster, iq_loss,
+    VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, bias, cluster, health, iq_loss,
     lrpt_decode_tap, mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state, radio,
     recording_write_error_message, scanner, scanner_carrier_present, sstv_decode_tap, stop_source,
     transcription, wefax_decode_tap,
@@ -91,7 +91,7 @@ pub(super) fn process_iq_block(
     let IqBlock {
         count: iq_count,
         loss,
-        ..
+        segment,
     } = block;
     if !cluster::accept_read(state, dsp_tx, loss.map(|snapshot| snapshot.read)) {
         return;
@@ -102,14 +102,21 @@ pub(super) fn process_iq_block(
     };
     if state.scan.cluster.is_some() {
         // The cluster path consumes full-width IQ and owns this
-        // interval exclusively, including all silent probes.
+        // interval exclusively, including all silent probes. It can move
+        // the receiver, so the health line comes first.
+        health::observe(state, iq_count, loss, segment);
         cluster::process(state, dsp_tx, processed_count);
         return;
     }
     // A block the VFO could not translate ends here, before the scanner
     // counts it. A demodulator error does not: the tick still runs.
-    if processed_count > 0 && demodulate(state, dsp_tx, processed_count).is_break() {
-        return;
+    if processed_count > 0 {
+        if demodulate(state, dsp_tx, processed_count).is_break() {
+            return;
+        }
+        // Now the squelch has measured this block too, and the scanner has
+        // not left its channel yet.
+        health::observe(state, iq_count, loss, segment);
     }
     scanner::sample_tick(state, dsp_tx, iq_count);
 }

@@ -19,7 +19,7 @@ pub(super) fn bookmark(offset: i32) -> ScannerChannel {
 }
 
 impl Rig {
-    fn bookmarks(&mut self, channels: Vec<ScannerChannel>) {
+    pub(super) fn bookmarks(&mut self, channels: Vec<ScannerChannel>) {
         self.command(UiToDsp::UpdateScannerChannels(channels));
         self.command(UiToDsp::StartBookmarkCluster {
             source_id: self.state.source_id,
