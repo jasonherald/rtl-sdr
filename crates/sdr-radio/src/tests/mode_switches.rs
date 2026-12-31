@@ -94,6 +94,21 @@ fn a_switch_that_is_off_stays_off_across_modes() {
     }
 }
 
+/// A second mode that allows each switch, in the order of [`SWITCHES`].
+const ALSO_ALLOWED: [DemodMode; 4] = [DemodMode::Am, DemodMode::Am, DemodMode::Usb, DemodMode::Wfm];
+
+#[test]
+fn a_switch_that_is_on_stays_on_between_modes_that_allow_it() {
+    for (switch, other) in SWITCHES.iter().zip(ALSO_ALLOWED) {
+        let mut radio = radio_in(switch.allowed);
+        (switch.set)(&mut radio, true);
+        for mode in [other, switch.allowed] {
+            enter(&mut radio, mode);
+            assert!((switch.live)(&radio), "{} in {mode:?}", switch.name);
+        }
+    }
+}
+
 /// The noise blanker's row is shown in every mode, and switching it on has
 /// always acted at once, until the next mode change. That stays until its
 /// rule is decided (#1243).

@@ -928,8 +928,9 @@ impl RadioModule {
     }
 
     /// Get a mutable reference to the IF chain for direct configuration.
-    /// The next mode switch overwrites a squelch, noise blanker, FM IF noise
-    /// reduction or software AGC switched here: use the setters of this type.
+    /// Its squelch, auto-squelch, noise blanker, FM IF noise reduction and
+    /// software AGC switches cannot be reached from another crate here: the
+    /// next mode change would overwrite them. Use the setters of this type.
     pub fn if_chain_mut(&mut self) -> &mut IfChain {
         &mut self.if_chain
     }
