@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use sdr_types::{Complex, DspError};
 
+mod diagnostic;
+pub use diagnostic::PowerSquelchDiagnostic;
+
 /// Exponential moving average alpha for noise floor tracking.
 ///
 /// Small values track slowly, avoiding false adaptation to transient signals.
@@ -365,6 +368,8 @@ pub struct PowerSquelch {
     /// `diagnostic_snapshot` for issue #348 investigation; no
     /// behavioral effect.
     last_measured_db: f32,
+    /// The threshold that the last measured block was compared with.
+    last_threshold_db: f32,
     /// Zero the block while the gate is closed (SDR++ behaviour,
     /// the default). `false` keeps tracking the gate but passes the
     /// block through so a downstream stage can keep an ungated copy
@@ -385,6 +390,7 @@ impl PowerSquelch {
             settle_count: 0,
             calibration: NoiseCalibration::new(),
             last_measured_db: NOISE_FLOOR_INITIAL_DB,
+            last_threshold_db: level_db,
             mute_closed: true,
         }
     }
@@ -537,7 +543,7 @@ impl PowerSquelch {
         let measured_db = 20.0 * mean_amplitude.max(f32::MIN_POSITIVE).log10();
         self.last_measured_db = measured_db;
 
-        let threshold_db = if self.auto_squelch {
+        self.last_threshold_db = if self.auto_squelch {
             // During the initial settling period, use a fast alpha so the
             // noise floor converges quickly from the default initial value.
             // After settling, use the slow alpha and only update when the
@@ -592,9 +598,9 @@ impl PowerSquelch {
             self.level_db
         };
 
-        if measured_db >= threshold_db || !self.mute_closed {
+        if measured_db >= self.last_threshold_db || !self.mute_closed {
             output[..input.len()].copy_from_slice(input);
-            self.open = measured_db >= threshold_db;
+            self.open = measured_db >= self.last_threshold_db;
         } else {
             // Hard-zero the IQ on closed state — FM discriminators
             // are amplitude-invariant (they read atan2 of the phase
@@ -624,21 +630,9 @@ impl PowerSquelch {
             settle_count: self.settle_count,
             level_db: self.level_db,
             last_measured_db: self.last_measured_db,
+            last_threshold_db: self.last_threshold_db,
         }
     }
-}
-
-/// Snapshot of [`PowerSquelch`] internals for diagnostic logging
-/// by higher-level crates that already depend on `tracing`.
-/// Never correlated with audio content — just gate state.
-#[derive(Debug, Clone, Copy)]
-pub struct PowerSquelchDiagnostic {
-    pub auto_squelch: bool,
-    pub open: bool,
-    pub noise_floor_db: f32,
-    pub settle_count: u32,
-    pub level_db: f32,
-    pub last_measured_db: f32,
 }
 
 /// Noise blanker — attenuates impulse noise spikes.

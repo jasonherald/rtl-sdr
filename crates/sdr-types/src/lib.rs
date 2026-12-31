@@ -2,8 +2,11 @@
 
 mod complex;
 mod constants;
+pub mod diag;
 mod enums;
 mod error;
+#[cfg(any(test, feature = "test-support"))]
+pub mod log_capture;
 pub mod range;
 mod rtl_tcp_connection_state;
 mod satellite_overrides;

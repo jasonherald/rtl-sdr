@@ -64,6 +64,7 @@ tempfile.workspace = true
 sdr-sink-audio = { workspace = true, features = ["pipewire"] }
 
 [dev-dependencies]
+sdr-types = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }
 
 [lints]

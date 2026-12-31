@@ -1,5 +1,7 @@
 use super::*;
 
+mod gate_lines;
+
 #[test]
 fn test_if_chain_passthrough_when_disabled() {
     let mut chain = IfChain::new().unwrap();

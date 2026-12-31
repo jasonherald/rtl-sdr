@@ -5,7 +5,12 @@
 
 use sdr_dsp::loops::Agc;
 use sdr_dsp::noise::{FmIfNoiseReduction, NoiseBlanker, PowerSquelch};
+use sdr_types::diag::{self, GateLine, GateLog, hundredths};
 use sdr_types::{Complex, DspError};
+use std::time::Instant;
+
+/// Reads the time for the limit on gate lines. A test supplies its own.
+type Clock = fn() -> Instant;
 
 /// Default noise blanker tracking rate.
 const NB_DEFAULT_RATE: f32 = 0.05;
@@ -71,6 +76,8 @@ pub struct IfChain {
     nb_enabled: bool,
     squelch: PowerSquelch,
     squelch_enabled: bool,
+    gate_log: GateLog,
+    clock: Clock,
     /// Software IF AGC — normalizes IQ amplitude on the DSP side
     /// so downstream demod sees a level-consistent signal regardless
     /// of RF input strength. Independent of the tuner's hardware
@@ -108,6 +115,8 @@ impl IfChain {
             nb_enabled: false,
             squelch: PowerSquelch::new(SQUELCH_DEFAULT_LEVEL_DB),
             squelch_enabled: false,
+            gate_log: GateLog::set_up_before_use(),
+            clock: Instant::now,
             software_agc,
             software_agc_enabled: false,
             fm_if_nr: FmIfNoiseReduction::new()?,
@@ -268,6 +277,42 @@ impl IfChain {
         }
     }
 
+    /// Log what the power squelch decided, and why, if this block changed it.
+    fn log_gate(&mut self) {
+        let clock = self.clock;
+        let now = || tracing::enabled!(target: diag::GATE, tracing::Level::DEBUG).then(clock);
+        let gating = self.squelch_active();
+        let lines = self.gate_log.observe(gating, self.squelch.is_open(), now);
+        for line in lines.into_iter().flatten() {
+            self.write_gate_line(line);
+        }
+    }
+
+    fn write_gate_line(&self, (transition, suppressed): GateLine) {
+        let gate = self.squelch.diagnostic_snapshot();
+        let gating = self.squelch_active();
+        let auto = gate.auto_squelch;
+        let mode = match (gating, auto) {
+            (false, _) => "off",
+            (true, true) => "auto",
+            (true, false) => "manual",
+        };
+        tracing::debug!(
+            target: diag::GATE,
+            gate = "power",
+            transition,
+            mode,
+            // Without a gate no block is measured. The threshold is the last
+            // one that was in force.
+            measured_db = gating.then(|| hundredths(gate.last_measured_db)),
+            threshold_db = hundredths(gate.last_threshold_db),
+            noise_floor_db = auto.then(|| hundredths(gate.noise_floor_db)),
+            settle_count = auto.then_some(gate.settle_count),
+            suppressed,
+            "gate transition"
+        );
+    }
+
     /// Process complex IF samples through the enabled chain stages.
     ///
     /// Processing order: noise blanker -> squelch -> software AGC ->
@@ -293,6 +338,7 @@ impl IfChain {
         let any_enabled =
             self.nb_enabled || squelch_active || self.software_agc_enabled || self.fm_if_nr_enabled;
         if !any_enabled {
+            self.log_gate();
             output[..input.len()].copy_from_slice(input);
             return Ok(input.len());
         }
@@ -318,14 +364,6 @@ impl IfChain {
 
         // Stage 2: Squelch (manual or auto)
         if squelch_active {
-            // Snapshot before processing so we can log
-            // open↔closed transitions when auto-squelch is
-            // active — rare (once per voice burst) and useful
-            // for diagnosing gate behavior in the field
-            // (e.g. issue #348). The snapshot is cheap and
-            // gated on `auto_squelch` so manual-only paths pay
-            // nothing.
-            let pre_snapshot = self.squelch.diagnostic_snapshot();
             if current_is_a {
                 self.squelch
                     .process(&self.buf_a[..n], &mut self.buf_b[..n])?;
@@ -334,18 +372,8 @@ impl IfChain {
                     .process(&self.buf_b[..n], &mut self.buf_a[..n])?;
             }
             current_is_a = !current_is_a;
-
-            if pre_snapshot.auto_squelch && pre_snapshot.open != self.squelch.is_open() {
-                let post = self.squelch.diagnostic_snapshot();
-                tracing::debug!(
-                    transition = if post.open { "open" } else { "closed" },
-                    measured_db = post.last_measured_db,
-                    noise_floor_db = post.noise_floor_db,
-                    settle_count = post.settle_count,
-                    "auto-squelch gate transition"
-                );
-            }
         }
+        self.log_gate();
 
         // Stage 3: Software IF AGC. Runs AFTER squelch so the
         // squelch threshold reads a non-normalized amplitude and

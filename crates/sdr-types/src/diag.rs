@@ -1,0 +1,204 @@
+//! What the diagnostic log lines share: their targets, their limit, and
+//! when a squelch gate gets one.
+//!
+//! Every target starts with `diag`, which no crate's name does, so
+//! `RUST_LOG=info,diag=debug` adds these lines and no others.
+
+use std::time::{Duration, Instant};
+
+/// A squelch gate opens or closes, or starts or stops gating.
+pub const GATE: &str = "diag::gate";
+
+/// The receiver's level, gate and losses while it plays.
+pub const HEALTH: &str = "diag::health";
+
+/// The most lines that one gate writes in one window of a [`RateLimit`].
+/// Two windows can meet, so nearly twice as many can come close together.
+pub const MAX_GATE_LINES_PER_WINDOW: u32 = 5;
+
+/// The length of a [`RateLimit`]'s window.
+const LIMIT_WINDOW: Duration = Duration::from_secs(1);
+
+/// A value for a log line, to two decimals. An `f32` would otherwise be
+/// written with the digits of its nearest `f64`.
+#[must_use]
+pub fn hundredths(value: f32) -> f64 {
+    const STEPS: f64 = 100.0;
+    (f64::from(value) * STEPS).round() / STEPS
+}
+
+/// The `transition` and `suppressed` of a gate line.
+pub type GateLine = (&'static str, u64);
+
+/// Decides when a squelch gate gets a line.
+///
+/// - `gating_on`, `gating_off`: the gate starts or stops gating. A gate that
+///   does not gate lets everything through.
+/// - `open`, `closed`: an edge of a gate that gates. A gate that has had no
+///   edge is closed.
+/// - `still_open`, `still_closed`, or `gating_off` again: the state after
+///   lines were suppressed, once their window is over.
+#[derive(Debug)]
+pub struct GateLog {
+    /// `None` before the first block of a gate that starts silently.
+    gating: Option<bool>,
+    open: bool,
+    limit: RateLimit,
+}
+
+impl GateLog {
+    /// For a gate that does not gate yet: the first block of one that does
+    /// is a `gating_on`.
+    #[must_use]
+    pub const fn not_gating() -> Self {
+        Self {
+            gating: Some(false),
+            open: false,
+            limit: RateLimit::per_window(MAX_GATE_LINES_PER_WINDOW),
+        }
+    }
+
+    /// For a gate that is set up before its first block, as each channel
+    /// path of a cluster scan is. How it starts is no change.
+    #[must_use]
+    pub const fn set_up_before_use() -> Self {
+        Self {
+            gating: None,
+            ..Self::not_gating()
+        }
+    }
+
+    /// Call after each block. `now` is asked only when there is something
+    /// to say, and gives no time when nobody listens. Returns the lines to
+    /// write, in order.
+    pub fn observe(
+        &mut self,
+        gating: bool,
+        open: bool,
+        now: impl FnOnce() -> Option<Instant>,
+    ) -> [Option<GateLine>; 2] {
+        let switched = self.gating.replace(gating).is_some_and(|was| was != gating);
+        let moved = gating && open != self.open;
+        self.open ^= moved;
+        if !(switched || moved || self.limit.is_pending()) {
+            return [None; 2];
+        }
+        let Some(now) = now() else {
+            return [None; 2];
+        };
+        let mut admit = |due, name| {
+            let suppressed = if due { self.limit.admit(now) } else { None };
+            suppressed.map(|suppressed| (name, suppressed))
+        };
+        if switched || moved {
+            let switch = if gating { "gating_on" } else { "gating_off" };
+            let edge = if open { "open" } else { "closed" };
+            return [admit(switched, switch), admit(moved, edge)];
+        }
+        let state = match (gating, open) {
+            (false, _) => "gating_off",
+            (true, true) => "still_open",
+            (true, false) => "still_closed",
+        };
+        let trailing = self.limit.is_over(now);
+        let suppressed = if trailing {
+            self.limit.admit(now)
+        } else {
+            None
+        };
+        [suppressed.map(|suppressed| (state, suppressed)), None]
+    }
+}
+
+/// Lets a number of lines through in each window, and counts the rest.
+///
+/// A window is fixed, not sliding: it starts at the first line after the
+/// last window is over, and lasts one second. No window has more than its
+/// number of lines. Lines at the end of one and the start of the next can
+/// come close together, so a second across both can have nearly twice as
+/// many. It reads no clock: each caller passes the time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimit {
+    max: u32,
+    since: Option<Instant>,
+    admitted: u32,
+    suppressed: u64,
+}
+
+impl RateLimit {
+    #[must_use]
+    pub const fn per_window(max: u32) -> Self {
+        Self {
+            max,
+            since: None,
+            admitted: 0,
+            suppressed: 0,
+        }
+    }
+
+    /// Whether lines were suppressed since the last one that was written.
+    fn is_pending(&self) -> bool {
+        self.suppressed > 0
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        self.since
+            .is_none_or(|at| now.saturating_duration_since(at) >= LIMIT_WINDOW)
+    }
+
+    /// Whether a line may be written at `now`. If so, how many were
+    /// suppressed since the last one that was written.
+    pub fn admit(&mut self, now: Instant) -> Option<u64> {
+        if self.is_over(now) {
+            self.since = Some(now);
+            self.admitted = 0;
+        }
+        if self.admitted == self.max {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return None;
+        }
+        self.admitted += 1;
+        Some(std::mem::take(&mut self.suppressed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log_capture::capture;
+
+    #[test]
+    fn the_limit_admits_its_number_in_each_window_and_then_tells_what_it_suppressed() {
+        const MAX: u32 = 2;
+        let start = Instant::now();
+        let just_before = start + LIMIT_WINDOW.saturating_sub(Duration::from_nanos(1));
+        let mut limit = RateLimit::per_window(MAX);
+        let admitted =
+            [start, start, start, just_before, start + LIMIT_WINDOW].map(|now| limit.admit(now));
+        assert_eq!(admitted, [Some(0), Some(0), None, None, Some(2)]);
+        // The count was told, and the window starts at the admitted line.
+        assert_eq!(limit.admit(just_before + LIMIT_WINDOW), Some(0));
+        assert_eq!(limit.admit(just_before + LIMIT_WINDOW), None);
+    }
+
+    /// The filter that the documentation names, against the real targets.
+    #[test]
+    fn one_filter_turns_on_the_diagnostic_lines_and_no_other_debug_line() {
+        let emit = || {
+            tracing::debug!(target: GATE, "gate");
+            tracing::debug!(target: HEALTH, "health");
+            tracing::trace!(target: GATE, "too fine");
+            tracing::debug!("another module's debug line");
+            tracing::info!("another module's info line");
+        };
+        let messages = |filter| -> Vec<String> {
+            let ((), lines) = capture(filter, emit);
+            lines.into_iter().map(|line| line.message).collect()
+        };
+        assert_eq!(
+            messages("info,diag=debug"),
+            ["gate", "health", "another module's info line"]
+        );
+        assert_eq!(messages("info"), ["another module's info line"]);
+    }
+}
