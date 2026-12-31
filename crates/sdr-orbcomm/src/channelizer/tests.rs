@@ -347,7 +347,7 @@ fn predecimation_engages_only_where_the_direct_chain_fails() {
     // The three broken rates all settle on the same 100 kHz intermediate:
     // the largest D with `rate / D >= MIN_INTERMEDIATE_RATE_HZ` for which
     // both stages construct.
-    for rate_hz in [AIRSPY_RATE_HZ, 5_000_000.0, 10_000_000.0] {
+    for rate_hz in [AIRSPY_RATE_HZ, SYNTHETIC_RATE_HZ, AIRSPY_R2_HIGH_RATE_HZ] {
         let plan = plan_resampling(rate_hz).expect("pre-decimated chain constructs");
         let Some(pre) = plan.predecim.as_ref() else {
             unreachable!("{rate_hz} Hz must gain a pre-decimation stage")
