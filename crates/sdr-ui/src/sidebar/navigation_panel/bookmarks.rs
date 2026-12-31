@@ -128,7 +128,8 @@ pub struct Bookmark {
     /// enum carrying its threshold inline. Added in the voice-
     /// squelch PR; pre-PR bookmarks deserialize to `None` which
     /// the restore path interprets as "leave the current voice
-    /// squelch setting alone."
+    /// squelch setting alone." A stored `Off` means the same: read
+    /// this field through [`own_voice_squelch`].
     #[serde(default)]
     pub voice_squelch_mode: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
     /// Include in scanner rotation. Default false so existing
@@ -269,6 +270,18 @@ pub fn demod_mode_to_string(mode: DemodMode) -> String {
         DemodMode::Wefax => "WEFAX",
     }
     .to_string()
+}
+
+/// A bookmark's own voice squelch, as stored or as about to be stored.
+/// `Off` is not a setting of its own: such a bookmark follows the user's
+/// voice squelch, in a scan and on recall. Save Bookmark used to store the
+/// selector's `Off`, and that bookmark then switched the user's voice
+/// squelch off whenever a scan landed on it.
+#[must_use]
+pub fn own_voice_squelch(
+    stored: Option<sdr_dsp::voice_squelch::VoiceSquelchMode>,
+) -> Option<sdr_dsp::voice_squelch::VoiceSquelchMode> {
+    stored.filter(|mode| mode.is_active())
 }
 
 /// Parse a demod mode string back to a `DemodMode` enum value.

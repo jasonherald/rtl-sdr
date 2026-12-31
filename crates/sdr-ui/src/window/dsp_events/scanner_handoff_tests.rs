@@ -210,13 +210,16 @@ fn late_scanner_hop_preserves_satellite_mode_and_doppler() {
 #[gtk4::test]
 #[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
 fn late_scanner_hop_cannot_replace_bookmark_profile_or_skip_an_unchanged_mode() {
+    // A voice squelch of the bookmark's own. `Off` would be none (the
+    // bookmark then follows the user's), and the stop report would show.
+    const OWN_VOICE: VoiceSquelchMode = VoiceSquelchMode::Syllabic { threshold: 0.15 };
     let (ctx, rx) = scanning();
     let mode = DemodMode::Wfm;
     ctx.demod_dropdown
         .set_selected(header::demod_selector::demod_mode_to_index(mode).unwrap());
     let mut bookmark = sidebar::navigation_panel::Bookmark::new("FM", 99_500_000, mode, 150_000.0);
     bookmark.ctcss_mode = Some(CtcssMode::Off);
-    bookmark.voice_squelch_mode = Some(VoiceSquelchMode::Off);
+    bookmark.voice_squelch_mode = Some(OWN_VOICE);
     crate::window::tune_to_target(
         &ctx.tune_ctx,
         bookmark.frequency,
@@ -251,7 +254,10 @@ fn late_scanner_hop_cannot_replace_bookmark_profile_or_skip_an_unchanged_mode() 
     assert_center(&ctx, 99_500_000);
     assert_mode(&ctx, mode, 150_000.0);
     assert_eq!(ctx.radio_panel.ctcss_row.selected(), 0);
-    assert_eq!(ctx.radio_panel.voice_squelch_row.selected(), 0);
+    assert_eq!(
+        ctx.radio_panel.voice_squelch_row.selected(),
+        sidebar::radio_panel::RadioPanel::voice_squelch_index_from_mode(OWN_VOICE)
+    );
     assert!(rx.try_recv().is_err());
 }
 

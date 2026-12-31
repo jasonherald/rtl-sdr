@@ -101,3 +101,26 @@ fn a_bookmark_sets_the_switches_of_greyed_rows() {
         assert_eq!(sent, [2; 3], "squelch, auto-squelch, noise blanker {on}");
     }
 }
+
+/// Save Bookmark must not give a bookmark a voice squelch of its own just
+/// because the selector stood at Off: that bookmark would switch the
+/// user's voice squelch off whenever a scan lands on it.
+#[gtk4::test]
+#[cfg_attr(not(feature = "gtk-tests"), ignore = "requires GTK display")]
+fn a_profile_captured_with_the_voice_squelch_off_has_none_of_its_own() {
+    use sdr_dsp::voice_squelch::VoiceSquelchMode;
+    const SNR: VoiceSquelchMode = VoiceSquelchMode::Snr { threshold_db: 6.0 };
+    adw::init().expect("GTK display");
+    let panels = sidebar::build_panels();
+    let radio = &panels.radio;
+    let captured = || {
+        capture_tuning_profile(radio, &panels.source.gain_row, &panels.source.agc_row)
+            .voice_squelch_mode
+    };
+    assert_eq!(captured(), None);
+
+    let index = sidebar::radio_panel::RadioPanel::voice_squelch_index_from_mode(SNR);
+    radio.voice_squelch_row.set_selected(index);
+    radio.apply_voice_squelch_mode_ui(SNR);
+    assert_eq!(captured(), Some(SNR));
+}
