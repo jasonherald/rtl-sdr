@@ -1,6 +1,7 @@
 use super::*;
 use crate::cluster::{ScanCluster, tests::nfm};
 
+mod reasons;
 mod replies;
 
 const RATE: f64 = 200_000.0;

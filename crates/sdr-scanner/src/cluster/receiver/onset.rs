@@ -29,6 +29,15 @@ pub(super) enum Decision {
     Confirmed(Selection),
 }
 
+impl Decision {
+    pub(super) fn confirmed(&self) -> Option<Selection> {
+        match self {
+            Self::Confirmed(selection) => Some(*selection),
+            Self::Normal | Self::Hold => None,
+        }
+    }
+}
+
 impl PreRoll {
     pub(super) fn new(frames: usize) -> Self {
         Self {
@@ -107,6 +116,7 @@ impl PreRoll {
                 audible: selection.audible,
                 audio: &item.audio,
                 tone_audio: &[],
+                change: None,
             });
         }
         self.len = 0;

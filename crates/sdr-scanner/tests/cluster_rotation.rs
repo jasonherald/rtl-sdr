@@ -1,8 +1,8 @@
 //! Exercise complete visits independently of USB chunk size and UI timing.
 mod common;
 use common::{CENTER, channel};
-use sdr_scanner::ScannerChannel;
 use sdr_scanner::cluster::{ClusterConfig, ClusterLimits, ClusterRotation, RotationError};
+use sdr_scanner::{Pick, ScannerChannel};
 use sdr_types::Complex;
 
 const RATE: u32 = 200_000;
@@ -67,6 +67,13 @@ fn a_single_window_keeps_the_whole_read_across_multiple_dwells() {
 }
 
 fn visits(priorities: &[u8], count: usize) -> Vec<usize> {
+    picks(priorities, count)
+        .iter()
+        .map(|visit| visit.0)
+        .collect()
+}
+
+fn picks(priorities: &[u8], count: usize) -> Vec<(usize, Pick)> {
     let channels = priorities
         .iter()
         .zip(0_i32..)
@@ -80,9 +87,9 @@ fn visits(priorities: &[u8], count: usize) -> Vec<usize> {
     let samples = vec![Complex::default(); 22_000];
     (0..count)
         .map(|_| {
-            let index = scan.visit().0;
+            let visit = (scan.visit().0, scan.pick());
             assert!(scan.push(&samples, |_| {}).expect("priority sweep"));
-            index
+            visit
         })
         .collect()
 }
@@ -96,6 +103,26 @@ fn priority_sweep_resumes_regular_order_without_repeating_adjacent_windows() {
     );
     assert_eq!(visits(&[1, 1, 1], 8), [0, 1, 2, 0, 1, 2, 0, 1]);
     assert_eq!(visits(&[1, 0], 8), [0, 1, 0, 1, 0, 1, 0, 1]);
+}
+
+/// Each rotation has one start, and no priority check is one.
+#[test]
+fn a_visit_says_whether_it_starts_a_rotation_or_interrupts_it() {
+    use Pick::{NewRotation, PriorityCheck, SameRotation};
+    assert_eq!(
+        picks(&[1, 0, 0, 0, 0, 0, 0], 9),
+        [
+            (0, NewRotation),
+            (1, SameRotation),
+            (2, SameRotation),
+            (3, SameRotation),
+            (4, SameRotation),
+            (0, PriorityCheck),
+            (5, SameRotation),
+            (6, SameRotation),
+            (0, NewRotation),
+        ]
+    );
 }
 
 #[test]

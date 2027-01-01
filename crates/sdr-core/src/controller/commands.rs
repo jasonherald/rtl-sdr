@@ -42,8 +42,8 @@ pub(super) fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi
         decoder_commands!() => route_decoder(state, dsp_tx, cmd),
     }
     // Replan only after the command has committed the new settings.
-    if let Some(priority) = restart {
-        cluster::start_bookmarks(state, dsp_tx, state.source_id, priority);
+    if let Some((priority, reason)) = restart {
+        cluster::start_bookmarks(state, dsp_tx, state.source_id, priority, reason);
     }
     scanner::quiet_levels::after_command(state);
 }
@@ -303,7 +303,10 @@ fn route_scan(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp
         UiToDsp::StartBookmarkCluster {
             source_id,
             priority_interruption,
-        } => cluster::start_bookmarks(state, dsp_tx, source_id, priority_interruption),
+        } => {
+            let reason = cluster::ENABLED;
+            cluster::start_bookmarks(state, dsp_tx, source_id, priority_interruption, reason);
+        }
         UiToDsp::StartClusterWindow(request) => cluster::start(state, dsp_tx, *request, None),
         UiToDsp::StartClusterScan {
             request,

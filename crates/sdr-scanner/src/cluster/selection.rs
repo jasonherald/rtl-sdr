@@ -1,9 +1,10 @@
 //! One receive path per tuned window. A detector nomination can request
 //! the path, but only a verified channel can own audio or transcription.
 
+use super::change::{Change, PathState};
 use super::{ChannelActivity, ClusterDetector};
 use crate::{
-    SETTLE_MS, ScannerChannel,
+    ChangeReason, SETTLE_MS, ScannerChannel,
     scanner::{CTCSS_PROBE_MS, PROVISIONAL_CONFIRM_MS, VOICE_PROBE_MS},
 };
 use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
@@ -14,6 +15,7 @@ use sdr_radio::af_chain::CtcssMode;
 use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
 mod onset;
+mod reasons;
 
 // Leave room for voice integration and a fresh threshold decision
 // after the last pass-through calibration block.
@@ -317,6 +319,8 @@ pub struct ClusterSelector {
     // own priority and retry rules without a cursor.
     sweep_from: Option<usize>,
     pinned: bool,
+    /// For the log. See [`Self::take_change`].
+    change: Option<Change>,
 }
 
 impl ClusterSelector {
@@ -364,6 +368,7 @@ impl ClusterSelector {
             displaced: None,
             sweep_from: None,
             pinned: false,
+            change: None,
         })
     }
 
@@ -381,6 +386,7 @@ impl ClusterSelector {
         self.clock = 0;
         self.dwell_until = self.dwell;
         self.displaced = None;
+        self.change = None;
         for member in &mut self.members {
             member.attempted = false;
             member.rejected = false;
@@ -601,7 +607,7 @@ impl ClusterSelector {
         let member = &self.members[slot];
         let returning = probe.held.is_some_and(|old| old.slot == slot);
         if (!activity[slot].candidate && !returning) || age > member.budget {
-            self.reject(slot, probe.held, activity);
+            self.reject(slot, probe.held, activity, gates);
             return;
         }
         // A carrier already latched during settling can be old IQ.
@@ -615,22 +621,44 @@ impl ClusterSelector {
             && (!probe.provisional || age >= self.confirm)
             && gates.is_some_and(|g| g.confirms(member))
         {
-            self.phase = Phase::Listening(slot);
-            if let Some(old) = probe.held.filter(|old| old.slot != slot) {
-                self.displaced = Some(old);
-            } else if self.displaced.is_some_and(|old| old.slot == slot) {
-                self.displaced = None;
-            }
-            self.begin_dwell();
+            self.confirm(slot, probe.held);
         } else if age == member.budget {
-            self.reject(slot, probe.held, activity);
+            self.reject(slot, probe.held, activity, gates);
         } else {
             self.phase = Phase::Probe(probe);
         }
     }
 
-    fn reject(&mut self, slot: usize, held: Option<Held>, activity: &[ChannelActivity]) {
-        self.members[slot].rejected = activity[slot].candidate;
+    /// The check of `slot` has found a call. `held` was heard before it.
+    fn confirm(&mut self, slot: usize, held: Option<Held>) {
+        self.phase = Phase::Listening(slot);
+        let returning = held.is_some_and(|old| old.slot == slot);
+        let resumed = self.displaced.is_some_and(|old| old.slot == slot);
+        if let Some(old) = held.filter(|old| old.slot != slot) {
+            self.displaced = Some(old);
+        } else if resumed {
+            self.displaced = None;
+        }
+        let reason = if returning || resumed {
+            ChangeReason::Returned
+        } else {
+            ChangeReason::Opened
+        };
+        self.note(slot, PathState::Listening, reason);
+        self.begin_dwell();
+    }
+
+    fn reject(
+        &mut self,
+        slot: usize,
+        held: Option<Held>,
+        activity: &[ChannelActivity],
+        gates: Option<&GateReport>,
+    ) {
+        let carrier = activity[slot].candidate;
+        let reason = GateReport::unconfirmed(gates, carrier);
+        self.note(slot, PathState::Searching, reason);
+        self.members[slot].rejected = carrier;
         if let Some(old) = held.filter(|old| old.slot != slot) {
             // A failed interruption never hands ownership to the probe.
             // Reacquire the old path before routing either output again.
@@ -645,6 +673,7 @@ impl ClusterSelector {
             self.phase = Phase::Pinned(slot);
             return;
         }
+        self.note(slot, PathState::Searching, ChangeReason::HangOver);
         if let Some(first) = &mut self.sweep_from {
             *first = slot + 1;
         }
@@ -677,6 +706,15 @@ impl ClusterSelector {
             self.finish_hang(slot, !open && activity[slot].candidate);
             return;
         }
+        match (open, self.phase) {
+            (true, Phase::Hanging { .. }) => {
+                self.note(slot, PathState::Listening, ChangeReason::Reply);
+            }
+            (false, Phase::Listening(_)) => {
+                self.note(slot, PathState::Hanging, GateReport::lost(gates));
+            }
+            _ => {}
+        }
         self.phase = if open {
             Phase::Listening(slot)
         } else {
@@ -687,6 +725,7 @@ impl ClusterSelector {
             && !self.members[slot].priority
             && let Some(next) = self.pick(activity, true)
         {
+            self.note(next, PathState::Checking, ChangeReason::PriorityCheck);
             self.probe(
                 next,
                 Some(Held {

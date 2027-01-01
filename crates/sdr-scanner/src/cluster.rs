@@ -7,12 +7,14 @@
 use crate::ScannerChannel;
 use std::ops::RangeInclusive;
 
+mod change;
 mod detector;
 pub(crate) mod geometry;
 mod receiver;
 mod rotation;
 mod selection;
 
+pub use change::{PathChange, PathState};
 pub use detector::{ChannelActivity, ClusterDetector, DetectorError};
 pub use geometry::panel_geometry;
 pub use receiver::{ClusterBlock, ClusterConfig, ClusterReceiver, ClusterSquelch, ReceiveError};

@@ -2,7 +2,8 @@
 //! The source applies converter correction exactly once, at tune time.
 use super::super::transcription;
 use super::{
-    ClusterEvent, Continuity, DspState, DspToUi, Scan, Session, SourceType, audio, bias, mpsc, plan,
+    ClusterEvent, Continuity, DspState, DspToUi, SWITCHED_OFF, Scan, Session, SourceType, audio,
+    bias, log, mpsc, plan,
 };
 use crate::messages::{
     RangeEventKind as Event, RangePreflightError as Preflight, RangeReceiver, RangeRequest,
@@ -379,15 +380,16 @@ pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, comman
     let terminal = matches!(search.sweep.status().phase, Phase::Stopped | Phase::Empty);
     state.scan.cluster = Some(session);
     if let Err(error) = result {
-        let _ = super::finish(state, tx, ClusterEvent::Failed(error));
+        let _ = super::finish(state, tx, ClusterEvent::Failed(error), log::RECEIVE_FAILED);
     } else if terminal {
-        let _ = super::stop(state, tx);
+        let _ = super::stop(state, tx, SWITCHED_OFF);
     }
 }
 
 pub(in crate::controller) fn range_lost(state: &mut DspState) {
     if super::range_active(state) {
-        super::abandon(state, ClusterEvent::Failed(RECEIVER_LOST.into()));
+        let event = ClusterEvent::Failed(RECEIVER_LOST.into());
+        super::abandon(state, event, log::RECEIVE_FAILED);
     }
 }
 
@@ -412,7 +414,12 @@ pub(in crate::controller) fn ready_to_read(state: &mut DspState, tx: &Tx) -> boo
         if search.output.check().is_err() {
             let _ = tx.send(DspToUi::Error(message.clone()));
         }
-        let _ = super::finish(state, tx, ClusterEvent::Failed(message));
+        let _ = super::finish(
+            state,
+            tx,
+            ClusterEvent::Failed(message),
+            log::RECEIVE_FAILED,
+        );
         return false;
     }
     true

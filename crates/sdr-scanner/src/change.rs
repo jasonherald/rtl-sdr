@@ -39,11 +39,21 @@ pub enum ChangeReason {
     ClosedOnArrival,
     /// Auto-squelch was started anew during a call.
     SquelchRestarted,
+    /// Also before a cluster scan had confirmed the channel.
     CarrierEnded,
     /// The tone is gone, and the carrier is still there.
     ToneLost,
     /// The voice is gone, and the carrier is still there.
     VoiceLost,
+    // Only in a cluster scan, where the spectrum names the channels to check.
+    /// There was a carrier in the spectrum, and the squelch did not open.
+    SquelchClosed,
+    /// The time for a check ran out, and the gates gave no other reason.
+    NotConfirmed,
+    /// A channel with priority interrupts the one that is heard.
+    PriorityCheck,
+    /// The channel that was interrupted is confirmed again.
+    Returned,
 }
 
 impl ChangeReason {
@@ -71,6 +81,10 @@ impl ChangeReason {
             Self::CarrierEnded => "carrier_ended",
             Self::ToneLost => "tone_lost",
             Self::VoiceLost => "voice_lost",
+            Self::SquelchClosed => "squelch_closed",
+            Self::NotConfirmed => "not_confirmed",
+            Self::PriorityCheck => "priority_check",
+            Self::Returned => "returned",
         }
     }
 
@@ -81,12 +95,14 @@ impl ChangeReason {
     }
 }
 
-/// How the scanner came to the channel that it tunes.
+/// How the scanner came to the channel that it tunes, or a cluster scan to
+/// its window.
 ///
 /// A rotation is one pass through the list from its start, without what is
 /// locked out. A channel with priority is left out too, unless the list has
 /// no others. The checks of such channels interrupt a rotation and do not
-/// move its place in the list.
+/// move its place in the list. A cluster scan leaves no window out of its
+/// rotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
     /// The first channel of a rotation.

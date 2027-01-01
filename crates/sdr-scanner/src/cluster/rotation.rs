@@ -1,10 +1,10 @@
 //! Sample-clocked window visits. Hardware confirmation and settling belong
 //! to the controller. A change of bookmark within a visit never tunes.
 use super::{
-    ClusterBlock, ClusterConfig, ClusterLimits, ClusterPlanError, ClusterReceiver, ReceiveError,
-    ScanCluster, plan_clusters,
+    ClusterBlock, ClusterConfig, ClusterLimits, ClusterPlanError, ClusterReceiver, ClusterSquelch,
+    ReceiveError, ScanCluster, plan_clusters,
 };
-use crate::{PRIORITY_CHECK_INTERVAL, ScannerChannel};
+use crate::{PRIORITY_CHECK_INTERVAL, Pick, ScannerChannel};
 use sdr_types::Complex;
 use std::sync::Arc;
 
@@ -27,6 +27,8 @@ struct Schedule {
     regular: u32,
     priority: Vec<usize>,
     sweep: usize,
+    /// For the log: how `current` was chosen.
+    pick: Pick,
 }
 
 impl Schedule {
@@ -47,6 +49,7 @@ impl Schedule {
             regular: 1,
             priority,
             sweep: 0,
+            pick: Pick::NewRotation,
         }
     }
 
@@ -59,6 +62,7 @@ impl Schedule {
                 self.sweep += 1;
                 if index != previous && index != self.next {
                     self.current = index;
+                    self.pick = Pick::PriorityCheck;
                     return;
                 }
             }
@@ -66,6 +70,11 @@ impl Schedule {
             self.regular = 0;
         }
         self.current = self.next;
+        self.pick = if self.current == 0 {
+            Pick::NewRotation
+        } else {
+            Pick::SameRotation
+        };
         self.next = (self.next + 1) % self.count;
         self.regular += 1;
     }
@@ -129,6 +138,29 @@ impl ClusterRotation {
     pub fn visit(&self) -> (usize, usize, u64) {
         let i = self.schedule.current;
         (i, self.windows.len(), self.windows[i].center_hz)
+    }
+
+    /// How the scan came to the window of this visit.
+    #[must_use]
+    pub fn pick(&self) -> Pick {
+        self.schedule.pick
+    }
+
+    /// How many channels the window of this visit has.
+    #[must_use]
+    pub fn watched(&self) -> usize {
+        self.windows[self.schedule.current].channel_indices.len()
+    }
+
+    /// How many channels all windows have.
+    #[must_use]
+    pub fn channels(&self) -> usize {
+        self.channels.len()
+    }
+
+    #[must_use]
+    pub fn squelch(&self) -> ClusterSquelch {
+        self.config.squelch
     }
 
     #[must_use]

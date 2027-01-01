@@ -2,8 +2,8 @@
 //! tune it asked for.
 
 use super::{
-    ClusterEvent, DspState, DspToUi, IQ_GAP, IqLoss, SourceError, SourceType, bias, finish, mpsc,
-    stop_source,
+    ClusterEvent, DspState, DspToUi, IQ_GAP, IqLoss, SourceError, SourceType, bias, finish, log,
+    mpsc, stop_source,
 };
 use sdr_pipeline::source_manager::Source;
 
@@ -115,7 +115,7 @@ pub(in crate::controller) fn accept_read(
         }
     };
     if !continuous {
-        let _ = finish(state, tx, ClusterEvent::Failed(IQ_GAP.into()));
+        let _ = finish(state, tx, ClusterEvent::Failed(IQ_GAP.into()), log::IQ_GAP);
     }
     continuous
 }

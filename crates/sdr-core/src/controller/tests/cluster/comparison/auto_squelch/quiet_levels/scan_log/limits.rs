@@ -148,19 +148,6 @@ fn a_short_list_gets_one_rotation_line_in_a_second() {
     assert_eq!(suppressed, [3.0; 6]);
 }
 
-/// The length of a line as the app writes it to a file without colors.
-fn bytes(line: &LogLine) -> usize {
-    const HEAD: &str = "2027-01-01T21:06:20.123456Z DEBUG diag::scan: ";
-    const LINE_END: usize = 1;
-    let of_field = |(name, value): &(&str, String)| {
-        let bare = value.parse::<f64>().is_ok() || value.parse::<bool>().is_ok();
-        let quotes = if bare { 0 } else { 2 };
-        " =".len() + name.len() + value.len() + quotes
-    };
-    let fields: usize = line.fields.iter().map(of_field).sum();
-    HEAD.len() + line.message.len() + fields + LINE_END
-}
-
 /// The visits of a scan that hears nothing and hops without a delay, and a
 /// rotation line in each second.
 #[test]
