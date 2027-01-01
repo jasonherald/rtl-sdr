@@ -9,6 +9,8 @@ use sdr_types::diag::{self, GateLine, GateLog, hundredths};
 use sdr_types::{Complex, DspError};
 use std::time::Instant;
 
+mod visit;
+
 /// Reads the time for the limit on gate lines. A test supplies its own.
 type Clock = fn() -> Instant;
 

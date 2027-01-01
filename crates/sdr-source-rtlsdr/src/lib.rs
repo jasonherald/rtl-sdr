@@ -147,6 +147,10 @@ const IQ_SCALE: f32 = 128.0;
 /// chunks via `read_samples` — see `RingSlot::consumed`.
 const RAW_BUF_SIZE: usize = 262_144;
 
+/// IQ pairs of one USB transfer. After a tune, the samples of up to one
+/// transfer can still be from before it, in the slot that is being read.
+pub const PAIRS_PER_TRANSFER: u32 = (RAW_BUF_SIZE / IQ_PAIR_BYTES) as u32;
+
 /// Number of slots in the USB ring buffer.
 /// At 2 Msps, each slot is 131072 IQ pairs = ~65 ms. 16 slots =
 /// ~1.0 s buffer, plenty of headroom for DSP bursts.

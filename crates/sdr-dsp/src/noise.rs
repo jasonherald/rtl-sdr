@@ -14,10 +14,12 @@ mod envelope;
 mod quiet_level;
 mod sample_rate;
 mod static_noise;
+mod visit;
 
 pub use auto_squelch::NOISE_FLOOR_SETTLE_BLOCKS;
 pub use diagnostic::PowerSquelchDiagnostic;
 pub use sample_rate::SampleRate;
+pub use visit::ChannelLevel;
 
 use auto_squelch::{AutoSquelch, Block, NOISE_FLOOR_INITIAL_DB};
 
@@ -511,6 +513,11 @@ impl NoiseBlanker {
             level,
             amp: 1.0,
         })
+    }
+
+    /// The threshold multiplier.
+    pub fn level(&self) -> f32 {
+        self.level
     }
 
     /// Reset the amplitude tracker.

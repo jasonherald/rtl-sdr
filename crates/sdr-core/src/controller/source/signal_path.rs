@@ -21,7 +21,9 @@ use super::{DspState, DspToUi, IqFrontend, RxVfo, mpsc, reset_if_retuned};
 ///    to another leaves the threshold at the wrong value, so
 ///    the new channel opens on noise (old band was quieter) or
 ///    stays closed on a signal (old band was louder). No-op
-///    when auto-squelch is disabled. Per issue #374.
+///    when auto-squelch is disabled. Per issue #374. The
+///    sequential scanner then gives the gate what it
+///    remembers of the channel (`scanner::quiet_levels`).
 ///
 /// Call from every retune of the center frequency
 /// (`UiToDsp::Tune`, the scanner, a scheduled pass, the ACARS

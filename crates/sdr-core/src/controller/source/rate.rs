@@ -126,6 +126,11 @@ pub(in crate::controller) fn handle_set_decimation(
         return;
     }
     tracing::debug!(ratio, "set decimation");
+    // A hop to another mode chooses a ratio too, but it is the same one on
+    // every visit to its channel.
+    if ratio != state.frontend.decim_ratio() {
+        super::scanner::quiet_levels::clear(state);
+    }
     if let Err(e) = state.frontend.set_decimation(ratio) {
         tracing::warn!("set decimation failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Decimation failed: {e}")));

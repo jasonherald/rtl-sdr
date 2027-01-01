@@ -123,7 +123,7 @@ pub(super) fn selection_changed(state: &mut DspState, tx: &mpsc::Sender<DspToUi>
 
 /// Antenna power as the switch shows it. `None` is unknown. The other
 /// sources have none to switch.
-fn antenna_power(state: &DspState) -> Option<bool> {
+pub(super) fn antenna_power(state: &DspState) -> Option<bool> {
     let power = &state.bias;
     match state.source_type {
         SourceType::RtlSdr => power.rtl_enabled,

@@ -45,6 +45,7 @@ pub(super) fn handle_command(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi
     if let Some(priority) = restart {
         cluster::start_bookmarks(state, dsp_tx, state.source_id, priority);
     }
+    scanner::quiet_levels::after_command(state);
 }
 
 /// A router was handed another group's command. [`handle_command`]

@@ -39,11 +39,17 @@ pub(super) struct Burst {
 pub(super) enum Modulation {
     Steady(f64),
     Syllables,
+    /// As `Steady`, with this amplitude.
+    Weak(f32),
+    /// Noise with this peak in the whole window.
+    Hiss(f32),
 }
 
 impl Modulation {
     fn phase(self, t: f64) -> f64 {
         match self {
+            Self::Hiss(_) => 0.0,
+            Self::Weak(_) => Self::Steady(VOICE_HZ).phase(t),
             Self::Steady(hz) => DEVIATION_HZ / hz * (hz * t).cos(),
             Self::Syllables => {
                 let envelope = 0.6 + 0.4 * (4.0 * t).cos();
@@ -51,10 +57,25 @@ impl Modulation {
             }
         }
     }
+
+    fn amplitude(self) -> f32 {
+        match self {
+            Self::Weak(amplitude) => amplitude,
+            Self::Hiss(_) => 0.0,
+            Self::Steady(_) | Self::Syllables => AMPLITUDE,
+        }
+    }
 }
 
 struct Sweep {
     center: f64,
+    /// How many samples a tune is late, as they are in the receiver's queue,
+    /// and the tune that is on its way.
+    queue: usize,
+    tuning: Option<(usize, f64)>,
+    gain: f32,
+    /// The receiver's own, in the middle of each window.
+    dc: f32,
     failures: mpsc::Receiver<SourceError>,
     background: Background,
     bursts: mpsc::Receiver<Burst>,
@@ -66,6 +87,16 @@ impl Sweep {
         if let Ok(burst) = self.bursts.try_recv() {
             self.current = Some(burst);
         }
+        if let Some((_, hz)) = self.tuning.take_if(|(from, _)| *from <= start) {
+            self.center = hz;
+        }
+        self.receive(block, start, rate);
+        for sample in block {
+            *sample = *sample * self.gain + Complex::new(self.dc, 0.0);
+        }
+    }
+
+    fn receive(&mut self, block: &mut [Complex], start: usize, rate: f64) {
         if self.background.scale > 0.0 {
             block.fill_with(|| self.background.sample());
         } else {
@@ -78,6 +109,14 @@ impl Sweep {
         }
         let from = start.max(call.start);
         let to = (start + block.len()).min(call.end);
+        if let Modulation::Hiss(peak) = call.modulation {
+            let mut hiss = Background::new(peak);
+            hiss.seed ^= start as u32;
+            for sample in block.iter_mut().take(to.saturating_sub(start)) {
+                *sample += hiss.sample();
+            }
+            return;
+        }
         for n in from..to {
             let t = TAU * n as f64 / rate;
             let mut phase = offset * t - call.modulation.phase(t);
@@ -87,7 +126,7 @@ impl Sweep {
                 phase -= 450.0 / hz * (hz * t).cos();
             }
             let (q, i) = phase.sin_cos();
-            block[n - start] += Complex::new(i as f32, q as f32) * AMPLITUDE;
+            block[n - start] += Complex::new(i as f32, q as f32) * call.modulation.amplitude();
         }
     }
 }
@@ -167,12 +206,26 @@ impl Replay {
             end: usize::MAX,
             sweep: Some(Sweep {
                 center: f64::from(CENTER),
+                queue: 0,
+                tuning: None,
+                gain: 1.0,
+                dc: 0.0,
                 failures: source.failures,
                 background: Background::new(noise),
                 bursts,
                 current: None,
             }),
         }
+    }
+
+    /// Hand over the samples of the first `queue` after a tune as they were
+    /// before it, and add `dc` to all.
+    pub(super) fn with_queue(mut self, queue: usize, dc: f32) -> Self {
+        if let Some(sweep) = &mut self.sweep {
+            sweep.queue = queue;
+            sweep.dc = dc;
+        }
+        self
     }
 
     pub(super) fn new(
@@ -239,7 +292,8 @@ impl Source for Replay {
                 return Err(error);
             }
             self.tunes.send(hz).map_err(|_| SourceError::NotRunning)?;
-            sweep.center = hz;
+            let now = self.cursor.load(Ordering::Relaxed);
+            sweep.tuning = Some((now + sweep.queue, hz));
             return Ok(());
         }
         let index = CENTERS
@@ -303,7 +357,10 @@ impl Source for Replay {
         self.cursor.store(end, Ordering::Relaxed);
         Ok(ReadOutcome::from_count(end - start))
     }
-    fn set_gain_profile(&mut self, _manual: bool, _gain_tenths: i32) -> Result<(), SourceError> {
+    fn set_gain_profile(&mut self, _manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
+        if let Some(sweep) = &mut self.sweep {
+            sweep.gain = 10_f32.powf(gain_tenths as f32 / 200.0);
+        }
         Ok(())
     }
 }
