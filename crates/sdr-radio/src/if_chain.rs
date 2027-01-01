@@ -4,7 +4,7 @@
 //! to complex IQ samples before demodulation.
 
 use sdr_dsp::loops::Agc;
-use sdr_dsp::noise::{FmIfNoiseReduction, NoiseBlanker, PowerSquelch};
+use sdr_dsp::noise::{FmIfNoiseReduction, NoiseBlanker, PowerSquelch, SampleRate};
 use sdr_types::diag::{self, GateLine, GateLog, hundredths};
 use sdr_types::{Complex, DspError};
 use std::time::Instant;
@@ -96,12 +96,13 @@ pub struct IfChain {
 }
 
 impl IfChain {
-    /// Create a new IF chain with all processors disabled.
+    /// Create a new IF chain with all processors disabled, for blocks at
+    /// `sample_rate`. See [`Self::set_sample_rate`].
     ///
     /// # Errors
     ///
     /// Returns `DspError` if the noise blanker cannot be created.
-    pub fn new() -> Result<Self, DspError> {
+    pub fn new(sample_rate: SampleRate) -> Result<Self, DspError> {
         let software_agc = Agc::new(
             SOFTWARE_AGC_SET_POINT,
             SOFTWARE_AGC_ATTACK,
@@ -113,7 +114,7 @@ impl IfChain {
         Ok(Self {
             nb: NoiseBlanker::new(NB_DEFAULT_RATE, NB_DEFAULT_LEVEL)?,
             nb_enabled: false,
-            squelch: PowerSquelch::new(SQUELCH_DEFAULT_LEVEL_DB),
+            squelch: PowerSquelch::new(SQUELCH_DEFAULT_LEVEL_DB, sample_rate),
             squelch_enabled: false,
             gate_log: GateLog::set_up_before_use(),
             clock: Instant::now,
@@ -124,6 +125,12 @@ impl IfChain {
             buf_a: Vec::new(),
             buf_b: Vec::new(),
         })
+    }
+
+    /// Tell the chain the rate of the blocks that come from now on. The
+    /// auto-squelch takes its time from it.
+    pub(crate) fn set_sample_rate(&mut self, sample_rate: SampleRate) {
+        self.squelch.set_sample_rate(sample_rate);
     }
 
     /// Enable or disable the noise blanker.
@@ -191,16 +198,23 @@ impl IfChain {
         self.squelch.set_mute_closed(mute);
     }
 
-    /// Enable or disable auto-squelch (noise floor tracking).
+    /// Enable or disable auto-squelch.
     ///
-    /// When enabled, the squelch threshold is automatically derived from
-    /// the tracked noise floor. The manual squelch level is ignored.
+    /// When enabled, the squelch threshold is a margin above the level of
+    /// the quiet channel, which the squelch learns by itself. The manual
+    /// squelch level is ignored.
     pub(crate) fn set_auto_squelch_enabled(&mut self, enabled: bool) {
         self.squelch.set_auto_squelch(enabled);
     }
 
-    /// Re-arm auto-squelch noise-floor tracking without
-    /// flipping the enabled state. See
+    /// Tell the squelch whether signals of the mode have a carrier. See
+    /// [`PowerSquelch::set_carrier_expected`].
+    pub(crate) fn set_carrier_expected(&mut self, expected: bool) {
+        self.squelch.set_carrier_expected(expected);
+    }
+
+    /// Make auto-squelch settle and learn the quiet level again,
+    /// without flipping the enabled state. See
     /// [`PowerSquelch::rearm_auto_squelch`] for context.
     pub fn rearm_auto_squelch(&mut self) {
         self.squelch.rearm_auto_squelch();

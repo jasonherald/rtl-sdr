@@ -87,22 +87,18 @@ impl AmDemodulator {
     /// Returns `DspError` if the AGC cannot be created.
     pub fn new() -> Result<Self, DspError> {
         let demod = AmDemod::new();
-        let carrier_agc = Agc::new(
-            AM_AGC_SET_POINT,
-            AM_AGC_ATTACK,
-            AM_AGC_DECAY,
-            AM_AGC_MAX_GAIN,
-            AM_AGC_MAX_OUTPUT,
-            AM_AGC_INIT_GAIN,
-        )?;
-        let audio_agc = Agc::new(
-            AM_AGC_SET_POINT,
-            AM_AGC_ATTACK,
-            AM_AGC_DECAY,
-            AM_AGC_MAX_GAIN,
-            AM_AGC_MAX_OUTPUT,
-            AM_AGC_INIT_GAIN,
-        )?;
+        let agc = || {
+            Agc::new(
+                AM_AGC_SET_POINT,
+                AM_AGC_ATTACK,
+                AM_AGC_DECAY,
+                AM_AGC_MAX_GAIN,
+                AM_AGC_MAX_OUTPUT,
+                AM_AGC_INIT_GAIN,
+            )
+        };
+        let carrier_agc = agc()?;
+        let audio_agc = agc()?;
         let audio_lpf = match build_am_lpf_taps(AM_DEFAULT_BANDWIDTH)? {
             Some(taps) => FirFilter::new(taps)?,
             None => FirFilter::new(vec![1.0])?, // passthrough
@@ -122,6 +118,7 @@ impl AmDemodulator {
             nb_allowed: true,
             high_pass_allowed: true,
             squelch_allowed: true,
+            carrier_expected: true,
         };
         Ok(Self {
             demod,

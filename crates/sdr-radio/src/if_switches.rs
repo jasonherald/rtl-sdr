@@ -23,6 +23,7 @@ pub(crate) struct SquelchSwitches {
 
 impl IfSwitches {
     pub(crate) fn apply(&self, cfg: &DemodConfig, if_chain: &mut IfChain) {
+        if_chain.set_carrier_expected(cfg.carrier_expected);
         if_chain.set_squelch_enabled(self.squelch.manual && cfg.squelch_allowed);
         let auto = self.squelch.auto && cfg.squelch_allowed;
         // Switching auto-squelch on restarts its calibration, even when it

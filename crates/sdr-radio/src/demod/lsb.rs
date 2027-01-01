@@ -61,6 +61,7 @@ impl LsbDemodulator {
             nb_allowed: true,
             high_pass_allowed: true,
             squelch_allowed: true,
+            carrier_expected: false,
         };
         Ok(Self {
             demod,

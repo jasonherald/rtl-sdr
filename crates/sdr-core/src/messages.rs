@@ -701,7 +701,7 @@ pub enum UiToDsp {
     SetSquelch(f32),
     /// Enable or disable the squelch gate.
     SetSquelchEnabled(bool),
-    /// Enable or disable auto-squelch (noise floor tracking).
+    /// Enable or disable auto-squelch, which learns how quiet the channel is.
     SetAutoSquelch(bool),
     /// Set the audio output volume (0.0..=1.0).
     SetVolume(f32),

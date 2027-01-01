@@ -31,7 +31,7 @@ fn clock() -> Instant {
 }
 
 fn manual() -> IfChain {
-    let mut chain = IfChain::new().expect("a chain");
+    let mut chain = new_chain().expect("a chain");
     chain.clock = clock;
     chain.set_squelch_enabled(true);
     chain.set_squelch_level(THRESHOLD_DB);

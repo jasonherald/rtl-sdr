@@ -108,6 +108,7 @@ impl NfmDemodulator {
             nb_allowed: false,
             high_pass_allowed: true,
             squelch_allowed: true,
+            carrier_expected: true,
         };
         Ok(Self {
             demod,

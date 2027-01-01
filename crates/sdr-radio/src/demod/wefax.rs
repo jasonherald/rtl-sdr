@@ -104,6 +104,7 @@ impl WefaxDemodulator {
             nb_allowed: true,
             high_pass_allowed: false,
             squelch_allowed: false,
+            carrier_expected: false,
         };
         let xlator = FrequencyXlator::from_hz(WEFAX_SUBCARRIER_OFFSET, rate);
         Ok(Self {
