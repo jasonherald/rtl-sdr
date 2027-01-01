@@ -3144,6 +3144,7 @@ dependencies = [
 name = "sdr-scanner"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "sdr-dsp",
  "sdr-pipeline",
  "sdr-radio",

@@ -1,7 +1,7 @@
 //! One receive path per tuned window. A detector nomination can request
 //! the path, but only a verified channel can own audio or transcription.
 
-use super::change::{Change, PathState};
+use super::change::{Change, Changes, PathState};
 use super::{ChannelActivity, ClusterDetector};
 use crate::{ChangeReason, SETTLE_MS, ScannerChannel, scanner::PROVISIONAL_CONFIRM_MS};
 use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
@@ -16,7 +16,7 @@ mod reasons;
 
 use gates::Carrier;
 pub use gates::GateReport;
-use member::{Member, samples};
+use member::{Call, Member, samples};
 use phase::{Hang, Held, Phase, Probe};
 
 // Leave room for voice integration and a fresh threshold decision
@@ -79,8 +79,8 @@ pub struct ClusterSelector {
     // own priority and retry rules without a cursor.
     sweep_from: Option<usize>,
     pinned: bool,
-    /// For the log. See [`Self::take_change`].
-    change: Option<Change>,
+    /// For the log. See [`Self::take_changes`].
+    changes: Changes<Change>,
 }
 
 impl ClusterSelector {
@@ -128,7 +128,7 @@ impl ClusterSelector {
             displaced: None,
             sweep_from: None,
             pinned: false,
-            change: None,
+            changes: Changes::new_const(),
         })
     }
 
@@ -146,10 +146,11 @@ impl ClusterSelector {
         self.clock = 0;
         self.dwell_until = self.dwell;
         self.displaced = None;
-        self.change = None;
+        self.changes.clear();
         for member in &mut self.members {
             member.attempted = false;
             member.rejected = false;
+            member.call = Call::None;
         }
     }
 
@@ -191,6 +192,7 @@ impl ClusterSelector {
             self.displaced = None;
             for member in &mut self.members {
                 member.rejected = false;
+                member.call = Call::None;
             }
         }
     }
@@ -217,7 +219,7 @@ impl ClusterSelector {
         }
         self.displaced = self
             .displaced
-            .and_then(|old| old.track(self.clock, activity, &self.members));
+            .and_then(|old| self.track_waiting(old, activity));
         if gates
             .as_ref()
             .is_some_and(|g| g.carrier == Carrier::Disabled)
@@ -232,6 +234,7 @@ impl ClusterSelector {
         }
         if matches!(self.phase, Phase::Idle) && self.clock >= self.dwell_until {
             result.advance = true;
+            self.stop_waiting();
             if let Some(first) = &mut self.sweep_from {
                 *first = 0;
             }
@@ -361,9 +364,7 @@ impl ClusterSelector {
     ) {
         let slot = probe.slot;
         let age = self.clock - probe.since;
-        probe.held = probe
-            .held
-            .and_then(|old| old.track(self.clock, activity, &self.members));
+        probe.held = probe.held.and_then(|old| self.track_waiting(old, activity));
         let member = &self.members[slot];
         let returning = probe.held.is_some_and(|old| old.slot == slot);
         if (!activity[slot].candidate && !returning) || age > member.budget {
@@ -392,14 +393,15 @@ impl ClusterSelector {
     /// The check of `slot` has found a call. `held` was heard before it.
     fn confirm(&mut self, slot: usize, held: Option<Held>) {
         self.phase = Phase::Listening(slot);
-        let returning = held.is_some_and(|old| old.slot == slot);
         let resumed = self.displaced.is_some_and(|old| old.slot == slot);
         if let Some(old) = held.filter(|old| old.slot != slot) {
-            self.displaced = Some(old);
+            if let Some(first) = self.displaced.replace(old) {
+                self.end_call(first.slot, ChangeReason::PriorityCheck);
+            }
         } else if resumed {
             self.displaced = None;
         }
-        let reason = if returning || resumed {
+        let reason = if self.members[slot].call == Call::Heard {
             ChangeReason::Returned
         } else {
             ChangeReason::Opened
@@ -445,6 +447,12 @@ impl ClusterSelector {
         self.dwell_until = self.clock;
     }
 
+    /// The channel that may interrupt the call on `slot` now.
+    fn interruption(&self, slot: usize, activity: &[ChannelActivity]) -> Option<usize> {
+        let allowed = self.interrupt && !self.members[slot].priority;
+        allowed.then(|| self.pick(activity, true)).flatten()
+    }
+
     fn follow(&mut self, slot: usize, activity: &[ChannelActivity], gates: Option<&GateReport>) {
         if gates.is_none() && matches!(self.phase, Phase::Listening(_)) {
             return;
@@ -466,8 +474,10 @@ impl ClusterSelector {
             self.finish_hang(slot, !open && activity[slot].candidate);
             return;
         }
+        let next = self.interruption(slot, activity).filter(|_| open);
         match (open, self.phase) {
-            (true, Phase::Hanging { .. }) => {
+            // Nothing is heard of a reply that is interrupted at once.
+            (true, Phase::Hanging { .. }) if next.is_none() => {
                 self.note(slot, PathState::Listening, ChangeReason::Reply);
             }
             (false, Phase::Listening(_)) => {
@@ -480,11 +490,7 @@ impl ClusterSelector {
         } else {
             Phase::Hanging { slot, timer }
         };
-        if open
-            && self.interrupt
-            && !self.members[slot].priority
-            && let Some(next) = self.pick(activity, true)
-        {
+        if let Some(next) = next {
             self.note(next, PathState::Checking, ChangeReason::PriorityCheck);
             self.probe(
                 next,

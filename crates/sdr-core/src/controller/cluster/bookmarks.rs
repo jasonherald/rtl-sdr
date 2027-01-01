@@ -21,6 +21,17 @@ impl Subscriber {
         matches!(self, Self::Panel { .. })
     }
 
+    /// Whether the scan ends for an edit and is to start again.
+    pub(super) fn is_edited(&self) -> bool {
+        matches!(
+            self,
+            Self::Panel {
+                restarting: true,
+                ..
+            }
+        )
+    }
+
     pub(super) fn route_owner(&self, state: &mut DspState, index: Option<usize>) {
         if let Self::Panel { keys, .. } = self {
             super::super::transcription::set_owner(state, index.map(|i| &keys[i].0));
@@ -127,6 +138,7 @@ pub(in crate::controller) fn start_bookmarks(
     why: StopReason,
 ) {
     if let Err(reason) = try_start(state, tx, source_id, priority, why) {
+        super::log::not_started(state, reason.name());
         let _ = tx.send(DspToUi::ClusterScanner(ClusterStatus::Failed(
             reason.to_string(),
         )));
@@ -176,13 +188,21 @@ fn try_start(
             };
             super::begin(state, tx, rotation, events, None, true, why);
         }
-        Err(reason) => {
-            // Only a rejected plan can fall back. No hardware writes have
-            // happened yet. Keep every bookmark in the ordinary rotation.
-            tx.send(DspToUi::ClusterScanner(ClusterStatus::Sequential(reason)))
-                .map_err(|_| StartError::PanelClosed)?;
-            super::super::scanner::handle_set_scanner_enabled(state, tx, true);
-        }
+        Err(reason) => scan_sequentially(state, tx, reason)?,
     }
+    Ok(())
+}
+
+/// Only a rejected plan can fall back. No hardware writes have happened yet.
+/// Keep every bookmark in the ordinary rotation.
+fn scan_sequentially(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    reason: String,
+) -> Result<(), StartError> {
+    tx.send(DspToUi::ClusterScanner(ClusterStatus::Sequential(reason)))
+        .map_err(|_| StartError::PanelClosed)?;
+    super::log::not_started(state, super::log::PLAN_REJECTED);
+    super::super::scanner::handle_set_scanner_enabled(state, tx, true);
     Ok(())
 }

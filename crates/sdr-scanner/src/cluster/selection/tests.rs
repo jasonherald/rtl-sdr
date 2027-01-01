@@ -6,6 +6,7 @@ use sdr_types::DemodMode;
 mod priority;
 mod reasons;
 mod replies;
+mod waiting;
 
 const RATE: f64 = 200_000.0;
 const SNR: VoiceSquelchMode = VoiceSquelchMode::Snr { threshold_db: 6.0 };

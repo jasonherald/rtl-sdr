@@ -41,7 +41,7 @@ fn a_log_that_is_switched_on_during_a_scan_starts_with_the_next_visit() {
     assert_eq!(told(&lines, &["center_hz", "visit_ms"]), [expected]);
 }
 
-/// A call that flickers in a window with a long hang, for `edges` replies.
+/// A call that fades and comes back `replies` times, and then fades again.
 fn flicker(rig: &mut Rig, replies: usize) {
     for _ in 0..replies {
         rig.blocks(Input::Quiet, 2);
@@ -105,15 +105,15 @@ fn a_short_plan_gets_one_rotation_line_in_a_second() {
     assert_eq!(suppressed, ["rotation 0", "rotation 3", "rotation 3"]);
 }
 
-/// A scan that hops without a delay, with the most lines of states and
-/// rotations that the limits let through. A quiet one has the visits alone.
+/// A scan that hops without a delay, with the most lines of states, rotations
+/// and restarts that the limits let through. A quiet one has the visits alone.
 #[test]
 fn an_hour_of_a_fast_cluster_scan_stays_under_its_size() {
     const MS_PER_HOUR: usize = 3_600_000;
     const SECONDS_PER_HOUR: usize = 3_600;
     /// The dwell, and the bytes in an hour.
-    const DEFAULT: (u32, usize) = (sdr_scanner::DEFAULT_DWELL_MS, 9_500_000);
-    const SHORTEST: (u32, usize) = (sdr_scanner::DWELL_MIN_MS, 12_500_000);
+    const DEFAULT: (u32, usize) = (sdr_scanner::DEFAULT_DWELL_MS, 11_500_000);
+    const SHORTEST: (u32, usize) = (sdr_scanner::DWELL_MIN_MS, 14_500_000);
     let mut rig = rig();
     rig.command(UiToDsp::SetAutoSquelch(true));
     let mut channels = list(2);
@@ -122,12 +122,17 @@ fn an_hour_of_a_fast_cluster_scan_stays_under_its_size() {
         rig.bookmarks(channels);
         rig.blocks(Input::Upper, MAX_BLOCKS);
         rig.blocks(Input::Quiet, MAX_BLOCKS);
+        rig.command(UiToDsp::SetSquelch(-50.0));
+        rig.command(UiToDsp::SetSquelch(-51.0));
+        rig.blocks(Input::Quiet, SECOND + 1);
     });
     let longest = |message| {
         let lines = only(lines.clone(), message);
         lines.iter().map(bytes).max().unwrap()
     };
-    let limited = MAX_STATE_LINES as usize * longest("state") + longest("rotation");
+    // The end of the visit, of the scan, and the new start.
+    let restart = longest("visit") + longest("scan stopped") + longest("scan started");
+    let limited = MAX_STATE_LINES as usize * longest("state") + longest("rotation") + restart;
     for (dwell_ms, most) in [DEFAULT, SHORTEST] {
         let visits = MS_PER_HOUR / (sdr_scanner::SETTLE_MS + dwell_ms) as usize;
         let per_hour = visits * longest("visit") + SECONDS_PER_HOUR * limited;

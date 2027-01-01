@@ -116,7 +116,7 @@ impl PreRoll {
                 audible: selection.audible,
                 audio: &item.audio,
                 tone_audio: &[],
-                change: None,
+                changes: &[],
             });
         }
         self.len = 0;

@@ -1,22 +1,71 @@
 //! Why the selector moves, for the log. It decides nothing by it.
 
-use super::{Carrier, ClusterSelector, GateReport};
+use super::{Call, Carrier, ChannelActivity, ClusterSelector, GateReport, Held};
 use crate::ChangeReason;
-use crate::cluster::change::{Change, PathState};
+use crate::cluster::change::{Change, Changes, PathState};
 
 impl ClusterSelector {
-    /// The change of the last interval. If there were two, the second one:
-    /// a reply that a priority check interrupts at once is not heard.
-    pub(in crate::cluster) fn take_change(&mut self) -> Option<Change> {
-        self.change.take()
+    /// What the last interval changed, in order.
+    pub(in crate::cluster) fn take_changes(&mut self) -> Changes<Change> {
+        std::mem::take(&mut self.changes)
     }
 
     pub(super) fn note(&mut self, slot: usize, to: PathState, reason: ChangeReason) {
-        self.change = Some(Change {
-            index: self.members[slot].index,
+        let member = &mut self.members[slot];
+        let was_heard = member.call == Call::Heard;
+        match to {
+            PathState::Listening => member.call = Call::Heard,
+            PathState::Searching => member.call = Call::None,
+            PathState::Checking | PathState::Hanging => {}
+        }
+        let change = Change {
+            index: member.index,
             to,
             reason,
-        });
+            was_heard,
+        };
+        // For the log alone, so one too many is not an error.
+        let _ = self.changes.try_push(change);
+    }
+
+    /// A call that waits while the path is on another channel is over. If
+    /// the check of its return has failed, that was its end already.
+    pub(super) fn end_call(&mut self, slot: usize, reason: ChangeReason) {
+        if self.members[slot].call == Call::Heard {
+            self.note(slot, PathState::Searching, reason);
+        }
+    }
+
+    /// Follow a call that waits, and note its end.
+    pub(super) fn track_waiting(
+        &mut self,
+        old: Held,
+        activity: &[ChannelActivity],
+    ) -> Option<Held> {
+        let held = old.track(self.clock, activity, &self.members);
+        // Without a carrier the check of its return fails now as well. That
+        // is the better end, because it has the levels of the channel.
+        let check_fails = self.phase.selected() == Some(old.slot) && !activity[old.slot].candidate;
+        if held.is_none() && !check_fails {
+            self.end_call(old.slot, ChangeReason::HangOver);
+        }
+        held
+    }
+
+    /// The path is free, and the call that waits has no carrier now. The
+    /// scan does not wait for it. Its end comes first, so that the last
+    /// change is that of the path.
+    pub(super) fn stop_waiting(&mut self) {
+        let Some(old) = self
+            .displaced
+            .filter(|old| self.members[old.slot].call == Call::Heard)
+        else {
+            return;
+        };
+        let moved = std::mem::take(&mut self.changes);
+        self.end_call(old.slot, ChangeReason::CarrierEnded);
+        // For the log alone, as above.
+        let _ = self.changes.try_extend_from_slice(&moved);
     }
 }
 

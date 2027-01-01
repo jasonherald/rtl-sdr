@@ -22,6 +22,16 @@ pub(super) struct Member {
     // drop out of the detector before it can consume another probe.
     pub(super) attempted: bool,
     pub(super) rejected: bool,
+    /// For the log.
+    pub(super) call: Call,
+}
+
+/// Whether the log knows of a call on the channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Call {
+    None,
+    /// It was heard, and its end is not told yet.
+    Heard,
 }
 
 impl Member {
@@ -64,6 +74,7 @@ impl Member {
             voice,
             attempted: false,
             rejected: false,
+            call: Call::None,
         })
     }
 }

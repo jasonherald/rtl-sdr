@@ -7,19 +7,29 @@
 //! - `scan started`, `scan stopped`: with the channels in the list, how many
 //!   of them are locked out, the windows, and the `mode` of the squelch. With
 //!   `off` the scan never stops on a channel. An edit of the list or of a
-//!   setting ends the scan and starts a new one, both with that `reason`.
-//! - `nothing to scan`: all channels of the list are locked out.
+//!   setting ends the scan and starts a new one, both with that `reason`. A
+//!   dragged slider does so with each step, and then only one edit in a
+//!   second has the two lines. The last one gets them after the burst, so the
+//!   lines just before can be of the new scan already. If the scan ends in
+//!   the burst, its `scan stopped` is enough.
+//! - `scan not started`: the receiver or the list does not allow it. After an
+//!   edit this, `nothing to scan` or `hop failed` stands in place of `scan
+//!   started`. With `plan_rejected` the sequential scanner takes the list.
+//! - `nothing to scan`: the list is empty, or all of it is locked out.
 //! - `visit`: one line for each window, written when the scan leaves it. A
 //!   scan with one window never leaves it, so its only visit ends with the
-//!   scan. Until then its `state` lines tell what it does.
+//!   scan. Until then its `state` lines tell what it does. A visit that an
+//!   edit without lines cuts short has none either.
 //! - `state`: at once when a channel is confirmed (`listening`), hangs
 //!   (`hanging`) or is given up (`searching`), also if it was never
 //!   confirmed. A switch to another channel of the window is the `searching`
 //!   of the one and the `listening` of the other. The start of a check has a
-//!   line only if it mutes a call (`checking`).
+//!   line only if it mutes a call (`checking`). That call waits. It is then
+//!   `listening` again (`returned`), or has a `searching` of its own.
 //! - `hop failed`: at once. It ends the scan. The window was not heard, so it
 //!   has no visit. If it is the first one, the scan has not started.
-//! - `rotation`: one line for each pass through the windows.
+//! - `rotation`: one line for each pass through the windows, without the one
+//!   that an edit cuts short.
 //!
 //! What the values are:
 //!
@@ -28,25 +38,32 @@
 //!   in them. There is no pause to leave out: without a source there is no
 //!   cluster scan.
 //! - `channels` of a visit are those in the window, all of them watched in
-//!   the spectrum. `failed_checks` counts the carriers that did not become a
-//!   stop, and `stops` the channels that were heard, each time anew.
+//!   the spectrum. `stops` counts the calls that were heard, so one visit can
+//!   have several, and that of a rotation is their sum. `failed_checks`
+//!   counts the carriers that did not become a stop.
 //! - the `reason` of a visit is that of the last channel if the window was
 //!   left at once for it, and `dwell_over` if there was none.
 //! - `measured_db`, `threshold_db` and `noise_floor_db` are those of the
 //!   channel in the line, from the block that made the change. They are not
 //!   there if the block had no samples of that channel yet.
-//! - `suppressed` is as for the sequential scanner.
+//! - `suppressed` is as for the sequential scanner. In a `scan started` it
+//!   is the number of edits without lines.
 
 use std::time::Instant;
 
-use sdr_scanner::cluster::{ClusterBlock, ClusterRotation, ClusterSquelch, PathChange, PathState};
+use sdr_scanner::cluster::{ClusterBlock, ClusterRotation, PathChange, PathState};
 use sdr_scanner::{ChangeReason, Pick};
 use sdr_types::diag::{self, hundredths};
 
 use crate::controller::health::Channel;
-use crate::controller::scanner::log::shared::{Limited, Rotations, millis};
-use crate::controller::scanner::log::{MAX_STATE_LINES, SWITCHED_OFF, StopReason, locked_out};
+use crate::controller::scanner::log::shared::millis;
+use crate::controller::scanner::log::{SWITCHED_OFF, StopReason};
 use crate::controller::{DspState, UiToDsp, bias};
+
+mod restart;
+pub(in crate::controller) use restart::Restart;
+use restart::{End, Limits};
+pub(super) use restart::{not_started, nothing_to_scan};
 
 /// The `scan` of each line, as in a health line.
 const SCAN: &str = "cluster";
@@ -54,13 +71,17 @@ const SCAN: &str = "cluster";
 pub(in crate::controller) const ENABLED: StopReason = "enabled";
 /// By the user, to a frequency.
 pub(super) const TUNED: StopReason = "tuned";
-/// A satellite pass was to take the receiver, and its tune failed.
+/// A satellite pass or a WEFAX station was to take the receiver, and its
+/// tune failed.
 pub(super) const LIVE_TUNE_FAILED: StopReason = "live_tune_failed";
 pub(super) const IQ_GAP: StopReason = "iq_gap";
 pub(super) const FRONTEND_FAILED: StopReason = "frontend_failed";
 pub(super) const RECEIVE_FAILED: StopReason = "receive_failed";
 /// The panel or the engine's client no longer listens.
 pub(super) const CLIENT_GONE: StopReason = "client_gone";
+/// An edit could not tune back to the manual center, which ends the source.
+pub(super) const RESTORE_FAILED: StopReason = "restore_failed";
+pub(super) const PLAN_REJECTED: StopReason = "plan_rejected";
 
 /// Why a command ends the scan. `edit` says that the scan starts again with
 /// what the command changes.
@@ -81,8 +102,9 @@ pub(super) struct Log {
     /// When the hop to the next window started.
     hop: Option<Instant>,
     visit: Option<Visit>,
-    rotations: Rotations,
-    states: Limited<PathChange>,
+    limits: Limits,
+    /// The scan before, if an edit has ended it for this one to start.
+    edited: Option<End>,
     /// Why the window is left, if it was for its last channel.
     gave_up: Option<ChangeReason>,
     /// What went wrong in the scan itself, and ends it.
@@ -99,19 +121,12 @@ struct Visit {
 }
 
 impl Log {
-    /// Call before the tune to the first window, which is part of its visit.
-    pub(super) fn new(state: &DspState) -> Self {
-        let mut log = Self::empty();
-        log.hop = log.time_or_clear(state);
-        log
-    }
-
     const fn empty() -> Self {
         Self {
             hop: None,
             visit: None,
-            rotations: Rotations::of(Some(SCAN)),
-            states: Limited::per_window(MAX_STATE_LINES),
+            limits: Limits::new(),
+            edited: None,
             gave_up: None,
             cause: None,
         }
@@ -127,25 +142,13 @@ impl Log {
         None
     }
 
-    /// Call once the first window is tuned and the scan has the receiver.
-    pub(super) fn started(
-        &mut self,
-        state: &DspState,
-        rotation: &ClusterRotation,
-        panel: bool,
-        reason: StopReason,
-    ) {
-        write_scan(state, rotation, panel, "scan started", reason);
-        self.arrived(rotation);
-    }
-
     /// Call once the window of `rotation` is tuned.
     pub(super) fn arrived(&mut self, rotation: &ClusterRotation) {
         let Some(since) = self.hop.take() else {
             return;
         };
         let pick = rotation.pick();
-        self.rotations.arrived(pick, since);
+        self.limits.rotations.arrived(pick, since);
         self.visit = Some(Visit {
             center_hz: rotation.visit().2,
             since,
@@ -160,29 +163,31 @@ impl Log {
     pub(super) fn heard(&mut self, state: &DspState, block: &ClusterBlock<'_>) {
         if block.selection.advance {
             // Only a channel that is given up leaves the path free.
-            self.gave_up = block.change.map(|change| change.reason);
+            // The end of a call that waited comes before that of the path.
+            self.gave_up = block.changes.last().map(|change| change.reason);
         }
-        let Some(change) = block.change else {
+        if block.changes.is_empty() {
             return;
-        };
+        }
         let Some(now) = self.time_or_clear(state) else {
             return;
         };
-        if let Some(visit) = &mut self.visit {
-            visit.count(&change);
-        }
-        if let Some((change, suppressed)) = self.states.offer(change, now) {
-            write_state(&change, suppressed);
+        for change in block.changes {
+            if let Some(visit) = &mut self.visit {
+                visit.count(change);
+            }
+            if let Some((change, suppressed)) = self.limits.states.offer(*change, now) {
+                write_state(&change, suppressed);
+            }
         }
     }
 
-    /// Call with each read. Writes the state that the limit has held back.
+    /// Call with each read. Writes what the limits have held back.
     pub(super) fn tick(&mut self, state: &DspState) {
-        if self.states.is_holding()
+        if self.limits.is_holding()
             && let Some(now) = self.time_or_clear(state)
-            && let Some((change, suppressed)) = self.states.release(now)
         {
-            write_state(&change, suppressed);
+            self.limits.release(now);
         }
     }
 
@@ -190,13 +195,16 @@ impl Log {
     pub(super) fn hop(&mut self, state: &DspState) {
         let reason = self.gave_up.take().unwrap_or(ChangeReason::DwellOver);
         if let Some(now) = self.time_or_clear(state) {
-            self.leave(reason.name(), now);
+            if let Some(visit) = self.leave(reason.name(), now) {
+                visit.write();
+            }
             self.hop = Some(now);
         }
     }
 
     /// Call at once when the tune to the window of `rotation` fails.
     pub(super) fn hop_failed(&mut self, state: &DspState, rotation: &ClusterRotation) {
+        self.write_end();
         // Losing the tune also stops the source.
         let reason = if bias::lost_told(state) {
             "unplugged"
@@ -215,35 +223,35 @@ impl Log {
         self.cause = Some(CLIENT_GONE);
     }
 
-    /// Call before the receiver is tuned back. `reason` is what the
-    /// controller knows, if the scan itself has no cause.
-    pub(super) fn stop(
-        &mut self,
-        state: &DspState,
-        rotation: &ClusterRotation,
-        panel: bool,
-        reason: StopReason,
-    ) {
-        let reason = self.cause.take().unwrap_or(reason);
-        if let Some(now) = self.time_or_clear(state) {
-            self.leave(reason, now);
-            write_scan(state, rotation, panel, "scan stopped", reason);
-        }
+    /// End the visit.
+    fn leave(&mut self, reason: &'static str, now: Instant) -> Option<VisitEnd> {
+        self.limits.states.forget();
+        let visit = self.visit.take()?;
+        self.limits.rotations.left(visit.pick, visit.stops);
+        Some(VisitEnd {
+            visit_ms: millis(now, visit.since),
+            visit,
+            reason,
+        })
     }
+}
 
-    /// End the visit, with its line.
-    fn leave(&mut self, reason: &'static str, now: Instant) {
-        self.states.forget();
-        let Some(visit) = self.visit.take() else {
-            return;
-        };
-        self.rotations.left(visit.pick, visit.stops > 0);
+/// A visit that is over, with the values of that moment.
+struct VisitEnd {
+    visit: Visit,
+    visit_ms: u64,
+    reason: &'static str,
+}
+
+impl VisitEnd {
+    fn write(&self) {
+        let visit = &self.visit;
         tracing::debug!(
             target: diag::SCAN,
             scan = SCAN,
             center_hz = visit.center_hz,
-            visit_ms = millis(now, visit.since),
-            reason,
+            visit_ms = self.visit_ms,
+            reason = self.reason,
             channels = visit.channels,
             stops = visit.stops,
             failed_checks = visit.failed_checks,
@@ -255,13 +263,12 @@ impl Log {
 
 impl Visit {
     fn count(&mut self, change: &PathChange) {
-        match (change.to, change.reason) {
-            // The same call goes on.
-            (PathState::Listening, ChangeReason::Reply | ChangeReason::Returned)
-            | (PathState::Searching, ChangeReason::HangOver)
-            | (PathState::Checking | PathState::Hanging, _) => {}
-            (PathState::Listening, _) => self.stops += 1,
-            (PathState::Searching, _) => self.failed_checks += 1,
+        match change.to {
+            // The same call goes on, or is over.
+            _ if change.was_heard => {}
+            PathState::Listening => self.stops += 1,
+            PathState::Searching => self.failed_checks += 1,
+            PathState::Checking | PathState::Hanging => {}
         }
     }
 }
@@ -284,46 +291,5 @@ fn write_state(change: &PathChange, suppressed: u64) {
         noise_floor_db = levels.noise_floor_db.map(hundredths),
         suppressed,
         "state"
-    );
-}
-
-/// `panel` says that the channels come from the scanner's list, which also
-/// has those that are locked out.
-fn write_scan(
-    state: &DspState,
-    rotation: &ClusterRotation,
-    panel: bool,
-    message: &'static str,
-    reason: StopReason,
-) {
-    if !is_on() {
-        return;
-    }
-    let locked_out = if panel { locked_out(state) } else { 0 };
-    tracing::debug!(
-        target: diag::SCAN,
-        scan = SCAN,
-        reason,
-        channels = rotation.channels() + locked_out,
-        locked_out,
-        windows = rotation.visit().1,
-        mode = match rotation.squelch() {
-            ClusterSquelch::Disabled => "off",
-            ClusterSquelch::Manual(_) => "manual",
-            ClusterSquelch::Auto => "auto",
-        },
-        "{message}"
-    );
-}
-
-/// The list of the panel has no channel that is not locked out.
-pub(super) fn nothing_to_scan(state: &DspState, reason: StopReason) {
-    tracing::debug!(
-        target: diag::SCAN,
-        scan = SCAN,
-        reason,
-        channels = state.scan.channels.len(),
-        locked_out = locked_out(state),
-        "nothing to scan"
     );
 }

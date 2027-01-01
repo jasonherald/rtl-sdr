@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 mod ends;
 mod limits;
+mod restarts;
 
 /// The distance between two windows.
 const STEP: i32 = 1_000_000;
@@ -71,6 +72,19 @@ fn list(windows: i32) -> Vec<ScannerChannel> {
     (0..windows).flat_map(pair).collect()
 }
 
+/// The lower channel may interrupt a call on the upper one. With a `tone`,
+/// which no input has, its check always fails.
+fn start_with_priority(rig: &mut Rig, tone: Option<CtcssMode>) {
+    let mut channels = list(1);
+    channels[0].priority = 1;
+    channels[0].ctcss = tone;
+    rig.command(UiToDsp::UpdateScannerChannels(channels));
+    rig.command(UiToDsp::StartBookmarkCluster {
+        source_id: rig.state.source_id,
+        priority_interruption: true,
+    });
+}
+
 /// A scan with all that can happen to it in two windows.
 #[test]
 fn every_change_of_a_cluster_scan_is_logged_with_its_reason() {
@@ -107,7 +121,7 @@ fn every_change_of_a_cluster_scan_is_logged_with_its_reason() {
             // Two calls. The reply belongs to the first.
             &format!("visit {FIRST_CENTER} hang_over 2"),
             &format!("visit {SECOND_CENTER} dwell_over 0"),
-            "rotation 1",
+            "rotation 2",
             &format!("visit {FIRST_CENTER} switched_off 0"),
             "scan stopped switched_off",
         ]
@@ -263,15 +277,8 @@ fn a_carrier_without_its_tone_says_why_there_was_no_stop() {
 #[test]
 fn a_priority_check_names_its_channel_without_a_level() {
     let mut rig = rig();
-    let mut channels = list(1);
-    channels[0].priority = 1;
-    rig.command(UiToDsp::UpdateScannerChannels(channels));
-    let source_id = rig.state.source_id;
     let lines = logged(|| {
-        rig.command(UiToDsp::StartBookmarkCluster {
-            source_id,
-            priority_interruption: true,
-        });
+        start_with_priority(&mut rig, None);
         rig.until_owned(Input::Upper, true);
         rig.blocks(Input::Both, 3);
     });
@@ -281,6 +288,83 @@ fn a_priority_check_names_its_channel_without_a_level() {
         [format!(
             "state scan=cluster freq_hz={LOWER} state=checking reason=priority_check suppressed=0"
         )]
+    );
+}
+
+/// The call ends while the channel with priority is checked, which has no
+/// call. Its end is no failed check, and has no level of the other channel.
+#[test]
+fn a_call_that_ends_during_a_priority_check_is_told_and_is_no_failed_check() {
+    let mut rig = rig();
+    let lines = logged(|| {
+        start_with_priority(&mut rig, Some(CtcssMode::Tone(123.0)));
+        rig.until_owned(Input::Upper, true);
+        rig.blocks(Input::Both, 3);
+        rig.until_owned(Input::Lower, false);
+        rig.blocks(Input::Lower, MAX_BLOCKS);
+        rig.command(UiToDsp::SetScannerEnabled(false));
+    });
+    let end =
+        format!("state scan=cluster freq_hz={UPPER} state=searching reason=hang_over suppressed=0");
+    assert!(whole(&lines).contains(&end), "{lines:#?}");
+    let counts = told(&only(lines, "visit"), &["stops", "failed_checks"]);
+    assert_eq!(counts, ["visit 1 1"]);
+}
+
+/// Here the call ends just after the check, when the path is back on it.
+#[test]
+fn a_call_that_does_not_return_after_a_priority_check_is_no_failed_check() {
+    let mut rig = rig();
+    let lines = logged(|| {
+        start_with_priority(&mut rig, Some(CtcssMode::Tone(123.0)));
+        rig.until_owned(Input::Upper, true);
+        rig.blocks(Input::Both, 3);
+        // The check ends with its carrier, and then the call does.
+        rig.blocks(Input::Upper, 2);
+        rig.until_owned(Input::Quiet, false);
+        rig.command(UiToDsp::SetScannerEnabled(false));
+    });
+    let states = told(&only(lines.clone(), "state"), &["freq_hz", "state"]);
+    assert_eq!(
+        states[1..],
+        [
+            format!("state {LOWER} checking"),
+            format!("state {LOWER} searching"),
+            format!("state {UPPER} searching"),
+        ]
+    );
+    let counts = told(&only(lines, "visit"), &["stops", "failed_checks"]);
+    assert_eq!(counts, ["visit 1 1"]);
+}
+
+/// Both calls end in the block that leaves the window. The one that was
+/// heard is the reason of the visit, and the one that waited is told first.
+#[test]
+fn a_call_that_waits_when_the_window_is_left_has_its_end_before_the_visit() {
+    let mut rig = rig();
+    let mut channels = list(2);
+    channels[0].priority = 1;
+    channels[1].hang_ms = sdr_scanner::HANG_MAX_MS;
+    rig.command(UiToDsp::UpdateScannerChannels(channels));
+    let lines = logged(|| {
+        rig.command(UiToDsp::StartBookmarkCluster {
+            source_id: rig.state.source_id,
+            priority_interruption: true,
+        });
+        rig.until_owned(Input::Upper, true);
+        rig.blocks(Input::Both, SECOND);
+        rig.until_owned(Input::Quiet, false);
+        rig.blocks(Input::Quiet, 1);
+    });
+    let names = ["center_hz", "freq_hz", "state", "reason", "stops"];
+    let told = told(&lines, &names);
+    assert_eq!(
+        told[told.len() - 3..],
+        [
+            format!("state {UPPER} searching carrier_ended"),
+            format!("state {LOWER} searching hang_over"),
+            format!("visit {FIRST_CENTER} hang_over 2"),
+        ]
     );
 }
 

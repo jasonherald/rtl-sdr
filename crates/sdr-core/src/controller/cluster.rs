@@ -18,8 +18,8 @@ use bookmarks::Subscriber;
 pub(super) use bookmarks::start_bookmarks;
 pub(super) use continuity::accept_read;
 use continuity::{Continuity, confirm_stream};
-pub(super) use log::ENABLED;
 use log::Log;
+pub(super) use log::{ENABLED, Restart};
 use plan::{check_source, prepare};
 pub(super) use range::{inspect_range, range_command, range_lost, ready_to_read, start_range};
 use visits::Bookmarks;
@@ -150,6 +150,7 @@ fn begin(
         dwell_only: !state.radio.any_squelch_preference(),
     };
     if events.send(started).is_err() || (announce && events.send(visit).is_err()) {
+        log.client_gone_at_start(state);
         let _ = restore(state, tx, home);
         reset_manual_path(state);
         return;
@@ -363,7 +364,11 @@ pub(super) fn before_command(
         Scan::Bookmarks(b) => {
             if let Some(priority) = b.events.prepare_edit(cmd) {
                 let reason = log::ended_by(cmd, true);
-                return stop(state, tx, reason).ok().map(|()| (priority, reason));
+                if stop(state, tx, reason).is_err() {
+                    log::not_started(state, log::RESTORE_FAILED);
+                    return None;
+                }
+                return Some((priority, reason));
             }
             b.events.is_panel()
         }
@@ -414,7 +419,7 @@ fn preserves_scan(cmd: &UiToDsp) -> bool {
 
 impl Session {
     /// Call before the receiver is tuned back, which takes time.
-    fn log_stop(&mut self, state: &DspState, reason: StopReason) {
+    fn log_stop(&mut self, state: &mut DspState, reason: StopReason) {
         // Range Search has no lines yet.
         if let Scan::Bookmarks(b) = &mut self.scan {
             b.log_stop(state, reason);

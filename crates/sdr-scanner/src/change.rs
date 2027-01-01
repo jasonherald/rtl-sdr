@@ -50,7 +50,8 @@ pub enum ChangeReason {
     SquelchClosed,
     /// The time for a check ran out, and the gates gave no other reason.
     NotConfirmed,
-    /// A channel with priority interrupts the one that is heard.
+    /// A channel with priority interrupts the one that is heard, or takes
+    /// the place of one that waited to return.
     PriorityCheck,
     /// The channel that was interrupted is confirmed again.
     Returned,

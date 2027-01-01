@@ -1,5 +1,6 @@
 //! One settled window, one selected VFO, one decision for both PCM consumers.
 
+use super::change::Changes;
 use super::{
     ClusterDetector, ClusterSelector, DetectorError, GateReport, PathChange, ScanCluster,
     Selection, SelectionError,
@@ -85,8 +86,8 @@ pub struct ClusterBlock<'a> {
     /// Continuous confirmed audio only, before the speaker high-pass filter.
     /// Empty while probing, releasing pre-roll or when identification is off.
     pub tone_audio: &'a [f32],
-    /// What this interval changed, for the log.
-    pub change: Option<PathChange>,
+    /// What this interval changed, in order, for the log.
+    pub changes: &'a [PathChange],
 }
 
 /// Consumes the same post-decimation, inversion-corrected samples as
@@ -106,8 +107,8 @@ pub struct ClusterReceiver {
     clock: AudioClock,
     onset: PreRoll,
     capture_tones: bool,
-    /// Not told yet. An interval that is held back keeps its change.
-    change: Option<PathChange>,
+    /// Not told yet. An interval that is held back keeps its changes.
+    changes: Changes<PathChange>,
 }
 
 impl ClusterReceiver {
@@ -180,7 +181,7 @@ impl ClusterReceiver {
             },
             onset: PreRoll::new(frames),
             capture_tones: false,
-            change: None,
+            changes: Changes::new_const(),
         })
     }
 
@@ -226,7 +227,7 @@ impl ClusterReceiver {
         self.input.clear();
         self.audio.fill(Stereo::default());
         self.clock.phase = 0.0;
-        self.change = None;
+        self.changes.clear();
     }
 
     /// Bind a fresh local-index detector snapshot to the directed visit.
@@ -365,7 +366,7 @@ impl ClusterReceiver {
         let selection = selection?;
         let decision = self.onset.check(&self.detector, &mut self.selector, gates);
         let confirmed = decision.confirmed();
-        self.note_change(gates.is_some());
+        self.note_changes(gates.is_some());
         self.select_path(confirmed.unwrap_or(selection))?;
         let audible = self
             .current
@@ -382,7 +383,7 @@ impl ClusterReceiver {
         if audible.is_none() {
             self.audio[..count].fill(Stereo::default());
         }
-        let change = self.change.take();
+        let changes = std::mem::take(&mut self.changes);
         Ok(emit(ClusterBlock {
             end_sample,
             if_power: audible.map(|_| power),
@@ -390,24 +391,26 @@ impl ClusterReceiver {
             audible,
             audio: &self.audio[..count],
             tone_audio: self.tone_audio(previous.audible, audible),
-            change,
+            changes: &changes,
         }))
     }
 
     /// Call before the path changes: the squelch is still that of the
-    /// channel that the change is about, if the path had samples of it.
-    fn note_change(&mut self, heard: bool) {
-        let Some(change) = self.selector.take_change() else {
-            return;
-        };
-        let path = self.path.as_ref();
-        let path = path.filter(|path| heard && path.index == change.index);
-        self.change = Some(PathChange {
-            freq_hz: self.channels[change.index].frequency_hz(),
-            to: change.to,
-            reason: change.reason,
-            gate: path.map(|path| path.radio.if_chain().squelch_diagnostic()),
-        });
+    /// channel that a change is about, if the path had samples of it.
+    fn note_changes(&mut self, processed: bool) {
+        for change in self.selector.take_changes() {
+            let path = self.path.as_ref();
+            let path = path.filter(|path| processed && path.index == change.index);
+            let change = PathChange {
+                freq_hz: self.channels[change.index].frequency_hz(),
+                to: change.to,
+                reason: change.reason,
+                was_heard: change.was_heard,
+                gate: path.map(|path| path.radio.if_chain().squelch_diagnostic()),
+            };
+            // For the log alone, so one too many is not an error.
+            let _ = self.changes.try_push(change);
+        }
     }
 
     fn tone_audio(&self, previous: Option<usize>, audible: Option<usize>) -> &[f32] {

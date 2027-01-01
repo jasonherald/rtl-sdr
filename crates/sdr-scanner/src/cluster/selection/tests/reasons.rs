@@ -2,16 +2,24 @@
 use super::*;
 
 /// The change of the last frame: the channel, the new state and the reason.
-fn change(s: &mut ClusterSelector) -> Option<(usize, &'static str, &'static str)> {
-    let told = s
-        .take_change()
-        .map(|c| (c.index, c.to.name(), c.reason.name()));
-    assert_eq!(s.take_change(), None, "told once");
-    told
+pub(super) fn change(s: &mut ClusterSelector) -> Option<Told> {
+    let told = changes(s);
+    assert!(told.len() < 2, "{told:?}");
+    told.first().copied()
+}
+
+pub(super) type Told = (usize, &'static str, &'static str);
+
+pub(super) fn changes(s: &mut ClusterSelector) -> Vec<Told> {
+    let told = s.take_changes();
+    assert!(s.take_changes().is_empty(), "told once");
+    let told = told.iter();
+    told.map(|c| (c.index, c.to.name(), c.reason.name()))
+        .collect()
 }
 
 /// A selector with a call on channel 0, which hangs for 50 ms.
-fn with_call(mut s: ClusterSelector) -> ClusterSelector {
+pub(super) fn with_call(mut s: ClusterSelector) -> ClusterSelector {
     frame(&mut s, 10, [true, false], None);
     assert_eq!(change(&mut s), None, "the start of a check is not told");
     frame(&mut s, 50, [true, false], Some(OPEN));
@@ -132,6 +140,7 @@ fn an_interrupted_call_that_goes_on_after_the_other_returns() {
 fn a_reply_that_is_interrupted_at_once_is_told_as_the_interruption() {
     let mut s = with_call(selector(&[0, 1]).with_priority_interruption(true));
     frame(&mut s, 60, [false, false], Some(CLOSED));
+    assert_eq!(change(&mut s), Some((0, "hanging", "carrier_ended")));
     frame(&mut s, 70, [true, true], Some(OPEN));
     assert_eq!(change(&mut s), Some((1, "checking", "priority_check")));
 }

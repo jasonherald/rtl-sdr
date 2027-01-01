@@ -364,7 +364,7 @@ fn leave(state: &mut DspState, reason: &'static str, now: Instant) {
         return;
     };
     let priority_check = visit.pick == Pick::PriorityCheck;
-    log.rotations.left(visit.pick, visit.stopped);
+    log.rotations.left(visit.pick, u32::from(visit.stopped));
     // After a failed hop, the gate is still that of the channel before.
     let tuned = visit.start != Start::NotTuned;
     let squelch = tuned.then(|| squelch_of(state, &visit));

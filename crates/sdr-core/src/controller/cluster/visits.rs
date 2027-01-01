@@ -37,9 +37,10 @@ impl Bookmarks {
     }
 
     /// Call before the receiver is tuned back.
-    pub(super) fn log_stop(&mut self, state: &DspState, reason: StopReason) {
+    pub(super) fn log_stop(&mut self, state: &mut DspState, reason: StopReason) {
         let panel = self.events.is_panel();
-        self.log.stop(state, &self.rotation, panel, reason);
+        let edit = self.events.is_edited();
+        self.log.stop(state, &self.rotation, panel, reason, edit);
     }
 
     pub(super) fn push(

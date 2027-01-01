@@ -69,7 +69,7 @@ struct Rotation {
     since: Instant,
     visits: u32,
     priority_checks: u32,
-    /// The visits with a stop on a carrier.
+    /// The stops on a carrier, of which a visit to a window can have several.
     stops: u32,
 }
 
@@ -83,11 +83,11 @@ impl Rotations {
     }
 
     /// Call when a visit is over.
-    pub(in crate::controller) fn left(&mut self, pick: Pick, stopped: bool) {
+    pub(in crate::controller) fn left(&mut self, pick: Pick, stops: u32) {
         if let Some(rotation) = &mut self.running {
             rotation.visits += 1;
             rotation.priority_checks += u32::from(pick == Pick::PriorityCheck);
-            rotation.stops += u32::from(stopped);
+            rotation.stops += stops;
         }
     }
 

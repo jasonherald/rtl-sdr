@@ -1,4 +1,4 @@
-//! What ends a cluster scan, and what starts it again.
+//! What ends a cluster scan.
 use super::*;
 
 /// The lines after the start.
@@ -141,49 +141,5 @@ fn a_client_that_is_gone_ends_its_scan_with_that_reason() {
     assert_eq!(
         told[told.len() - 2..],
         ["visit client_gone", "scan stopped client_gone"]
-    );
-}
-
-/// An edit ends the scan and starts a new one, both with the same reason.
-#[test]
-fn an_edit_starts_the_scan_again_and_says_why() {
-    let locked = bookmark(OFFSET).key;
-    let edits = [
-        (
-            UiToDsp::UpdateScannerChannels(list(1)),
-            "channels_changed",
-            "2 0 1",
-        ),
-        (
-            UiToDsp::LockoutScannerChannel(locked.clone()),
-            "locked_out",
-            "2 1 1",
-        ),
-        (UiToDsp::UnlockScannerChannel(locked), "unlocked", "2 0 1"),
-        (UiToDsp::SetSquelch(-50.0), "setting_changed", "2 0 1"),
-    ];
-    let mut rig = rig();
-    logged(|| rig.bookmarks(list(2)));
-    for (edit, reason, counts) in edits {
-        let lines = logged(|| rig.command(edit));
-        let names = ["reason", "channels", "locked_out", "windows"];
-        let told = told(&lines, &names);
-        assert!(told[0].starts_with(&format!("visit {reason} ")), "{told:?}");
-        assert!(told[1].starts_with(&format!("scan stopped {reason} ")));
-        assert_eq!(told[2..], [format!("scan started {reason} {counts}")]);
-    }
-}
-
-#[test]
-fn a_list_without_a_channel_has_nothing_to_scan() {
-    let mut rig = rig();
-    let lines = logged(|| {
-        rig.bookmarks(vec![bookmark(OFFSET)]);
-        let key = bookmark(OFFSET).key;
-        rig.command(UiToDsp::LockoutScannerChannel(key));
-    });
-    assert_eq!(
-        whole(&lines)[3..],
-        ["nothing to scan scan=cluster reason=locked_out channels=1 locked_out=1"]
     );
 }
