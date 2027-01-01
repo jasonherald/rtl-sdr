@@ -386,7 +386,7 @@ pub(in crate::controller) fn open_source(
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> Result<(), String> {
     bias::opening(state);
-    super::scanner::quiet_levels::clear(state);
+    super::scanner::quiet_levels::clear(state, || super::scanner::log::Emptied::SourceOpened);
     let mut source: Box<dyn Source> = create_source_instance(state);
 
     configure_initial_tune(state, source.as_mut())?;

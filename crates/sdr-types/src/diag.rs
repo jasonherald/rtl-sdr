@@ -18,6 +18,9 @@ pub const GATE: &str = "diag::gate";
 /// The receiver's level, gate and losses while it plays.
 pub const HEALTH: &str = "diag::health";
 
+/// What a scan does: each visit to a channel, each stop, and why.
+pub const SCAN: &str = "diag::scan";
+
 /// The most lines that one gate writes in one window of a [`RateLimit`].
 /// Two windows can meet, so nearly twice as many can come close together.
 pub const MAX_GATE_LINES_PER_WINDOW: u32 = 5;
@@ -150,7 +153,10 @@ impl RateLimit {
         self.suppressed > 0
     }
 
-    fn is_over(&self, now: Instant) -> bool {
+    /// Whether a line at `now` would start a window. It also says when it is
+    /// time to tell the state after a burst that was cut short.
+    #[must_use]
+    pub fn is_over(&self, now: Instant) -> bool {
         self.since
             .is_none_or(|at| now.saturating_duration_since(at) >= LIMIT_WINDOW)
     }
@@ -222,6 +228,7 @@ mod tests {
         let emit = || {
             tracing::debug!(target: GATE, "gate");
             tracing::debug!(target: HEALTH, "health");
+            tracing::debug!(target: SCAN, "scan");
             tracing::trace!(target: GATE, "too fine");
             tracing::debug!("another module's debug line");
             tracing::info!("another module's info line");
@@ -232,7 +239,7 @@ mod tests {
         };
         assert_eq!(
             messages("info,diag=debug"),
-            ["gate", "health", "another module's info line"]
+            ["gate", "health", "scan", "another module's info line"]
         );
         assert_eq!(messages("info"), ["another module's info line"]);
     }

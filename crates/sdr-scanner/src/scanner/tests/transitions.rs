@@ -24,7 +24,10 @@ fn enable_with_channels_transitions_to_retuning() {
     ));
     assert!(matches!(
         commands[3],
-        ScannerCommand::StateChanged(ScannerState::Retuning)
+        ScannerCommand::StateChanged {
+            state: ScannerState::Retuning,
+            ..
+        }
     ));
 }
 
@@ -42,7 +45,10 @@ fn disable_emits_idle_transition() {
     ));
     assert!(matches!(
         commands[2],
-        ScannerCommand::StateChanged(ScannerState::Idle)
+        ScannerCommand::StateChanged {
+            state: ScannerState::Idle,
+            ..
+        }
     ));
 }
 
