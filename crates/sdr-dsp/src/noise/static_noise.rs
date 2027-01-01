@@ -60,8 +60,12 @@ impl StaticStretch {
     }
 
     /// The typical level of the static, once there has been nothing else for
-    /// [`STATIC_SECONDS`]. Starts the count again.
+    /// [`STATIC_SECONDS`]. Starts the count again. Waits for the end of a
+    /// window that is not judged yet: a carrier can have started in it.
     pub(super) fn take_typical_db(&mut self) -> Option<f32> {
+        if !self.judged.is_zero() {
+            return None;
+        }
         self.levels.take_typical_db(STATIC_SECONDS)
     }
 }

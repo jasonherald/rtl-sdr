@@ -162,6 +162,12 @@ impl AutoSquelch {
             // startup period.
             return f32::NEG_INFINITY;
         }
+        if !open {
+            // A block without a level closes the gate and is not learned
+            // from, so the stretch before it is still here.
+            self.open_stretch.clear();
+            self.static_stretch.clear();
+        }
         if let Some(typical_db) = self.take_mistaken_db() {
             self.quiet.restart_from(typical_db);
             // As if the gate had been closed: hysteresis would keep it open

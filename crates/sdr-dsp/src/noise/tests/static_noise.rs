@@ -279,6 +279,53 @@ fn a_call_that_follows_static_is_heard_for_two_minutes() {
     assert!(!channel.gate.is_open());
 }
 
+/// A block without a level closes the gate without a look at it. What was
+/// heard until then must not count for what opens the gate again.
+#[test]
+fn a_gate_closed_by_a_block_without_a_level_forgets_the_time_it_was_open() {
+    let not_finite = [Complex::new(f32::NAN, 0.0)];
+    for broken in [&not_finite[..], &[]] {
+        let mut channel = Channel::without_carrier(USUAL);
+        let louder = noise(QUIET_DB + LOUDER_DB);
+        // The next block would end the stretch.
+        assert!(all(&channel.hear(10, louder), true));
+        channel
+            .gate
+            .process(broken, &mut not_finite.clone())
+            .unwrap();
+        assert!(!channel.gate.is_open());
+        assert!(all(&channel.hear_blocks(1, louder), true));
+        channel.assert_floor(QUIET_DB);
+    }
+}
+
+/// Three seconds are over in the middle of a window here. Nobody has looked
+/// yet whether the blocks of its first half have a carrier.
+#[test]
+fn a_carrier_that_starts_just_before_the_three_seconds_are_over_is_not_static() {
+    const BLOCKS_PER_WINDOW: usize = 6;
+    const BLOCK_LEN: usize = 7 * RATE_HZ / 1_000;
+    const WINDOWS_OF_STATIC: usize = 71;
+    let rate = SampleRate::new(RATE_HZ as f64).unwrap();
+    for (call_follows, found) in [(false, true), (true, false)] {
+        let mut stretch = StaticStretch::new();
+        let mut source = Background::new();
+        let mut block = [Complex::default(); BLOCK_LEN];
+        let mut levels = Vec::new();
+        for n in 0..(WINDOWS_OF_STATIC + 1) * BLOCKS_PER_WINDOW {
+            source.fill(&mut block, QUIET_DB);
+            if call_follows && n >= WINDOWS_OF_STATIC * BLOCKS_PER_WINDOW {
+                for (i, sample) in block.iter_mut().enumerate() {
+                    *sample += fm(LOUDER_DB)(time(n * BLOCK_LEN + i));
+                }
+            }
+            stretch.observe(&block, QUIET_DB, rate.duration_of(BLOCK_LEN));
+            levels.extend(stretch.take_typical_db());
+        }
+        assert_eq!(!levels.is_empty(), found, "a call follows: {call_follows}");
+    }
+}
+
 // --- Blocks of unusual length ---
 
 /// Not through the gate: single samples of noise are so uneven that they
