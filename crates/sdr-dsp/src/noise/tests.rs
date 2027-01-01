@@ -8,6 +8,7 @@ mod fm_if_nr;
 mod quiet_level;
 mod static_limits;
 mod static_noise;
+mod visits;
 
 /// The rate of the blocks in tests that do not depend on the time.
 const ANY_RATE_HZ: f64 = 48_000.0;

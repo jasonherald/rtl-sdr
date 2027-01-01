@@ -3,6 +3,8 @@ use super::*;
 use sdr_scanner::ScannerState;
 use sdr_transcription::TranscriptionInput;
 
+mod quiet_levels;
+
 const PROFILES: [(f64, usize); 3] = [
     (200_000.0, READ_LEN), // 10 ms, the original reproduction
     (250_000.0, 16_384),   // 65.5 ms before the calibration cap

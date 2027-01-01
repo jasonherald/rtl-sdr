@@ -9,7 +9,7 @@ use std::time::Duration;
 /// The level of one piece is its mean amplitude, as if it had come as one
 /// block. 40 ms average out the noise of a single short block, and are short
 /// enough that a click or a lost buffer spoils one or two of the pieces.
-const PIECE: Duration = Duration::from_millis(40);
+pub(super) const PIECE: Duration = Duration::from_millis(40);
 
 /// So an interval is one second. The quiet level follows a fall once an
 /// interval holds more of the new level than of the old one, so after 1.5
@@ -40,20 +40,22 @@ pub(super) const STUCK_OPEN_SECONDS_WITHOUT_CARRIER: usize = 10;
 /// stuck gate has the longest. This bounds the work for one block.
 const LONGEST_READING: Duration = Duration::from_secs(STUCK_OPEN_SECONDS as u64);
 
-/// Cuts readings into intervals and gives the typical level of each.
-struct IntervalMeter {
+/// Cuts readings into intervals of so many pieces, a second as a rule, and
+/// gives the typical level of each.
+#[derive(Clone)]
+pub(super) struct IntervalMeter<const PIECES: usize = PIECES_PER_INTERVAL> {
     /// Mean amplitudes of the finished pieces of the current interval.
-    pieces: [f32; PIECES_PER_INTERVAL],
+    pieces: [f32; PIECES],
     len: usize,
     /// The unfinished piece: its length so far, and its amplitude times that.
     duration: Duration,
     amplitude_seconds: f32,
 }
 
-impl IntervalMeter {
-    fn new() -> Self {
+impl<const PIECES: usize> IntervalMeter<PIECES> {
+    pub(super) fn new() -> Self {
         Self {
-            pieces: [0.0; PIECES_PER_INTERVAL],
+            pieces: [0.0; PIECES],
             len: 0,
             duration: Duration::ZERO,
             amplitude_seconds: 0.0,
@@ -68,7 +70,12 @@ impl IntervalMeter {
 
     /// Add a reading, and pass the level of each interval that it completes
     /// to `finished`.
-    fn observe(&mut self, level_db: f32, duration: Duration, mut finished: impl FnMut(f32)) {
+    pub(super) fn observe(
+        &mut self,
+        level_db: f32,
+        duration: Duration,
+        mut finished: impl FnMut(f32),
+    ) {
         let amplitude = 10_f32.powf(level_db / 20.0);
         let mut left = duration.min(LONGEST_READING);
         loop {
@@ -90,8 +97,8 @@ impl IntervalMeter {
         }
     }
 
-    /// The median of a full interval. Up to twelve of the 25 pieces, almost
-    /// half a second, can be silent or loud before it is one of them.
+    /// The median of a full interval. Of 25 pieces, up to twelve, almost half
+    /// a second, can be silent or loud before it is one of them.
     fn typical_db(&mut self) -> f32 {
         let middle = self.pieces.len() / 2;
         let (_, median, _) = self.pieces.select_nth_unstable_by(middle, f32::total_cmp);
@@ -104,6 +111,7 @@ impl IntervalMeter {
 /// Feed it only while the channel is quiet. The time in between does not
 /// count, so the window does not run empty during a long transmission. On a
 /// busy channel it is therefore longer than that by the clock.
+#[derive(Clone)]
 pub(super) struct QuietLevel {
     level_db: f32,
     meter: IntervalMeter,
@@ -137,16 +145,37 @@ impl QuietLevel {
     }
 
     pub(super) fn observe(&mut self, level_db: f32, duration: Duration) {
-        self.meter.observe(level_db, duration, |typical_db| {
-            self.recent_db[self.next] = typical_db;
-            self.next = (self.next + 1) % self.recent_db.len();
-            self.len = (self.len + 1).min(self.recent_db.len());
-            self.level_db = self.recent_db[..self.len]
-                .iter()
-                .copied()
-                .fold(f32::INFINITY, f32::min);
+        let Self {
+            level_db: lowest_db,
+            meter,
+            recent_db,
+            len,
+            next,
+        } = self;
+        meter.observe(level_db, duration, |typical_db| {
+            *lowest_db = push(recent_db, len, next, typical_db);
         });
     }
+
+    /// Take a level that was heard for less than an interval for a whole
+    /// one, and start the next interval.
+    pub(super) fn take_early(&mut self, typical_db: f32) {
+        self.meter.clear();
+        self.level_db = push(
+            &mut self.recent_db,
+            &mut self.len,
+            &mut self.next,
+            typical_db,
+        );
+    }
+}
+
+/// Add a level to the ring of the last ones, and return the lowest of them.
+fn push(ring: &mut [f32], len: &mut usize, next: &mut usize, level_db: f32) -> f32 {
+    ring[*next] = level_db;
+    *next = (*next + 1) % ring.len();
+    *len = (*len + 1).min(ring.len());
+    ring[..*len].iter().copied().fold(f32::INFINITY, f32::min)
 }
 
 /// The levels since the gate opened, for as long as it stays open: one for

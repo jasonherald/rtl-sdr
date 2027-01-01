@@ -10,6 +10,7 @@ pub mod channel;
 pub mod cluster;
 pub mod commands;
 pub mod events;
+pub mod quiet_levels;
 pub mod range;
 pub mod scanner;
 pub mod state;

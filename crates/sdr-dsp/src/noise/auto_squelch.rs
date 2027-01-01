@@ -17,6 +17,7 @@ use super::quiet_level::{
     OpenStretch, QuietLevel, STUCK_OPEN_SECONDS, STUCK_OPEN_SECONDS_WITHOUT_CARRIER,
 };
 use super::static_noise::StaticStretch;
+use super::visit::{ChannelLevel, Visit};
 
 /// Moving-average coefficient per block while auto-squelch settles.
 ///
@@ -103,6 +104,8 @@ pub(super) struct AutoSquelch {
     /// stays empty.
     carrier_expected: bool,
     static_stretch: StaticStretch,
+    /// Only while a scan is on the channel.
+    visit: Option<Visit>,
 }
 
 impl AutoSquelch {
@@ -114,7 +117,28 @@ impl AutoSquelch {
             open_stretch: OpenStretch::new(),
             carrier_expected: false,
             static_stretch: StaticStretch::new(),
+            visit: None,
         }
+    }
+
+    /// Start on another channel: with what is known of it, or settle. The
+    /// samples of the first `stale` are not learned from.
+    pub(super) fn begin_visit(&mut self, known: Option<&ChannelLevel>, stale: Duration) {
+        self.forget();
+        self.visit = Some(Visit::new(known, stale));
+        if let Some(known) = known {
+            self.quiet.clone_from(known.quiet());
+            self.settle_count = NOISE_FLOOR_SETTLE_BLOCKS + 1;
+        }
+    }
+
+    /// Go on without the rules for a visit. Returns what is known of the
+    /// channel, unless the gate has not settled.
+    pub(super) fn end_visit(&mut self) -> Option<ChannelLevel> {
+        let visit = self.visit.take()?;
+        self.is_ready()
+            .then(|| visit.into_level(self.quiet.clone()))
+            .flatten()
     }
 
     /// Settle again. What to expect of the mode is not a reading, and stays.
@@ -191,10 +215,12 @@ impl AutoSquelch {
         } else {
             STUCK_OPEN_SECONDS_WITHOUT_CARRIER
         };
-        let typical_db = self
-            .static_stretch
-            .take_typical_db()
-            .or_else(|| self.open_stretch.take_typical_db(stuck_seconds))?;
+        let static_db = self.static_stretch.take_typical_db();
+        let typical_db = static_db.or_else(|| self.open_stretch.take_typical_db(stuck_seconds))?;
+        if let Some(visit) = &mut self.visit {
+            // Without a carrier in the mode, that is as far as it can tell.
+            visit.corrected(static_db.is_some() || !self.carrier_expected);
+        }
         self.static_stretch.clear();
         self.open_stretch.clear();
         Some(typical_db)
@@ -209,6 +235,11 @@ impl AutoSquelch {
             duration,
             samples,
         } = block;
+        // Counted from the hop, so also while the gate is open or settles.
+        let usable = self
+            .visit
+            .as_mut()
+            .is_none_or(|visit| visit.can_learn(level_db, duration));
         if !self.is_ready() {
             return;
         }
@@ -221,8 +252,11 @@ impl AutoSquelch {
             if self.carrier_expected {
                 self.static_stretch.observe(samples, level_db, duration);
             }
-        } else if !was_open {
+        } else if !was_open && usable {
             self.quiet.observe(level_db, duration);
+            if let Some(visit) = &mut self.visit {
+                visit.check(&mut self.quiet, level_db, duration);
+            }
         }
     }
 

@@ -6,6 +6,8 @@ use super::{
     stop_any_recording,
 };
 
+pub(super) mod quiet_levels;
+
 /// Both scan modes: the sequential scanner, a Cluster session, and what they share.
 pub(super) struct State {
     /// Scanner state machine. Fed sample ticks + squelch edges
@@ -32,6 +34,8 @@ pub(super) struct State {
     pub(super) muted: bool,
     /// Ignore carrier reports from the old tune until a hop succeeds.
     pub(super) retune_failed: bool,
+    /// How loud the channels of the sequential scanner are when quiet.
+    pub(super) levels: quiet_levels::Memory,
     /// Last known squelch gate state, used by the SCANNER edge detector
     /// to emit one `ScannerEvent::SquelchEdge` per transition instead
     /// of one per audio chunk. Initialized to `Closed` (matches
@@ -56,6 +60,7 @@ impl State {
             channels: Vec::new(),
             muted: false,
             retune_failed: false,
+            levels: quiet_levels::Memory::default(),
             squelch: sdr_scanner::SquelchState::Closed,
         }
     }
@@ -169,6 +174,7 @@ fn report_hop(
                 // Every end of a scan comes through here: switched off, no
                 // channel left, a lost tune, a recording that takes over.
                 state.radio.clear_voice_squelch_override();
+                quiet_levels::leave(state);
             }
             emit_scanner_active_channel(state, dsp_tx, key);
             if ended {
@@ -276,10 +282,12 @@ fn handle_scanner_retune(
     // the hardware tune have succeeded (#1018).
     #[allow(clippy::cast_precision_loss)]
     let freq = freq_hz as f64;
+    quiet_levels::leave(state);
     tune_scanner_channel(state, dsp_tx, freq, demod_mode, bandwidth)?;
     if super::source::commit_center_tune(state, freq) {
         let _ = dsp_tx.send(DspToUi::VfoOffsetAdjusted(0.0));
     }
+    quiet_levels::land(state, freq_hz);
 
     // CTCSS is per-channel: force-Off when the new
     // channel doesn't carry a tone, otherwise a stale
@@ -438,9 +446,10 @@ pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
         return;
     }
     let gated = state.radio.ctcss_mode() != sdr_radio::af_chain::CtcssMode::Off;
-    let edge = if calibrating(state) {
+    let edge = if calibrating(state) || quiet_levels::undecided(state, open) {
         // Startup passthrough is not a carrier, even on a bookmark
-        // without a tone. Wait for a measured threshold decision.
+        // without a tone. Wait for a measured threshold decision on
+        // samples from after the hop.
         SquelchState::Calibrating
     } else if !open {
         // As in Cluster, a new carrier must prove its own tone and
@@ -641,6 +650,7 @@ pub(super) fn handle_unlock_scanner_channel(
 
 /// Advance the scanner's timers by one block of source samples.
 pub(super) fn sample_tick(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, iq_count: usize) {
+    quiet_levels::tick(state, iq_count);
     // Feed the sample tick into the scanner. Scanner uses this to
     // drive settle/dwell/hang countdowns — decoupled from radio
     // output. `NonZeroU32` enforces the rate invariant at the

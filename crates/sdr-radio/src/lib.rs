@@ -673,7 +673,8 @@ impl RadioModule {
     /// The engine calls it on every tune of the center frequency (by the
     /// user, the scanner, a scheduled pass, the ACARS lock or a cluster), on
     /// every demod mode and bandwidth command, and when a cluster resets the
-    /// manual path.
+    /// manual path. The scanner goes on with [`IfChain::begin_visit`], which
+    /// leaves the settling out on a channel that it knows.
     ///
     /// Not on anything else that can move the background, such as the gain,
     /// the antenna power, a start or a step of the VFO offset: settling in
@@ -706,6 +707,11 @@ impl RadioModule {
     /// Whether the caller has a squelch on, manual or auto.
     pub fn any_squelch_preference(&self) -> bool {
         self.squelch_preference() || self.auto_squelch_preference()
+    }
+
+    /// The level of the noise blanker, if the caller has it on.
+    pub fn nb_preference(&self) -> Option<f32> {
+        self.if_switches.nb.then(|| self.if_chain.nb_level())
     }
 
     pub fn high_pass_preference(&self) -> bool {

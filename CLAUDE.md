@@ -29,7 +29,7 @@ sdr-lrpt              → Meteor-M LRPT decode pipeline (QPSK → Viterbi → RS
 sdr-orbcomm           → Orbcomm downlink decoder — 9-channel SDPSK, packets/ephemeris/message reassembly (depends on: types, dsp)
 sdr-radioreference    → RadioReference.com SOAP client (depends on: types, config)
 sdr-sat               → Satellite pass prediction (SGP4) + TLE cache + ground-station catalog
-sdr-scanner           → Multi-channel scanner engine — projection, dwell/hang, lockout
+sdr-scanner           → Multi-channel scanner engine — projection, dwell/hang, lockout, quiet levels
 sdr-transcription     → Whisper OR Sherpa-onnx backend, Silero VAD, spectral denoiser
 sdr-core              → Headless engine facade (controller thread, messages, FFT buffer)
 sdr-splash            → Cross-platform splash subprocess controller (stdin wire protocol)
