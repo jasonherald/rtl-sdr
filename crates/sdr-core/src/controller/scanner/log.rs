@@ -40,9 +40,9 @@
 //!   those of the block that made the change.
 //! - `suppressed` is the number of `state` lines, or of `rotation` lines,
 //!   that were not written since the last one. A carrier can flicker with
-//!   each block. Once such a burst is over, its last state gets its line, with
-//!   the levels of that time. The rotations of a short list take less than a
-//!   second, and then only one in a second has a line.
+//!   each block. Once such a burst is over, its last state gets its line. The
+//!   rotations of a short list take less than a second, and then only one in
+//!   a second has a line.
 
 use std::time::Instant;
 
@@ -76,7 +76,7 @@ pub(super) struct Log {
     /// Since when there is no source. The time of the log stands still.
     paused: Option<Instant>,
     /// The state that the scanner is in, if the limit took its line.
-    unsaid: Option<(ScannerState, ChangeReason)>,
+    unsaid: Option<Change>,
 }
 
 impl Default for Log {
@@ -130,6 +130,14 @@ impl Squelch {
             Self::Other(name) => name,
         }
     }
+}
+
+/// What a `state` line says.
+struct Change {
+    to: ScannerState,
+    reason: ChangeReason,
+    /// The levels of the block that made the change.
+    levels: Channel,
 }
 
 struct Rotation {
@@ -303,9 +311,9 @@ pub(super) fn tick(state: &mut DspState) {
         // Auto-squelch was started anew. What it has next is from this visit.
         visit.start = Start::LevelUnknown;
     }
-    let Some((to, reason)) = state.scan.log.unsaid else {
+    if state.scan.log.unsaid.is_none() {
         return;
-    };
+    }
     let Some(now) = time_or_clear(state) else {
         return;
     };
@@ -313,10 +321,11 @@ pub(super) fn tick(state: &mut DspState) {
     if !log.states.is_over(now) {
         return;
     }
-    log.unsaid = None;
-    if let Some(suppressed) = log.states.admit(now) {
+    if let Some(change) = log.unsaid.take()
+        && let Some(suppressed) = log.states.admit(now)
+    {
         // This one is written after all.
-        write_state(state, to, reason, suppressed.saturating_sub(1));
+        write_state(state, &change, suppressed.saturating_sub(1));
     }
 }
 
@@ -440,20 +449,25 @@ fn arrive(state: &mut DspState, freq_hz: u64, pick: Pick, now: Instant) {
 
 /// The state changes, and the channel does not.
 fn stay(state: &mut DspState, to: ScannerState, reason: ChangeReason, now: Instant) {
+    let change = Change {
+        to,
+        reason,
+        levels: Channel::of(state),
+    };
     let log = &mut state.scan.log;
     if let Some(visit) = &mut log.visit {
         visit.stopped |= to == ScannerState::Listening;
     }
     if let Some(suppressed) = log.states.admit(now) {
         log.unsaid = None;
-        write_state(state, to, reason, suppressed);
+        write_state(state, &change, suppressed);
     } else {
-        log.unsaid = Some((to, reason));
+        log.unsaid = Some(change);
     }
 }
 
-fn write_state(state: &DspState, to: ScannerState, reason: ChangeReason, suppressed: u64) {
-    let channel = Channel::of(state);
+fn write_state(state: &DspState, change: &Change, suppressed: u64) {
+    let Change { to, reason, levels } = change;
     tracing::debug!(
         target: diag::SCAN,
         freq_hz = %whole(state.center_freq),
@@ -465,9 +479,9 @@ fn write_state(state: &DspState, to: ScannerState, reason: ChangeReason, suppres
             ScannerState::Hanging => "hanging",
         },
         reason = reason.name(),
-        measured_db = channel.measured_db.map(hundredths),
-        threshold_db = channel.threshold_db.map(hundredths),
-        noise_floor_db = channel.noise_floor_db.map(hundredths),
+        measured_db = levels.measured_db.map(hundredths),
+        threshold_db = levels.threshold_db.map(hundredths),
+        noise_floor_db = levels.noise_floor_db.map(hundredths),
         suppressed,
         "state"
     );

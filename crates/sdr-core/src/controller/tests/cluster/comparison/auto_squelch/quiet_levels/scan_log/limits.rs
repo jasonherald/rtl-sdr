@@ -98,6 +98,27 @@ fn a_flickering_carrier_is_limited_and_ends_with_its_last_state() {
 }
 
 #[test]
+fn a_state_that_was_held_back_keeps_the_levels_of_its_block() {
+    const LEVELS: [&str; 3] = ["measured_db", "threshold_db", "noise_floor_db"];
+    let mut scan = waiting();
+    let lines = logged(|| {
+        flicker(&mut scan, 21);
+        let before = scan.rig.state.radio.if_chain().squelch_diagnostic();
+        scan.transmit(OFFSET, replay::Modulation::Steady(VOICE_HZ), 1);
+        read_block(&mut scan.rig);
+        let now = scan.rig.state.radio.if_chain().squelch_diagnostic();
+        assert!(now.last_measured_db > before.last_measured_db + 20.0);
+        NOW.set(NOW.get() + WINDOW);
+        tick(&mut scan);
+    });
+    let lines = only(lines, "state");
+    assert_eq!(lines.len(), MAX_STATE_LINES as usize + 1);
+    // The gate was opened and closed within one block.
+    let levels = told(&lines, &LEVELS);
+    assert_eq!(levels[lines.len() - 1], levels[0]);
+}
+
+#[test]
 fn a_state_that_was_held_back_is_dropped_with_its_visit() {
     let mut scan = waiting();
     let lines = logged(|| {
