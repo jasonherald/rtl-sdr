@@ -3,19 +3,21 @@
 
 use super::change::{Change, PathState};
 use super::{ChannelActivity, ClusterDetector};
-use crate::{
-    ChangeReason, SETTLE_MS, ScannerChannel,
-    scanner::{CTCSS_PROBE_MS, PROVISIONAL_CONFIRM_MS, VOICE_PROBE_MS},
-};
+use crate::{ChangeReason, SETTLE_MS, ScannerChannel, scanner::PROVISIONAL_CONFIRM_MS};
 use sdr_dsp::noise::NOISE_FLOOR_SETTLE_BLOCKS;
-use sdr_dsp::tone_detect::ctcss_tone_index;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
-use sdr_radio::RadioModule;
 use sdr_radio::af_chain::CtcssMode;
-use sdr_types::{DemodMode, NFM_MAX_BANDWIDTH, NFM_MIN_BANDWIDTH};
 
+mod gates;
+mod member;
 mod onset;
+mod phase;
 mod reasons;
+
+use gates::Carrier;
+pub use gates::GateReport;
+use member::{Member, samples};
+use phase::{Hang, Held, Phase, Probe};
 
 // Leave room for voice integration and a fresh threshold decision
 // after the last pass-through calibration block.
@@ -52,248 +54,6 @@ pub struct Selection {
     /// One idle dwell completed. Rotate if another window exists. With
     /// a single window keep feeding the same stream without retuning.
     pub advance: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Carrier {
-    Disabled,
-    Calibrating,
-    Closed,
-    Open,
-}
-
-/// Gate levels sampled after processing fresh IQ on the selected path.
-/// The private fields prevent substituting detector power for IF squelch.
-#[derive(Clone, Copy)]
-pub struct GateReport {
-    index: usize,
-    carrier: Carrier,
-    ctcss: CtcssMode,
-    voice: VoiceSquelchMode,
-    audio_open: bool,
-    tone_pending: bool,
-}
-
-impl GateReport {
-    /// Use the live IF and AF chains. An absent voice override inherits
-    /// the device gate, whereas an absent CTCSS tone explicitly means off.
-    pub fn from_radio(index: usize, radio: &RadioModule) -> Self {
-        let if_chain = radio.if_chain();
-        let carrier = if !if_chain.squelch_active() {
-            Carrier::Disabled
-        } else if !if_chain.squelch_ready() {
-            Carrier::Calibrating
-        } else if if_chain.squelch_open() {
-            Carrier::Open
-        } else {
-            Carrier::Closed
-        };
-        let af = radio.af_chain();
-        let ctcss = af.ctcss_mode();
-        let tone_pending = ctcss != CtcssMode::Off && !af.ctcss_sustained();
-        Self {
-            index,
-            carrier,
-            ctcss,
-            voice: af.voice_squelch_mode(),
-            tone_pending,
-            audio_open: radio.current_mode() == DemodMode::Nfm
-                && !tone_pending
-                && af.voice_squelch_open(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_nfm(index: usize, open: bool) -> Self {
-        Self {
-            index,
-            carrier: if open { Carrier::Open } else { Carrier::Closed },
-            ctcss: CtcssMode::Off,
-            voice: VoiceSquelchMode::Off,
-            audio_open: true,
-            tone_pending: false,
-        }
-    }
-
-    fn confirms(&self, member: &Member) -> bool {
-        self.matches_carrier(member) && self.audio_open
-    }
-
-    fn matches_carrier(&self, member: &Member) -> bool {
-        self.carrier == Carrier::Open && self.ctcss == member.ctcss && member.voice == self.voice
-    }
-
-    fn pending_reply(&self, member: &Member, carrier_ended: bool) -> bool {
-        if !self.matches_carrier(member) {
-            return false;
-        }
-        // Losing voice while the transmitter stays keyed starts a normal
-        // hang. Only a measured IF closure resets the voice detector.
-        if self.voice.is_active() {
-            carrier_ended && !self.audio_open
-        } else {
-            self.tone_pending
-        }
-    }
-}
-
-struct Member {
-    index: usize,
-    priority: bool,
-    hang: u64,
-    budget: u64,
-    reply_budget: u64,
-    ctcss: CtcssMode,
-    voice: VoiceSquelchMode,
-    // One attempt per idle rotation. A rejected carrier also has to
-    // drop out of the detector before it can consume another probe.
-    attempted: bool,
-    rejected: bool,
-}
-
-impl Member {
-    fn new(
-        index: usize,
-        channel: &ScannerChannel,
-        rate: f64,
-        warmup_budget: u64,
-        device_voice: VoiceSquelchMode,
-    ) -> Result<Self, SelectionError> {
-        let ctcss = channel.ctcss.unwrap_or(CtcssMode::Off);
-        let voice = channel.voice_squelch.unwrap_or(device_voice);
-        if channel.demod_mode != DemodMode::Nfm
-            || matches!(ctcss, CtcssMode::Tone(hz) if ctcss_tone_index(hz).is_none())
-            || voice.validate().is_err()
-            || !(NFM_MIN_BANDWIDTH..=NFM_MAX_BANDWIDTH).contains(&channel.bandwidth)
-            || channel.bandwidth > rate
-        {
-            return Err(SelectionError::InvalidChannel { index });
-        }
-        // A tone needs consecutive full windows and may start in a partial one.
-        let budget = match ctcss {
-            CtcssMode::Off => warmup_budget,
-            CtcssMode::Tone(_) => warmup_budget.max(samples(rate, f64::from(CTCSS_PROBE_MS))),
-        };
-        // A reply uses the settled path. Voice and CTCSS integrate in
-        // parallel, so a combined check shares one tone deadline.
-        let reply_budget = match ctcss {
-            CtcssMode::Tone(_) => budget,
-            CtcssMode::Off if voice.is_active() => samples(rate, f64::from(VOICE_PROBE_MS)),
-            CtcssMode::Off => 0,
-        };
-        Ok(Self {
-            index,
-            priority: channel.priority > 0,
-            hang: samples(rate, f64::from(channel.hang_ms)),
-            budget,
-            reply_budget,
-            ctcss,
-            voice,
-            attempted: false,
-            rejected: false,
-        })
-    }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn samples(rate: f64, ms: f64) -> u64 {
-    (rate * ms / 1_000.0).ceil() as u64
-}
-
-/// While another path is being verified only the detector can see the
-/// old channel. Give brief RF dropouts the same grace as its live gate.
-#[derive(Clone, Copy)]
-struct Held {
-    slot: usize,
-    missing_since: Option<u64>,
-}
-
-impl Held {
-    fn track(
-        mut self,
-        clock: u64,
-        activity: &[ChannelActivity],
-        members: &[Member],
-    ) -> Option<Self> {
-        let hang = members[self.slot].hang;
-        if self
-            .missing_since
-            .is_some_and(|since| clock - since >= hang)
-        {
-            return None;
-        }
-        if activity[self.slot].candidate {
-            self.missing_since = None;
-        } else if hang == 0 {
-            return None;
-        } else {
-            self.missing_since.get_or_insert(clock);
-        }
-        Some(self)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Probe {
-    slot: usize,
-    since: u64,
-    held: Option<Held>,
-    provisional: bool,
-}
-
-#[derive(Clone, Copy)]
-struct Hang {
-    since: u64,
-    carrier_ended: bool,
-    reply_since: Option<u64>,
-    pending_at_deadline: bool,
-}
-
-impl Hang {
-    fn expired(&mut self, clock: u64, member: &Member, gates: Option<&GateReport>) -> bool {
-        self.carrier_ended |= gates.is_some_and(|g| g.carrier == Carrier::Closed);
-        let pending = gates.is_some_and(|g| g.pending_reply(member, self.carrier_ended));
-        // As in Sequential, the configured hang is always available for
-        // a confirmed reply. The probe limit only bounds an extension,
-        // but its clock starts at first detection, never at hang expiry.
-        if clock - self.since < member.hang {
-            self.pending_at_deadline = pending;
-            if pending {
-                self.reply_since.get_or_insert(clock);
-            }
-            return false;
-        }
-        // Only a reply observed before expiry may finish verification.
-        // Neither further pending reports nor a flicker extend this deadline.
-        let verifying = self.pending_at_deadline
-            && self
-                .reply_since
-                .is_some_and(|start| clock - start < member.reply_budget)
-            && (pending || gates.is_some_and(|g| g.confirms(member)));
-        !verifying
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Phase {
-    Idle,
-    Probe(Probe),
-    Listening(usize),
-    // Held Range Search VFO after the call and reply delay have ended.
-    Pinned(usize),
-    Hanging { slot: usize, timer: Hang },
-}
-
-impl Phase {
-    fn selected(self) -> Option<usize> {
-        match self {
-            Self::Idle => None,
-            Self::Probe(Probe { slot, .. })
-            | Self::Listening(slot)
-            | Self::Pinned(slot)
-            | Self::Hanging { slot, .. } => Some(slot),
-        }
-    }
 }
 
 /// Sample-clocked selection within one already tuned, settled window.
