@@ -2,6 +2,7 @@
 //! The DSP controller applies these — scanner itself never
 //! touches the source, sink, or radio module directly.
 
+use crate::change::{ChangeReason, Pick};
 use crate::channel::ChannelKey;
 use crate::state::ScannerState;
 
@@ -27,12 +28,29 @@ pub enum ScannerCommand {
     /// UI-facing: active channel changed. `None` during Idle.
     ActiveChannelChanged(Option<ChannelKey>),
 
-    /// UI-facing: scanner phase indicator updated.
-    StateChanged(ScannerState),
+    /// UI-facing: scanner phase indicator updated. Each change of the state
+    /// has one. `reason` and `pick` are for the log alone.
+    StateChanged {
+        state: ScannerState,
+        reason: ChangeReason,
+        /// Only for [`ScannerState::Retuning`].
+        pick: Option<Pick>,
+    },
 
     /// Emitted when the active rotation is fully empty — every
     /// channel is either removed, disabled, or locked out.
     /// UI surfaces as a toast; scanner transitions to Idle
     /// afterwards.
     EmptyRotation,
+}
+
+impl ScannerCommand {
+    /// A change of the state on the same channel, or to none.
+    pub(crate) fn state(state: ScannerState, reason: ChangeReason) -> Self {
+        Self::StateChanged {
+            state,
+            reason,
+            pick: None,
+        }
+    }
 }

@@ -3,6 +3,7 @@ use super::*;
 use sdr_scanner::SquelchState;
 
 mod resets;
+mod scan_log;
 
 const SCAN_RATE: f64 = 250_000.0;
 const BLOCK: usize = 2_500; // 10 ms

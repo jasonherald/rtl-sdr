@@ -1,12 +1,18 @@
 //! Scanner engine bridge — applies `sdr_scanner` command outputs to the
 //! DSP state and reports the active channel to the UI.
 
+use std::ops::ControlFlow;
+
 use super::{
     DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, cluster, mpsc,
     stop_any_recording,
 };
 
+pub(super) mod log;
 pub(super) mod quiet_levels;
+mod receiver;
+
+use receiver::{HopReceiver, tune_scanner_source};
 
 /// Both scan modes: the sequential scanner, a Cluster session, and what they share.
 pub(super) struct State {
@@ -36,6 +42,7 @@ pub(super) struct State {
     pub(super) retune_failed: bool,
     /// How loud the channels of the sequential scanner are when quiet.
     pub(super) levels: quiet_levels::Memory,
+    log: log::Log,
     /// Last known squelch gate state, used by the SCANNER edge detector
     /// to emit one `ScannerEvent::SquelchEdge` per transition instead
     /// of one per audio chunk. Initialized to `Closed` (matches
@@ -61,6 +68,7 @@ impl State {
             muted: false,
             retune_failed: false,
             levels: quiet_levels::Memory::default(),
+            log: log::Log::default(),
             squelch: sdr_scanner::SquelchState::Closed,
         }
     }
@@ -75,6 +83,17 @@ enum HopFailure {
     /// The user has to be told what this means for antenna power too.
     #[error(transparent)]
     Unplugged(sdr_types::SourceError),
+}
+
+impl HopFailure {
+    /// The `reason` of a log line.
+    fn reason(&self) -> log::StopReason {
+        match self {
+            Self::Rejected => "rejected",
+            Self::LostTune => "tune_lost",
+            Self::Unplugged(_) => "unplugged",
+        }
+    }
 }
 
 fn calibrating(state: &DspState) -> bool {
@@ -104,6 +123,7 @@ pub(super) fn apply_scanner_commands(
     dsp_tx: &mpsc::Sender<DspToUi>,
     commands: Vec<sdr_scanner::ScannerCommand>,
 ) {
+    log::changes(state, &commands);
     for cmd in commands {
         match cmd {
             sdr_scanner::ScannerCommand::Retune {
@@ -113,7 +133,7 @@ pub(super) fn apply_scanner_commands(
                 ctcss,
                 voice_squelch,
             } => {
-                match handle_scanner_retune(
+                let hop = handle_scanner_retune(
                     state,
                     dsp_tx,
                     freq_hz,
@@ -121,16 +141,10 @@ pub(super) fn apply_scanner_commands(
                     bandwidth,
                     ctcss,
                     voice_squelch,
-                ) {
-                    Ok(()) => state.scan.retune_failed = false,
-                    Err(HopFailure::Rejected) => state.scan.retune_failed = true,
+                );
+                if finish_hop(state, dsp_tx, freq_hz, hop).is_break() {
                     // Discard the rest of this hop's state and UI events.
-                    Err(HopFailure::LostTune) => return end_scan(state, dsp_tx),
-                    Err(HopFailure::Unplugged(error)) => {
-                        super::bias::report_if_lost(state, dsp_tx, &error);
-                        let _ = dsp_tx.send(DspToUi::ScannerTuneLost(None));
-                        return end_scan(state, dsp_tx);
-                    }
+                    return;
                 }
             }
             sdr_scanner::ScannerCommand::MuteAudio(muted) => {
@@ -139,8 +153,8 @@ pub(super) fn apply_scanner_commands(
             sdr_scanner::ScannerCommand::ActiveChannelChanged(key) => {
                 report_hop(state, dsp_tx, key);
             }
-            sdr_scanner::ScannerCommand::StateChanged(scanner_state) => {
-                let _ = dsp_tx.send(DspToUi::ScannerStateChanged(scanner_state));
+            sdr_scanner::ScannerCommand::StateChanged { state: to, .. } => {
+                let _ = dsp_tx.send(DspToUi::ScannerStateChanged(to));
             }
             sdr_scanner::ScannerCommand::EmptyRotation => {
                 let _ = dsp_tx.send(DspToUi::ScannerEmptyRotation);
@@ -149,9 +163,38 @@ pub(super) fn apply_scanner_commands(
     }
 }
 
+/// Act on the outcome of a hop. Breaks if it has ended the scan.
+fn finish_hop(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    freq_hz: u64,
+    hop: Result<(), HopFailure>,
+) -> ControlFlow<()> {
+    let Err(failure) = hop else {
+        log::tuned(state);
+        state.scan.retune_failed = false;
+        return ControlFlow::Continue(());
+    };
+    let reason = failure.reason();
+    log::hop_failed(freq_hz, reason);
+    match failure {
+        HopFailure::Rejected => {
+            state.scan.retune_failed = true;
+            return ControlFlow::Continue(());
+        }
+        HopFailure::LostTune => {}
+        HopFailure::Unplugged(error) => {
+            super::bias::report_if_lost(state, dsp_tx, &error);
+            let _ = dsp_tx.send(DspToUi::ScannerTuneLost(None));
+        }
+    }
+    end_scan(state, dsp_tx, reason);
+    ControlFlow::Break(())
+}
+
 /// Stop the scan and the source after a hop that left no usable stream.
-fn end_scan(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
-    handle_set_scanner_enabled(state, dsp_tx, false);
+fn end_scan(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reason: log::StopReason) {
+    stop_scan(state, dsp_tx, reason);
     super::stop_source(state, dsp_tx);
 }
 
@@ -182,85 +225,6 @@ fn report_hop(
             }
         }
     }
-}
-
-/// Shown when an Airspy answers a hop that it is not running. The error's
-/// own words, "not running", name neither the receiver nor a way out.
-const AIRSPY_ENDED_TEXT: &str =
-    "Scanner stopped. Airspy reception has ended. Press Play to start it again.";
-
-/// The receiver of a hop: which of its two tunes the hop calls, and which
-/// of its answers end the scan.
-#[derive(Clone, Copy)]
-struct HopReceiver {
-    source_type: super::SourceType,
-    running: bool,
-}
-
-impl HopReceiver {
-    fn of(state: &DspState) -> Self {
-        Self {
-            source_type: state.source_type,
-            running: state.running,
-        }
-    }
-
-    /// A failed local RTL-SDR write can invalidate the old tune, so a
-    /// running one takes the tune that recovers it, as a live satellite
-    /// handoff does. The other sources keep their deferred and pre-start
-    /// tuning.
-    fn tunes_live(self) -> bool {
-        self.running && self.source_type == super::SourceType::RtlSdr
-    }
-
-    /// What to tell the user when `error` ends the scan, or `None` for a
-    /// refusal that costs this channel only.
-    ///
-    /// A restore that failed leaves any receiver on an unknown tune. An
-    /// Airspy that is not running has no stream left: the next read
-    /// would stop the source, say only "not running" and leave the
-    /// scanner switched on. A manual tune stops the source for both.
-    fn lost_text(self, error: &sdr_types::SourceError) -> Option<String> {
-        use sdr_types::SourceError::{NotRunning, TuneRestoreFailed};
-        match error {
-            // The error names the failed change in lower case, as errors do.
-            TuneRestoreFailed { .. } => Some(format!(
-                "Scanner stopped. {}",
-                super::source::sentence(error)
-            )),
-            NotRunning if super::source::airspy_stream_lost(self.source_type, error) => {
-                Some(AIRSPY_ENDED_TEXT.into())
-            }
-            _ => None,
-        }
-    }
-}
-
-fn tune_scanner_source(
-    source: Option<&mut (dyn super::Source + 'static)>,
-    receiver: HopReceiver,
-    dsp_tx: &mpsc::Sender<DspToUi>,
-    freq_f64: f64,
-) -> Result<(), HopFailure> {
-    if let Some(source) = source {
-        let result = if receiver.tunes_live() {
-            source.tune_now(freq_f64)
-        } else {
-            source.tune(freq_f64)
-        };
-        if let Err(error) = result {
-            tracing::warn!(?error, "scanner retune failed");
-            if matches!(error, sdr_types::SourceError::Disconnected { .. }) {
-                return Err(HopFailure::Unplugged(error));
-            }
-            let Some(text) = receiver.lost_text(&error) else {
-                return Err(HopFailure::Rejected);
-            };
-            let _ = dsp_tx.send(DspToUi::ScannerTuneLost(Some(text)));
-            return Err(HopFailure::LostTune);
-        }
-    }
-    Ok(())
 }
 
 /// Apply one scanner `Retune` hop: center frequency, demod mode +
@@ -470,6 +434,7 @@ pub(super) fn deliver_carrier(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToU
     if edge == state.scan.squelch {
         return;
     }
+    log::gates(state, edge);
     let cmds = state
         .scan
         .scanner
@@ -521,6 +486,9 @@ pub(super) fn handle_set_scanner_enabled(
     dsp_tx: &mpsc::Sender<DspToUi>,
     enabled: bool,
 ) {
+    if !enabled {
+        return stop_scan(state, dsp_tx, log::SWITCHED_OFF);
+    }
     // Reject scanner enable while ACARS is engaged. The
     // reverse direction (refusing ACARS engage while
     // scanner is running) was added in CR round 16; this
@@ -529,7 +497,7 @@ pub(super) fn handle_set_scanner_enabled(
     // apply_scanner_commands and violate the airband-lock
     // invariants the round 14-15 UiToDsp guards protect.
     // CR round 17 on PR #584.
-    if enabled && state.acars.pre_lock.is_some() {
+    if state.acars.pre_lock.is_some() {
         tracing::warn!("scanner enable rejected: ACARS airband lock is active");
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: ACARS airband lock is active. \
@@ -543,17 +511,15 @@ pub(super) fn handle_set_scanner_enabled(
     // decimation directly (this handler, on demod-mode hops), which
     // would fight the decim=1 Orbcomm forces while enabled. Issue
     // #865, CR round 3 (smoke-test fix).
-    if enabled && state.orbcomm.enabled {
+    if state.orbcomm.enabled {
         tracing::warn!("scanner enable rejected: Orbcomm decode is active");
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: Orbcomm decode is active. Disable Orbcomm first.".to_string(),
         ));
         return;
     }
-    if enabled {
-        handoff_recording(state, dsp_tx);
-    }
-    if enabled && let Some(warning) = no_gate_warning(state) {
+    handoff_recording(state, dsp_tx);
+    if let Some(warning) = no_gate_warning(state) {
         let _ = dsp_tx.send(DspToUi::Error(warning.to_string()));
     }
     // Scanner ↔ transcription mutex was REMOVED — the two
@@ -561,7 +527,21 @@ pub(super) fn handle_set_scanner_enabled(
     let cmds = state
         .scan
         .scanner
-        .handle_event(sdr_scanner::ScannerEvent::SetEnabled(enabled));
+        .handle_event(sdr_scanner::ScannerEvent::SetEnabled(true));
+    apply_scanner_commands(state, dsp_tx, cmds);
+}
+
+/// Switch the scanner off. `reason` is for the log.
+pub(super) fn stop_scan(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    reason: log::StopReason,
+) {
+    log::stop(state, reason);
+    let cmds = state
+        .scan
+        .scanner
+        .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
     apply_scanner_commands(state, dsp_tx, cmds);
 }
 
@@ -615,10 +595,12 @@ pub(super) fn handle_update_scanner_channels(
     channels: Vec<sdr_scanner::ScannerChannel>,
 ) {
     state.scan.channels.clone_from(&channels);
+    let was = state.scan.scanner.state();
     let cmds = state
         .scan
         .scanner
         .handle_event(sdr_scanner::ScannerEvent::ChannelsChanged(channels));
+    log::list_changed(state, was);
     apply_scanner_commands(state, dsp_tx, cmds);
 }
 
@@ -651,6 +633,7 @@ pub(super) fn handle_unlock_scanner_channel(
 /// Advance the scanner's timers by one block of source samples.
 pub(super) fn sample_tick(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, iq_count: usize) {
     quiet_levels::tick(state, iq_count);
+    log::tick(state);
     // Feed the sample tick into the scanner. Scanner uses this to
     // drive settle/dwell/hang countdowns — decoupled from radio
     // output. `NonZeroU32` enforces the rate invariant at the

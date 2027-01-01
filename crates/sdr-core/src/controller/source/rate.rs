@@ -134,7 +134,9 @@ pub(in crate::controller) fn handle_set_decimation(
         // A hop to another mode chooses a ratio too, but it is the same one on
         // every visit to its channel.
         if is_new {
-            super::scanner::quiet_levels::clear(state);
+            super::scanner::quiet_levels::clear(state, || {
+                super::scanner::log::Emptied::Setting(Some("decimation"))
+            });
         }
         // Rebuild VFO for the new effective sample rate.
         if let Err(e) = rebuild_vfo_echoing(state, dsp_tx) {

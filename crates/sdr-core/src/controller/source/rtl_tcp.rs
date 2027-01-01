@@ -127,7 +127,7 @@ fn rebuild_rtl_tcp_source(
         state.iq_loss.carry(old.iq_loss(), dsp_tx, now);
     }
     state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
-    super::scanner::quiet_levels::clear(state);
+    super::scanner::quiet_levels::clear(state, || super::scanner::log::Emptied::Reconnected);
     if let Err(e) = source.start() {
         tracing::warn!(
             error = %e,

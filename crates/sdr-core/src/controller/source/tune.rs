@@ -325,7 +325,7 @@ fn live_tune(
     // Manual WEFAX can coexist with an already active scanner. Stop
     // its dwell timer before another hop can supersede the pass tune.
     if state.scan.scanner.is_enabled() {
-        super::scanner::handle_set_scanner_enabled(state, dsp_tx, false);
+        super::scanner::stop_scan(state, dsp_tx, super::scanner::log::LIVE_TUNE);
     }
     // A handoff starts a new chart even if the station did not change.
     super::reset_wefax_decoder(state);

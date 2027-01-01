@@ -6,21 +6,18 @@
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 
+use crate::SETTLE_MS;
+use crate::change::ChangeReason;
 use crate::channel::{ChannelKey, ScannerChannel};
 use crate::commands::ScannerCommand;
 use crate::events::{ScannerEvent, SquelchState};
 use crate::state::ScannerState;
-use crate::{PRIORITY_CHECK_INTERVAL, SETTLE_MS};
-use sdr_dsp::tone_detect::{CTCSS_MIN_HITS, CTCSS_WINDOW_MS};
-use sdr_dsp::voice_squelch::VOICE_SQUELCH_RMS_WINDOW_MS;
 
-/// Lowest `ScannerChannel::priority` value that counts as
-/// "priority" for the priority-sweep logic. Channels at or above
-/// this tier are pulled into the priority sub-list; below are
-/// normal rotation. Single-tier in Phase 1 — `1` is the only
-/// promoted value — but centralizing the threshold makes the
-/// multi-tier #365 work a one-constant change.
-const MIN_PRIORITY_TIER: u8 = 1;
+mod budget;
+mod rotation;
+
+use budget::GateBudget;
+pub(crate) use budget::{CTCSS_PROBE_MS, VOICE_PROBE_MS};
 
 /// How much post-settle audio confirms a latched carrier as genuine.
 /// Covers the IQ ring drain after a retune (the settle window is
@@ -28,61 +25,6 @@ const MIN_PRIORITY_TIER: u8 = 1;
 /// staying far below any realistic hang time, so a real transmission
 /// that was already active at retune keeps its `hang_ms` (#759).
 pub(crate) const PROVISIONAL_CONFIRM_MS: u32 = 100;
-
-/// Both bookmark scanners allow for a partial first window, three full
-/// windows and receiver warm-up. Sequential also uses this limit to
-/// bound a stalled IF calibration, even when CTCSS is off.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "fixed count of whole 400 ms windows"
-)]
-pub(crate) const CTCSS_PROBE_MS: u32 =
-    (CTCSS_MIN_HITS as u32 + 1) * CTCSS_WINDOW_MS as u32 + SETTLE_MS + PROVISIONAL_CONFIRM_MS;
-
-/// Allow three voice decisions plus half a window for block alignment.
-/// This covers a full 4 Hz syllable while keeping a busy, rejected
-/// channel much shorter than the CTCSS check.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub(crate) const VOICE_PROBE_MS: u32 = (3.5 * VOICE_SQUELCH_RMS_WINDOW_MS) as u32;
-
-struct GateBudget {
-    total_us: u64,
-    voice_us: u64,
-}
-
-impl GateBudget {
-    fn new() -> Self {
-        Self {
-            total_us: ms_to_us(CTCSS_PROBE_MS),
-            voice_us: ms_to_us(VOICE_PROBE_MS),
-        }
-    }
-
-    /// Calibration overlaps receiver settling. Tone and voice integrate
-    /// together, so waiting for a tone must not consume the voice-only
-    /// allowance. All three checks share the same overall deadline.
-    fn advance(&mut self, gate: SquelchState, elapsed_us: u64) -> u64 {
-        let dwell_elapsed = if gate == SquelchState::Calibrating {
-            elapsed_us.saturating_sub(self.total_us)
-        } else {
-            elapsed_us
-        };
-        if gate.is_pending() {
-            self.total_us = self.total_us.saturating_sub(elapsed_us);
-        }
-        if gate == SquelchState::PendingVoice {
-            self.voice_us = self.voice_us.saturating_sub(elapsed_us);
-        }
-        dwell_elapsed
-    }
-
-    fn verifying(&self, gate: SquelchState) -> bool {
-        self.total_us > 0
-            && (gate == SquelchState::PendingTone
-                || (gate == SquelchState::PendingVoice && self.voice_us > 0))
-    }
-}
 
 /// Internal phase carrying per-phase bookkeeping. The outer
 /// `ScannerState` surfaced to the UI is a flattened view of this.
@@ -298,7 +240,7 @@ impl Scanner {
         }
         self.enabled = enabled;
         if enabled {
-            self.start_rotation()
+            self.start_rotation(ChangeReason::Enabled)
         } else {
             // Rotation state clears on disable so re-enabling starts
             // fresh rather than carrying mid-cycle cursors. Lockouts
@@ -374,7 +316,11 @@ impl Scanner {
         self.next_channel_idx = 0;
         self.hops_since_priority_sweep = 0;
         self.priority_sweep_visited = None;
-        self.start_rotation()
+        self.start_rotation(if matches!(self.phase, Phase::Idle) {
+            ChangeReason::ChannelsAdded
+        } else {
+            ChangeReason::ChannelsChanged
+        })
     }
 
     /// Point the current phase at `idx` without changing anything
@@ -387,174 +333,6 @@ impl Scanner {
             | Phase::Hanging { idx: i, .. } => *i = idx,
             Phase::Idle | Phase::AdvanceFromDwell | Phase::AdvanceFromHang => {}
         }
-    }
-
-    /// Begin or resume rotation from the current cursor. Emits
-    /// Retune + `MuteAudio` + `ActiveChannelChanged` + `StateChanged`.
-    /// Returns `EmptyRotation` if no scannable + unlocked channels
-    /// exist, and transitions to Idle.
-    fn start_rotation(&mut self) -> Vec<ScannerCommand> {
-        let Some(idx) = self.pick_next_channel() else {
-            // No scannable channels available. An enabled scanner
-            // with nothing to scan keeps the sink gated (same as the
-            // `advance_rotation` empty branch, #759); disabling it
-            // releases the mute.
-            self.phase = Phase::Idle;
-            return vec![
-                ScannerCommand::EmptyRotation,
-                ScannerCommand::MuteAudio(true),
-                ScannerCommand::ActiveChannelChanged(None),
-                ScannerCommand::StateChanged(ScannerState::Idle),
-            ];
-        };
-        self.enter_retuning(idx)
-    }
-
-    fn stop_rotation(&mut self) -> Vec<ScannerCommand> {
-        self.phase = Phase::Idle;
-        vec![
-            ScannerCommand::MuteAudio(false),
-            ScannerCommand::ActiveChannelChanged(None),
-            ScannerCommand::StateChanged(ScannerState::Idle),
-        ]
-    }
-
-    /// Emit the retune command set for the given channel index
-    /// and move to Retuning phase. Settle window initialized on
-    /// the first `SampleTick` after entering Retuning (the sample
-    /// rate isn't known here).
-    fn enter_retuning(&mut self, idx: usize) -> Vec<ScannerCommand> {
-        let channel = &self.channels[idx];
-        // Clear the latched squelch state — previous channel's
-        // open/closed state is irrelevant post-retune, and samples
-        // arriving during the new channel's settle window will
-        // update the latch so the settle-expiry decision has the
-        // right information.
-        self.squelch = SquelchState::Closed;
-        self.budget = GateBudget::new();
-        self.phase = Phase::Retuning {
-            target_idx: idx,
-            us_until_settled: None, // seeded on first SampleTick
-        };
-        vec![
-            ScannerCommand::Retune {
-                freq_hz: channel.key.frequency_hz,
-                demod_mode: channel.demod_mode,
-                bandwidth: channel.bandwidth,
-                ctcss: channel.ctcss,
-                voice_squelch: channel.voice_squelch,
-            },
-            ScannerCommand::MuteAudio(true),
-            ScannerCommand::ActiveChannelChanged(Some(channel.key.clone())),
-            ScannerCommand::StateChanged(ScannerState::Retuning),
-        ]
-    }
-
-    /// Pick the next channel to scan given current cursor and
-    /// priority-sweep state. Returns None if no scannable+unlocked
-    /// channels exist.
-    fn pick_next_channel(&mut self) -> Option<usize> {
-        if self.channels.is_empty() {
-            return None;
-        }
-
-        // Arm a priority sweep if hops since last sweep crossed
-        // the threshold AND at least one unlocked priority
-        // channel exists.
-        if self.priority_sweep_visited.is_none()
-            && self.hops_since_priority_sweep >= PRIORITY_CHECK_INTERVAL
-            && self
-                .channels
-                .iter()
-                .any(|c| c.priority >= MIN_PRIORITY_TIER && !self.locked_out.contains(&c.key))
-        {
-            self.priority_sweep_visited = Some(HashSet::new());
-        }
-
-        // --- Priority sweep path ---
-        if self.priority_sweep_visited.is_some() {
-            let chosen = self.scan_forward(|c| {
-                c.priority >= MIN_PRIORITY_TIER
-                    && !self.locked_out.contains(&c.key)
-                    && !self
-                        .priority_sweep_visited
-                        .as_ref()
-                        .is_some_and(|v| v.contains(&c.key))
-            });
-            if let Some(idx) = chosen {
-                let key = self.channels[idx].key.clone();
-                if let Some(visited) = self.priority_sweep_visited.as_mut() {
-                    visited.insert(key);
-                }
-                // Deliberately leave `next_channel_idx` alone: a sweep is
-                // an interruption of the normal rotation, which must
-                // resume where it left off. Advancing the shared cursor
-                // past the priority channel permanently starved every
-                // normal channel between the interruption point and the
-                // priority channel's successor. The visited set already
-                // prevents re-picking within one sweep. Per #756.
-                return Some(idx);
-            }
-            // Sweep exhausted — no more unvisited + unlocked priorities.
-            self.priority_sweep_visited = None;
-            self.hops_since_priority_sweep = 0;
-            // Fall through to normal rotation.
-        }
-
-        // --- Normal rotation path ---
-        if let Some(idx) =
-            self.scan_forward(|c| c.priority == 0 && !self.locked_out.contains(&c.key))
-        {
-            self.advance_cursor_past(idx);
-            // Only normal-rotation picks count toward the next
-            // priority sweep. Fallback (any-unlocked) and sweep
-            // picks do NOT — they don't represent "normal hops
-            // seen between sweeps."
-            self.hops_since_priority_sweep = self.hops_since_priority_sweep.saturating_add(1);
-            return Some(idx);
-        }
-
-        // --- Fallback: any unlocked channel (priority-only lists) ---
-        if let Some(idx) = self.scan_forward(|c| !self.locked_out.contains(&c.key)) {
-            self.advance_cursor_past(idx);
-            // Deliberately NOT incrementing `hops_since_priority_sweep`
-            // here: on a priority-only list there is no "normal
-            // rotation" to count against, and arming another
-            // sweep would be redundant (the fallback is already
-            // visiting priorities) — could cause out-of-order
-            // replay via sweep↔fallback mode flipping.
-            return Some(idx);
-        }
-
-        None
-    }
-
-    /// Scan `self.channels` starting at `next_channel_idx`, wrapping
-    /// around once, returning the index of the first channel that
-    /// satisfies `predicate`. Allocation-free; single pass.
-    fn scan_forward<F>(&self, predicate: F) -> Option<usize>
-    where
-        F: Fn(&ScannerChannel) -> bool,
-    {
-        let n = self.channels.len();
-        if n == 0 {
-            return None;
-        }
-        (0..n)
-            .map(|offset| (self.next_channel_idx + offset) % n)
-            .find(|&idx| predicate(&self.channels[idx]))
-    }
-
-    /// Advance the absolute cursor past the just-picked index so
-    /// the next `scan_forward` starts at the subsequent position
-    /// (with wrap).
-    fn advance_cursor_past(&mut self, idx: usize) {
-        let n = self.channels.len();
-        if n == 0 {
-            self.next_channel_idx = 0;
-            return;
-        }
-        self.next_channel_idx = (idx + 1) % n;
     }
 
     fn handle_squelch_edge(&mut self, state: SquelchState) -> Vec<ScannerCommand> {
@@ -574,13 +352,18 @@ impl Scanner {
             }
             (Phase::Dwelling { idx, .. } | Phase::Hanging { idx, .. }, SquelchState::Open) => {
                 let idx = *idx;
+                let reason = if matches!(self.phase, Phase::Hanging { .. }) {
+                    ChangeReason::Reply
+                } else {
+                    ChangeReason::Opened
+                };
                 self.phase = Phase::Listening {
                     idx,
                     provisional_us: None,
                 };
                 vec![
                     ScannerCommand::MuteAudio(false),
-                    ScannerCommand::StateChanged(ScannerState::Listening),
+                    ScannerCommand::state(ScannerState::Listening, reason),
                 ]
             }
             (
@@ -618,7 +401,7 @@ impl Scanner {
             };
             vec![
                 ScannerCommand::MuteAudio(true),
-                ScannerCommand::StateChanged(ScannerState::Dwelling),
+                ScannerCommand::state(ScannerState::Dwelling, self.close_reason(true)),
             ]
         } else {
             self.phase = Phase::Hanging {
@@ -628,8 +411,30 @@ impl Scanner {
             };
             vec![
                 ScannerCommand::MuteAudio(true),
-                ScannerCommand::StateChanged(ScannerState::Hanging),
+                ScannerCommand::state(ScannerState::Hanging, self.close_reason(false)),
             ]
+        }
+    }
+
+    /// Why the gate no longer confirms the call that was heard.
+    fn close_reason(&self, resume_dwell: bool) -> ChangeReason {
+        match self.squelch {
+            SquelchState::Calibrating => ChangeReason::SquelchRestarted,
+            _ if resume_dwell => ChangeReason::ClosedOnArrival,
+            SquelchState::PendingTone => ChangeReason::ToneLost,
+            SquelchState::PendingVoice => ChangeReason::VoiceLost,
+            SquelchState::Closed | SquelchState::Open => ChangeReason::CarrierEnded,
+        }
+    }
+
+    /// Which time was up, and for a dwell what the scanner still waited for.
+    fn end_reason(&self, advance: &Phase) -> ChangeReason {
+        match self.squelch {
+            _ if matches!(advance, Phase::AdvanceFromHang) => ChangeReason::HangOver,
+            SquelchState::Calibrating => ChangeReason::NotSettled,
+            SquelchState::PendingTone => ChangeReason::ToneNotConfirmed,
+            SquelchState::PendingVoice => ChangeReason::VoiceNotConfirmed,
+            SquelchState::Closed | SquelchState::Open => ChangeReason::DwellOver,
         }
     }
 
@@ -770,7 +575,7 @@ impl Scanner {
                     idx,
                     us_until_timeout: 0,
                 };
-                self.advance_rotation()
+                self.advance_rotation(self.end_reason(&Phase::AdvanceFromDwell))
             }
             Some(Phase::Dwelling {
                 idx,
@@ -780,7 +585,10 @@ impl Scanner {
                     idx,
                     us_until_timeout,
                 };
-                vec![ScannerCommand::StateChanged(ScannerState::Dwelling)]
+                vec![ScannerCommand::state(
+                    ScannerState::Dwelling,
+                    ChangeReason::Arrived,
+                )]
             }
             Some(Phase::Listening {
                 idx,
@@ -793,37 +601,18 @@ impl Scanner {
                 };
                 vec![
                     ScannerCommand::MuteAudio(false),
-                    ScannerCommand::StateChanged(ScannerState::Listening),
+                    ScannerCommand::state(ScannerState::Listening, ChangeReason::OpenOnArrival),
                 ]
             }
-            Some(Phase::AdvanceFromDwell | Phase::AdvanceFromHang) => {
+            Some(advance @ (Phase::AdvanceFromDwell | Phase::AdvanceFromHang)) => {
                 // The hop counter is owned by `pick_next_channel` (only
                 // normal-rotation picks count). A second increment here
                 // made sweeps fire after ~3 hops instead of
                 // `PRIORITY_CHECK_INTERVAL` and flip-flopped priority-only
                 // lists between sweep and fallback. Per #756.
-                self.advance_rotation()
+                self.advance_rotation(self.end_reason(&advance))
             }
             None | Some(_) => Vec::new(),
-        }
-    }
-
-    fn advance_rotation(&mut self) -> Vec<ScannerCommand> {
-        if let Some(idx) = self.pick_next_channel() {
-            self.enter_retuning(idx)
-        } else {
-            // The radio is still tuned to the channel we are leaving
-            // (a lockout of the active channel lands here), so keep
-            // the sink gated — un-gating played the locked-out
-            // transmission while the UI showed no active channel
-            // (#759). Disabling the scanner releases the mute.
-            self.phase = Phase::Idle;
-            vec![
-                ScannerCommand::EmptyRotation,
-                ScannerCommand::MuteAudio(true),
-                ScannerCommand::ActiveChannelChanged(None),
-                ScannerCommand::StateChanged(ScannerState::Idle),
-            ]
         }
     }
 
@@ -840,7 +629,7 @@ impl Scanner {
                 .is_some_and(|current| current == &key);
         self.locked_out.insert(key);
         if lock_current {
-            self.advance_rotation()
+            self.advance_rotation(ChangeReason::LockedOut)
         } else {
             Vec::new()
         }
@@ -868,7 +657,7 @@ impl Scanner {
         // automatically — otherwise the user would have to
         // disable + re-enable to kick it back into motion.
         if removed && self.enabled && matches!(self.phase, Phase::Idle) {
-            return self.start_rotation();
+            return self.start_rotation(ChangeReason::Unlocked);
         }
         Vec::new()
     }

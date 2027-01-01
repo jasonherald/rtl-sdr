@@ -34,6 +34,7 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // The end of a session, however it stopped: this also clears what the
     // next one must not be compared with.
     health::stop(state);
+    super::scanner::log::source_stopped(state);
     cluster::retire(state);
     // A channel's own voice squelch stays in force: the scanner stays on that
     // channel across Stop and Play and across a source switch. The end of the

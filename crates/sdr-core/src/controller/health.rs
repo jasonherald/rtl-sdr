@@ -282,19 +282,19 @@ fn finite(db: f32) -> Option<f32> {
 /// What the power squelch of the main radio made of the last block, as its
 /// gate line has it. A value that does not exist is `None`.
 #[derive(Default)]
-struct Channel {
+pub(super) struct Channel {
     mode: Option<&'static str>,
     /// Without a squelch no block is measured.
-    measured_db: Option<f32>,
+    pub(super) measured_db: Option<f32>,
     /// None is in force while an auto-squelch settles.
-    threshold_db: Option<f32>,
-    noise_floor_db: Option<f32>,
+    pub(super) threshold_db: Option<f32>,
+    pub(super) noise_floor_db: Option<f32>,
     /// Whether the software AGC follows the squelch.
     software_agc: Option<bool>,
 }
 
 impl Channel {
-    fn of(state: &DspState) -> Self {
+    pub(super) fn of(state: &DspState) -> Self {
         // A cluster scan or a range search does not feed the main radio.
         if state.scan.cluster.is_some() {
             return Self::default();
@@ -451,6 +451,6 @@ impl Context {
 }
 
 /// A frequency in whole hertz, without the `.0` of a float.
-fn whole(hz: f64) -> String {
+pub(super) fn whole(hz: f64) -> String {
     format!("{hz:.0}")
 }

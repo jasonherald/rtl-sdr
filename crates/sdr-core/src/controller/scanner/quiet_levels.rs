@@ -13,6 +13,7 @@ use sdr_dsp::noise::ChannelLevel;
 use sdr_scanner::quiet_levels::{LevelKey, QuietLevels};
 use sdr_scanner::{DEFAULT_DWELL_MS, SETTLE_MS};
 
+use super::log::{self, Emptied};
 use crate::controller::{DspState, SourceType, bias};
 use crate::messages::AgcType;
 
@@ -92,12 +93,46 @@ impl Settings {
             auto_squelch: state.radio.auto_squelch_preference(),
         }
     }
+
+    /// The name of a setting that is not as it was `before`.
+    fn first_change(&self, before: &Self) -> Option<&'static str> {
+        let (rtl, was) = (&self.rtl, &before.rtl);
+        let gain = (rtl.gain_tenths_db, rtl.gain_index);
+        let same = [
+            (
+                "sample_rate",
+                self.sample_rate.to_bits() == before.sample_rate.to_bits(),
+            ),
+            (
+                "converter_offset",
+                self.converter_offset_hz.to_bits() == before.converter_offset_hz.to_bits(),
+            ),
+            ("gain", gain == (was.gain_tenths_db, was.gain_index)),
+            ("tuner_agc", rtl.tuner_agc == was.tuner_agc),
+            ("rtl_agc", rtl.digital_agc == was.digital_agc),
+            (
+                "direct_sampling",
+                rtl.direct_sampling == was.direct_sampling,
+            ),
+            ("offset_tuning", rtl.offset_tuning == was.offset_tuning),
+            ("gain", self.airspy_gain.0 == before.airspy_gain.0),
+            ("tuner_agc", self.airspy_gain.1 == before.airspy_gain.1),
+            ("antenna_power", self.antenna_power == before.antenna_power),
+            ("dc_blocking", self.dc_blocking == before.dc_blocking),
+            ("iq_correction", self.iq_correction == before.iq_correction),
+            ("noise_blanker", self.noise_blanker == before.noise_blanker),
+            ("auto_squelch", self.auto_squelch == before.auto_squelch),
+        ];
+        let changed = same.iter().find(|(_, same)| !same);
+        changed.map(|(name, _)| *name)
+    }
 }
 
 /// Forget all levels, as the receiver is another one or is set up in another
 /// way. What the gate learns in the rest of this visit is a mix of both, so
-/// it is not stored either.
-pub(in crate::controller) fn clear(state: &mut DspState) {
+/// it is not stored either. `reason` is for the log.
+pub(in crate::controller) fn clear(state: &mut DspState, reason: impl FnOnce() -> Emptied) {
+    log::levels_emptied(state, state.scan.levels.table.len(), None, reason);
     state.scan.levels.table.clear();
     end_visit(state);
 }
@@ -108,7 +143,10 @@ pub(in crate::controller) fn clear(state: &mut DspState) {
 pub(in crate::controller) fn after_command(state: &mut DspState) {
     let settings = Settings::of(state);
     if state.scan.levels.settings != Some(settings) {
-        clear(state);
+        let before = state.scan.levels.settings;
+        clear(state, || {
+            Emptied::Setting(before.and_then(|before| settings.first_change(&before)))
+        });
         state.scan.levels.settings = Some(settings);
     }
     // The gate listens beside the channel now.
@@ -128,7 +166,9 @@ fn end_visit(state: &mut DspState) -> Option<(LevelKey, ChannelLevel)> {
 /// before anything of the next one is applied.
 pub(super) fn leave(state: &mut DspState) {
     if let Some((key, level)) = end_visit(state) {
-        state.scan.levels.table.remember(key, level);
+        let forgotten = state.scan.levels.table.remember(key, level);
+        let freq_hz = Some(key.frequency_hz());
+        log::levels_emptied(state, forgotten, freq_hz, || Emptied::BackgroundRose);
     }
 }
 

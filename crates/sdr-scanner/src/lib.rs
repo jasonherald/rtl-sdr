@@ -6,6 +6,7 @@
 //! See docs/superpowers/specs/2026-04-21-scanner-phase-1-design.md
 //! for the design decisions behind this crate's shape.
 
+pub mod change;
 pub mod channel;
 pub mod cluster;
 pub mod commands;
@@ -15,6 +16,7 @@ pub mod range;
 pub mod scanner;
 pub mod state;
 
+pub use change::{ChangeReason, Pick};
 pub use channel::{ChannelKey, ScannerChannel, TuneConfig};
 pub use commands::ScannerCommand;
 pub use events::{ScannerEvent, SquelchState};

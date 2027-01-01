@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DEFAULT_DWELL_MS, DEFAULT_HANG_MS};
+use crate::{DEFAULT_DWELL_MS, DEFAULT_HANG_MS, PRIORITY_CHECK_INTERVAL};
 use sdr_types::DemodMode;
 
 fn ch(name: &str, freq: u64, priority: u8) -> ScannerChannel {
@@ -138,6 +138,7 @@ fn tick_at(samples: u32, rate: u32) -> ScannerEvent {
     }
 }
 
+mod change_reasons;
 mod channels_changed;
 mod dwell_timing;
 mod sweep_lockout;

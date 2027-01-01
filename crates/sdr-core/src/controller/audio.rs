@@ -2,8 +2,8 @@
 
 use super::{
     AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AudioSinkSlot, AudioSinkType, DspState, DspToUi,
-    IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, apply_scanner_commands, iq_loss,
-    mpsc, stop_transcription,
+    IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, iq_loss, mpsc,
+    stop_transcription,
 };
 use crate::sink_slot::{
     DEFAULT_NETWORK_SINK_HOST, DEFAULT_NETWORK_SINK_PORT, DEFAULT_NETWORK_SINK_PROTOCOL,
@@ -470,11 +470,7 @@ fn recording_writer(
         writer
     };
     if scanning {
-        let cmds = state
-            .scan
-            .scanner
-            .handle_event(sdr_scanner::ScannerEvent::SetEnabled(false));
-        apply_scanner_commands(state, dsp_tx, cmds);
+        super::scanner::stop_scan(state, dsp_tx, super::scanner::log::RECORDING);
         let _ = dsp_tx.send(DspToUi::ScannerMutexStopped(
             ScannerMutexReason::ScannerStoppedForRecording,
         ));
