@@ -125,6 +125,7 @@ fn rebuild_rtl_tcp_source(
         // The session and an open WAV go on with the next client.
         let now = (state.clock)();
         state.iq_loss.carry(old.iq_loss(), dsp_tx, now);
+        super::scanner::log::source_stopped(state);
     }
     state.rtl_tcp.last_state = RtlTcpConnectionState::Disconnected;
     super::scanner::quiet_levels::clear(state, || super::scanner::log::Emptied::Reconnected);

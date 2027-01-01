@@ -142,3 +142,16 @@ fn the_time_before_a_source_starts_is_not_in_the_first_visit() {
     let visit_ms = number(&only(lines, "visit")[0], "visit_ms");
     assert!(visit_ms <= 630.0, "{visit_ms}");
 }
+
+/// The old client is stopped before the new one has connected.
+#[test]
+fn a_new_connection_to_a_server_is_a_pause() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut scan = Scan::start(SourceType::RtlTcp, BLOCK).warm();
+    scan.rig.state.network.host = "127.0.0.1".into();
+    scan.rig.state.network.port = server.local_addr().unwrap().port();
+    let lines = logged(|| scan.rig.command(UiToDsp::RetryRtlTcpNow));
+    scan.rig.command(UiToDsp::Stop);
+    let paused = told(&only(lines, "scan paused"), &["reason"]);
+    assert_eq!(paused, ["scan paused source_stopped"]);
+}
