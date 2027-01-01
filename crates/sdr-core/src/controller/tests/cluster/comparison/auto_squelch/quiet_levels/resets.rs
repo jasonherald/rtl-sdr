@@ -24,6 +24,16 @@ const LEVEL_CHANGES: [(SourceType, fn() -> UiToDsp); 9] = [
 ];
 
 #[test]
+fn a_decimation_that_is_refused_does_not_reset_the_table() {
+    let mut scan = Scan::start(SourceType::Airspy, BLOCK).warm();
+    assert_eq!(scan.known(), 2);
+    let ratio = scan.rig.state.frontend.decim_ratio();
+    scan.rig.command(UiToDsp::SetDecimation(0));
+    assert_eq!(scan.rig.state.frontend.decim_ratio(), ratio);
+    assert_eq!(scan.known(), 2);
+}
+
+#[test]
 fn a_gain_change_resets_the_table() {
     for (device, change) in LEVEL_CHANGES {
         let mut scan = Scan::start(device, BLOCK);

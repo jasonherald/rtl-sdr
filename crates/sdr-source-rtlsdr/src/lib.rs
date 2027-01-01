@@ -148,7 +148,9 @@ const IQ_SCALE: f32 = 128.0;
 const RAW_BUF_SIZE: usize = 262_144;
 
 /// IQ pairs of one USB transfer. After a tune, the samples of up to one
-/// transfer can still be from before it, in the slot that is being read.
+/// transfer can still be from before it, as long as the reader keeps up: it
+/// then waits for the transfer that the tune falls into. A reader that lags
+/// has more of them, in the slots of the ring that are still full.
 pub const PAIRS_PER_TRANSFER: u32 = (RAW_BUF_SIZE / IQ_PAIR_BYTES) as u32;
 
 /// Number of slots in the USB ring buffer.

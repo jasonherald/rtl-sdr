@@ -358,8 +358,10 @@ impl Source for Replay {
         Ok(ReadOutcome::from_count(end - start))
     }
     fn set_gain_profile(&mut self, _manual: bool, gain_tenths: i32) -> Result<(), SourceError> {
+        /// Of amplitude.
+        const TENTHS_DB_PER_DECADE: f32 = 200.0;
         if let Some(sweep) = &mut self.sweep {
-            sweep.gain = 10_f32.powf(gain_tenths as f32 / 200.0);
+            sweep.gain = 10_f32.powf(gain_tenths as f32 / TENTHS_DB_PER_DECADE);
         }
         Ok(())
     }

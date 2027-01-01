@@ -126,15 +126,16 @@ pub(in crate::controller) fn handle_set_decimation(
         return;
     }
     tracing::debug!(ratio, "set decimation");
-    // A hop to another mode chooses a ratio too, but it is the same one on
-    // every visit to its channel.
-    if ratio != state.frontend.decim_ratio() {
-        super::scanner::quiet_levels::clear(state);
-    }
+    let is_new = ratio != state.frontend.decim_ratio();
     if let Err(e) = state.frontend.set_decimation(ratio) {
         tracing::warn!("set decimation failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Decimation failed: {e}")));
     } else {
+        // A hop to another mode chooses a ratio too, but it is the same one on
+        // every visit to its channel.
+        if is_new {
+            super::scanner::quiet_levels::clear(state);
+        }
         // Rebuild VFO for the new effective sample rate.
         if let Err(e) = rebuild_vfo_echoing(state, dsp_tx) {
             tracing::warn!("VFO rebuild on decimation change failed: {e}");
