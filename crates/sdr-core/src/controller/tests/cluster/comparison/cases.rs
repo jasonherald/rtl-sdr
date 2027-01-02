@@ -72,10 +72,10 @@ fn channel_scaling() {
     for &rate in sdr_source_airspy::DEFAULT_SAMPLE_RATES {
         for count in [2, 8, 32, 64] {
             for scene in [Scene::Wide(count), grid::dense(count)] {
-                let m = run(rate, SourceType::Airspy, Mode::Cluster, scene);
+                let m = run(rate, grid::RECEIVER, Mode::Cluster, scene);
                 eprintln!(
                     "\n{}",
-                    measurement_row(&m, rate, SourceType::Airspy, Mode::Cluster, scene)
+                    measurement_row(&m, rate, grid::RECEIVER, Mode::Cluster, scene)
                 );
                 check(&m, rate, Mode::Cluster, scene);
             }

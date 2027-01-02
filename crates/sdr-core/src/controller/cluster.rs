@@ -10,6 +10,7 @@ use std::ops::RangeInclusive;
 
 mod bookmarks;
 mod continuity;
+mod even_span;
 mod full_rate;
 mod log;
 mod plan;

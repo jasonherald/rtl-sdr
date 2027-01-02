@@ -45,9 +45,13 @@ impl Signal {
     }
 }
 
+/// Keeps a tenth of any rate free at each edge, so that 64 channels fit one
+/// window at the manual center. The even span of an Airspy is narrower.
+pub(super) const RECEIVER: SourceType = SourceType::RtlSdr;
+
 fn check_signal(signal: Signal) {
     let scene = Scene::Grid(signal);
-    let m = run(AIRSPY_RATE, SourceType::Airspy, Mode::Cluster, scene);
+    let m = run(AIRSPY_RATE, RECEIVER, Mode::Cluster, scene);
     check(&m, AIRSPY_RATE, Mode::Cluster, scene);
 }
 

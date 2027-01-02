@@ -1,13 +1,13 @@
-//! The windows of a cluster scan cover the receiver's span, whatever the
-//! receiver did before, and each of their channels is heard.
+//! The windows of a cluster scan cover what the receiver passes evenly,
+//! whatever it did before, and each of their channels is heard.
 use super::replay::{Burst, Modulation};
 use super::*;
 use crate::controller::tests::cluster::scan_lines::{logged, only};
 use crate::messages::ClusterStatus;
 
 const FASTEST_RATE: f64 = 10_000_000.0;
-/// Of the 2.5 MHz, without a tenth at each edge.
-const GUARDED_SPAN: i32 = 2_000_000;
+/// What an Airspy passes evenly of its 2.5 MHz.
+const EVEN_SPAN: i32 = 1_400_000;
 /// Thirteen channels in three groups over 1.55 MHz.
 const GROUPS: [i32; 13] = [
     -775_000, -750_000, -725_000, -662_500, -625_000, //
@@ -20,8 +20,12 @@ fn channels(offsets: &[i32]) -> Vec<ScannerChannel> {
 }
 
 fn rig(rate: f64) -> (Rig, mpsc::Sender<Burst>) {
+    rig_of(SourceType::Airspy, rate)
+}
+
+fn rig_of(device: SourceType, rate: f64) -> (Rig, mpsc::Sender<Burst>) {
     let (mut rig, _, signal) = receiver_with_noise(rate, NOISE);
-    configure(&mut rig, rate, SourceType::Airspy);
+    configure(&mut rig, rate, device);
     (rig, signal)
 }
 
@@ -61,31 +65,50 @@ fn the_windows_of_a_cluster_scan_do_not_depend_on_the_mode_before_it() {
             rig.command(UiToDsp::SetScannerEnabled(false));
         },
     ];
-    for rate in [AIRSPY_RATE, FASTEST_RATE] {
+    for (rate, expected) in [(AIRSPY_RATE, 2), (FASTEST_RATE, 1)] {
+        let first = windows(&mut rig(rate).0, &GROUPS);
+        assert_eq!(first.0, expected);
         for before in before {
             let (mut rig, _signal) = rig(rate);
             before(&mut rig);
-            assert_eq!(windows(&mut rig, &GROUPS), (1, u64::from(CENTER)));
+            assert_eq!(windows(&mut rig, &GROUPS), first);
         }
     }
 }
 
+/// Only the Airspy at 2.5 MS/s has been measured. The others keep a tenth
+/// of the rate at each edge free.
 #[test]
-fn a_cluster_scan_uses_the_guarded_capture_span() {
-    let filter = BANDWIDTH as i32;
-    let apart = GUARDED_SPAN - filter;
-    for (distance, expected) in [(apart, 1), (apart + 1, 2)] {
-        let (mut rig, _signal) = rig(AIRSPY_RATE);
-        let lines = logged(|| {
-            let first = -distance / 2;
-            assert_eq!(windows(&mut rig, &[first, first + distance]).0, expected);
-        });
-        let [started] = &only(lines, "scan started")[..] else {
-            unreachable!("one scan");
-        };
-        let span = GUARDED_SPAN.to_string();
-        assert_eq!(started.field("span_hz"), Some(&*span));
+fn a_cluster_scan_uses_the_span_that_the_receiver_passes_evenly() {
+    let tenths = |rate: f64| (rate * 0.8) as i32;
+    for (device, rate, span) in [
+        (SourceType::Airspy, AIRSPY_RATE, EVEN_SPAN),
+        (SourceType::Airspy, FASTEST_RATE, tenths(FASTEST_RATE)),
+        (SourceType::RtlSdr, AIRSPY_RATE, tenths(AIRSPY_RATE)),
+        (SourceType::RtlSdr, RTL_RATE, tenths(RTL_RATE)),
+    ] {
+        let apart = span - BANDWIDTH as i32;
+        for (distance, expected) in [(apart, 1), (apart + 1, 2)] {
+            let (mut rig, _signal) = rig_of(device, rate);
+            let lines = logged(|| {
+                let first = -distance / 2;
+                let found = windows(&mut rig, &[first, first + distance]).0;
+                assert_eq!(found, expected, "{device:?} {rate}");
+            });
+            let [started] = &only(lines, "scan started")[..] else {
+                unreachable!("one scan");
+            };
+            assert_eq!(started.field("span_hz"), Some(&*span.to_string()));
+        }
     }
+}
+
+/// The channels touch, so the detector finds noise only beyond the ends of
+/// the run. A window of the even span still has room for that.
+#[test]
+fn a_dense_run_of_800_khz_fits_one_even_window() {
+    let run: Vec<_> = (1..=64).map(|n| n * STEP).collect();
+    assert_eq!(windows(&mut rig(AIRSPY_RATE).0, &run).0, 1);
 }
 
 /// Reads until the call at `owner` is heard, or none is.
@@ -101,10 +124,10 @@ fn until(rig: &mut Rig, owner: Option<u64>) {
     unreachable!("the owner did not become {owner:?}");
 }
 
-/// The channels lie 1.6 MHz apart, and the receiver is tuned only once.
+/// The channels lie over the whole even span, and the receiver is tuned only once.
 #[test]
 fn a_call_on_any_channel_of_a_wide_window_is_heard() {
-    const SPREAD: [i32; 5] = [-800_000, -312_500, 25_000, 450_000, 800_000];
+    const SPREAD: [i32; 5] = [-687_500, -312_500, 25_000, 450_000, 687_500];
     let (mut rig, signal) = rig(AIRSPY_RATE);
     assert_eq!(windows(&mut rig, &SPREAD).0, 1);
     for offset in SPREAD {

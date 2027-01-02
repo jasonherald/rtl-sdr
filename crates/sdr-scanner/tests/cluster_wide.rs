@@ -1,6 +1,8 @@
 //! One channel in a narrow window, as the decimation for NFM makes it, and
 //! in one over the whole capture: it must be found as early and heard alike.
 
+#[path = "cluster_wide/capture.rs"]
+mod capture;
 mod common;
 #[path = "common/noise.rs"]
 mod noise;
