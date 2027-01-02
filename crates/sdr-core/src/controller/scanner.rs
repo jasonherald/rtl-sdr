@@ -369,7 +369,7 @@ pub(super) fn emit_scanner_active_channel(
         .and_then(|k| state.scan.channels.iter().find(|c| c.key == *k).cloned());
     if key.is_some() && channel.is_none() {
         tracing::warn!(
-            ?key,
+            freq_hz = key.as_ref().map(|k| k.frequency_hz),
             "scanner active-channel key not found in cached ScannerChannels — \
              degrading to idle payload; likely an UpdateScannerChannels race"
         );

@@ -213,7 +213,7 @@ fn wire_save_bookmark_button(panels: &SidebarPanels, state: &Rc<AppState>) {
         drop(bms);
         save_bm.active_bookmark.borrow_mut().frequency = freq_u64;
         if save_bm.bookmarks.save_edits() {
-            tracing::info!("bookmark saved: {}", active.name);
+            tracing::info!(freq_hz = freq_u64, "bookmark saved");
         }
         // Rebuild to update subtitle. Fires `on_mutated` so the
         // scanner re-projects — Save can change `scan_enabled` /

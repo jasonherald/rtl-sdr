@@ -49,7 +49,11 @@ fn bookmark_add_and_save_keep_the_live_station_until_storage_recovers() {
     assert!(!path.exists());
 
     fs::remove_file(parent).expect("restore storage");
-    save();
+    let ((), lines) = sdr_types::log_capture::capture("info", save);
+    let saved = lines.iter().find(|line| line.message == "bookmark saved");
+    let hz = saved.and_then(|line| line.field("freq_hz"));
+    assert_eq!(hz, Some("150012500"), "{lines:?}");
+    assert!(!format!("{lines:?}").contains("Dispatch"), "{lines:?}");
     let saved = BookmarkStore::open(path);
     assert_eq!(saved.borrow().len(), 1);
     assert_eq!(saved.borrow()[0].frequency, 150_012_500);

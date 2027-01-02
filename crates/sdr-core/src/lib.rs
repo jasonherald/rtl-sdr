@@ -37,6 +37,7 @@ pub mod engine;
 pub mod fft_buffer;
 pub mod messages;
 pub mod sink_slot;
+mod user_dirs;
 pub mod wav_writer;
 
 pub use engine::{Engine, EngineError};

@@ -2,6 +2,7 @@
 //! across window-close, spawns the tray sidecar, and routes
 //! [`sdr_tray::TrayEvent`]s to GIO actions on the GTK main loop.
 
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -13,6 +14,13 @@ use crate::{css, window};
 
 /// Application ID for the SDR-RS application.
 const APP_ID: &str = "com.sdr.rs";
+
+/// Where the settings are stored.
+pub(crate) fn config_path() -> PathBuf {
+    crate::user_dirs::config()
+        .join("sdr-rs")
+        .join("config.json")
+}
 
 /// Build and return the `AdwApplication` (caller runs it).
 ///
@@ -71,9 +79,7 @@ pub fn build_app_with_options(start_hidden: bool) -> adw::Application {
         tracing::info!("sdr-rs UI starting");
     });
 
-    let config_path = gtk4::glib::user_config_dir()
-        .join("sdr-rs")
-        .join("config.json");
+    let config_path = config_path();
     let defaults = serde_json::json!({});
     let config = match sdr_config::ConfigManager::load(&config_path, &defaults) {
         Ok(mut c) => {

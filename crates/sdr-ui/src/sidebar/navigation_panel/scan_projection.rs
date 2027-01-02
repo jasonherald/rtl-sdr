@@ -40,7 +40,7 @@ pub fn project_scanner_channels(
                     frequency_hz: b.frequency,
                 },
                 demod_mode,
-                bandwidth: clamp_bandwidth_for_mode(b.bandwidth, demod_mode, &b.name),
+                bandwidth: clamp_bandwidth_for_mode(b.bandwidth, demod_mode, b.frequency),
                 ctcss: b.ctcss_mode,
                 voice_squelch: own_voice_squelch(b.voice_squelch_mode),
                 priority: b.priority,
@@ -59,7 +59,7 @@ pub fn project_scanner_channels(
 /// DSP state diverge from the UI. The normalized value flows to both
 /// the `UpdateScannerChannels` dispatch and the axis-lock UI, which
 /// consume this projection. Per CR round 2 on PR #844.
-fn clamp_bandwidth_for_mode(bandwidth: f64, mode: sdr_types::DemodMode, name: &str) -> f64 {
+fn clamp_bandwidth_for_mode(bandwidth: f64, mode: sdr_types::DemodMode, freq_hz: u64) -> f64 {
     let (Ok(min_bw), Ok(max_bw)) = (
         sdr_radio::demod::min_bandwidth_for_mode(mode),
         sdr_radio::demod::max_bandwidth_for_mode(mode),
@@ -70,7 +70,7 @@ fn clamp_bandwidth_for_mode(bandwidth: f64, mode: sdr_types::DemodMode, name: &s
     let clamped = bandwidth.clamp(min_bw, max_bw);
     if (clamped - bandwidth).abs() > f64::EPSILON {
         tracing::warn!(
-            name,
+            freq_hz,
             ?mode,
             bandwidth,
             clamped,

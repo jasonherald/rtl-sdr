@@ -120,3 +120,16 @@ fn scanner_omits_settle_and_idle_audio_but_preserves_the_same_channel_tail() {
     handle_command(&mut state, &tx, UiToDsp::SetScannerEnabled(false));
     assert!(matches!(worker.try_recv(), Ok(ChannelChanged(None))));
 }
+
+#[test]
+fn the_log_gives_the_frequency_of_an_unknown_channel_and_not_its_name() {
+    let (tx, _ui) = mpsc::channel();
+    let mut state = receiver(&tx);
+    let unknown = Some(channel("Made up"));
+    let ((), lines) = sdr_types::log_capture::capture("warn", || {
+        scanner::emit_scanner_active_channel(&mut state, &tx, unknown);
+    });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].field("freq_hz"), Some("146520000"));
+    assert!(!format!("{lines:?}").contains("Made up"), "{lines:?}");
+}

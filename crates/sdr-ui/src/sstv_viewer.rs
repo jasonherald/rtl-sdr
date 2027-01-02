@@ -633,7 +633,7 @@ fn default_export_path() -> PathBuf {
     let timestamp = glib::DateTime::now_local()
         .and_then(|dt| dt.format("%Y-%m-%d-%H%M%S"))
         .map_or_else(|_| "unknown".to_string(), |s| s.to_string());
-    let dir = glib::home_dir().join("sdr-recordings");
+    let dir = crate::user_dirs::home().join("sdr-recordings");
     let stem = format!("sstv-{timestamp}");
     let mut path = dir.join(format!("{stem}.png"));
     let mut suffix = 1_u32;

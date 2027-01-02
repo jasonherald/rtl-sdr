@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# `log_capture` for the tests of the crates above. Name it only from a
+# `log_capture` and `test_home` for the tests of the crates above. Name it only from a
 # `[dev-dependencies]` entry, so that it stays out of the app.
 test-support = ["dep:tracing", "dep:tracing-subscriber"]
 

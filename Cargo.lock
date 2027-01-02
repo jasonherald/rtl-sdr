@@ -3264,6 +3264,7 @@ dependencies = [
  "reqwest",
  "rustfft",
  "rustls",
+ "sdr-types",
  "sherpa-onnx",
  "tar",
  "thiserror 2.0.24",

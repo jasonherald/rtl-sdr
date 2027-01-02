@@ -17,6 +17,8 @@ mod apt_tests;
 mod cluster_events;
 #[cfg(test)]
 mod inversion_tests;
+#[cfg(test)]
+mod misrouted_tests;
 mod orbcomm_events;
 #[cfg(test)]
 mod pass_log_tests;
@@ -360,9 +362,10 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
         DspToUi::BiasPreferencesChanged(prefs) => {
             sidebar::source_panel::save_bias_preferences(&ctx.config, &prefs);
         }
-        // Log unexpected routing without disrupting the GTK event loop.
+        // Log unexpected routing without disrupting the GTK event loop. Only
+        // the kind: an event can hold the name of a channel.
         other => tracing::warn!(
-            ?other,
+            event = %other.kind(),
             "non-capability event routed to on_device_capability_event"
         ),
     }

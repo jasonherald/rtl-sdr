@@ -908,7 +908,7 @@ fn default_export_path() -> PathBuf {
     let timestamp = glib::DateTime::now_local()
         .and_then(|dt| dt.format("%Y-%m-%d-%H%M%S"))
         .map_or_else(|_| "unknown".to_string(), |s| s.to_string());
-    glib::home_dir()
+    crate::user_dirs::home()
         .join("sdr-recordings")
         .join(format!("apt-{timestamp}.png"))
 }

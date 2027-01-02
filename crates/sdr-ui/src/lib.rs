@@ -34,6 +34,7 @@ pub mod status_bar;
 #[cfg(test)]
 pub(crate) mod test_util;
 pub mod ui_helpers;
+mod user_dirs;
 pub mod viewer;
 pub mod wefax_viewer;
 pub mod window;

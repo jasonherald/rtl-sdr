@@ -1037,8 +1037,7 @@ pub fn build_window(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let dir = glib::user_special_dir(glib::UserDirectory::Pictures)
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = crate::user_dirs::pictures().unwrap_or_else(|| std::path::PathBuf::from("."));
         let path = dir.join(format!("sdr-rs-waterfall-{timestamp}.png"));
         match spectrum_screenshot.export_waterfall_png(&path) {
             Ok(()) => {
@@ -1787,7 +1786,7 @@ fn setup_app_actions(
 /// Creates the recording directory if it doesn't exist.
 /// Returns a path like `~/sdr-recordings/audio-2026-04-08-173001.wav`.
 fn recording_path(prefix: &str) -> std::path::PathBuf {
-    let base = glib::home_dir().join(RECORDING_DIR_NAME);
+    let base = crate::user_dirs::home().join(RECORDING_DIR_NAME);
     if let Err(e) = std::fs::create_dir_all(&base) {
         tracing::warn!("failed to create recording directory: {e}");
     }
