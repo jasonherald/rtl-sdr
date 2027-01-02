@@ -95,7 +95,10 @@ pub(in crate::window) fn handle_event(state: &AppState, row: &adw::ComboRow, msg
             current_hz,
             accepted,
         } => completed(state, row, source_id, id, current_hz, accepted),
-        other => tracing::warn!(?other, "unexpected sample rate event"),
+        other => tracing::warn!(
+            event = ?std::mem::discriminant(&other),
+            "unexpected sample rate event"
+        ),
     }
 }
 

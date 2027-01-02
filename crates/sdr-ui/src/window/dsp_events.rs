@@ -360,9 +360,10 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
         DspToUi::BiasPreferencesChanged(prefs) => {
             sidebar::source_panel::save_bias_preferences(&ctx.config, &prefs);
         }
-        // Log unexpected routing without disrupting the GTK event loop.
+        // Log unexpected routing without disrupting the GTK event loop. Only
+        // the kind: an event can hold the name of a channel.
         other => tracing::warn!(
-            ?other,
+            event = ?std::mem::discriminant(&other),
             "non-capability event routed to on_device_capability_event"
         ),
     }

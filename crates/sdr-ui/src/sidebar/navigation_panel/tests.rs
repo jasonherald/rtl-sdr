@@ -451,3 +451,17 @@ fn scanner_channel_envelope_multi_channel_uses_edges() {
     // Upper edge: 155M + 100k = 155.100M
     assert_eq!(env, Some((145_993_750.0, 155_100_000.0)));
 }
+
+#[test]
+fn the_log_gives_the_frequency_of_a_clamped_channel_and_not_its_name() {
+    const TOO_WIDE_HZ: f64 = 5_000_000.0;
+    let mut bm = Bookmark::new("Made up", 146_520_000, DemodMode::Nfm, TOO_WIDE_HZ);
+    bm.scan_enabled = true;
+    let (channels, lines) = sdr_types::log_capture::capture("warn", || {
+        project_scanner_channels(&[bm], TEST_DEFAULT_DWELL_MS, TEST_DEFAULT_HANG_MS)
+    });
+    assert!(channels[0].bandwidth < TOO_WIDE_HZ);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].field("freq_hz"), Some("146520000"));
+    assert!(!format!("{lines:?}").contains("Made up"), "{lines:?}");
+}
