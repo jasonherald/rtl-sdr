@@ -16,6 +16,8 @@ mod range;
 pub(super) mod refused;
 mod rotation;
 mod rtl;
+mod scan_lines;
+mod scan_log;
 mod session;
 mod squelch_settings;
 pub(super) mod unplugged;
@@ -45,6 +47,7 @@ enum Input {
     Upper,
     Burst,
     Lower,
+    Both,
     Quiet,
     Gap,
     Disconnected,
@@ -158,6 +161,11 @@ impl Source for LocalReceiver {
             Input::Disconnected => return Err(SourceError::NotRunning),
             Input::Quiet => block.fill(Complex::default()),
             Input::Upper | Input::Gap => block.copy_from_slice(&self.signal),
+            Input::Both => {
+                for (dst, src) in block.iter_mut().zip(&self.signal) {
+                    *dst = (*src + src.conj()) * 0.5;
+                }
+            }
             Input::Burst => {
                 let (chunks, _) = output.as_chunks_mut::<READ_LEN>();
                 let written = chunks.len() * READ_LEN;

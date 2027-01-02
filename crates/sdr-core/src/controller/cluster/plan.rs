@@ -1,5 +1,5 @@
 //! Build a complete plan against the live source before touching hardware.
-use super::{ClusterWindowRequest, DspState, SourceType, audio};
+use super::{ClusterSpeech, ClusterWindowRequest, DspState, SourceType, StopReason, audio};
 use sdr_scanner::cluster::{ClusterConfig, ClusterLimits, ClusterRotation, ClusterSquelch};
 use std::ops::RangeInclusive;
 
@@ -63,6 +63,26 @@ pub(super) enum StartError {
     LockedOut,
 }
 
+impl StartError {
+    /// The `reason` of a log line.
+    pub(super) fn name(&self) -> StopReason {
+        match self {
+            Self::WrongSource => "source_changed",
+            Self::Missing => "no_receiver",
+            Self::Unverified => "source_unverified",
+            Self::Rate => "rate_unverified",
+            Self::Moved => "center_changed",
+            Self::Busy => "receiver_busy",
+            Self::NoiseReduction => "noise_reduction",
+            Self::Converter => "converter",
+            Self::PanelClosed => super::log::CLIENT_GONE,
+            Self::Recording => "recording",
+            Self::Transcription => "transcription",
+            Self::LockedOut => "locked_out",
+        }
+    }
+}
+
 /// Engine clients have their own speech feed. The bookmark panel alone
 /// can reuse a live transcription tap and hand off manual recordings.
 pub(super) fn check_engine(
@@ -84,6 +104,25 @@ pub(super) fn check_engine(
         return Err(StartError::LockedOut);
     }
     Ok(())
+}
+
+pub(super) fn prepare_engine(
+    state: &DspState,
+    request: &ClusterWindowRequest,
+    range: Option<RangeInclusive<u64>>,
+) -> Result<ClusterRotation, String> {
+    let rotation = prepare(
+        state,
+        request.channels.clone(),
+        request.center_hz,
+        request.edge_guard_hz,
+        request.priority_interruption,
+        range,
+    )?;
+    if request.speech.is_some() && rotation.max_audio_frames() > ClusterSpeech::MAX_FRAMES {
+        return Err("Cluster interval exceeds speech packet capacity".into());
+    }
+    Ok(rotation)
 }
 
 pub(super) fn check_source(

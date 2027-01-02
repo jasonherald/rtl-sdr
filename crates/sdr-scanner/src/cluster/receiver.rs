@@ -1,8 +1,9 @@
 //! One settled window, one selected VFO, one decision for both PCM consumers.
 
+use super::change::Changes;
 use super::{
-    ClusterDetector, ClusterSelector, DetectorError, GateReport, ScanCluster, Selection,
-    SelectionError,
+    ClusterDetector, ClusterSelector, DetectorError, GateReport, PathChange, ScanCluster,
+    Selection, SelectionError,
 };
 use crate::ScannerChannel;
 use sdr_dsp::channel::RxVfo;
@@ -85,6 +86,8 @@ pub struct ClusterBlock<'a> {
     /// Continuous confirmed audio only, before the speaker high-pass filter.
     /// Empty while probing, releasing pre-roll or when identification is off.
     pub tone_audio: &'a [f32],
+    /// What this interval changed, in order, for the log.
+    pub changes: &'a [PathChange],
 }
 
 /// Consumes the same post-decimation, inversion-corrected samples as
@@ -104,6 +107,8 @@ pub struct ClusterReceiver {
     clock: AudioClock,
     onset: PreRoll,
     capture_tones: bool,
+    /// Not told yet. An interval that is held back keeps its changes.
+    changes: Changes<PathChange>,
 }
 
 impl ClusterReceiver {
@@ -176,6 +181,7 @@ impl ClusterReceiver {
             },
             onset: PreRoll::new(frames),
             capture_tones: false,
+            changes: Changes::new_const(),
         })
     }
 
@@ -221,6 +227,7 @@ impl ClusterReceiver {
         self.input.clear();
         self.audio.fill(Stereo::default());
         self.clock.phase = 0.0;
+        self.changes.clear();
     }
 
     /// Bind a fresh local-index detector snapshot to the directed visit.
@@ -358,10 +365,8 @@ impl ClusterReceiver {
         let (end_sample, selection) = frame.ok_or(SelectionError::StaleFrame)?;
         let selection = selection?;
         let decision = self.onset.check(&self.detector, &mut self.selector, gates);
-        let confirmed = match decision {
-            Decision::Confirmed(verified) => Some(verified),
-            _ => None,
-        };
+        let confirmed = decision.confirmed();
+        self.note_changes(gates.is_some());
         self.select_path(confirmed.unwrap_or(selection))?;
         let audible = self
             .current
@@ -378,6 +383,7 @@ impl ClusterReceiver {
         if audible.is_none() {
             self.audio[..count].fill(Stereo::default());
         }
+        let changes = std::mem::take(&mut self.changes);
         Ok(emit(ClusterBlock {
             end_sample,
             if_power: audible.map(|_| power),
@@ -385,7 +391,26 @@ impl ClusterReceiver {
             audible,
             audio: &self.audio[..count],
             tone_audio: self.tone_audio(previous.audible, audible),
+            changes: &changes,
         }))
+    }
+
+    /// Call before the path changes: the squelch is still that of the
+    /// channel that a change is about, if the path had samples of it.
+    fn note_changes(&mut self, processed: bool) {
+        for change in self.selector.take_changes() {
+            let path = self.path.as_ref();
+            let path = path.filter(|path| processed && path.index == change.index);
+            let change = PathChange {
+                freq_hz: self.channels[change.index].frequency_hz(),
+                to: change.to,
+                reason: change.reason,
+                was_heard: change.was_heard,
+                gate: path.map(|path| path.radio.if_chain().squelch_diagnostic()),
+            };
+            // For the log alone, so one too many is not an error.
+            let _ = self.changes.try_push(change);
+        }
     }
 
     fn tone_audio(&self, previous: Option<usize>, audible: Option<usize>) -> &[f32] {

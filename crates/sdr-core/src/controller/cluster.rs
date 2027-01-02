@@ -1,6 +1,7 @@
 //! One confirmed local receiver window at a time. The manual VFO and radio
 //! settings remain parked while the cluster receiver owns the audio path.
 
+use super::scanner::log::{SWITCHED_OFF, StopReason};
 use super::{DspState, DspToUi, SourceType, UiToDsp, audio, bias, mpsc, source, stop_source};
 use crate::messages::{ClusterEvent, ClusterSpeech, ClusterWindowRequest, IqLoss};
 use sdr_scanner::cluster::{ClusterBlock, ClusterRotation};
@@ -9,14 +10,19 @@ use std::ops::RangeInclusive;
 
 mod bookmarks;
 mod continuity;
+mod log;
 mod plan;
 mod range;
+mod visits;
 use bookmarks::Subscriber;
 pub(super) use bookmarks::start_bookmarks;
 pub(super) use continuity::accept_read;
 use continuity::{Continuity, confirm_stream};
+use log::Log;
+pub(super) use log::{ENABLED, Restart};
 use plan::{check_source, prepare};
 pub(super) use range::{inspect_range, range_command, range_lost, ready_to_read, start_range};
+use visits::Bookmarks;
 
 pub(super) struct Session {
     scan: Scan,
@@ -28,15 +34,6 @@ pub(super) struct Session {
 enum Scan {
     Bookmarks(Box<Bookmarks>),
     Range(Box<range::Search>),
-}
-
-struct Bookmarks {
-    rotation: ClusterRotation,
-    base: u64,
-    events: Subscriber,
-    speech: Option<mpsc::SyncSender<ClusterSpeech>>,
-    owner: Option<usize>,
-    end: u64,
 }
 
 /// Only the panel subscriber has a display that follows the visited windows.
@@ -91,24 +88,14 @@ pub(super) fn start(
 ) {
     let announce = range.is_some();
     let planned = plan::check_engine(state, &request)
-        .map_err(|e| e.to_string())
+        .map_err(|e| (e.name(), e.to_string()))
         .and_then(|()| {
-            let rotation = prepare(
-                state,
-                request.channels,
-                request.center_hz,
-                request.edge_guard_hz,
-                request.priority_interruption,
-                range,
-            )?;
-            if request.speech.is_some() && rotation.max_audio_frames() > ClusterSpeech::MAX_FRAMES {
-                return Err("Cluster interval exceeds speech packet capacity".into());
-            }
-            Ok(rotation)
+            plan::prepare_engine(state, &request, range).map_err(|e| (log::PLAN_REJECTED, e))
         });
     let rotation = match planned {
         Ok(rotation) => rotation,
-        Err(error) => {
+        Err((reason, error)) => {
+            log::not_started(state, reason);
             let _ = request.events.send(ClusterEvent::Rejected(error));
             return;
         }
@@ -120,6 +107,7 @@ pub(super) fn start(
         Subscriber::Engine(request.events),
         request.speech,
         announce,
+        ENABLED,
     );
 }
 
@@ -130,11 +118,14 @@ fn begin(
     events: Subscriber,
     speech: Option<mpsc::SyncSender<ClusterSpeech>>,
     announce: bool,
+    reason: StopReason,
 ) {
     let home = state.center_freq;
+    let mut log = Log::new(state);
     let (continuity, visit) = match enter(state, tx, &rotation) {
         Ok(info) => info,
         Err(error) => {
+            log.hop_failed(state, &rotation);
             let reason = restore(state, tx, home).err().unwrap_or(error);
             let _ = events.end(ClusterEvent::Rejected(reason), bias::lost_told(state));
             return;
@@ -149,24 +140,19 @@ fn begin(
         dwell_only: !state.radio.any_squelch_preference(),
     };
     if events.send(started).is_err() || (announce && events.send(visit).is_err()) {
+        log.client_gone_at_start(state);
         let _ = restore(state, tx, home);
         reset_manual_path(state);
         return;
     }
+    log.started(state, &rotation, events.is_panel(), reason);
     state.bufs.audio.clear();
     state
         .bufs
         .audio
         .reserve(rotation.max_frames_per_read(state.bufs.iq.len()));
     state.scan.cluster = Some(Session {
-        scan: Scan::Bookmarks(Box::new(Bookmarks {
-            rotation,
-            base: 0,
-            owner: None,
-            events,
-            speech,
-            end: 0,
-        })),
+        scan: Scan::Bookmarks(Box::new(Bookmarks::new(rotation, events, speech, log))),
         home,
         settle: settle_samples(rate),
         continuity,
@@ -181,12 +167,13 @@ fn handoff(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
 
 // An outgoing source or a confirmed satellite takeover has no use for
 // another hardware write. Retain the manual center for the next Play.
-pub(super) fn retire(state: &mut DspState) {
-    abandon(state, ClusterEvent::Stopped);
+pub(super) fn retire(state: &mut DspState, reason: StopReason) {
+    abandon(state, ClusterEvent::Stopped, reason);
 }
 
-fn abandon(state: &mut DspState, event: ClusterEvent) {
-    if let Some(session) = state.scan.cluster.take() {
+fn abandon(state: &mut DspState, event: ClusterEvent, reason: StopReason) {
+    if let Some(mut session) = state.scan.cluster.take() {
+        session.log_stop(state, reason);
         state.center_freq = session.home;
         session.finish(state, event);
         reset_manual_path(state);
@@ -219,8 +206,12 @@ fn restore(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, home: f64) -> Resul
     Ok(())
 }
 
-pub(super) fn stop(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) -> Result<(), String> {
-    finish(state, tx, ClusterEvent::Stopped)
+pub(super) fn stop(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    reason: StopReason,
+) -> Result<(), String> {
+    finish(state, tx, ClusterEvent::Stopped, reason)
 }
 
 const IQ_GAP: &str = "Cluster scan interrupted by a gap in the IQ stream";
@@ -238,12 +229,12 @@ pub(super) fn interrupted(
             | SourceError::TuneRestoreFailed { .. }
     ) {
         bias::report_if_lost(state, tx, error);
-        abandon(state, event);
+        abandon(state, event, log::LIVE_TUNE_FAILED);
         return Ok(());
     }
     // A failed restore has a text of its own, so the reply keeps the cause
     // of the refused tune.
-    finish(state, tx, event).map_err(|_| {
+    finish(state, tx, event, log::LIVE_TUNE_FAILED).map_err(|_| {
         let cause = error.cause();
         if bias::lost_told(state) {
             SourceError::Disconnected { cause }
@@ -263,6 +254,7 @@ pub(super) fn frontend_failed(
             state,
             tx,
             ClusterEvent::Failed(format!("IQ frontend failed: {error}")),
+            log::FRONTEND_FAILED,
         );
     }
 }
@@ -271,8 +263,10 @@ fn finish(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
     event: ClusterEvent,
+    reason: StopReason,
 ) -> Result<(), String> {
-    if let Some(session) = state.scan.cluster.take() {
+    if let Some(mut session) = state.scan.cluster.take() {
+        session.log_stop(state, reason);
         let result = restore(state, tx, session.home);
         session.finish(
             state,
@@ -315,13 +309,18 @@ pub(super) fn manual_tune(
     state.scan.cluster = session;
     match result {
         Ok(_) => {
-            retire(state);
+            retire(state, log::TUNED);
             source::commit_center_tune(state, freq);
             Ok(())
         }
         Err(error) => {
             // A failed restore of the parked tune has a text of its own.
-            let _ = finish(state, tx, ClusterEvent::Failed(error.to_string()));
+            let _ = finish(
+                state,
+                tx,
+                ClusterEvent::Failed(error.to_string()),
+                log::TUNED,
+            );
             Err(error.cause())
         }
     }
@@ -329,11 +328,12 @@ pub(super) fn manual_tune(
 
 // Other geometry, gate, snapshot and source commands invalidate this
 // exact window. Never carry it across manual tuning or a quick restart.
+// Returns how and why to start the scan again after the command.
 pub(super) fn before_command(
     state: &mut DspState,
     tx: &mpsc::Sender<DspToUi>,
     cmd: &UiToDsp,
-) -> Option<bool> {
+) -> Option<(bool, StopReason)> {
     let session = state.scan.cluster.as_mut()?;
     let panel = match &mut session.scan {
         // Bookmark edits never change the range snapshot. An explicit
@@ -353,7 +353,12 @@ pub(super) fn before_command(
         Scan::Range(_) => true,
         Scan::Bookmarks(b) => {
             if let Some(priority) = b.events.prepare_edit(cmd) {
-                return stop(state, tx).ok().map(|()| priority);
+                let reason = log::ended_by(cmd, true);
+                if stop(state, tx, reason).is_err() {
+                    log::not_started(state, log::RESTORE_FAILED);
+                    return None;
+                }
+                return Some((priority, reason));
             }
             b.events.is_panel()
         }
@@ -362,7 +367,7 @@ pub(super) fn before_command(
         return None;
     }
     if !preserves_scan(cmd) {
-        let _ = stop(state, tx);
+        let _ = stop(state, tx, log::ended_by(cmd, false));
     }
     None
 }
@@ -403,6 +408,14 @@ fn preserves_scan(cmd: &UiToDsp) -> bool {
 }
 
 impl Session {
+    /// Call before the receiver is tuned back, which takes time.
+    fn log_stop(&mut self, state: &mut DspState, reason: StopReason) {
+        // Range Search has no lines yet.
+        if let Scan::Bookmarks(b) = &mut self.scan {
+            b.log_stop(state, reason);
+        }
+    }
+
     fn finish(self, state: &mut DspState, event: ClusterEvent) {
         // The panel says that the scan has ended. The reason is in the
         // message for the lost connection, and not here again.
@@ -448,73 +461,6 @@ impl Session {
     }
 }
 
-impl Bookmarks {
-    fn push(
-        &mut self,
-        state: &mut DspState,
-        tx: &mpsc::Sender<DspToUi>,
-        input: &[sdr_types::Complex],
-    ) -> Result<Option<Continuity>, String> {
-        let mut status = Ok(());
-        let advance = self
-            .rotation
-            .push(input, |mut block| {
-                if status.is_err() {
-                    return;
-                }
-                if self.owner != block.selection.owner {
-                    self.owner = block.selection.owner;
-                    self.events.route_owner(state, self.owner);
-                    if self.events.send(ClusterEvent::Owner(self.owner)).is_err() {
-                        status = Err("Cluster subscriber disconnected");
-                        return;
-                    }
-                }
-                self.events.route_transcript(state, &block);
-                block.end_sample += self.base;
-                status = send_speech(&mut self.speech, self.end, &block);
-                self.end = block.end_sample;
-                state.bufs.audio.extend_from_slice(block.audio);
-            })
-            .map_err(|e| e.to_string())?;
-        status?;
-        if !state.bufs.audio.is_empty() {
-            audio::play(state, tx, state.bufs.audio.len());
-        }
-        if advance {
-            let (marker, visit) = enter(state, tx, &self.rotation)?;
-            self.base = self.end;
-            self.events
-                .send(visit)
-                .map_err(|()| "Cluster subscriber disconnected")?;
-            return Ok(Some(marker));
-        }
-        Ok(None)
-    }
-}
-
-fn send_speech(
-    speech: &mut Option<mpsc::SyncSender<ClusterSpeech>>,
-    start: u64,
-    block: &ClusterBlock<'_>,
-) -> Result<(), &'static str> {
-    if let (Some(channel_index), Some(output)) = (block.audible, speech.as_ref()) {
-        let mut audio = arrayvec::ArrayVec::new();
-        audio
-            .try_extend_from_slice(block.audio)
-            .map_err(|_| "Cluster speech packet overflow")?;
-        let packet = ClusterSpeech {
-            channel_index,
-            samples: start..block.end_sample,
-            audio,
-        };
-        if let Err(mpsc::TrySendError::Disconnected(_)) = output.try_send(packet) {
-            *speech = None;
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn process(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, count: usize) {
     let Some(mut session) = state.scan.cluster.take() else {
         return;
@@ -524,6 +470,6 @@ pub(super) fn process(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, count: u
     state.bufs.processed = processed;
     state.scan.cluster = Some(session);
     if let Err(error) = result {
-        let _ = finish(state, tx, ClusterEvent::Failed(error));
+        let _ = finish(state, tx, ClusterEvent::Failed(error), log::RECEIVE_FAILED);
     }
 }

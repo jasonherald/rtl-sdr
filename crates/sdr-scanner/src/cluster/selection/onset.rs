@@ -1,7 +1,10 @@
 //! Additional evidence for the first probe of a newly active channel.
 //! A rejected check leaves normal verification in charge of the call.
 
-use super::{ClusterSelector, CtcssMode, GateReport, Phase, Selection, VoiceSquelchMode};
+use super::{
+    ChangeReason, ClusterSelector, CtcssMode, GateReport, PathState, Phase, Selection,
+    VoiceSquelchMode,
+};
 
 impl ClusterSelector {
     /// The receiver can prove a new arrival from quiet spectrum followed
@@ -32,6 +35,7 @@ impl ClusterSelector {
                 return None;
             }
             self.phase = Phase::Listening(slot);
+            self.note(slot, PathState::Listening, ChangeReason::Opened);
             self.begin_dwell();
         }
         Some(self.selection())

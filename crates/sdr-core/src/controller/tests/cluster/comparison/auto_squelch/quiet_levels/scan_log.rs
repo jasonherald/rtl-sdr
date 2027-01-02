@@ -2,18 +2,19 @@
 //! receiver through the real controller. The clock is that of the samples.
 use super::*;
 use crate::controller::scanner::log::MAX_STATE_LINES;
+use crate::controller::tests::cluster::scan_lines::{
+    DIAGNOSTIC, bytes, logged, number, only, told, whole,
+};
 use crate::controller::tests::recording_acars::RecordingSource;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::af_chain::CtcssMode;
-use sdr_types::diag;
-use sdr_types::log_capture::{LogLine, capture};
+use sdr_types::log_capture::capture;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
 mod edits;
 mod limits;
 
-const DIAGNOSTIC: &str = "info,diag=debug";
 /// The names of the two channels, as the lines have them.
 const FIRST: &str = "146025000";
 const SECOND: &str = "145975000";
@@ -51,50 +52,6 @@ fn on_sample_clock(mut scan: Scan) -> Scan {
 /// A scan that knows its channels, and a log that knows the visit.
 fn warm(scan: Scan) -> Scan {
     capture(DIAGNOSTIC, || scan.warm()).0
-}
-
-/// The scanner's lines while `run` runs.
-fn logged(run: impl FnOnce()) -> Vec<LogLine> {
-    let ((), mut lines) = capture(DIAGNOSTIC, run);
-    lines.retain(|line| line.target == diag::SCAN);
-    lines
-}
-
-/// The message of each line, with the values of `names` that it has.
-fn told(lines: &[LogLine], names: &[&str]) -> Vec<String> {
-    let text = |line: &LogLine| {
-        let values = names.iter().filter_map(|name| line.field(name));
-        let words: Vec<_> = std::iter::once(&*line.message).chain(values).collect();
-        words.join(" ")
-    };
-    lines.iter().map(text).collect()
-}
-
-fn only(lines: Vec<LogLine>, message: &str) -> Vec<LogLine> {
-    let of_kind = |line: &LogLine| line.message == message;
-    lines.into_iter().filter(of_kind).collect()
-}
-
-/// Whole lines. Levels vary with the noise, so only their names are kept.
-fn whole(lines: &[LogLine]) -> Vec<String> {
-    let text = |line: &LogLine| {
-        let mut words = vec![line.message.clone()];
-        for (name, value) in &line.fields {
-            let level = name.ends_with("_db");
-            assert!(!level || value.parse::<f64>().unwrap().is_finite());
-            words.push(if level {
-                format!("{name}=#")
-            } else {
-                format!("{name}={value}")
-            });
-        }
-        words.join(" ")
-    };
-    lines.iter().map(text).collect()
-}
-
-fn number(line: &LogLine, name: &str) -> f64 {
-    line.field(name).unwrap().parse().unwrap()
 }
 
 /// One scan with all that can happen to it on two channels.

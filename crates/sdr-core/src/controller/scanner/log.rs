@@ -47,16 +47,16 @@
 use std::time::Instant;
 
 use sdr_scanner::{ChangeReason, Pick, ScannerCommand, ScannerState, SquelchState};
-use sdr_types::diag::{self, RateLimit, hundredths};
+use sdr_types::diag::{self, hundredths};
 
 use crate::controller::DspState;
 use crate::controller::health::{Channel, whole};
 
+pub(in crate::controller) mod shared;
+use shared::{Limited, Rotations, millis};
+
 /// The most `state` lines in one window of the limit.
 pub(in crate::controller) const MAX_STATE_LINES: u32 = 5;
-
-/// The same for `rotation` lines.
-const MAX_ROTATION_LINES: u32 = 1;
 
 /// The `reason` of a scan that the controller stopped.
 pub(in crate::controller) type StopReason = &'static str;
@@ -64,30 +64,26 @@ pub(in crate::controller) type StopReason = &'static str;
 /// By command: the user, or the UI before it tunes.
 pub(in crate::controller) const SWITCHED_OFF: StopReason = "switched_off";
 pub(in crate::controller) const RECORDING: StopReason = "recording";
+pub(in crate::controller) const SOURCE_STOPPED: StopReason = "source_stopped";
 /// A satellite pass or a WEFAX station took the receiver.
 pub(in crate::controller) const LIVE_TUNE: StopReason = "live_tune";
 
 /// What is known of the scan for the next lines. Empty while nobody listens.
 pub(super) struct Log {
     visit: Option<Visit>,
-    rotation: Option<Rotation>,
-    states: RateLimit,
-    rotations: RateLimit,
+    rotations: Rotations,
+    states: Limited<Change>,
     /// Since when there is no source. The time of the log stands still.
     paused: Option<Instant>,
-    /// The state that the scanner is in, if the limit took its line.
-    unsaid: Option<Change>,
 }
 
 impl Default for Log {
     fn default() -> Self {
         Self {
             visit: None,
-            rotation: None,
-            states: RateLimit::per_window(MAX_STATE_LINES),
-            rotations: RateLimit::per_window(MAX_ROTATION_LINES),
+            rotations: Rotations::of(None),
+            states: Limited::per_window(MAX_STATE_LINES),
             paused: None,
-            unsaid: None,
         }
     }
 }
@@ -138,14 +134,6 @@ struct Change {
     reason: ChangeReason,
     /// The levels of the block that made the change.
     levels: Channel,
-}
-
-struct Rotation {
-    since: Instant,
-    visits: u32,
-    priority_checks: u32,
-    /// The visits with a stop on a carrier.
-    stops: u32,
 }
 
 /// The time for the next line, if somebody listens. Otherwise this clears the
@@ -203,7 +191,7 @@ fn hop(state: &mut DspState, next: (u64, Pick), reason: ChangeReason, now: Insta
     }
     if reason == ChangeReason::ChannelsChanged {
         // The list starts over, so this was no full rotation.
-        state.scan.log.rotation = None;
+        state.scan.log.rotations.forget();
     }
     let (freq_hz, pick) = next;
     arrive(state, freq_hz, pick, now);
@@ -212,7 +200,7 @@ fn hop(state: &mut DspState, next: (u64, Pick), reason: ChangeReason, now: Insta
 /// The scanner has no channel, or was switched off.
 fn rest(state: &mut DspState, reason: ChangeReason, now: Instant) {
     leave(state, leave_reason(state, reason), now);
-    state.scan.log.rotation = None;
+    state.scan.log.rotations.forget();
     match reason {
         ChangeReason::Enabled => write_scan(state, "nothing to scan", reason.name()),
         // A scanner that had no channel has none yet, and `stop` has written
@@ -230,7 +218,7 @@ pub(super) fn list_changed(state: &mut DspState, was: ScannerState) {
     if idle || time_or_clear(state).is_none() {
         return;
     }
-    state.scan.log.rotation = None;
+    state.scan.log.rotations.forget();
     write_scan(state, "scan list changed", "channels_changed");
 }
 
@@ -242,7 +230,7 @@ pub(in crate::controller) fn source_stopped(state: &mut DspState) {
     }
     if let Some(now) = time_or_clear(state) {
         state.scan.log.paused = Some(now);
-        write_scan(state, "scan paused", "source_stopped");
+        write_scan(state, "scan paused", SOURCE_STOPPED);
     }
 }
 
@@ -254,9 +242,7 @@ fn resume(state: &mut DspState, paused: Instant) {
     if let Some(visit) = &mut log.visit {
         visit.since += pause;
     }
-    if let Some(rotation) = &mut log.rotation {
-        rotation.since += pause;
-    }
+    log.rotations.shift(pause);
 }
 
 /// Call before the scanner is switched off.
@@ -311,21 +297,14 @@ pub(super) fn tick(state: &mut DspState) {
         // Auto-squelch was started anew. What it has next is from this visit.
         visit.start = Start::LevelUnknown;
     }
-    if state.scan.log.unsaid.is_none() {
+    if !state.scan.log.states.is_holding() {
         return;
     }
     let Some(now) = time_or_clear(state) else {
         return;
     };
-    let log = &mut state.scan.log;
-    if !log.states.is_over(now) {
-        return;
-    }
-    if let Some(change) = log.unsaid.take()
-        && let Some(suppressed) = log.states.admit(now)
-    {
-        // This one is written after all.
-        write_state(state, &change, suppressed.saturating_sub(1));
+    if let Some((change, suppressed)) = state.scan.log.states.release(now) {
+        write_state(state, &change, suppressed);
     }
 }
 
@@ -380,16 +359,12 @@ fn leave_reason(state: &DspState, reason: ChangeReason) -> &'static str {
 /// End the visit, with its line.
 fn leave(state: &mut DspState, reason: &'static str, now: Instant) {
     let log = &mut state.scan.log;
-    log.unsaid = None;
+    log.states.forget();
     let Some(visit) = log.visit.take() else {
         return;
     };
     let priority_check = visit.pick == Pick::PriorityCheck;
-    if let Some(rotation) = &mut log.rotation {
-        rotation.visits += 1;
-        rotation.priority_checks += u32::from(priority_check);
-        rotation.stops += u32::from(visit.stopped);
-    }
+    log.rotations.left(visit.pick, u32::from(visit.stopped));
     // After a failed hop, the gate is still that of the channel before.
     let tuned = visit.start != Start::NotTuned;
     let squelch = tuned.then(|| squelch_of(state, &visit));
@@ -424,19 +399,7 @@ fn squelch_of(state: &DspState, visit: &Visit) -> Squelch {
 /// Start the visit of a hop, and the rotation if it is the first of one.
 fn arrive(state: &mut DspState, freq_hz: u64, pick: Pick, now: Instant) {
     let log = &mut state.scan.log;
-    if pick == Pick::NewRotation {
-        let rotation = log.rotation.replace(Rotation {
-            since: now,
-            visits: 0,
-            priority_checks: 0,
-            stops: 0,
-        });
-        if let Some(rotation) = rotation
-            && let Some(suppressed) = log.rotations.admit(now)
-        {
-            write_rotation(&rotation, now, suppressed);
-        }
-    }
+    log.rotations.arrived(pick, now);
     log.visit = Some(Visit {
         freq_hz,
         since: now,
@@ -458,11 +421,8 @@ fn stay(state: &mut DspState, to: ScannerState, reason: ChangeReason, now: Insta
     if let Some(visit) = &mut log.visit {
         visit.stopped |= to == ScannerState::Listening;
     }
-    if let Some(suppressed) = log.states.admit(now) {
-        log.unsaid = None;
+    if let Some((change, suppressed)) = log.states.offer(change, now) {
         write_state(state, &change, suppressed);
-    } else {
-        log.unsaid = Some(change);
     }
 }
 
@@ -487,34 +447,21 @@ fn write_state(state: &DspState, change: &Change, suppressed: u64) {
     );
 }
 
-fn write_rotation(rotation: &Rotation, now: Instant, suppressed: u64) {
-    tracing::debug!(
-        target: diag::SCAN,
-        rotation_ms = millis(now, rotation.since),
-        visits = rotation.visits,
-        priority_checks = rotation.priority_checks,
-        stops = rotation.stops,
-        suppressed,
-        "rotation"
-    );
-}
-
 fn write_scan(state: &DspState, message: &'static str, reason: &'static str) {
-    let scan = &state.scan;
-    let locked_out =
-        |channel: &&sdr_scanner::ScannerChannel| scan.scanner.is_locked_out(&channel.key);
     tracing::debug!(
         target: diag::SCAN,
         scan = "sequential",
         reason,
-        channels = scan.channels.len(),
-        locked_out = scan.channels.iter().filter(locked_out).count(),
+        channels = state.scan.channels.len(),
+        locked_out = locked_out(state),
         "{message}"
     );
 }
 
-/// The whole milliseconds from `since` to `now`.
-fn millis(now: Instant, since: Instant) -> u64 {
-    let time = now.saturating_duration_since(since);
-    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+/// How many channels of the list are locked out.
+pub(in crate::controller) fn locked_out(state: &DspState) -> usize {
+    let scan = &state.scan;
+    let locked_out =
+        |channel: &&sdr_scanner::ScannerChannel| scan.scanner.is_locked_out(&channel.key);
+    scan.channels.iter().filter(locked_out).count()
 }

@@ -22,6 +22,7 @@ pub(super) struct State {
     /// `apply_scanner_commands`.
     pub(super) scanner: sdr_scanner::Scanner,
     pub(super) cluster: Option<cluster::Session>,
+    pub(super) cluster_restart: Option<cluster::Restart>,
     pub(super) last_range_session: Option<u64>,
     /// Cache of the last-pushed `ScannerChannel` list — read by
     /// `emit_scanner_active_channel` when building the
@@ -63,6 +64,7 @@ impl State {
         Self {
             scanner: sdr_scanner::Scanner::new(),
             cluster: None,
+            cluster_restart: None,
             last_range_session: None,
             channels: Vec::new(),
             muted: false,

@@ -81,6 +81,7 @@
 
 use super::{DspState, SourceType, cluster};
 use crate::messages::{AgcType, IqLoss};
+use sdr_dsp::noise::PowerSquelchDiagnostic;
 use sdr_pipeline::source_manager::IqLossSnapshot;
 use sdr_types::Complex;
 use sdr_types::diag::{self, HEALTH_STALL, HealthLevels, HealthLine, HealthLog, hundredths};
@@ -308,12 +309,20 @@ impl Channel {
         if !chain.squelch_active() {
             return idle;
         }
-        let gate = chain.squelch_diagnostic();
+        Self {
+            mode: idle.mode,
+            software_agc: idle.software_agc,
+            ..Self::levels(&chain.squelch_diagnostic())
+        }
+    }
+
+    /// The levels alone, of a squelch that has measured a block.
+    pub(super) fn levels(gate: &PowerSquelchDiagnostic) -> Self {
         Self {
             measured_db: finite(gate.last_measured_db),
             threshold_db: finite(gate.last_threshold_db),
             noise_floor_db: finite(gate.noise_floor_db).filter(|_| gate.auto_squelch),
-            ..idle
+            ..Self::default()
         }
     }
 }

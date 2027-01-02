@@ -1,7 +1,7 @@
 //! The scanner panel uses the DSP's resolved bookmarks, lockouts and receiver
 //! geometry. All replies travel in order with the normal scanner stop fence.
 use super::plan::StartError;
-use super::{ClusterEvent, DspState, DspToUi, UiToDsp, mpsc};
+use super::{ClusterEvent, DspState, DspToUi, StopReason, UiToDsp, mpsc};
 use crate::messages::{ClusterStatus, SourceSelectionId};
 use sdr_scanner::ChannelKey;
 
@@ -19,6 +19,17 @@ pub(super) enum Subscriber {
 impl Subscriber {
     pub(super) fn is_panel(&self) -> bool {
         matches!(self, Self::Panel { .. })
+    }
+
+    /// Whether the scan ends for an edit and is to start again.
+    pub(super) fn is_edited(&self) -> bool {
+        matches!(
+            self,
+            Self::Panel {
+                restarting: true,
+                ..
+            }
+        )
     }
 
     pub(super) fn route_owner(&self, state: &mut DspState, index: Option<usize>) {
@@ -124,8 +135,10 @@ pub(in crate::controller) fn start_bookmarks(
     tx: &mpsc::Sender<DspToUi>,
     source_id: SourceSelectionId,
     priority: bool,
+    why: StopReason,
 ) {
-    if let Err(reason) = try_start(state, tx, source_id, priority) {
+    if let Err(reason) = try_start(state, tx, source_id, priority, why) {
+        super::log::not_started(state, reason.name());
         let _ = tx.send(DspToUi::ClusterScanner(ClusterStatus::Failed(
             reason.to_string(),
         )));
@@ -138,6 +151,7 @@ fn try_start(
     tx: &mpsc::Sender<DspToUi>,
     source_id: SourceSelectionId,
     priority: bool,
+    why: StopReason,
 ) -> Result<(), StartError> {
     let center = state.center_freq as u64;
     super::check_source(state, source_id, center)?;
@@ -155,6 +169,7 @@ fn try_start(
         .cloned()
         .collect();
     if channels.is_empty() {
+        super::log::nothing_to_scan(state, why);
         let _ = tx.send(DspToUi::ScannerEmptyRotation);
         return Ok(());
     }
@@ -171,15 +186,23 @@ fn try_start(
                 restarting: false,
                 dwell_only: !state.radio.any_squelch_preference(),
             };
-            super::begin(state, tx, rotation, events, None, true);
+            super::begin(state, tx, rotation, events, None, true, why);
         }
-        Err(reason) => {
-            // Only a rejected plan can fall back. No hardware writes have
-            // happened yet. Keep every bookmark in the ordinary rotation.
-            tx.send(DspToUi::ClusterScanner(ClusterStatus::Sequential(reason)))
-                .map_err(|_| StartError::PanelClosed)?;
-            super::super::scanner::handle_set_scanner_enabled(state, tx, true);
-        }
+        Err(reason) => scan_sequentially(state, tx, reason)?,
     }
+    Ok(())
+}
+
+/// Only a rejected plan can fall back. No hardware writes have happened yet.
+/// Keep every bookmark in the ordinary rotation.
+fn scan_sequentially(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    reason: String,
+) -> Result<(), StartError> {
+    tx.send(DspToUi::ClusterScanner(ClusterStatus::Sequential(reason)))
+        .map_err(|_| StartError::PanelClosed)?;
+    super::log::not_started(state, super::log::PLAN_REJECTED);
+    super::super::scanner::handle_set_scanner_enabled(state, tx, true);
     Ok(())
 }
