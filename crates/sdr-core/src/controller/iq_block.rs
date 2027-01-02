@@ -6,9 +6,9 @@ use std::ops::ControlFlow;
 use super::{
     Complex, DEFAULT_FFT_SIZE, DIAG_LOG_INTERVAL, DspState, DspToUi, IQ_READ_PAIRS,
     ORBCOMM_STATS_INTERVAL, ReadOutcome, SOURCE_READ_WAIT, SharedFftBuffer, SourceType, Stereo,
-    VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, bias, cluster, health, iq_loss,
-    lrpt_decode_tap, mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state, radio,
-    recording_write_error_message, scanner, scanner_carrier_present, source::Ended,
+    VFO_OUTPUT_PADDING, acars_decode_tap, activity_log, apt_decode_tap, audio, bias, cluster,
+    health, iq_loss, lrpt_decode_tap, mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state,
+    radio, recording_write_error_message, scanner, scanner_carrier_present, source::Ended,
     sstv_decode_tap, stop_source, transcription, wefax_decode_tap,
 };
 use sdr_pipeline::source_manager::IqLossSnapshot;
@@ -51,6 +51,8 @@ pub(super) struct Diagnostics {
     pub(super) iq_samples_read: u64,
     /// Next wall-clock deadline for the periodic diagnostic log.
     pub(super) log_at: std::time::Instant,
+    /// What the decoders counted, and what of it was logged.
+    pub(super) activity: activity_log::Log,
 }
 
 impl Diagnostics {
@@ -60,6 +62,7 @@ impl Diagnostics {
             audio_frames_written: 0,
             iq_samples_read: 0,
             log_at: std::time::Instant::now(),
+            activity: activity_log::Log::new(),
         }
     }
 }
@@ -97,6 +100,7 @@ pub(super) fn process_iq_block(
         return;
     }
     record_iq(state, dsp_tx, block);
+    activity_log::tick(state);
     let Some(processed_count) = run_frontend(state, dsp_tx, fft_shared, iq_count) else {
         return;
     };

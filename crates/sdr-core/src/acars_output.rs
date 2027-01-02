@@ -259,7 +259,7 @@ impl AcarsOutputs {
     /// but skips spawning the worker, leaving the receiver
     /// dangling so tests can fill the channel without races.
     #[cfg(test)]
-    fn with_capacity_for_test(capacity: usize) -> Self {
+    pub(crate) fn with_capacity_for_test(capacity: usize) -> Self {
         let (tx, rx) = mpsc::sync_channel::<AcarsOutputMessage>(capacity);
         // Leak the receiver so the channel doesn't disconnect
         // (which would route try_send into the Disconnected arm
@@ -619,4 +619,4 @@ fn rate_limited_warn_and_emit(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(crate) mod tests;

@@ -37,13 +37,13 @@ thread_local! {
 }
 
 /// A clock that only the test and its receiver move.
-fn clock() -> Instant {
+pub(super) fn clock() -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
     CLOCK_READS.set(CLOCK_READS.get() + 1);
     *START.get_or_init(Instant::now) + ELAPSED.get()
 }
 
-fn wait(time: Duration) {
+pub(super) fn wait(time: Duration) {
     ELAPSED.set(ELAPSED.get() + time);
 }
 
@@ -198,18 +198,18 @@ impl Session {
 }
 
 /// The lines that start with `message`, at the recommended filter.
-fn lines(message: &str, run: impl FnOnce()) -> Vec<LogLine> {
+pub(super) fn lines(message: &str, run: impl FnOnce()) -> Vec<LogLine> {
     let mut lines = capture(DIAGNOSTIC, run).1;
     lines.retain(|line| line.message.starts_with(message));
     lines
 }
 
-fn only(mut lines: Vec<LogLine>) -> LogLine {
+pub(super) fn only(mut lines: Vec<LogLine>) -> LogLine {
     assert_eq!(lines.len(), 1, "{lines:?}");
     lines.remove(0)
 }
 
-fn assert_fields(line: &LogLine, expected: &[(&str, Option<&str>)]) {
+pub(super) fn assert_fields(line: &LogLine, expected: &[(&str, Option<&str>)]) {
     for (name, value) in expected {
         assert_eq!(line.field(name), *value, "{name} in {line:?}");
     }

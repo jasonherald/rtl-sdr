@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 
 use super::{
-    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, cluster, mpsc,
+    DspState, DspToUi, RxVfo, ScannerMutexReason, auto_decimation_ratio, cluster, mpsc, refused,
     stop_any_recording,
 };
 
@@ -13,6 +13,9 @@ pub(super) mod quiet_levels;
 mod receiver;
 
 use receiver::{HopReceiver, tune_scanner_source};
+
+/// The command that starts the scanner, in the line of a refusal.
+const SET_ENABLED: &str = "SetScannerEnabled";
 
 /// Both scan modes: the sequential scanner, a Cluster session, and what they share.
 pub(super) struct State {
@@ -500,7 +503,7 @@ pub(super) fn handle_set_scanner_enabled(
     // invariants the round 14-15 UiToDsp guards protect.
     // CR round 17 on PR #584.
     if state.acars.pre_lock.is_some() {
-        tracing::warn!("scanner enable rejected: ACARS airband lock is active");
+        refused::warn(SET_ENABLED, refused::ACARS_LOCK);
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: ACARS airband lock is active. \
              Disable ACARS first."
@@ -514,7 +517,7 @@ pub(super) fn handle_set_scanner_enabled(
     // would fight the decim=1 Orbcomm forces while enabled. Issue
     // #865, CR round 3 (smoke-test fix).
     if state.orbcomm.enabled {
-        tracing::warn!("scanner enable rejected: Orbcomm decode is active");
+        refused::warn(SET_ENABLED, refused::ORBCOMM_LOCK);
         let _ = dsp_tx.send(DspToUi::Error(
             "Scanner enable ignored: Orbcomm decode is active. Disable Orbcomm first.".to_string(),
         ));
@@ -579,6 +582,7 @@ pub(super) fn handle_scanner_switch(
     enabled: bool,
 ) {
     if enabled && cluster::range_active(state) {
+        refused::debug(SET_ENABLED, refused::RANGE_SEARCH);
         let _ = dsp_tx.send(DspToUi::Error(
             "Stop Range Search before scanning bookmarks".into(),
         ));

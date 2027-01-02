@@ -2,9 +2,10 @@
 
 use super::{
     AcarsHandlerOutcome, DspState, DspToUi, Ended, RtlTcpConnectionState, SourceType,
-    apply_rate_to_frontend, bias, cleanup, handle_set_acars_enabled, log, mpsc, open_source,
-    send_start_epilogue, start_audio_sink, stop_source,
+    apply_rate_to_frontend, bias, cleanup, log, mpsc, open_source, send_start_epilogue,
+    start_audio_sink, stop_source,
 };
+use crate::controller::{acars, activity_log, orbcomm};
 
 /// Handler for `UiToDsp::SetSourceType`, extracted from `handle_command`
 /// (#816 PR B).
@@ -36,7 +37,7 @@ pub(in crate::controller) fn handle_set_source_type(
     // cleanup. A stopped receiver can also have Orbcomm armed. Release
     // it before changing geometry, but keep a same-source lock intact.
     if state.source_type != source_type && state.orbcomm.pre_decim.is_some() {
-        super::handle_set_orbcomm_enabled(state, dsp_tx, false);
+        orbcomm::disengage_orbcomm(state, dsp_tx, activity_log::SOURCE_SWITCH);
     }
     state.source_type = source_type;
     super::gain::select_software_agc(state);
@@ -108,7 +109,7 @@ fn auto_disable_acars_for_source_switch(
     // AcarsEnabledChanged(Ok(false)) ack the UI is
     // waiting on. cleanup() then stops the source as
     // usual; the post-cleanup acars.bank=None becomes a
-    // harmless re-set since handle_set_acars_enabled
+    // harmless re-set since disengage_acars
     // already cleared it.
     // Use `acars.pre_lock.is_some()` (the canonical
     // "ACARS engaged" signal), NOT `acars.bank.is_some()`.
@@ -140,7 +141,7 @@ fn auto_disable_acars_for_source_switch(
             ?source_type,
             "ACARS auto-disabling: source type changing while engaged"
         );
-        handle_set_acars_enabled(state, false, dsp_tx)
+        acars::disengage_acars(state, dsp_tx, activity_log::SOURCE_SWITCH)
     } else {
         AcarsHandlerOutcome::Normal
     }

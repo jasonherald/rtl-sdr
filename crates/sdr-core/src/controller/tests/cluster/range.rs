@@ -10,6 +10,7 @@ use sdr_transcription::TranscriptionInput::{ChannelChanged, Samples, SquelchOpen
 mod audio;
 mod continuity;
 mod lifecycle;
+mod refused_lines;
 mod tones;
 
 const HOME: u64 = CENTER as u64;

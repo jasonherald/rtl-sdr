@@ -35,6 +35,7 @@ use std::collections::{HashMap, HashSet};
 use sdr_dsp::lrpt::LrptDemod;
 pub use sdr_lrpt::LrptDownlink;
 use sdr_lrpt::LrptPipeline;
+pub use sdr_lrpt::fec::FecStats;
 use sdr_lrpt::image::{IMAGE_WIDTH, MCU_SIDE};
 use sdr_types::{Complex, DspError};
 
@@ -226,6 +227,18 @@ impl LrptDecoder {
     #[must_use]
     pub fn downlink(&self) -> LrptDownlink {
         self.downlink
+    }
+
+    /// What the error correction did since the last [`Self::reset`].
+    #[must_use]
+    pub fn fec_stats(&self) -> FecStats {
+        self.pipeline.fec_stats()
+    }
+
+    /// The image lines of all channels since the last [`Self::reset`].
+    #[must_use]
+    pub fn lines_pushed(&self) -> u64 {
+        self.last_pushed_lines.values().map(|&n| n as u64).sum()
     }
 
     /// Flush all chain state. Called between passes so the

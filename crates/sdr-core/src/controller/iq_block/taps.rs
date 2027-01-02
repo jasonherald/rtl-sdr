@@ -2,8 +2,11 @@
 //! so they see the whole span and not one channel.
 
 use super::{
-    DspState, DspToUi, ORBCOMM_STATS_INTERVAL, acars_decode_tap, mpsc, orbcomm_decode_tap,
+    DspState, DspToUi, ORBCOMM_STATS_INTERVAL, acars_decode_tap, activity_log, mpsc,
+    orbcomm_decode_tap,
 };
+
+use crate::controller::orbcomm::moved_from;
 
 /// Feed the ACARS channel bank and publish its channel statistics.
 pub(super) fn acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, processed_count: usize) {
@@ -78,11 +81,15 @@ pub(super) fn orbcomm(
     // the scanner, the cluster scans and Range Search
     // exclude Orbcomm, and it excludes them.
     if state.orbcomm.enabled {
+        let rate_hz = state.frontend.effective_sample_rate();
+        if moved_from(state.orbcomm.geometry, rate_hz, state.center_freq).is_some() {
+            activity_log::ended(state, activity_log::Part::Orbcomm, activity_log::RETUNED);
+        }
         orbcomm_decode_tap(
             &mut state.orbcomm.bank,
             &mut state.orbcomm.init_failed,
             &mut state.orbcomm.geometry,
-            state.frontend.effective_sample_rate(),
+            rate_hz,
             state.center_freq,
             &state.bufs.processed[..processed_count],
             &mut state.orbcomm.events_buf,

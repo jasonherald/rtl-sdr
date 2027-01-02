@@ -13,6 +13,7 @@ use super::recording_acars::MiniLikeSource;
 use super::*;
 use crate::acars_airband_lock::{AcarsEnableError, AcarsRegion};
 
+mod lines;
 mod play;
 
 /// The two sample rates an Airspy R2 offers.
@@ -40,41 +41,52 @@ fn r2() -> MiniLikeSource {
     }
 }
 
+/// An R2 that does not take every tune.
+struct Stuck {
+    radio: MiniLikeSource,
+    refuses: fn(f64) -> bool,
+}
+
 /// An R2 that cannot tune to the airband. Engaging ACARS fails at the
 /// retune and has to roll back.
-struct AirbandDeaf(MiniLikeSource);
+fn airband_deaf() -> Stuck {
+    Stuck {
+        radio: r2(),
+        refuses: |hz| AIRBAND_HZ.contains(&hz),
+    }
+}
 
-impl Source for AirbandDeaf {
+impl Source for Stuck {
     fn name(&self) -> &'static str {
-        "airband-deaf"
+        "stuck"
     }
     fn sample_rates(&self) -> &[f64] {
-        self.0.sample_rates()
+        self.radio.sample_rates()
     }
     fn start(&mut self) -> Result<(), sdr_types::SourceError> {
-        self.0.start()
+        self.radio.start()
     }
     fn stop(&mut self) -> Result<(), sdr_types::SourceError> {
-        self.0.stop()
+        self.radio.stop()
     }
     fn read_samples(
         &mut self,
         buf: &mut [Complex],
         max_wait: std::time::Duration,
     ) -> Result<ReadOutcome, sdr_types::SourceError> {
-        self.0.read_samples(buf, max_wait)
+        self.radio.read_samples(buf, max_wait)
     }
     fn sample_rate(&self) -> f64 {
-        self.0.sample_rate()
+        self.radio.sample_rate()
     }
     fn set_sample_rate(&mut self, rate: f64) -> Result<(), sdr_types::SourceError> {
-        self.0.set_sample_rate(rate)
+        self.radio.set_sample_rate(rate)
     }
     fn tune(&mut self, frequency_hz: f64) -> Result<(), sdr_types::SourceError> {
-        if AIRBAND_HZ.contains(&frequency_hz) {
-            return Err(sdr_types::SourceError::TuneFailed("no airband".into()));
+        if (self.refuses)(frequency_hz) {
+            return Err(sdr_types::SourceError::TuneFailed("stuck".into()));
         }
-        self.0.tune(frequency_hz)
+        self.radio.tune(frequency_hz)
     }
     fn set_gain_profile(
         &mut self,
@@ -309,7 +321,7 @@ fn acars_engage_and_release_echo_rate_and_span() {
 
 #[test]
 fn a_failed_acars_engage_reports_the_rate_and_span_it_rolled_back_to() {
-    let (mut state, tx, rx) = playing(|_| Box::new(AirbandDeaf(r2())));
+    let (mut state, tx, rx) = playing(|_| Box::new(airband_deaf()));
     european(&mut state, &tx);
 
     handle_command(&mut state, &tx, UiToDsp::SetAcarsEnabled(true));

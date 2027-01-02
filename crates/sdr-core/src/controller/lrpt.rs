@@ -1,6 +1,7 @@
 //! Meteor-M LRPT decode tap — bridges the post-VFO IQ buffer into the
 //! QPSK demod / FEC pipeline and the shared `LrptImage` assembler.
 
+use super::activity_log::{self, Part};
 use super::{
     Complex, DspState, DspToUi, LrptDecoder, LrptDownlink, WefaxHandoff, finish_lrpt_image, mpsc,
 };
@@ -151,6 +152,7 @@ pub(super) fn handle_set_lrpt_downlink(
         if let Some(decoder) = state.lrpt.decoder.as_mut() {
             decoder.flush_pending_lines();
         }
+        activity_log::ended(state, Part::Lrpt, activity_log::DOWNLINK_CHANGED);
         state.lrpt.decoder = None;
         state.lrpt.init_failed = false;
     }
@@ -191,6 +193,7 @@ pub(super) fn handle_begin_lrpt_pass(
         image.begin_scheduled_pass();
         // Even an unchanged downlink can have pending rows
         // from an earlier pass. Start its assembler afresh.
+        activity_log::ended(state, Part::Lrpt, activity_log::PASS_BEGUN);
         state.lrpt.decoder = None;
         state.lrpt.init_failed = false;
         if from_wefax {

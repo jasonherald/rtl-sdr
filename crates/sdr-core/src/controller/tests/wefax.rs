@@ -137,6 +137,11 @@ fn wefax_iq_replay_emits_live_rows_then_one_complete_chart() {
     }
     let events = drain(&rx);
     assert!(state.running);
+    let rows = events
+        .iter()
+        .filter(|m| matches!(m, DspToUi::WefaxLineDecoded(_)));
+    assert_eq!(state.wefax.lines, rows.count() as u64);
+    assert!(state.wefax.lines > 0);
     assert!(
         !events
             .iter()
@@ -168,6 +173,7 @@ fn wefax_iq_replay_emits_live_rows_then_one_complete_chart() {
         matches!(done.as_slice(), [DspToUi::WefaxImageComplete(saved)]
         if (saved.width, saved.height, &saved.pixels) == (chart.width, chart.height, &chart.pixels))
     );
+    assert_eq!(state.wefax.charts, 1);
     drop(done);
     assert!(!image.has_unsaved_chart());
 }

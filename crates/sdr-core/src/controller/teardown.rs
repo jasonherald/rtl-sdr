@@ -2,9 +2,8 @@
 //! that must not carry state from one session or pass into the next.
 
 use super::{
-    AudioSinkType, DspState, DspToUi, NetworkSinkStatus, SstvPassStats, WefaxHandoff, bias,
-    cluster, handle_set_acars_enabled, handle_set_orbcomm_enabled, health, mpsc, source,
-    stop_any_recording,
+    AudioSinkType, DspState, DspToUi, NetworkSinkStatus, SstvPassStats, WefaxHandoff, acars,
+    activity_log, bias, cluster, health, mpsc, orbcomm, source, stop_any_recording,
 };
 
 /// Detach exactly once, whether source stop or scheduled LOS arrives first.
@@ -54,15 +53,16 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reas
     }
 
     // Before the source stops, while a live retune is still possible.
-    force_acars_off(state, dsp_tx);
+    let ended = activity_log::with_source(reason);
+    force_acars_off(state, dsp_tx, ended);
 
     // Orbcomm teardown (issue #865, CR round 2). Unlike `acars.region`
     // (a config preference), `orbcomm.enabled` is the actual on/off
     // toggle — force it off on every source stop, routed through the
-    // command handler so the bank/latch/geometry clear and the
+    // release of the command so the bank/latch/geometry clear and the
     // `OrbcommEnabledChanged(false)` ack live in exactly one place
     // and the UI toggle can't stay latched on across a Stop.
-    handle_set_orbcomm_enabled(state, dsp_tx, false);
+    orbcomm::disengage_orbcomm(state, dsp_tx, ended);
 
     bias::release_unidentified_rtl(state, dsp_tx);
     let receiver = bias::receiver_label(state);
@@ -107,6 +107,7 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reas
     // buffers get cleared. Cross-mode preservation (NFM → WFM →
     // NFM mid-pass) is a *soft* discontinuity and intentionally
     // stays untouched — the user keeps decoding the same pass.
+    activity_log::images_ended(state, ended);
     reset_imaging_decoders(state);
 
     // (ACARS teardown happens at the TOP of this function via the
@@ -117,7 +118,8 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reas
 }
 
 /// Disengage ACARS while the source is still open, then clear its session.
-fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+/// `reason` is for the log.
+fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reason: &'static str) {
     // ACARS teardown (epic #474). MUST run BEFORE `source.stop()`
     // so the synthetic disengage can physically retune the live
     // source back to the user's pre-lock rate/center via
@@ -142,7 +144,7 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // the synthetic disengage — acting on it would recurse
         // back into cleanup. The outcome is unused here on
         // purpose; `let _ = ...` documents the intent. CR round 18.
-        let _ = handle_set_acars_enabled(state, false, dsp_tx);
+        let _ = acars::disengage_acars(state, dsp_tx, reason);
         // If pre_lock is STILL Some after the call, the disengage
         // path Err'd (re-stashed the snapshot for retry).
         // handle_dsp_message in sdr-ui preserves AppState's
@@ -182,6 +184,8 @@ fn force_acars_off(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
             // can't read back hardware rate here either way.
         }
     }
+    // Writes only what a release that failed has left.
+    activity_log::ended(state, activity_log::Part::Acars, reason);
     state.acars.bank = None;
     state.acars.init_failed = false;
     state.acars.pre_lock = None;

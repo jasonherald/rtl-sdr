@@ -7,6 +7,7 @@
 use super::{DspState, DspToUi, WefaxDecoder, WefaxHandoff, WefaxLine, mpsc};
 use sdr_dsp::wefax::{PIXELS_PER_LINE, WefaxPresenceDetector, WefaxState};
 use sdr_radio::wefax_image::{MAX_WEFAX_LINES, WefaxImageHandle};
+use sdr_types::diag;
 
 /// What the engine keeps for the HF radiofax (WEFAX) decode tap.
 #[derive(Default)]
@@ -58,6 +59,9 @@ pub(super) struct State {
     /// `DspToUi::WefaxPresence` sends, mirroring `wefax.last_reported`.
     /// Per #913.
     pub(super) presence_last: Option<bool>,
+    /// Lines and finished charts since the app started, for the log.
+    pub(super) lines: u64,
+    pub(super) charts: u64,
 }
 
 /// Max scan lines a single [`WefaxDecoder::process`] call can emit
@@ -67,11 +71,6 @@ pub(super) struct State {
 /// headroom, allocated once — mirrors the sizing philosophy behind
 /// `sdr_dsp::apt::READY_QUEUE_CAP`.
 const WEFAX_LINES_BUF_CAP: usize = 8;
-
-/// Cadence, in decoded lines, of the throttled progress log. At 120 lpm
-/// this fires roughly once per 50 s so a live reception is visible in the
-/// logs without flooding at the per-line rate.
-const WEFAX_PROGRESS_LOG_INTERVAL_LINES: u32 = 100;
 
 /// HF radiofax decode tap. Lazy-inits the [`WefaxDecoder`] at the
 /// `RadioModule`'s current audio sample rate, downmixes the post-
@@ -198,11 +197,8 @@ fn emit_lines(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, produced: us
             #[allow(clippy::cast_possible_truncation)]
             handle.write_line(row, PIXELS_PER_LINE as u32, &line.pixels);
         }
-        // Throttled progress log so a live reception is visible in the
-        // logs without flooding at the per-line rate.
-        if line.line_index % WEFAX_PROGRESS_LOG_INTERVAL_LINES == 0 {
-            tracing::debug!(line = line.line_index, "WEFAX line decoded");
-        }
+        // For the log, which has the sum of a few seconds.
+        state.wefax.lines += 1;
         let _ = dsp_tx.send(DspToUi::WefaxLineDecoded(line.line_index));
     }
     boundary_flushed
@@ -221,7 +217,12 @@ fn emit_state_if_changed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         // The `WefaxState` message only reaches the live viewer; this log
         // is the sole record for headless / log-based debugging of a live
         // reception.
-        tracing::debug!(from = ?state.wefax.last_reported, to = ?current, "WEFAX decoder state changed");
+        tracing::debug!(
+            target: diag::DECODE,
+            from = state.wefax.last_reported.map(tracing::field::debug),
+            to = ?current,
+            "WEFAX decoder state changed"
+        );
         state.wefax.last_reported = Some(current);
         let _ = dsp_tx.send(DspToUi::WefaxState(current));
     }
@@ -243,7 +244,11 @@ fn emit_complete_if_ready(
         return;
     };
     // Drain first, unconditionally — the flag is one-shot.
-    if !decoder.take_chart_complete() || boundary_flushed {
+    if !decoder.take_chart_complete() {
+        return;
+    }
+    state.wefax.charts += 1;
+    if boundary_flushed {
         return;
     }
     if let Some(handle) = state.wefax.image.as_ref() {
@@ -285,6 +290,7 @@ fn emit_presence_if_changed(
         return;
     };
     if let Some(edge) = presence_edge(&mut state.wefax.presence_last, current) {
+        tracing::debug!(target: diag::DECODE, present = edge, "WEFAX signal");
         let _ = dsp_tx.send(DspToUi::WefaxPresence(edge));
     }
 }

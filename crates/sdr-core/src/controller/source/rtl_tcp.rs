@@ -5,6 +5,7 @@ use super::{
     DspState, DspToUi, Ended, RTL_TCP_STATE_POLL_INTERVAL, RtlTcpConnectionState, Source,
     SourceType, WefaxHandoff, handle_satellite_restore, log, mpsc, stop_source,
 };
+use crate::controller::refused;
 
 /// Poll the active source's projected `rtl_tcp_connection_state()`
 /// and emit `DspToUi::RtlTcpConnectionState` on edge (state changed
@@ -211,10 +212,7 @@ pub(in crate::controller) fn handle_disconnect_rtl_tcp(
     // type. For any other source we log-and-drop so
     // misrouted commands from buggy UI paths don't panic.
     if state.source_type != SourceType::RtlTcp {
-        tracing::debug!(
-            active = ?state.source_type,
-            "DisconnectRtlTcp ignored — active source is not RtlTcp"
-        );
+        refused::debug("DisconnectRtlTcp", refused::SOURCE_UNSUITABLE);
         return;
     }
     // Same teardown as every other stop path: `cleanup()`
@@ -257,14 +255,11 @@ pub(in crate::controller) fn handle_retry_rtl_tcp_now(
     // the reconnect lands with the pre-retry device state.
     // Per `CodeRabbit` round 3 on PR #408.
     if state.source_type != SourceType::RtlTcp {
-        tracing::debug!(
-            active = ?state.source_type,
-            "RetryRtlTcpNow ignored — active source is not RtlTcp"
-        );
+        refused::debug("RetryRtlTcpNow", refused::SOURCE_UNSUITABLE);
         return;
     }
     if state.source.is_none() {
-        tracing::debug!("RetryRtlTcpNow ignored — no live source (was disconnected)");
+        refused::debug("RetryRtlTcpNow", refused::NOT_RUNNING);
         return;
     }
     rebuild_rtl_tcp_source(state, dsp_tx, /* request_takeover */ false);
@@ -287,10 +282,7 @@ pub(in crate::controller) fn handle_retry_rtl_tcp_with_takeover(
     // takeover is an explicit user decision, not a
     // persistent preference.
     if state.source_type != SourceType::RtlTcp {
-        tracing::debug!(
-            active = ?state.source_type,
-            "RetryRtlTcpWithTakeover ignored — active source is not RtlTcp"
-        );
+        refused::debug("RetryRtlTcpWithTakeover", refused::SOURCE_UNSUITABLE);
         return;
     }
     // Gate on a live source. After `DisconnectRtlTcp`
@@ -302,7 +294,7 @@ pub(in crate::controller) fn handle_retry_rtl_tcp_with_takeover(
     // explicit disconnect is Play/Start, not a retry
     // command). Mirrors the `RetryRtlTcpNow` gate above.
     if state.source.is_none() {
-        tracing::debug!("RetryRtlTcpWithTakeover ignored — no live source (was disconnected)");
+        refused::debug("RetryRtlTcpWithTakeover", refused::NOT_RUNNING);
         return;
     }
     rebuild_rtl_tcp_source(state, dsp_tx, /* request_takeover */ true);

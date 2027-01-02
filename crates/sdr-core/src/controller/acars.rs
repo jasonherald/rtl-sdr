@@ -1,12 +1,17 @@
 //! ACARS decode tap, geometry/engage handling, and the `SetAcars*`
 //! command helpers.
 
+mod outputs;
 mod state;
 
 use super::source::{LockDecimation, PriorDecimation};
 use super::{
-    ACARS_NETWORK_DEFAULT_ADDR, AcarsOutputs, DspState, DspToUi, Source, SourceType, mpsc,
-    on_tune_change, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
+    AcarsOutputs, DspState, DspToUi, Source, SourceType, activity_log, lock_log, mpsc,
+    on_tune_change, rebuild_frontend, rebuild_vfo_echoing, refused, report_rate_and_span,
+};
+pub(super) use outputs::{
+    handle_set_acars_jsonl_enabled, handle_set_acars_jsonl_path, handle_set_acars_network_addr,
+    handle_set_acars_network_enabled, handle_set_acars_station_id,
 };
 pub(super) use state::State;
 
@@ -275,10 +280,7 @@ pub(super) fn acars_lock_rejects_geometry_change(
     cmd_label: &str,
 ) -> bool {
     if state.acars.pre_lock.is_some() {
-        tracing::warn!(
-            cmd = cmd_label,
-            "ACARS airband-lock active: ignoring {cmd_label} command"
-        );
+        refused::warn(cmd_label, refused::ACARS_LOCK);
         let _ = dsp_tx.send(crate::messages::DspToUi::Error(format!(
             "{cmd_label} ignored: ACARS airband lock is active. \
              Disable ACARS to change tuning."
@@ -343,185 +345,6 @@ pub(super) fn handle_acars_engage_failure(
     }
 }
 
-/// Resolve a JSONL path string. Empty ⇒ default
-/// `~/sdr-recordings/acars.jsonl`. A leading `~/` (or just
-/// `~`) is expanded to the user's home directory so the
-/// documented default — which is what users will copy from
-/// the placeholder text in the entry row — round-trips
-/// without targeting a literal `~` directory. CR round 4 on
-/// PR #595.
-pub(super) fn resolve_jsonl_path(path: &str) -> std::path::PathBuf {
-    let home = || dirs_next::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    if path.is_empty() {
-        return home().join("sdr-recordings").join("acars.jsonl");
-    }
-    if path == "~" {
-        return home();
-    }
-    if let Some(rest) = path.strip_prefix("~/") {
-        return home().join(rest);
-    }
-    std::path::PathBuf::from(path)
-}
-
-/// Acquire the ACARS writer config write lock, recovering from
-/// poisoning rather than panicking. A poisoned lock means the
-/// writer thread previously panicked while holding the write
-/// guard — recoverable from the controller's POV (we just take
-/// the inner guard and continue). Per the no-panic rule for
-/// library crates + CR round 1 on PR #598.
-pub(super) fn acars_config_write(
-    cfg: &std::sync::RwLock<crate::acars_output::AcarsWriterConfig>,
-) -> std::sync::RwLockWriteGuard<'_, crate::acars_output::AcarsWriterConfig> {
-    cfg.write().unwrap_or_else(|poisoned| {
-        tracing::warn!("acars writer config lock was poisoned; recovering");
-        poisoned.into_inner()
-    })
-}
-
-pub(super) fn handle_set_acars_jsonl_enabled(
-    state: &mut DspState,
-    _dsp_tx: &mpsc::Sender<DspToUi>,
-    enabled: bool,
-) {
-    {
-        let mut cfg = acars_config_write(&state.acars.outputs.config);
-        if enabled {
-            // Restore the user's last-chosen path (preserved
-            // across disable/enable cycles via
-            // `acars.last_user_jsonl_path`). Falls back to the
-            // default if the user hasn't picked a path yet.
-            // CR round 2 on PR #598.
-            cfg.jsonl_path = Some(
-                state
-                    .acars
-                    .last_user_jsonl_path
-                    .clone()
-                    .unwrap_or_else(|| resolve_jsonl_path("")),
-            );
-        } else {
-            // Disable: clear `cfg.jsonl_path` so the writer
-            // stops, but keep `acars.last_user_jsonl_path` so
-            // re-enable restores. CR round 2 on PR #598.
-            cfg.jsonl_path = None;
-        }
-    }
-    // Wake the writer so the disable/enable takes effect even
-    // if no decoded message follows. CR round 1 on PR #598.
-    state.acars.outputs.notify_config_changed();
-}
-
-pub(super) fn handle_set_acars_jsonl_path(
-    state: &mut DspState,
-    _dsp_tx: &mpsc::Sender<DspToUi>,
-    path: &str,
-) {
-    let trimmed = path.trim();
-    let new_value = if trimmed.is_empty() {
-        // Empty apply: don't implicitly disable. If the sink
-        // is currently enabled, normalize to the default path
-        // (matching the user-intent "use the default"). If
-        // the sink is currently disabled, just clear the
-        // remembered path and stay disabled. CR round 2 on
-        // PR #598.
-        let currently_enabled = acars_config_write(&state.acars.outputs.config)
-            .jsonl_path
-            .is_some();
-        if currently_enabled {
-            Some(resolve_jsonl_path(""))
-        } else {
-            None
-        }
-    } else {
-        Some(resolve_jsonl_path(trimmed))
-    };
-    state.acars.last_user_jsonl_path.clone_from(&new_value);
-    // Only push to the writer's config if the sink is currently
-    // enabled (Some) — otherwise we'd accidentally turn it on.
-    {
-        let mut cfg = acars_config_write(&state.acars.outputs.config);
-        if cfg.jsonl_path.is_some() {
-            cfg.jsonl_path = new_value;
-        }
-    }
-    state.acars.outputs.notify_config_changed();
-}
-
-pub(super) fn handle_set_acars_network_enabled(
-    state: &mut DspState,
-    _dsp_tx: &mpsc::Sender<DspToUi>,
-    enabled: bool,
-) {
-    {
-        let mut cfg = acars_config_write(&state.acars.outputs.config);
-        if enabled {
-            // Same pattern as JSONL: restore the user's last-
-            // chosen address, fall back to the airframes.io
-            // default. CR round 2 on PR #598.
-            cfg.network_addr = Some(
-                state
-                    .acars
-                    .last_user_network_addr
-                    .clone()
-                    .unwrap_or_else(|| ACARS_NETWORK_DEFAULT_ADDR.to_string()),
-            );
-        } else {
-            cfg.network_addr = None;
-        }
-    }
-    state.acars.outputs.notify_config_changed();
-}
-
-pub(super) fn handle_set_acars_network_addr(
-    state: &mut DspState,
-    _dsp_tx: &mpsc::Sender<DspToUi>,
-    addr: &str,
-) {
-    let trimmed = addr.trim();
-    let new_value = if trimmed.is_empty() {
-        // Same empty-apply semantics as JSONL: only normalize
-        // to default if currently enabled; else stay
-        // disabled. CR round 2 on PR #598.
-        let currently_enabled = acars_config_write(&state.acars.outputs.config)
-            .network_addr
-            .is_some();
-        if currently_enabled {
-            Some(ACARS_NETWORK_DEFAULT_ADDR.to_string())
-        } else {
-            None
-        }
-    } else {
-        Some(trimmed.to_string())
-    };
-    state.acars.last_user_network_addr.clone_from(&new_value);
-    {
-        let mut cfg = acars_config_write(&state.acars.outputs.config);
-        if cfg.network_addr.is_some() {
-            cfg.network_addr = new_value;
-        }
-    }
-    state.acars.outputs.notify_config_changed();
-}
-
-pub(super) fn handle_set_acars_station_id(state: &mut DspState, station_id: &str) {
-    // Trim and bound at the DSP boundary so non-UI callers
-    // (config replay, integration tests) can't leak
-    // whitespace-only or oversized IDs into emitted JSON.
-    // CR round 3 on PR #595.
-    let trimmed = station_id.trim();
-    acars_config_write(&state.acars.outputs.config).station_id = if trimmed.is_empty() {
-        None
-    } else {
-        Some(
-            trimmed
-                .chars()
-                .take(crate::acars_output::STATION_ID_MAX_CHARS)
-                .collect(),
-        )
-    };
-    state.acars.outputs.notify_config_changed();
-}
-
 /// Handler for `UiToDsp::SetAcarsEnabled`. Engages or
 /// releases the airband lock, instantiates / drops the
 /// `ChannelBank`, rebuilds the DSP graph, and emits an ack
@@ -539,9 +362,12 @@ pub(super) fn handle_set_acars_enabled(
     if enable {
         engage_acars(state, dsp_tx)
     } else {
-        disengage_acars(state, dsp_tx)
+        disengage_acars(state, dsp_tx, activity_log::COMMAND)
     }
 }
+
+/// The command, in the line of a refusal.
+const SET_ENABLED: &str = "SetAcarsEnabled";
 
 /// Engage-refusal guards for [`engage_acars`]: idempotent re-ack,
 /// satellite, scanner, Orbcomm and IQ-recording rejections. Returns
@@ -567,6 +393,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     }
 
     if state.wefax.handoff.is_some() {
+        refused::debug(SET_ENABLED, refused::SATELLITE_PASS);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::SatelliteActive,
         )));
@@ -581,7 +408,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // first — same UI-explainable contract as the source-
     // type gate. CR round 16 on PR #584.
     if state.scanner_active() {
-        tracing::warn!("ACARS engage rejected: scanner is running");
+        refused::warn(SET_ENABLED, refused::SCANNER_RUNNING);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::ScannerActive,
         )));
@@ -594,7 +421,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // ratio, and whichever lock was released first would pull the
     // decimation out from under the other (#1063).
     if state.orbcomm.pre_decim.is_some() {
-        tracing::warn!("ACARS engage rejected: Orbcomm decoding is on");
+        refused::warn(SET_ENABLED, refused::ORBCOMM_LOCK);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::OrbcommActive,
         )));
@@ -605,7 +432,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // forces the airband source rate, and the recording's WAV
     // header already committed to the current one (#695).
     if state.recording.iq_writer.is_some() {
-        tracing::warn!("ACARS engage rejected: IQ recording in progress");
+        refused::warn(SET_ENABLED, refused::IQ_RECORDING);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::IqRecordingActive,
         )));
@@ -658,11 +485,12 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
         return outcome;
     }
 
+    let before = lock_log::Geometry::of(state);
     let current = current_source_state(state);
     let plan = match engage(&current, &state.acars.region) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("ACARS engage rejected: {e}");
+            refused::warn_cause(SET_ENABLED, &e);
             let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(e)));
             return AcarsHandlerOutcome::Normal;
         }
@@ -715,7 +543,7 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
             // re-engage requires the user to re-enable
             // outputs (phase-2 follow-up to preserve
             // intent across disengage). Issue #596.
-            tracing::info!("ACARS engaged: airband lock active");
+            lock_log::changed(state, before, None, "ACARS engaged: airband lock active");
             let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(true)));
             AcarsHandlerOutcome::Normal
         }
@@ -730,8 +558,12 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
 /// Disengage half of [`handle_set_acars_enabled`]: takes the
 /// pre-lock snapshot, restores the user geometry, and tears the
 /// bank down only after the restore lands. Split out per CR on
-/// PR #841.
-fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHandlerOutcome {
+/// PR #841. `reason` is for the log.
+pub(super) fn disengage_acars(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    reason: &'static str,
+) -> AcarsHandlerOutcome {
     use crate::acars_airband_lock::AcarsEnableError;
 
     // Refuse a user-initiated disengage while an IQ recording is
@@ -740,7 +572,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // one (#695). `cleanup()` finalizes recordings before it
     // disengages, so the forced teardown path is unaffected.
     if state.acars.pre_lock.is_some() && state.recording.iq_writer.is_some() {
-        tracing::warn!("ACARS disengage rejected: IQ recording in progress");
+        refused::warn(SET_ENABLED, refused::IQ_RECORDING);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::IqRecordingActive,
         )));
@@ -751,6 +583,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(false)));
         return AcarsHandlerOutcome::Normal;
     };
+    let held = lock_log::Geometry::of(state);
     // Try the restore FIRST, BEFORE tearing down the bank.
     // If `apply_acars_geometry` fails mid-flight, the
     // controller may already be partially mutated toward
@@ -761,7 +594,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // PR #584: don't drop the bank until the restore
     // path actually succeeds.
     if let Err(err) = restore_pre_lock_geometry(state, dsp_tx, &snapshot) {
-        return disengage_restore_failed(state, dsp_tx, snapshot, err);
+        return disengage_restore_failed(state, dsp_tx, snapshot, err, reason);
     }
 
     // Restore succeeded — NOW it's safe to tear down the
@@ -769,9 +602,11 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // point would still see the bank as Some and process
     // normally; after the assignment, subsequent tap calls
     // see None and short-circuit.
+    activity_log::ended(state, activity_log::Part::Acars, reason);
     state.acars.bank = None;
     state.acars.init_failed = false;
-    tracing::info!("ACARS disengaged: source restored to snapshot");
+    let message = "ACARS disengaged: source restored to snapshot";
+    lock_log::changed(state, held, Some(reason), message);
     let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(false)));
     AcarsHandlerOutcome::Normal
 }
@@ -786,6 +621,7 @@ fn disengage_restore_failed(
     dsp_tx: &mpsc::Sender<DspToUi>,
     snapshot: crate::acars_airband_lock::PreLockSnapshot,
     err: crate::acars_airband_lock::AcarsEnableError,
+    reason: &'static str,
 ) -> AcarsHandlerOutcome {
     tracing::error!("ACARS disengage restore failed: {err}");
     // Best-effort: re-engage the airband geometry so the
@@ -821,6 +657,7 @@ fn disengage_restore_failed(
         // Force-clear ACARS session, ack Err + Ok(false)
         // so UI snaps the toggle off. Caller will tear
         // down the source per the TeardownNeeded contract.
+        activity_log::ended(state, activity_log::Part::Acars, reason);
         state.acars.bank = None;
         state.acars.init_failed = false;
         state.acars.pre_lock = None;
@@ -857,10 +694,7 @@ pub(super) fn handle_set_acars_region(
     // engaged-rejection path here is the belt to that
     // suspenders.
     if state.acars.pre_lock.is_some() {
-        tracing::warn!(
-            requested = ?region,
-            "ignoring SetAcarsRegion while ACARS engaged; disengage first",
-        );
+        refused::warn("SetAcarsRegion", refused::ACARS_LOCK);
     } else {
         tracing::info!(
             from = ?state.acars.region,
