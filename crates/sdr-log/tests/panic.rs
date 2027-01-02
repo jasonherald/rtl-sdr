@@ -9,6 +9,9 @@ use sdr_log::{LogControl, install};
 /// Has the directory of the log for the process that panics.
 const DIR: &str = "SDR_LOG_PANIC_TEST_DIR";
 
+/// Linux has the program of each process here.
+const THIS_PROGRAM: &str = "/proc/self/exe";
+
 /// More than wait for the disk.
 const TOO_MANY: usize = 5000;
 
@@ -22,8 +25,7 @@ fn a_panic_is_in_the_file_when_the_process_ends() {
         panic_with_a_full_queue(Path::new(&dir));
     }
     let temp = tempfile::tempdir().expect("a directory");
-    let this = std::env::current_exe().expect("this test");
-    let child = Command::new(this)
+    let child = Command::new(THIS_PROGRAM)
         .env(DIR, temp.path())
         .args(["--exact", "a_panic_is_in_the_file_when_the_process_ends"])
         .output()
