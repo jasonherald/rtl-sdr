@@ -10,6 +10,7 @@ pub mod aviation_panel;
 pub mod bookmarks_panel;
 pub mod display_panel;
 pub mod general_panel;
+pub mod log_group;
 pub mod navigation_panel;
 pub mod orbcomm_panel;
 pub mod orbcomm_persistence;

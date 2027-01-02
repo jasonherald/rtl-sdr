@@ -13,6 +13,7 @@ use super::{
 };
 use sdr_pipeline::source_manager::IqLossSnapshot;
 
+mod faults;
 mod post_demod;
 mod taps;
 
@@ -54,6 +55,7 @@ pub(super) struct Diagnostics {
     /// What the decoders and the audio path counted, and what of it was
     /// logged.
     pub(super) activity: activity_log::Log,
+    pub(super) faults: faults::Faults,
 }
 
 impl Diagnostics {
@@ -64,6 +66,7 @@ impl Diagnostics {
             iq_samples_read: 0,
             log_at: std::time::Instant::now(),
             activity: activity_log::Log::new(),
+            faults: faults::Faults::new(),
         }
     }
 }
@@ -286,7 +289,7 @@ fn run_frontend(
         }
         Err(e) => {
             cluster::frontend_failed(state, dsp_tx, &e);
-            tracing::warn!("frontend processing error: {e}");
+            state.diag.faults.frontend.warn((state.clock)(), e);
             None
         }
     }
@@ -328,7 +331,7 @@ fn demodulate(
         // No VFO configured — pass frontend output directly (fallback).
         Ok(None) => &state.bufs.processed[..processed_count],
         Err(e) => {
-            tracing::warn!("VFO processing error: {e}");
+            state.diag.faults.vfo.warn((state.clock)(), e);
             return ControlFlow::Break(());
         }
     };
@@ -357,9 +360,7 @@ fn demodulate(
     state.bufs.audio.resize(max_out, Stereo::default());
     match state.radio.process(radio_input, &mut state.bufs.audio) {
         Ok(audio_count) => post_demod::audio_block(state, dsp_tx, audio_count),
-        Err(e) => {
-            tracing::warn!("radio processing error: {e}");
-        }
+        Err(e) => state.diag.faults.radio.warn((state.clock)(), e),
     }
     ControlFlow::Continue(())
 }

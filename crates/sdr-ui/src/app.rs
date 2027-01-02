@@ -15,27 +15,21 @@ use crate::{css, window};
 /// Application ID for the SDR-RS application.
 const APP_ID: &str = "com.sdr.rs";
 
-/// Where the settings are stored.
+/// The app's directory in those for settings and for the cache.
+pub(crate) const DIR_NAME: &str = "sdr-rs";
+
+/// The file with the settings of this user.
 pub(crate) fn config_path() -> PathBuf {
     crate::user_dirs::config()
-        .join("sdr-rs")
+        .join(DIR_NAME)
         .join("config.json")
-}
-
-/// Build and return the `AdwApplication` (caller runs it).
-///
-/// Equivalent to `build_app_with_options(false)` — used by callers
-/// that don't need to control whether the window is presented at
-/// activate time.
-pub fn build_app() -> adw::Application {
-    build_app_with_options(false)
 }
 
 /// Build the `AdwApplication`, optionally suppressing the initial
 /// `window.present()`. `start_hidden = true` is used by the autostart
 /// `.desktop` Exec line so the app launches into the tray without a
-/// visible window.
-pub fn build_app_with_options(start_hidden: bool) -> adw::Application {
+/// visible window. `log` is the log of this process, for its switch.
+pub fn build_app_with_options(start_hidden: bool, log: sdr_log::LogControl) -> adw::Application {
     let app = adw::Application::builder().application_id(APP_ID).build();
 
     crate::notify::register_actions(&app);
@@ -79,9 +73,8 @@ pub fn build_app_with_options(start_hidden: bool) -> adw::Application {
         tracing::info!("sdr-rs UI starting");
     });
 
-    let config_path = config_path();
     let defaults = serde_json::json!({});
-    let config = match sdr_config::ConfigManager::load(&config_path, &defaults) {
+    let config = match sdr_config::ConfigManager::load(&config_path(), &defaults) {
         Ok(mut c) => {
             c.enable_auto_save();
             std::sync::Arc::new(c)
@@ -111,7 +104,7 @@ pub fn build_app_with_options(start_hidden: bool) -> adw::Application {
         // tray plumbing below would either no-op against an empty
         // window list or try to spawn a tray for a process that's
         // about to exit; both are wasteful.
-        let Some(state) = window::build_window(app, &config) else {
+        let Some(state) = window::build_window(app, &config, &log) else {
             return;
         };
 

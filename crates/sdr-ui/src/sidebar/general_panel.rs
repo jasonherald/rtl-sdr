@@ -1,7 +1,7 @@
 //! General activity panel — the landing view behind the 🏠 icon.
 //!
 //! Composes the two most-common control groups (band presets +
-//! source) into an `AdwPreferencesPage`. Sections are flat
+//! source) into an `AdwPreferencesPage`, with the log file below them. Sections are flat
 //! `AdwPreferencesGroup`s — not `AdwExpanderRow`s. The expander
 //! pattern gave every group a visible left indent from the list-row
 //! inset + another inset from the preferences-group's own margins,
@@ -26,6 +26,7 @@
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use super::log_group::LogGroup;
 use super::navigation_panel::NavigationPanel;
 use super::source_panel::SourcePanel;
 
@@ -41,10 +42,16 @@ pub struct GeneralPanel {
 /// preference groups into an `AdwPreferencesPage`.
 ///
 /// The borrowed panels stay functional — this function just
-/// reparents their root `AdwPreferencesGroup`s onto the page.
-pub fn build_general_panel(navigation: &NavigationPanel, source: &SourcePanel) -> GeneralPanel {
+/// reparents their root `AdwPreferencesGroup`s onto the page. `log` comes
+/// last, as it is needed seldom.
+pub fn build_general_panel(
+    navigation: &NavigationPanel,
+    source: &SourcePanel,
+    log: &LogGroup,
+) -> GeneralPanel {
     let page = adw::PreferencesPage::new();
     page.add(&navigation.presets_widget);
     page.add(&source.widget);
+    page.add(&log.widget);
     GeneralPanel { widget: page }
 }

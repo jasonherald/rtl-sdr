@@ -49,8 +49,7 @@ impl Gap {
         if std::mem::replace(&mut self.open, true) {
             return;
         }
-        self.began = tracing::enabled!(target: diag::SOURCE, tracing::Level::DEBUG)
-            .then(|| (reason, Instant::now()));
+        self.began = is_enabled().then(|| (reason, Instant::now()));
     }
 
     pub(super) fn read_failed(&mut self, reason: &'static str) {
@@ -79,6 +78,36 @@ impl Gap {
                 );
             }
         }
+        if self.limit.is_pending() && !is_enabled() {
+            self.limit.forget();
+        }
         std::mem::take(&mut self.open)
+    }
+}
+
+fn is_enabled() -> bool {
+    tracing::enabled!(target: diag::SOURCE, tracing::Level::DEBUG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdr_types::log_capture::capture;
+
+    #[test]
+    fn gaps_from_before_a_pause_of_the_log_are_not_told() {
+        let mut gap = Gap::new();
+        let mut gaps = |filter, number| {
+            let run = || {
+                for _ in 0..number {
+                    gap.open(TIMEOUT);
+                    gap.close(false);
+                }
+                gap.close(false);
+            };
+            (capture(filter, run).1.len(), gap.limit.is_pending())
+        };
+        assert_eq!(gaps("info,diag=debug", 3), (1, true));
+        assert_eq!(gaps("info", 0), (0, false));
     }
 }

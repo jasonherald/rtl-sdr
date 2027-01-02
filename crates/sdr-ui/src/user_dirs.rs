@@ -8,7 +8,7 @@ mod folders {
     use sdr_sat::{TleCache, TleCacheError};
     use std::path::PathBuf;
 
-    pub(crate) use glib::{home_dir as home, user_config_dir as config};
+    pub(crate) use glib::{home_dir as home, user_cache_dir as cache, user_config_dir as config};
 
     pub(crate) fn pictures() -> Option<PathBuf> {
         glib::user_special_dir(glib::UserDirectory::Pictures)
@@ -47,6 +47,10 @@ mod folders {
         home().join(".config")
     }
 
+    pub(crate) fn cache() -> PathBuf {
+        home().join(".cache")
+    }
+
     pub(crate) fn pictures() -> Option<PathBuf> {
         test_home::folder("Pictures")
     }
@@ -62,7 +66,7 @@ mod folders {
     }
 }
 
-pub(crate) use folders::{autostart_config, config, home, pictures, tle_cache};
+pub(crate) use folders::{autostart_config, cache, config, home, pictures, tle_cache};
 
 #[cfg(test)]
 mod tests {
@@ -135,7 +139,12 @@ mod tests {
     fn a_test_gets_no_folder_of_the_user() {
         let home = home();
         assert_eq!(home, sdr_types::test_home::path());
-        for folder in [Some(config()), Some(autostart_config()), pictures()] {
+        for folder in [
+            Some(config()),
+            Some(cache()),
+            Some(autostart_config()),
+            pictures(),
+        ] {
             assert!(folder.is_some_and(|folder| folder.starts_with(&home)));
         }
         assert!(crate::app::config_path().starts_with(&home));

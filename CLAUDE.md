@@ -4,13 +4,14 @@ Rust port of SDR++ — software-defined radio application with GTK4 UI.
 
 ## Architecture
 
-23-member workspace (root binary + 22 library crates) with clear dependency boundaries.
+25-member workspace (root binary + 24 library crates) with clear dependency boundaries.
 The driver layer (`sdr-rtlsdr`) was spun out as a standalone published crate
 [`librtlsdr-rs`](https://crates.io/crates/librtlsdr-rs) and is consumed from
 crates.io rather than as a path dependency.
 
 ```text
 sdr-types             → Foundation types, errors, constants (no internal deps)
+sdr-log               → Subscriber: stdout (`RUST_LOG`) + size-limited log file, writer thread (depends on: types)
 sdr-dsp               → Pure DSP: math, filters, FFT, demod, resampling, APT decoder (depends on: types)
 sdr-config            → JSON configuration persistence + OS keyring (depends on: types)
 sdr-pipeline          → Threading, streaming, signal path (depends on: types, dsp, config)
@@ -166,7 +167,7 @@ NOAA APT (epic #468), Meteor-M LRPT (epic #469), and ISS SSTV (epic #472) are al
 - `crates/sdr-core/src/controller/orbcomm.rs` — `orbcomm_decode_tap`, geometry-self-checking (rebuilds the bank when center/rate change, as on a retune); enable state clears+acks on source stop.
 - `crates/sdr-ui/src/sidebar/orbcomm_panel.rs` — Orbcomm activity panel (left bar, Ctrl+9): Decode toggle, 3×3 channel-activity grid, By-Spacecraft list (position/velocity/sat-clock/age), packet-type breakdown, and the packet/message log. `crates/sdr-ui/src/orbcomm_render.rs` holds the shared GTK-free formatters; `orbcomm_tally.rs` the packet-type counter. Ctrl+Shift+O selects the activity. (The former floating orbcomm_viewer window and the Satellites-panel "Heard via Orbcomm" group were folded into this panel.) Spacecraft identification matches decoded ephemeris against an Orbcomm TLE group fetch (`TleCache::force_refresh_group`/`cached_group_tles`, `ORBCOMM_TLE_GROUP`) via `sdr_sat::identify_spacecraft` — a pure, leap-second-corrected ECEF positional matcher — and the resolved `sat_id → name` mapping is learned and persisted under the `orbcomm_sat_names` config key (`sidebar/orbcomm_persistence.rs`) so By-Spacecraft shows real names instead of `Sat 0xNN`. A "Next Orbcomm passes" section (`sidebar/orbcomm_panel/passes.rs`, `collect_orbcomm_passes`) lists upcoming passes over the same TLE group via `upcoming_passes`, refreshed off the GTK thread.
 
-**User-facing walkthroughs:** `docs/guides/apt-reception.md`, `docs/guides/lrpt-reception.md`, `docs/guides/sstv-reception.md`. The two onboarding entry points are `docs/guides/getting-started.md` (first-FM-station tour) and `docs/guides/sdr-concepts.md` (IQ / sample rate / decimation / FFT / bandwidth, against this app's UI).
+**User-facing walkthroughs:** `docs/guides/apt-reception.md`, `docs/guides/lrpt-reception.md`, `docs/guides/sstv-reception.md`. The two onboarding entry points are `docs/guides/getting-started.md` (first-FM-station tour) and `docs/guides/sdr-concepts.md` (IQ / sample rate / decimation / FFT / bandwidth, against this app's UI). `docs/guides/troubleshooting-logs.md` covers the log file and the `diag` targets.
 
 **Output paths** (all under `~/sdr-recordings/`):
 - APT: `apt-{satellite-slug}-{local-timestamp}.png` (single PNG per pass).

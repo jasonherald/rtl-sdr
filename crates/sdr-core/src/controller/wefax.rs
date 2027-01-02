@@ -106,7 +106,7 @@ pub(super) fn wefax_decode_tap(
     let produced = match decoder.process(&state.wefax.mono_buf, &mut state.wefax.lines_buf) {
         Ok(n) => n,
         Err(e) => {
-            tracing::warn!("WEFAX decode failed: {e}");
+            state.diag.faults.wefax.warn((state.clock)(), e);
             return;
         }
     };

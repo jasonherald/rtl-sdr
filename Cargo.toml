@@ -22,8 +22,8 @@ sdr-source-file.workspace = true
 sdr-sink-audio.workspace = true
 sdr-sink-network.workspace = true
 sdr-transcription.workspace = true
+sdr-log.workspace = true
 tracing.workspace = true
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 # Only Sherpa reads the saved model and shows progress before GTK starts.
 sdr-config = { workspace = true, optional = true }
@@ -101,6 +101,7 @@ resolver = "3"
 members = [
     ".",
     "crates/sdr-types",
+    "crates/sdr-log",
     "crates/sdr-dsp",
     "crates/sdr-pipeline",
     "crates/sdr-source-rtlsdr",
@@ -137,6 +138,7 @@ repository = "https://github.com/jasonherald/rtl-sdr"
 [workspace.dependencies]
 # Internal crates
 sdr-types = { path = "crates/sdr-types" }
+sdr-log = { path = "crates/sdr-log" }
 sdr-dsp = { path = "crates/sdr-dsp" }
 sdr-pipeline = { path = "crates/sdr-pipeline" }
 # librtlsdr-rs is the spun-out form of what used to be `crates/sdr-rtlsdr`;
@@ -259,6 +261,11 @@ serde_json = "1"
 # Logging / tracing
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# For a subscriber of our own: the one type of its trait that `tracing`
+# leaves out.
+tracing-core = "0.1"
+# The level and the target of a line that came through the `log` crate.
+tracing-log = "0.2"
 
 # FFT
 rustfft = "6"

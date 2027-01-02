@@ -41,6 +41,7 @@ sdr-core.workspace = true
 # Cross-platform engine-adjacent deps still touched directly by sdr-ui's
 # panel and spectrum code (FftWindow types, demod modes, etc.).
 sdr-types.workspace = true
+sdr-log.workspace = true
 sdr-dsp.workspace = true
 sdr-pipeline.workspace = true
 sdr-config.workspace = true

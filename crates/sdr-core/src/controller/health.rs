@@ -131,7 +131,15 @@ pub(super) fn observe(
     loss: Option<IqLossSnapshot>,
     segment: Option<u64>,
 ) {
-    if !state.running || !tracing::enabled!(target: diag::HEALTH, tracing::Level::DEBUG) {
+    if !state.running {
+        return;
+    }
+    if !tracing::enabled!(target: diag::HEALTH, tracing::Level::DEBUG) {
+        // The levels of now are no reference for the time that somebody
+        // listens again.
+        if state.health.last.is_some() {
+            state.health = State::default();
+        }
         return;
     }
     let context = Context::of(state, loss, segment);

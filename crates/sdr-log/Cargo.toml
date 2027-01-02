@@ -1,0 +1,22 @@
+[package]
+name = "sdr-log"
+version = "0.1.0"
+description = "The app's log: standard output, and a log file of limited size"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libc.workspace = true
+sdr-types.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-core.workspace = true
+tracing-log.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

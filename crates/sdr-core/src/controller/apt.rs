@@ -117,8 +117,6 @@ pub(super) fn apt_decode_tap(
                 let _ = dsp_tx.send(DspToUi::AptLine(Box::new(line)));
             }
         }
-        Err(e) => {
-            tracing::warn!("APT decode failed: {e}");
-        }
+        Err(e) => state.diag.faults.apt.warn((state.clock)(), e),
     }
 }
