@@ -10,6 +10,7 @@ use sdr_types::{GainState, SourceError};
 use std::cell::Cell;
 
 mod rendering;
+mod stored_gain;
 mod wording;
 
 /// The rates of the receiver. ACARS locks an Airspy at the first.

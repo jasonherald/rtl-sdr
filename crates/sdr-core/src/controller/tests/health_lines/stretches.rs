@@ -51,7 +51,7 @@ fn the_peak_of_a_jump_is_since_the_last_line_and_the_others_since_the_last_summa
     let end_by_summary = |session: &mut Session| session.play(HEALTH_SUMMARY_INTERVAL);
     let end_by_stop = |session: &mut Session| {
         session.next(QUIET);
-        stop_source(&mut session.state, &session.tx);
+        stop_source(&mut session.state, &session.tx, Ended::StopCommand);
     };
     let ends: [fn(&mut Session); 2] = [end_by_summary, end_by_stop];
     for (end, reason) in ends.into_iter().zip(["summary", "stop"]) {
@@ -136,7 +136,7 @@ fn a_stop_writes_what_no_line_has_told() {
         wait(MOMENT);
         AMPLITUDE.set(LOUD);
         session.block();
-        stop_source(&mut session.state, &session.tx);
+        stop_source(&mut session.state, &session.tx, Ended::StopCommand);
     }));
     let names = ["reason", "suppressed", "freq_hz"];
     assert_eq!(values(&line, names), ["stop", "1", HOME].map(Some));
@@ -163,8 +163,8 @@ fn a_stop_right_after_a_line_writes_nothing() {
     let mut session = Session::quiet();
     let lines = health_lines(|| {
         session.block();
-        stop_source(&mut session.state, &session.tx);
-        stop_source(&mut session.state, &session.tx);
+        stop_source(&mut session.state, &session.tx, Ended::StopCommand);
+        stop_source(&mut session.state, &session.tx, Ended::StopCommand);
     });
     assert_eq!(reasons(&lines), ["summary"]);
 }

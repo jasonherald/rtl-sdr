@@ -1,6 +1,7 @@
 //! What the user reads when the receiver is no longer connected (#1057).
 
 use super::{Power, antenna_power, receiver_label};
+use crate::controller::source::Ended;
 use crate::controller::{DspState, DspToUi, SourceType, mpsc, stop_source};
 use crate::messages::AirspyUnit;
 use sdr_types::SourceError;
@@ -118,6 +119,6 @@ pub(in crate::controller) fn stop_after(
     error: &SourceError,
 ) -> bool {
     report_if_lost(state, tx, error);
-    stop_source(state, tx);
+    stop_source(state, tx, Ended::ChangeFailed);
     lost_told(state)
 }

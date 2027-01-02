@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller::source::Ended;
 mod airspy_rx;
 mod transcript_ownership;
 
@@ -118,6 +119,7 @@ mod recording_acars;
 mod rtl_sdr_gaps;
 mod rtl_tcp_loss;
 mod setting_failures;
+mod source_lines;
 mod sstv;
 mod wefax;
 mod wefax_reconnect;

@@ -82,3 +82,22 @@ fn sink_swap_while_running_failure_latches_offline_and_emits_error() {
     );
     drop(blocker);
 }
+
+/// What stands before the host can be a name and a password (#1261).
+#[test]
+fn the_network_sinks_address_is_logged_without_credentials() {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(tx.clone()).unwrap();
+    let command = UiToDsp::SetNetworkSinkConfig {
+        hostname: "jo:p@ss@radio.local".into(),
+        port: 7355,
+        protocol: sdr_types::Protocol::Udp,
+    };
+    let run = || handle_command(&mut state, &tx, command);
+    let ((), lines) = sdr_types::log_capture::capture("debug", run);
+    let host = lines.iter().find_map(|line| line.field("hostname"));
+    assert_eq!(host, Some("radio.local"));
+    assert!(!format!("{lines:?}").contains("p@ss"), "{lines:?}");
+    // It is still used as it was typed.
+    assert_eq!(state.sink.network_host, "jo:p@ss@radio.local");
+}

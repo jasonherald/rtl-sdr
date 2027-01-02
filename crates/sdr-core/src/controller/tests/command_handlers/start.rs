@@ -334,7 +334,14 @@ fn an_acars_reassert_that_cannot_be_undone_stops_the_receiver() {
     let (mut state, tx, rx) = stopped(|_| StartedSource::boxed(every_rate));
     let before_lock = lock_while_stopped(&mut state, &tx, &rx);
 
-    handle_command(&mut state, &tx, UiToDsp::Start);
+    let start = || handle_command(&mut state, &tx, UiToDsp::Start);
+    let ((), lines) = sdr_types::log_capture::capture("info", start);
+    let closed: Vec<_> = lines
+        .iter()
+        .filter(|line| line.message == "source closed")
+        .map(|line| line.field("reason"))
+        .collect();
+    assert_eq!(closed, [Some("acars_failed")]);
 
     let events = drain(&rx);
     let acks = acars_acks(&events);

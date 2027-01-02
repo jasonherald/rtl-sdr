@@ -384,12 +384,31 @@ impl Stream {
                         restore => not_restored(why.clone(), requested, restore.cause()),
                     })?;
                 *slot = Some(restored);
+                log_restored(previous, requested);
                 // The receiver took the previous setting and plays, so it
                 // is open and connected, whatever the failed request said.
                 Err(refused(why, requested))
             }
         }
     }
+}
+
+/// The stream was stopped for a change that failed, and plays again as
+/// before. The error says nothing of that second start.
+fn log_restored(previous: Request, requested: Request) {
+    let value = |request| match request {
+        Request::Frequency { tuner_hz, .. } => ("tuner_hz", f64::from(tuner_hz)),
+        Request::Rate { hz, .. } => ("sample_rate_hz", hz),
+    };
+    let (setting, requested) = value(requested);
+    let (_, in_force) = value(previous);
+    tracing::debug!(
+        target: sdr_types::diag::SOURCE,
+        setting,
+        requested,
+        in_force,
+        "previous setting restored"
+    );
 }
 
 /// A failed change, named after the setting that was asked for, whichever

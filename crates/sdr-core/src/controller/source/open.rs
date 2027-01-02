@@ -2,8 +2,8 @@
 
 use super::{
     AirspyUnit, DEVICE_INDEX, DspState, DspToUi, PriorDecimation, RtlSdrSource,
-    RtlTcpConnectionState, Source, SourceType, auto_decimation_ratio, bias, mpsc, rebuild_frontend,
-    rebuild_vfo_echoing, refusal,
+    RtlTcpConnectionState, Source, SourceType, auto_decimation_ratio, bias, log, mpsc,
+    rebuild_frontend, rebuild_vfo_echoing, refusal,
 };
 
 /// Dispatch the persisted RTL-SDR settings that the driver programs
@@ -298,16 +298,20 @@ fn create_source_instance(state: &DspState) -> Box<dyn Source> {
     }
 }
 
-/// Set the initial sample rate and display frequency before opening a device.
-fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
+/// The sample rate that an open asks for.
+pub(super) fn requested_rate_hz(state: &DspState) -> f64 {
     // First available can resolve to a different board on the next Play.
     // Map the saved request afresh, even if the previous open clamped it.
-    let requested = if state.source_type == SourceType::Airspy && state.acars.pre_lock.is_none() {
+    if state.source_type == SourceType::Airspy && state.acars.pre_lock.is_none() {
         state.rates.airspy_hz.unwrap_or(state.rates.configured)
     } else {
         state.rates.configured
-    };
-    if let Err(e) = source.set_sample_rate(requested) {
+    }
+}
+
+/// Set the initial sample rate and display frequency before opening a device.
+fn configure_initial_tune(state: &DspState, source: &mut dyn Source) -> Result<(), String> {
+    if let Err(e) = source.set_sample_rate(requested_rate_hz(state)) {
         if state.source_type == SourceType::File {
             tracing::warn!("file source sample rate mismatch: {e}");
         } else {
@@ -436,10 +440,6 @@ pub(in crate::controller) fn open_source(
     state.source = Some(source);
     bias::opened(state, dsp_tx);
 
-    tracing::info!(
-        sample_rate = state.sample_rate,
-        center_freq = state.center_freq,
-        "source opened"
-    );
+    log::opened(state);
     Ok(())
 }

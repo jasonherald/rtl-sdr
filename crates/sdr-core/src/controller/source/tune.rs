@@ -2,10 +2,11 @@
 //! converter offset.
 
 use super::{
-    DspState, DspToUi, RtlTcpConnectionState, SatelliteTuneError, SourceType, WefaxHandoff,
-    acars_lock_rejects_geometry_change, bias, mpsc, on_tune_change, stop_source,
+    DspState, DspToUi, Ended, RtlTcpConnectionState, SatelliteTuneError, SourceType, WefaxHandoff,
+    acars_lock_rejects_geometry_change, bias, log, mpsc, on_tune_change, stop_source,
     vfo_reachable_offset_hz,
 };
+use crate::controller::scanner::log::shared::millis;
 use sdr_types::{GainState, SourceError};
 
 /// Whether `error` from a change to the receiver says that an Airspy has
@@ -113,6 +114,7 @@ fn reject_tune(state: &DspState, tx: &mpsc::Sender<DspToUi>, id: u64, freq: f64)
 /// Keep the queued tune path for `rtl_tcp`, even during reconnection.
 fn apply_manual_center(state: &mut DspState, freq: f64) -> Result<(), sdr_types::SourceError> {
     tracing::info!(target: "tune", requested_hz = freq, "DSP_APPLY_REQUEST");
+    let asked = (state.clock)();
     if let Some(source) = &mut state.source {
         if state.running && state.source_type == SourceType::RtlSdr {
             source.tune_now(freq)?;
@@ -120,8 +122,9 @@ fn apply_manual_center(state: &mut DspState, freq: f64) -> Result<(), sdr_types:
             source.tune(freq)?;
         }
     }
+    let took_ms = millis((state.clock)(), asked);
     commit_center_tune(state, freq);
-    tracing::info!(target: "tune", applied_hz = state.center_freq, "DSP_APPLIED");
+    tracing::info!(target: "tune", applied_hz = state.center_freq, took_ms, "DSP_APPLIED");
     Ok(())
 }
 
@@ -152,7 +155,7 @@ pub(in crate::controller) fn handle_tune(
         if state.source_type == SourceType::RtlSdr
             && matches!(e, sdr_types::SourceError::TuneRestoreFailed { .. })
         {
-            stop_source(state, dsp_tx);
+            stop_source(state, dsp_tx, Ended::ChangeFailed);
         }
         change_failed(state, dsp_tx, "Tune", &e);
         return;
@@ -191,7 +194,7 @@ pub(in crate::controller) fn handle_wefax_tune(
     };
     let _ = dsp_tx.send(DspToUi::WefaxTuneResult { id, result, told });
     if lost_tune {
-        stop_source(state, dsp_tx);
+        stop_source(state, dsp_tx, Ended::ChangeFailed);
     }
 }
 
@@ -211,7 +214,7 @@ pub(in crate::controller) fn handle_satellite_tune(
         .is_err_and(SatelliteTuneError::stops_playback);
     let _ = dsp_tx.send(DspToUi::SatelliteTuneResult(result));
     if lost_tune && state.running {
-        stop_source(state, dsp_tx);
+        stop_source(state, dsp_tx, Ended::ChangeFailed);
     }
 }
 
@@ -244,7 +247,7 @@ pub(in crate::controller) fn handle_satellite_restore(
                     "Could not restore {freq} Hz after the satellite pass: {cause}. Playback stopped."
                 )));
             }
-            stop_source(state, dsp_tx);
+            stop_source(state, dsp_tx, Ended::ChangeFailed);
         }
     }
 }
@@ -282,7 +285,25 @@ fn try_live_tune(
     dsp_tx: &mpsc::Sender<DspToUi>,
     freq: f64,
 ) -> Result<(), SatelliteTuneError> {
+    let asked = log::ask(state);
     let result = live_tune(state, dsp_tx, freq);
+    if asked.is_some() {
+        let cause = result.as_ref().err().map(ToString::to_string);
+        let outcome = if cause.is_some() {
+            log::REFUSED
+        } else {
+            log::tuner_outcome(state.source_type, Some(&Ok(())))
+        };
+        let center_hz = (outcome == log::ACCEPTED).then_some(state.center_freq);
+        let line = log::Setting {
+            name: "center_hz",
+            requested: &freq,
+            in_force: center_hz.as_ref().map(|hz| hz as &dyn tracing::Value),
+            outcome,
+            cause: cause.as_ref().map(|cause| cause as &dyn tracing::Value),
+        };
+        log::answered(state, asked, &line);
+    }
     if let Err(SatelliteTuneError::Source(error)) = &result {
         bias::report_if_lost(state, dsp_tx, error);
     }
@@ -437,12 +458,15 @@ pub(in crate::controller) fn handle_set_converter_offset(
     dsp_tx: &mpsc::Sender<DspToUi>,
     offset_hz: f64,
 ) {
-    tracing::info!(offset_hz, "set converter offset");
+    let asked = (state.clock)();
     let previous_offset_hz = state.converter_offset_hz;
     state.converter_offset_hz = offset_hz;
-    if let Some(source) = &mut state.source
-        && let Err(e) = source.set_converter_offset(offset_hz)
-    {
+    let source = state.source.as_mut();
+    let answer = source.map(|source| source.set_converter_offset(offset_hz));
+    let took_ms = millis((state.clock)(), asked);
+    let outcome = log::tuner_outcome(state.source_type, answer.as_ref());
+    tracing::info!(offset_hz, outcome, took_ms, "set converter offset");
+    if let Some(Err(e)) = answer {
         // The source rolled back to its previous offset — mirror
         // that here, or the pre-start replay would retry the
         // rejected configuration on every later open. Per CR

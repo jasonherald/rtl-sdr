@@ -88,7 +88,7 @@ fn a_line_has_the_center_beside_the_tuned_frequency() {
     session.command(UiToDsp::SetVfoOffset(OFFSET_HZ));
     let line = only(health_lines(|| {
         session.next(QUIET);
-        stop_source(&mut session.state, &session.tx);
+        stop_source(&mut session.state, &session.tx, Ended::StopCommand);
     }));
     assert_eq!(values(&line, FREQUENCIES), [HOME, BELOW, HOME].map(Some));
 }
@@ -154,7 +154,7 @@ fn a_stop_line_has_no_level_of_the_channel_before() {
     session.tune(AWAY_HZ);
     let line = only(health_lines(|| {
         session.next(f32::NAN);
-        stop_source(&mut session.state, &session.tx);
+        stop_source(&mut session.state, &session.tx, Ended::StopCommand);
     }));
     assert_eq!(
         values(&line, ["reason", "freq_hz"]),

@@ -2,6 +2,7 @@
 //! restarts RX on the same handle. A failed one restores the previous
 //! setting, also with a new run.
 use super::*;
+use crate::tests::logged::logged;
 
 const PLAYING_HZ: f64 = 100_000_000.0;
 /// Rounds to the same tuner hertz as `PLAYING_HZ`.
@@ -119,4 +120,38 @@ fn tune_within_the_same_hertz_does_not_restart_the_stream() -> Result<(), Source
     assert_same_stream(&mut source)?;
     assert_eq!(source.frequency, SAME_HERTZ);
     source.stop()
+}
+
+/// The stream was down between the two. Only this line says that it is up
+/// again, and with what.
+#[test]
+fn a_failed_change_logs_the_setting_that_is_in_force_again() -> Result<(), SourceError> {
+    let expected = [
+        (
+            "tune",
+            "tuner_hz requested=107000000.0 in_force=100000000.0",
+        ),
+        (
+            "converter offset",
+            "tuner_hz requested=220000000.0 in_force=100000000.0",
+        ),
+        (
+            "sample rate",
+            "sample_rate_hz requested=10000000.0 in_force=2500000.0",
+        ),
+    ];
+    for (change, (name, values)) in CHANGES.into_iter().zip(expected) {
+        assert_eq!(change.name, name);
+        let radio = SimulatedRadio::r2();
+        let mut source = playing(&radio, PLAYING_HZ)?;
+        radio.fail_next(change.command, TransferError::Stall);
+        let (result, mut lines) = logged(|| (change.apply)(&mut source));
+        assert!(result.is_err());
+        lines.retain(|line| line.contains("previous setting restored"));
+        let (setting, values) = values.split_once(' ').expect("a name and its values");
+        let line =
+            format!("DEBUG message=previous setting restored setting=\"{setting}\" {values}");
+        assert_eq!(lines, [line], "{name}");
+    }
+    Ok(())
 }

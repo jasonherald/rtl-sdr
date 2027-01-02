@@ -15,7 +15,7 @@ fn cleanup_restores_the_pre_acars_tune_before_dropping_the_source() {
     let restored_center_hz = before_lock.center_freq_hz;
     state.acars.pre_lock = Some(before_lock);
 
-    cleanup(&mut state, &dsp_tx);
+    cleanup(&mut state, &dsp_tx, Ended::StopCommand);
 
     assert!(state.source.is_none(), "cleanup drops the source");
     assert!(state.acars.pre_lock.is_none(), "cleanup releases the lock");

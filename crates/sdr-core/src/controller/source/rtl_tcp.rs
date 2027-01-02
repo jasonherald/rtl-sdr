@@ -2,8 +2,8 @@
 //! disconnect, retry and takeover commands.
 
 use super::{
-    DspState, DspToUi, RTL_TCP_STATE_POLL_INTERVAL, RtlTcpConnectionState, Source, SourceType,
-    WefaxHandoff, handle_satellite_restore, mpsc, stop_source,
+    DspState, DspToUi, Ended, RTL_TCP_STATE_POLL_INTERVAL, RtlTcpConnectionState, Source,
+    SourceType, WefaxHandoff, handle_satellite_restore, log, mpsc, stop_source,
 };
 
 /// Poll the active source's projected `rtl_tcp_connection_state()`
@@ -117,6 +117,7 @@ fn rebuild_rtl_tcp_source(
         let _ = dsp_tx.send(DspToUi::Error(format!("{error_prefix}: {}", e.cause())));
         return;
     }
+    let asked = log::ask(state);
     if let Some(mut old) = state.source.take() {
         if let Err(e) = old.stop() {
             tracing::warn!(error = %e, request_takeover, "rtl_tcp stop before rebuild failed");
@@ -139,6 +140,7 @@ fn rebuild_rtl_tcp_source(
         return;
     }
     state.source = Some(source);
+    log::restarted(state, asked, request_takeover);
 }
 
 /// Refresh the sample rate and hardware replay frequency before connecting.
@@ -225,7 +227,7 @@ pub(in crate::controller) fn handle_disconnect_rtl_tcp(
     // leaves `state.source = None`, so
     // `rtl_tcp_connection_state` reports Disconnected on the
     // next poll and the UI row reflects reality.
-    stop_source(state, dsp_tx);
+    stop_source(state, dsp_tx, Ended::DisconnectCommand);
 }
 
 /// Handler for `UiToDsp::RetryRtlTcpNow`, extracted from `handle_command`

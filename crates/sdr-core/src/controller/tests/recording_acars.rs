@@ -260,7 +260,7 @@ fn cleanup_disengages_acars_even_while_iq_recording() {
     state.acars.pre_lock = Some(test_pre_lock_snapshot());
     let _ = drain(&dsp_rx);
 
-    cleanup(&mut state, &dsp_tx);
+    cleanup(&mut state, &dsp_tx, Ended::StopCommand);
 
     assert!(
         state.recording.iq_writer.is_none(),

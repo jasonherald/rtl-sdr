@@ -21,7 +21,7 @@ fn assert_stop_tells_the_window(mut rig: Rig, scan: &str) {
     let mut lines = capture("diag=debug", || {
         rig.read(Input::Upper);
         assert!((rig.state.center_freq - window).abs() < 1.0, "moved on");
-        stop_source(&mut rig.state, &rig.tx);
+        stop_source(&mut rig.state, &rig.tx, Ended::StopCommand);
     })
     .1;
     lines.retain(|line| line.target == diag::HEALTH);

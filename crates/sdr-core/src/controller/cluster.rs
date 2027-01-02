@@ -211,7 +211,7 @@ fn restore(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, home: f64) -> Resul
             let _ = tx.send(DspToUi::Error(message.clone()));
         }
         if state.running {
-            stop_source(state, tx);
+            stop_source(state, tx, source::Ended::ChangeFailed);
         }
         return Err(message);
     }

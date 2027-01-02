@@ -8,8 +8,8 @@ use super::{
     ORBCOMM_STATS_INTERVAL, ReadOutcome, SOURCE_READ_WAIT, SharedFftBuffer, SourceType, Stereo,
     VFO_OUTPUT_PADDING, acars_decode_tap, apt_decode_tap, audio, bias, cluster, health, iq_loss,
     lrpt_decode_tap, mpsc, orbcomm_decode_tap, poll_rtl_tcp_connection_state, radio,
-    recording_write_error_message, scanner, scanner_carrier_present, sstv_decode_tap, stop_source,
-    transcription, wefax_decode_tap,
+    recording_write_error_message, scanner, scanner_carrier_present, source::Ended,
+    sstv_decode_tap, stop_source, transcription, wefax_decode_tap,
 };
 use sdr_pipeline::source_manager::IqLossSnapshot;
 
@@ -129,7 +129,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
         // Tear the rest of the session down through `cleanup()` so the
         // sink / recorders / ACARS lock don't outlive the source (#693).
         tracing::warn!("process_iq_block called without source");
-        stop_source(state, dsp_tx);
+        stop_source(state, dsp_tx, Ended::ReconnectFailed);
         return None;
     }
     let read_len = scanner::iq_read_len(state);
@@ -148,7 +148,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
         Ok(ReadOutcome::EndOfStream) => {
             tracing::info!("source reached EOF");
             cluster::range_lost(state, dsp_tx);
-            stop_source(state, dsp_tx);
+            stop_source(state, dsp_tx, Ended::EndOfFile);
             None
         }
         Ok(ReadOutcome::Samples { count, .. }) => {
@@ -234,7 +234,7 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
             DspToUi::Error(message)
         });
     }
-    stop_source(state, dsp_tx);
+    stop_source(state, dsp_tx, Ended::ReadFailed);
 }
 
 fn record_iq(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, block: IqBlock) {

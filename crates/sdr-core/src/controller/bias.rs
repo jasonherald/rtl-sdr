@@ -1,7 +1,7 @@
 //! Antenna power belongs to a receiver. Never infer permission from the
 //! previous source, a menu position, or an old live switch notification.
 
-use super::source::reason;
+use super::source::{log, reason};
 use super::{DEVICE_INDEX, DspState, DspToUi, Source, SourceType, mpsc};
 use crate::messages::{AirspyUnit, BiasPreferences, BiasTeeStatus, ShutdownReport};
 use sdr_types::{PowerState, SourceError};
@@ -196,7 +196,8 @@ fn acknowledge(
     }
 }
 
-fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
+/// Returns whether the receiver took the request.
+fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) -> bool {
     let power = &mut state.bias;
     let result = if let Some(source) = state.source.as_mut() {
         // A live request acts on the held handle. Only remember it when
@@ -232,12 +233,16 @@ fn toggle_rtl(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
             ),
         );
         power.rtl_enabled = None;
-        return;
+        return false;
     }
+    let taken = result.is_ok();
     state.bias.rtl_enabled = answered(state, tx, result, enabled);
+    taken
 }
 
-fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) {
+/// Returns whether the receiver took the request. With none open, whether it
+/// is kept for the next open.
+fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool) -> bool {
     let unit = state.airspy.unit;
     let result = match (state.source.as_mut(), unit) {
         (Some(source), _) if state.bias.live_unit == Some(unit) => source.set_bias_tee(enabled),
@@ -246,7 +251,7 @@ fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool
             let _ = tx.send(DspToUi::Error(
                 "Select a specific Airspy or start playback first.".into(),
             ));
-            return;
+            return false;
         }
     };
     if enabled
@@ -255,7 +260,9 @@ fn toggle_airspy(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, enabled: bool
     {
         state.bias.preferences.airspy.insert(sn);
     }
+    let taken = result.is_ok();
     state.bias.airspy_enabled = answered(state, tx, result, enabled);
+    taken
 }
 
 fn matches_session(state: &DspState, receiver: &BiasTeeStatus) -> bool {
@@ -278,6 +285,7 @@ pub(super) fn toggle(
     receiver: &BiasTeeStatus,
     enabled: bool,
 ) {
+    let asked = log::ask(state);
     let previous = state.bias.preferences.clone();
     // Intent follows the displayed serial. Only the matching session may
     // receive a hardware command, even if it uses the same serial again.
@@ -288,12 +296,13 @@ pub(super) fn toggle(
         // An edit without a session is a report of its own.
         opening(state);
     }
+    let mut taken = None;
     if matches_session(state, receiver) {
-        match state.source_type {
-            SourceType::RtlSdr => toggle_rtl(state, tx, enabled),
-            SourceType::Airspy => toggle_airspy(state, tx, enabled),
+        taken = match state.source_type {
+            SourceType::RtlSdr => Some(toggle_rtl(state, tx, enabled)),
+            SourceType::Airspy => Some(toggle_airspy(state, tx, enabled)),
             _ => return,
-        }
+        };
     } else if !enabled
         && receiver.source == SourceType::RtlSdr
         && let Some(sn) = &receiver.rtl_serial
@@ -314,12 +323,43 @@ pub(super) fn toggle(
             "Receiver changed. Check Bias-T on the selected unit.".into(),
         ));
     }
+    log_answer(state, asked, enabled, taken);
     if previous != state.bias.preferences {
         let _ = tx.send(DspToUi::BiasPreferencesChanged(
             state.bias.preferences.clone(),
         ));
     }
     publish(state, tx);
+}
+
+/// `taken` is the answer, or `None` if the request was for another receiver.
+/// The antenna power that the switch then shows says less: it can be as
+/// requested although the request failed.
+fn log_answer(
+    state: &DspState,
+    asked: Option<std::time::Instant>,
+    enabled: bool,
+    taken: Option<bool>,
+) {
+    let idle = state.source_type == SourceType::Airspy && state.source.is_none();
+    let power = antenna_power(state).filter(|_| taken.is_some());
+    // With no receiver open, this is only what the next one will get.
+    let in_force = power.filter(|_| !idle);
+    let outcome = match taken {
+        None => "receiver_changed",
+        Some(true) if idle => log::STORED,
+        Some(true) => log::ACCEPTED,
+        Some(false) if power.is_some() => log::REFUSED,
+        Some(false) => "unconfirmed",
+    };
+    let line = log::Setting {
+        name: "bias_tee",
+        requested: &enabled,
+        in_force: in_force.as_ref().map(|power| power as &dyn tracing::Value),
+        outcome,
+        cause: None,
+    };
+    log::answered(state, asked, &line);
 }
 
 /// With no unique identity an idle command cannot safely recover the

@@ -15,6 +15,7 @@ use sdr_server_rtltcp::protocol::{Command, CommandOp};
 use sdr_types::SourceError;
 
 use super::handshake::{HandshakeOutcome, attempt_connect};
+use super::log::Link;
 use super::pump::run_data_pump;
 use super::{
     BACKOFF_SCHEDULE_SECS, ConnectionState, IF_GAIN_STAGES, RETRY_SLEEP_STEP, RtlTcpConfig,
@@ -45,12 +46,15 @@ pub(super) fn connection_manager(
     config: RtlTcpConfig,
 ) {
     let mut attempt: u32 = 0;
+    let mut link = Link::new(&shared, &host, port);
 
     while !shared.shutdown.load(Ordering::Relaxed) {
         set_state(&shared, ConnectionState::Connecting);
 
+        link.asking();
         match attempt_connect(&host, port, &shared, &config) {
             Ok(HandshakeOutcome { stream, codec }) => {
+                link.connected(attempt);
                 attempt = 0;
                 // At this point handshake has completed successfully.
                 replay_sticky_commands(&shared);
@@ -76,14 +80,16 @@ pub(super) fn connection_manager(
                     return;
                 }
                 // run_data_pump returned Ok — connection dropped transiently.
+                link.ended();
             }
             Err(e) => {
                 // A failed handshake drops its stream; remove its clone.
                 // Successful sessions keep it as the cancel handle until
                 // `run_data_pump` clears it at session end.
                 clear_pending_stream(&shared);
-                tracing::warn!(%e, host = %host, port, attempt, "rtl_tcp connect failed");
-                if route_terminal_connect_error(&shared, &e) {
+                let terminal = route_terminal_connect_error(&shared, &e);
+                link.failed(&e, attempt, terminal);
+                if terminal {
                     return;
                 }
             }
@@ -93,27 +99,32 @@ pub(super) fn connection_manager(
             break;
         }
 
-        // Compute the delay using the PRE-increment attempt counter so
-        // the first retry actually uses slot 0 of BACKOFF_SCHEDULE_SECS
-        // (1 s), not slot 1 (2 s). Previously `attempt` was incremented
-        // before the `backoff_delay` call, giving an off-by-one where
-        // the observable schedule was 2 → 5 → 10 → 30 instead of the
-        // documented 1 → 2 → 5 → 10 → 30.
-        let delay = backoff_delay(attempt);
-        let retry_number = attempt.saturating_add(1);
-        let next_at = Instant::now() + delay;
-        set_state(
-            &shared,
-            ConnectionState::Retrying {
-                attempt: retry_number,
-                next_at,
-            },
-        );
-        attempt = retry_number;
-        sleep_until(next_at, &shared.shutdown);
+        attempt = back_off(&shared, attempt);
     }
 
     set_state(&shared, ConnectionState::Disconnected);
+}
+
+/// Wait before the attempt after `attempt`, and return its number.
+fn back_off(shared: &Arc<SharedState>, attempt: u32) -> u32 {
+    // Compute the delay using the PRE-increment attempt counter so
+    // the first retry actually uses slot 0 of BACKOFF_SCHEDULE_SECS
+    // (1 s), not slot 1 (2 s). Previously `attempt` was incremented
+    // before the `backoff_delay` call, giving an off-by-one where
+    // the observable schedule was 2 → 5 → 10 → 30 instead of the
+    // documented 1 → 2 → 5 → 10 → 30.
+    let delay = backoff_delay(attempt);
+    let retry_number = attempt.saturating_add(1);
+    let next_at = Instant::now() + delay;
+    set_state(
+        shared,
+        ConnectionState::Retrying {
+            attempt: retry_number,
+            next_at,
+        },
+    );
+    sleep_until(next_at, &shared.shutdown);
+    retry_number
 }
 
 // Route each terminal error-kind to its

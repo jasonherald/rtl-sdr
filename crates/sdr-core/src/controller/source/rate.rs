@@ -2,9 +2,14 @@
 
 use super::{
     DspState, DspToUi, SourceType, acars_lock_rejects_geometry_change, auto_decimation_ratio,
-    change_failed, iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change,
-    rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span,
+    change_failed, iq_recording_rejects_rate_change, log, mpsc,
+    orbcomm_lock_rejects_geometry_change, rebuild_frontend, rebuild_vfo_echoing,
+    report_rate_and_span,
 };
+use sdr_types::SourceError;
+
+/// The setting's name in the log.
+const SAMPLE_RATE: &str = "sample_rate_hz";
 
 /// Answer every Airspy edit, even when a recording or geometry lock
 /// refuses it before the source is touched.
@@ -38,9 +43,9 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     {
         return false;
     }
-    tracing::debug!(sample_rate = rate, "set sample rate");
     let airspy = state.source_type == SourceType::Airspy;
     if !rate.is_finite() || rate <= 0.0 {
+        log::impossible(state, SAMPLE_RATE, &rate, &"not a sample rate");
         let _ = dsp_tx.send(DspToUi::Error("Invalid sample rate".into()));
         return false;
     }
@@ -49,15 +54,12 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     if !airspy {
         state.rates.configured = rate;
     }
-    let applied = if let Some(source) = &mut state.source {
-        if let Err(e) = source.set_sample_rate(rate) {
+    let applied = match send_rate(state, rate) {
+        Ok(applied) => applied,
+        Err(e) => {
             change_failed(state, dsp_tx, "Sample rate", &e);
             return false;
         }
-        source.sample_rate()
-    } else {
-        // While stopped the choice is a request for the next open.
-        rate
     };
     if airspy {
         state.rates.airspy_hz = Some(applied);
@@ -70,6 +72,48 @@ fn try_set_sample_rate(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, rat
     state.sample_rate = applied;
     apply_rate_to_frontend(state, dsp_tx);
     true
+}
+
+/// Ask the open source for a rate, and log its answer. Returns the rate that
+/// is then in force. While stopped the choice is a request for the next open.
+fn send_rate(state: &mut DspState, rate: f64) -> Result<f64, SourceError> {
+    let asked = log::ask(state);
+    let answer = state.source.as_mut().map(|source| {
+        let result = source.set_sample_rate(rate);
+        (result, source.sample_rate())
+    });
+    let in_force = answer
+        .as_ref()
+        .filter(|(result, _)| is_proven(state.source_type, result))
+        .map(|(_, in_force)| *in_force);
+    let result = answer.as_ref().map(|(result, _)| result);
+    let line = log::Setting {
+        name: SAMPLE_RATE,
+        requested: &rate,
+        in_force: in_force.as_ref().map(|hz| hz as &dyn tracing::Value),
+        outcome: log::tuner_outcome(state.source_type, result),
+        cause: None,
+    };
+    log::answered(state, asked, &line);
+    match answer {
+        None => Ok(rate),
+        Some((result, in_force)) => result.map(|()| in_force),
+    }
+}
+
+/// Whether the rate that the source reports after this answer is in force. A
+/// source reports the old one after any error, also if only half of the
+/// change was written.
+fn is_proven(source_type: SourceType, answer: &Result<(), SourceError>) -> bool {
+    match answer {
+        // The server does not say what it made of it.
+        Ok(()) => source_type != SourceType::RtlTcp,
+        // Nothing was sent.
+        Err(SourceError::InvalidParameter(_)) => true,
+        // An Airspy has put the old rate back. An RTL-SDR undoes nothing.
+        Err(SourceError::SampleRate { .. }) => source_type == SourceType::Airspy,
+        Err(_) => false,
+    }
 }
 
 /// Frontend follow-through for [`handle_set_sample_rate`]: auto-pick
@@ -125,9 +169,22 @@ pub(in crate::controller) fn handle_set_decimation(
     if orbcomm_lock_rejects_geometry_change(state, dsp_tx, "SetDecimation") {
         return;
     }
-    tracing::debug!(ratio, "set decimation");
+    let asked = log::ask(state);
     let is_new = ratio != state.frontend.decim_ratio();
-    if let Err(e) = state.frontend.set_decimation(ratio) {
+    let result = state.frontend.set_decimation(ratio);
+    let line = log::Setting {
+        name: "decimation",
+        requested: &ratio,
+        in_force: Some(&state.frontend.decim_ratio()),
+        outcome: if result.is_ok() {
+            log::ACCEPTED
+        } else {
+            log::REFUSED
+        },
+        cause: None,
+    };
+    log::answered(state, asked, &line);
+    if let Err(e) = result {
         tracing::warn!("set decimation failed: {e}");
         let _ = dsp_tx.send(DspToUi::Error(format!("Decimation failed: {e}")));
     } else {

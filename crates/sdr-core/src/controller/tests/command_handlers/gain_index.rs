@@ -90,7 +90,28 @@ fn gain_index_rejected_by_local_table() {
     let errs = error_messages(&rx);
     assert_eq!(errs.len(), 1, "expected exactly one rejection: {errs:?}");
     assert!(errs[0].contains("out of range"), "{errs:?}");
-    // Persisted regardless — replay bounds-checks again at open time.
+}
+
+/// The next open must not ask for it again, and the log must not name it
+/// (#1248).
+#[test]
+fn a_rejected_gain_index_leaves_the_stored_gain_as_it_was() {
+    // The first is beyond the table. The second reaches the fake, which
+    // refuses every index.
+    for index in [3, 1] {
+        let (mut state, dsp_tx, rx) = state_with_gain_source(vec![0, 90, 496], None);
+        state.rtl.tuner_gain_index = Some(2);
+        handle_command(&mut state, &dsp_tx, UiToDsp::SetGainByIndex(index));
+        assert_eq!(error_messages(&rx).len(), 1);
+        assert_eq!(state.rtl.tuner_gain_index, Some(2), "index {index}");
+    }
+}
+
+#[test]
+fn a_gain_index_sent_with_no_source_open_is_kept_for_the_next_open() {
+    let (dsp_tx, _rx) = mpsc::channel();
+    let mut state = DspState::new(dsp_tx.clone()).unwrap();
+    handle_command(&mut state, &dsp_tx, UiToDsp::SetGainByIndex(3));
     assert_eq!(state.rtl.tuner_gain_index, Some(3));
 }
 

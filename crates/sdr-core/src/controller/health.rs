@@ -71,7 +71,10 @@
 //! - The times are those of the processing. A file is read as fast as it can
 //!   be, so there they are not times in the signal.
 //! - The gain is what the engine set last, not what the tuner reports. A
-//!   value that the receiver refused can still be here.
+//!   `gain_db`, `gain_index` or `gain_step` that an open receiver refused as
+//!   not possible is not here. One that did not arrive can be, and so can
+//!   one that failed at the open, and a `gain_mode` or `rtl_agc` of an
+//!   RTL-SDR that failed in any way: those are stored before they are sent.
 //! - `gain_mode` is about the tuner alone. `manual` says that its own AGC is
 //!   off. The two other stages that can change the level have their own
 //!   fields: `rtl_agc` for the digital AGC of the RTL2832, and
@@ -329,17 +332,17 @@ impl Channel {
 
 /// The gain as the engine set it last, in the one unit it was chosen in.
 #[derive(Default)]
-struct Gain {
-    mode: Option<&'static str>,
-    db: Option<f64>,
+pub(super) struct Gain {
+    pub(super) mode: Option<&'static str>,
+    pub(super) db: Option<f64>,
     /// A place in the RTL-SDR tuner's table of gains.
-    index: Option<u32>,
+    pub(super) index: Option<u32>,
     /// A step of the Airspy's linearity gain, which is not in decibels.
-    step: Option<u8>,
+    pub(super) step: Option<u8>,
 }
 
 impl Gain {
-    fn of(state: &DspState) -> Self {
+    pub(super) fn of(state: &DspState) -> Self {
         let rtl = &state.rtl;
         let airspy = state.gain.airspy;
         let hardware = match state.source_type {

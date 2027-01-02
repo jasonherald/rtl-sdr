@@ -12,6 +12,7 @@ use super::{
 };
 use crate::messages::{AirspyUnit, SatelliteTuneError};
 
+pub(super) mod log;
 mod open;
 mod rate;
 mod rtl_tcp;
@@ -22,6 +23,7 @@ mod state;
 mod switch;
 mod tune;
 
+pub(super) use log::Ended;
 pub(super) use open::open_source;
 use rate::apply_rate_to_frontend;
 pub(super) use rate::{handle_restore_sample_rates, handle_set_decimation, handle_set_sample_rate};
@@ -33,7 +35,7 @@ pub(super) use settings::{
     handle_refresh_airspy_devices, handle_set_airspy_unit, handle_set_direct_sampling,
     handle_set_file_looping, handle_set_file_path, handle_set_gain, handle_set_gain_by_index,
     handle_set_network_config, handle_set_offset_tuning, handle_set_ppm_correction,
-    handle_set_rtl_agc,
+    handle_set_rtl_agc, send,
 };
 pub(super) use signal_path::{
     LockDecimation, PriorDecimation, auto_decimation_ratio, handle_set_dc_blocking,

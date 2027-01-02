@@ -89,7 +89,7 @@ fn passive_open_and_retry_ignore_an_inapplicable_converter() {
     assert_eq!(read_command(&mut peer).op, CommandOp::SetSampleRate);
     assert_eq!(state.center_freq, 4_235_000.0);
     assert_eq!(state.converter_offset_hz, -20_000_000.0);
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn converter_changes_only_the_hardware_tune_on_open_click_and_retry() {
     handle_command(&mut state, &tx, UiToDsp::SetConverterOffset(0.0));
     expect_tune(&mut peer, NEXT_RF);
     assert_eq!(state.center_freq, f64::from(NEXT_RF));
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
 }
 
 fn check_live_scan_tune(
@@ -271,7 +271,7 @@ fn wefax_manual_retry_sends_the_saved_frequency_first() {
             .any(|e| matches!(e, DspToUi::SatelliteTuneRestored))
     );
     assert_eq!(state.center_freq, f64::from(ORIGINAL));
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
 }
 
 #[test]
@@ -292,5 +292,5 @@ fn wefax_reconnect_replays_the_return_tune_and_requires_a_live_write() {
     assert!(matches!(rx.try_recv(), Ok(DspToUi::SatelliteTuneRestored)));
     assert_eq!(state.center_freq, f64::from(ORIGINAL));
     assert!(state.running && state.wefax.handoff.is_none());
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
 }

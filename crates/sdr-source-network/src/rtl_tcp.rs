@@ -119,6 +119,7 @@ const RETRY_SLEEP_STEP: Duration = Duration::from_millis(100);
 
 mod commands;
 mod handshake;
+mod log;
 mod manager;
 mod pump;
 

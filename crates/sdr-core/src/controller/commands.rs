@@ -58,7 +58,7 @@ fn misrouted(group: &str) {
 fn route_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, cmd: UiToDsp) {
     match cmd {
         UiToDsp::Start => source::handle_start(state, dsp_tx),
-        UiToDsp::Stop => source::handle_stop(state, dsp_tx),
+        UiToDsp::Stop => source::handle_stop(state, dsp_tx, source::Ended::StopCommand),
         UiToDsp::Shutdown(reply) => state.shutdown_reply = Some(reply),
         UiToDsp::Tune { id, freq_hz } => tune(state, dsp_tx, id, freq_hz),
         UiToDsp::TryWefaxTune { id, freq_hz } => {
@@ -347,6 +347,6 @@ fn set_acars_enabled(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, enabl
     ) && state.running
     {
         tracing::error!("ACARS SetAcarsEnabled double-failure; tearing down source");
-        stop_source(state, dsp_tx);
+        stop_source(state, dsp_tx, source::Ended::AcarsFailed);
     }
 }

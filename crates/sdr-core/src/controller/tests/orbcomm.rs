@@ -105,7 +105,7 @@ fn cleanup_forces_orbcomm_enabled_off_with_ack() {
     state.orbcomm.geometry = Some((TEST_SOURCE_RATE_HZ, TEST_CENTER_HZ));
     let _ = drain(&dsp_rx);
 
-    cleanup(&mut state, &dsp_tx);
+    cleanup(&mut state, &dsp_tx, Ended::StopCommand);
 
     assert!(!state.orbcomm.enabled, "cleanup must force the toggle off");
     assert!(state.orbcomm.bank.is_none(), "cleanup must drop the bank");

@@ -65,7 +65,7 @@ impl Link {
 
     /// Stop, then Play: a new client and a new session.
     fn play_again(&mut self) {
-        stop_source(&mut self.state, &self.tx);
+        stop_source(&mut self.state, &self.tx, Ended::StopCommand);
         source::open_source(&mut self.state, &self.tx).unwrap();
         self.state.running = true;
         self.accept();
