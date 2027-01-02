@@ -317,9 +317,11 @@ impl Band {
         self.quiet_power
     }
 
-    /// Whether the passband has the bin `middle`, which is 0 Hz, in it.
+    /// Whether the passband has any of the bin `middle`, which is 0 Hz, in it.
     pub(super) fn covers(&self, middle: usize) -> bool {
-        (self.low.bin..=self.high.bin).contains(&middle)
+        let within =
+            self.high.bin > middle || (self.high.bin == middle && self.high.fraction > 0.0);
+        self.low.bin <= middle && within
     }
 
     pub(super) fn reset(&mut self) {
@@ -373,6 +375,22 @@ mod tests {
         assert!(!available(52_249).contains(&24));
         assert!(available(51_750).contains(&224));
         assert!(!available(51_749).contains(&224));
+    }
+
+    #[test]
+    fn a_passband_that_ends_at_0_hz_does_not_cover_it() {
+        const MIDDLE: usize = 512;
+        let covers = |low, high| {
+            let strips = [400, 408, 416, 424];
+            let band = Band::new(0, low, high, &strips, None).expect("local references");
+            band.covers(MIDDLE)
+        };
+        // 12.5 kHz at 250 Hz per bin: below 0 Hz, with a part of its bin,
+        // and above it.
+        assert!(!covers(462.0, 512.0));
+        assert!(covers(462.25, 512.25));
+        assert!(covers(512.0, 562.0));
+        assert!(!covers(513.0, 563.0));
     }
 
     #[test]

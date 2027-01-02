@@ -45,6 +45,10 @@ const HOP_CAUSES: [&str; 2] = ["147.000 MHz: endpoint stalled", "USB error: Pipe
 
 /// Far below a call, and above what counts as no samples.
 const NOISE_PEAK: f32 = 1e-3;
+// A linear congruential generator, so that the noise is the same in each run.
+const NOISE_MULTIPLIER: u32 = 1_664_525;
+const NOISE_INCREMENT: u32 = 1_013_904_223;
+const I16_FULL_SCALE: f32 = 32_768.0;
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -171,10 +175,10 @@ impl Source for LocalReceiver {
             Input::Quiet => block.fill(Complex::default()),
             Input::Noise => block.fill_with(|| {
                 let mut part = || {
-                    let next = self.noise.wrapping_mul(1_664_525);
-                    self.noise = next.wrapping_add(1_013_904_223);
+                    let next = self.noise.wrapping_mul(NOISE_MULTIPLIER);
+                    self.noise = next.wrapping_add(NOISE_INCREMENT);
                     let [a, b, ..] = self.noise.to_be_bytes();
-                    f32::from(i16::from_be_bytes([a, b])) / 32_768.0 * NOISE_PEAK
+                    f32::from(i16::from_be_bytes([a, b])) / I16_FULL_SCALE * NOISE_PEAK
                 };
                 Complex::new(part(), part())
             }),

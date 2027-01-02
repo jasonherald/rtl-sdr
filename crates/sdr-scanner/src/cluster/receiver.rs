@@ -134,6 +134,10 @@ pub struct ClusterReceiver {
 impl ClusterReceiver {
     /// Use a confirmed center and effective sample rate. Discard this
     /// receiver on a geometry, profile or membership change.
+    ///
+    /// It has no levels from before: those belong to a scan of several
+    /// windows, [`ClusterRotation`](super::ClusterRotation). So
+    /// auto-squelch settles here, also with [`AutoStart::Remember`].
     pub fn new(
         channels: &[ScannerChannel],
         window: &ScanCluster,
