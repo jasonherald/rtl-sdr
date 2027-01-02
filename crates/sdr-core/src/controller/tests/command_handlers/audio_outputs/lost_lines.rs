@@ -74,6 +74,25 @@ fn a_block_that_would_not_be_sent_is_not_dropped() {
     }
 }
 
+/// It is sent as before, and has nothing that could be lost.
+#[test]
+fn a_block_without_samples_is_not_counted() {
+    for (room, pending) in [(1, false), (0, false), (0, true)] {
+        let (mut state, _tx, _rx) = logging();
+        let (tap, _worker) = mpsc::sync_channel(room);
+        state.transcription.tx = Some(tap);
+        state.transcription.squelch_was_open = true;
+        state.transcription.boundary_pending = pending;
+        transcription::send_block(&mut state, true, 0);
+        transcription::send_cluster(&mut state, true, &[]);
+        let counts = (
+            state.transcription.blocks_sent,
+            state.transcription.blocks_dropped,
+        );
+        assert_eq!(counts, (0, 0), "room {room}, boundary {pending}");
+    }
+}
+
 /// Each counter of the audio path in its own field, and those of the sink
 /// from zero once it has ended.
 #[test]

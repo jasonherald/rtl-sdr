@@ -166,10 +166,14 @@ fn try_send(state: &mut DspState, input: TranscriptionInput) -> bool {
     let Some(tx) = &state.transcription.tx else {
         return false;
     };
-    let is_audio = matches!(input, TranscriptionInput::Samples(_));
+    // `None` for a boundary or an edge. A block without samples counts as none.
+    let blocks = match &input {
+        TranscriptionInput::Samples(samples) => Some(u64::from(!samples.is_empty())),
+        _ => None,
+    };
     match tx.try_send(input) {
         Ok(()) => {
-            state.transcription.blocks_sent += u64::from(is_audio);
+            state.transcription.blocks_sent += blocks.unwrap_or(0);
             true
         }
         Err(mpsc::TrySendError::Disconnected(_)) => {
@@ -178,10 +182,9 @@ fn try_send(state: &mut DspState, input: TranscriptionInput) -> bool {
             false
         }
         Err(mpsc::TrySendError::Full(_)) => {
-            if is_audio {
-                state.transcription.blocks_dropped += 1;
-            } else {
-                warn_full(state);
+            match blocks {
+                Some(blocks) => state.transcription.blocks_dropped += blocks,
+                None => warn_full(state),
             }
             false
         }
@@ -238,7 +241,7 @@ pub(super) fn send_cluster(state: &mut DspState, audible: bool, audio: &[sdr_typ
             state.transcription.pcm_sent = true;
             return;
         }
-    } else if audible {
+    } else if audible && !audio.is_empty() {
         held_back(state);
     }
     // Never splice speech across a queue overrun. Before the first
@@ -261,7 +264,7 @@ pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
         open,
         state.radio.current_mode() == sdr_types::DemodMode::Nfm,
     ) {
-        if wanted {
+        if wanted && count > 0 {
             held_back(state);
         }
         return;

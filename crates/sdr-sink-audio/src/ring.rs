@@ -132,7 +132,9 @@ impl AudioRingBuffer {
         inner.read_pos = rp;
         inner.count = cnt;
         self.overrun.fetch_add(overrun as u64, Ordering::Relaxed);
-        self.fed.store(true, Ordering::Relaxed);
+        if !samples.is_empty() {
+            self.fed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Clear the ring buffer (used on start/stop to avoid replaying stale audio).
@@ -365,5 +367,15 @@ mod tests {
         // invalid ring survive until the first write tries to do
         // `% 0` on the audio I/O thread.
         let _ = AudioRingBuffer::new(0);
+    }
+
+    /// Nothing was sent yet, so nothing can be missing.
+    #[test]
+    fn an_empty_write_does_not_begin_the_audio() {
+        let ring = AudioRingBuffer::new(16);
+        ring.write(&[]);
+        let mut out = [0.0_f32; 4];
+        ring.read(&mut out);
+        assert_eq!(ring.losses(), Losses::default());
     }
 }
