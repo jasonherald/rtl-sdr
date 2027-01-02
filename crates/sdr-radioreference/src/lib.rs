@@ -2,6 +2,9 @@
 //!
 //! Provides `RrClient` for querying the `RadioReference` frequency database.
 //! All methods are blocking — call from a background thread when used with GTK.
+//!
+//! The log has no ZIP code, and no name or number of a county or of anything
+//! in it: they tell where the user lives.
 
 pub mod mode_map;
 pub mod soap;
@@ -60,13 +63,13 @@ impl RrClient {
 
     /// Look up county/state info for a US zip code.
     pub fn get_zip_info(&self, zipcode: &str) -> Result<ZipInfo, SoapError> {
-        tracing::debug!(zipcode, "querying RadioReference zip info");
+        tracing::debug!("querying RadioReference zip info");
         soap::get_zipcode_info(&self.http, &self.auth, zipcode)
     }
 
     /// Get detailed county info including categories and subcategories.
     pub fn get_county_info(&self, county_id: u32) -> Result<CountyInfo, SoapError> {
-        tracing::debug!(county_id, "querying RadioReference county info");
+        tracing::debug!("querying RadioReference county info");
         soap::get_county_info(&self.http, &self.auth, county_id)
     }
 
@@ -82,8 +85,6 @@ impl RrClient {
         let info = self.get_county_info(county_id)?;
         let county_name = info.county_name.clone();
 
-        // No names and no numbers of a county or of a part of it in the log:
-        // they tell where the user lives.
         tracing::info!(
             categories = info.categories.len(),
             subcategories = info

@@ -129,21 +129,23 @@ pub struct UdpFeeder {
     addr_str: String,
 }
 
+/// Names the host alone: a login can stand before it.
+fn unresolved(addr_str: &str) -> io::Error {
+    let host = sdr_types::diag::address_host(addr_str);
+    io::Error::new(
+        io::ErrorKind::AddrNotAvailable,
+        format!("no address resolved for {host}"),
+    )
+}
+
 impl UdpFeeder {
     /// Resolve `addr_str` (e.g. `"feed.airframes.io:5550"` or
     /// `"127.0.0.1:5550"`), bind a local ephemeral UDP socket,
     /// and cache the resolved peer address. Returns `io::Error`
     /// on parse / DNS / bind failure — the caller logs + toasts.
     pub fn open(addr_str: &str) -> io::Result<Self> {
-        let addr = addr_str.to_socket_addrs()?.next().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                format!(
-                    "no address resolved for {}",
-                    sdr_types::diag::address_host(addr_str)
-                ),
-            )
-        })?;
+        let mut found = addr_str.to_socket_addrs()?;
+        let addr = found.next().ok_or_else(|| unresolved(addr_str))?;
         let bind_addr: SocketAddr = if addr.is_ipv6() {
             "[::]:0".parse().map_err(io::Error::other)?
         } else {

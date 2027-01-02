@@ -548,10 +548,11 @@ pub fn parse_county_info(xml: &str, county_id: u32) -> Result<CountyInfo, SoapEr
     }
 
     tracing::debug!(
-        county_id,
-        county_name = ?county_name,
         categories = categories.len(),
-        subcategories = categories.iter().map(|c| c.subcategories.len()).sum::<usize>(),
+        subcategories = categories
+            .iter()
+            .map(|c| c.subcategories.len())
+            .sum::<usize>(),
         "parsed county info"
     );
 
@@ -736,15 +737,13 @@ pub fn parse_frequencies(xml: &str) -> Result<Vec<RrFrequency>, SoapError> {
                         state = FreqParseState::InFreqItem;
                     }
                     FreqParseState::InFreqItem if local == "item" => {
-                        // Log before finish() consumes fields
-                        let fid_dbg = builder.fid.clone();
+                        // Before finish() consumes the fields.
                         let has_freq = builder.freq_mhz.is_some();
                         let has_mode = builder.mode.is_some();
                         if let Some(freq) = builder.finish() {
                             frequencies.push(freq);
                         } else {
                             tracing::warn!(
-                                fid = ?fid_dbg,
                                 has_freq,
                                 has_mode,
                                 "skipping frequency item with missing required fields"
