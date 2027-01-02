@@ -89,10 +89,7 @@ pub enum ModelError {
 
 /// Returns the directory for storing models (`~/.local/share/sdr-rs/models/`).
 pub fn models_dir() -> PathBuf {
-    dirs_next::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("sdr-rs")
-        .join("models")
+    crate::user_dirs::data().join("sdr-rs").join("models")
 }
 
 /// Returns the full path for a given model variant.

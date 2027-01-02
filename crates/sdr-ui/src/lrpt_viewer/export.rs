@@ -127,7 +127,7 @@ fn export_timestamp() -> String {
 pub(super) fn default_export_path(apid: Option<u16>) -> PathBuf {
     let timestamp = export_timestamp();
     let apid_part = apid.map_or_else(|| "unknown".to_string(), |a| format!("apid{a}"));
-    glib::home_dir()
+    crate::user_dirs::home()
         .join("sdr-recordings")
         .join(format!("lrpt-{apid_part}-{timestamp}.png"))
 }
@@ -144,7 +144,7 @@ pub(super) fn default_export_path(apid: Option<u16>) -> PathBuf {
 pub(super) fn composite_export_path(recipe_name: &str) -> PathBuf {
     let timestamp = export_timestamp();
     let slug = recipe_name.replace(' ', "-").replace(['/', '\\'], "_");
-    glib::home_dir()
+    crate::user_dirs::home()
         .join("sdr-recordings")
         .join(format!("lrpt-composite-{slug}-{timestamp}.png"))
 }

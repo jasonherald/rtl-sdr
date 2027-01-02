@@ -60,5 +60,8 @@ libc.workspace = true
 tar = { version = "0.4", optional = true }
 bzip2 = { version = "0.6", optional = true }
 
+[dev-dependencies]
+sdr-types = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

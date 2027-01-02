@@ -17,10 +17,7 @@ use std::time::Duration;
 /// Duplicated from `model::models_dir` so that `sherpa_model` has no
 /// dependency on the `whisper`-gated `model` module.
 fn models_dir() -> PathBuf {
-    dirs_next::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("sdr-rs")
-        .join("models")
+    crate::user_dirs::data().join("sdr-rs").join("models")
 }
 
 /// Errors from sherpa-onnx model download and extraction.

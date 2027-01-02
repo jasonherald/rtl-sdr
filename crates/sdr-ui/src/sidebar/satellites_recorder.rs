@@ -851,10 +851,12 @@ fn audio_path_for(pass: &Pass, now: Timestamp) -> PathBuf {
 /// Shares the local time format used for pass recordings.
 #[must_use]
 pub(crate) fn wefax_output_path(now: &jiff::ZonedDateTime) -> PathBuf {
-    glib::home_dir().join("sdr-recordings").join(format!(
-        "wefax-{stamp}.png",
-        stamp = recording_timestamp(now)
-    ))
+    crate::user_dirs::home()
+        .join("sdr-recordings")
+        .join(format!(
+            "wefax-{stamp}.png",
+            stamp = recording_timestamp(now)
+        ))
 }
 
 /// Project a [`PassOutput`] to the matching save action. Lives
@@ -914,11 +916,13 @@ fn los_actions_for(output: &PassOutput, has_audio: bool) -> Vec<Action> {
 /// both go through here so a future filename-format tweak only
 /// touches one place.
 fn pass_recording_path(pass: &Pass, now: Timestamp, prefix: &str, extension: &str) -> PathBuf {
-    glib::home_dir().join("sdr-recordings").join(format!(
-        "{prefix}-{sat}-{stamp}.{extension}",
-        sat = pass_satellite_slug(pass),
-        stamp = pass_timestamp(now),
-    ))
+    crate::user_dirs::home()
+        .join("sdr-recordings")
+        .join(format!(
+            "{prefix}-{sat}-{stamp}.{extension}",
+            sat = pass_satellite_slug(pass),
+            stamp = pass_timestamp(now),
+        ))
 }
 
 /// Shared directory builder for per-pass directory artifacts —
@@ -929,11 +933,13 @@ fn pass_recording_path(pass: &Pass, now: Timestamp, prefix: &str, extension: &st
 /// readable and the "no extension" axis isn't smuggled through
 /// an empty-string parameter.
 fn pass_recording_dir(pass: &Pass, now: Timestamp, prefix: &str) -> PathBuf {
-    glib::home_dir().join("sdr-recordings").join(format!(
-        "{prefix}-{sat}-{stamp}",
-        sat = pass_satellite_slug(pass),
-        stamp = pass_timestamp(now),
-    ))
+    crate::user_dirs::home()
+        .join("sdr-recordings")
+        .join(format!(
+            "{prefix}-{sat}-{stamp}",
+            sat = pass_satellite_slug(pass),
+            stamp = pass_timestamp(now),
+        ))
 }
 
 /// Filesystem-safe slug for a pass's satellite name: spaces /
@@ -963,10 +969,6 @@ fn pass_timestamp(now: Timestamp) -> String {
 fn recording_timestamp(now: &jiff::ZonedDateTime) -> String {
     now.strftime("%Y-%m-%d-%H%M%S").to_string()
 }
-
-// `glib` is referenced via the GTK4 stack but only available on
-// Linux per the workspace gating; the panel itself is Linux-only.
-use gtk4::glib;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]

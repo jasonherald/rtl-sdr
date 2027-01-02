@@ -29,17 +29,7 @@ fn desktop_path_in(config_dir: &Path) -> PathBuf {
 }
 
 fn default_desktop_path() -> PathBuf {
-    let config_dir = if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        PathBuf::from(xdg)
-    } else if let Some(home) = std::env::var_os("HOME") {
-        PathBuf::from(home).join(".config")
-    } else {
-        // Pathological: no HOME. Write into CWD as a last resort --
-        // the user will see autostart fail to launch and that's a
-        // clearer signal than a silent drop.
-        PathBuf::from(".").join(".config")
-    };
-    desktop_path_in(&config_dir)
+    desktop_path_in(&crate::user_dirs::autostart_config())
 }
 
 /// `true` if the autostart `.desktop` exists at the default location.

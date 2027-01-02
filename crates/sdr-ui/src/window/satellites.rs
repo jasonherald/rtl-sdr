@@ -200,7 +200,7 @@ fn init_tle_cache(
     // ZIP lookup, and the auto-record toggle wired — those don't
     // depend on TLEs and shouldn't go inert just because the cache
     // is gone.
-    match sdr_sat::TleCache::new() {
+    match crate::user_dirs::tle_cache() {
         Ok(c) => Some(std::sync::Arc::new(c)),
         Err(e) => {
             tracing::warn!("Satellites panel: TLE cache unavailable — {e}");

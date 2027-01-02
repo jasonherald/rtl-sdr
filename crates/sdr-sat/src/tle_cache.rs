@@ -200,7 +200,7 @@ impl TleCache {
     /// Returns [`TleCacheError::NoCacheDir`] if the platform doesn't
     /// expose a cache dir.
     pub fn new() -> Result<Self, TleCacheError> {
-        let base = dirs_next::cache_dir().ok_or(TleCacheError::NoCacheDir)?;
+        let base = crate::user_dirs::cache().ok_or(TleCacheError::NoCacheDir)?;
         Ok(Self::with_dir(base.join("sdr-rs").join("tle")))
     }
 

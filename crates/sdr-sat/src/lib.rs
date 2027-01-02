@@ -29,6 +29,7 @@ pub mod passes;
 pub mod postal_lookup;
 pub mod sgp4_core;
 pub mod tle_cache;
+mod user_dirs;
 pub mod wefax_stations;
 
 pub use elevation::{ElevationLookupError, lookup_elevation_m};

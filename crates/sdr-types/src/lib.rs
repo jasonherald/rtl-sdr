@@ -11,6 +11,8 @@ pub mod range;
 mod rtl_tcp_connection_state;
 mod satellite_overrides;
 mod stereo;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_home;
 
 pub use complex::Complex;
 pub use constants::*;

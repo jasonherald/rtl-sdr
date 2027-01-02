@@ -93,11 +93,9 @@ fn supports_partials_is_derived_from_kind() {
     }
 }
 
-// NOTE: there's no unit test for `cleanup_scratch_state` because the
-// function resolves paths via `dirs_next::data_dir()` — any test that
-// called it would touch the real user's `~/.local/share/sdr-rs/models/sherpa/`
-// and could delete in-progress download state. Hermetic coverage
-// requires threading a base-dir parameter through `sherpa_models_dir`
+// NOTE: there's no unit test for `cleanup_scratch_state`: it works on the
+// one folder that all tests of this binary share (`user_dirs`), so tests
+// could delete each other's files. Hermetic coverage requires threading a base-dir parameter through `sherpa_models_dir`
 // and its callers; that refactor is tracked as part of the hermetic
 // testing follow-up mentioned on #255 / discussed in PR #254.
 

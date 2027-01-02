@@ -241,7 +241,7 @@ fn current_recording_dir(config: &ConfigManager) -> String {
             .and_then(serde_json::Value::as_str)
             .map_or_else(
                 || {
-                    glib::home_dir()
+                    crate::user_dirs::home()
                         .join(DEFAULT_RECORDING_DIR_NAME)
                         .to_string_lossy()
                         .into_owned()
@@ -258,8 +258,8 @@ fn current_screenshot_dir(config: &ConfigManager) -> String {
             .and_then(serde_json::Value::as_str)
             .map_or_else(
                 || {
-                    glib::user_special_dir(glib::UserDirectory::Pictures)
-                        .unwrap_or_else(|| glib::home_dir().join("Pictures"))
+                    crate::user_dirs::pictures()
+                        .unwrap_or_else(|| crate::user_dirs::home().join("Pictures"))
                         .to_string_lossy()
                         .into_owned()
                 },

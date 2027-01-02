@@ -4,7 +4,6 @@
 //! formatter. Split out of `navigation_panel.rs` per the
 //! file-size pass (issue #819).
 
-use gtk4::glib;
 use sdr_types::DemodMode;
 use std::{io, path::Path};
 
@@ -317,7 +316,7 @@ pub(super) fn string_to_demod_mode(s: &str) -> DemodMode {
 
 /// Default bookmark file location.
 pub(super) fn bookmarks_path() -> std::path::PathBuf {
-    let mut path = glib::user_config_dir();
+    let mut path = crate::user_dirs::config();
     path.push("sdr-rs");
     path.push("bookmarks.json");
     path

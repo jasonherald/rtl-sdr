@@ -66,6 +66,7 @@ pub mod backend;
 pub mod backends;
 pub mod denoise;
 pub mod resampler;
+mod user_dirs;
 pub mod util;
 pub mod vad;
 
