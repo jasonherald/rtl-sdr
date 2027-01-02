@@ -210,6 +210,12 @@ impl RangeSweep {
         self.status
     }
 
+    /// Whether the visit that is requested, or in progress, is the first of
+    /// a pass through the grid. After a lockout the pass goes on.
+    pub fn starts_pass(&self) -> bool {
+        self.status.visit.window == 0 && self.after.is_none()
+    }
+
     pub fn lockouts(&self) -> &BTreeSet<u64> {
         &self.lockouts
     }

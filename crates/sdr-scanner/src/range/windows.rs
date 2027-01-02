@@ -161,6 +161,11 @@ impl RangePlan {
         self.grid.count() as usize - self.locked.len()
     }
 
+    /// How wide a window can be.
+    pub fn span_hz(&self) -> u32 {
+        self.usable_span_hz
+    }
+
     pub fn windows(&self) -> &[SearchWindow] {
         &self.windows
     }

@@ -15,6 +15,9 @@ pub enum PathState {
     Checking,
     Listening,
     Hanging,
+    /// Only in a Range Search: the hang is over, and the user holds the
+    /// receiver on the channel.
+    Held,
 }
 
 impl PathState {
@@ -26,6 +29,7 @@ impl PathState {
             Self::Checking => "checking",
             Self::Listening => "listening",
             Self::Hanging => "hanging",
+            Self::Held => "held",
         }
     }
 }

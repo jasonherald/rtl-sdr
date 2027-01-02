@@ -13,10 +13,10 @@ mod lifecycle;
 mod tones;
 
 const HOME: u64 = CENTER as u64;
-const LOWER: u64 = HOME - 25_000;
-const UPPER: u64 = HOME + 25_000;
+pub(super) const LOWER: u64 = HOME - 25_000;
+pub(super) const UPPER: u64 = HOME + 25_000;
 
-fn pair() -> RangeSettings {
+pub(super) fn pair() -> RangeSettings {
     RangeSettings {
         spacing_hz: 50_000,
         hang_ms: 500,
@@ -47,7 +47,7 @@ fn receivers() -> impl Iterator<Item = Rig> {
     std::iter::once_with(|| Rig::new(None)).chain(std::iter::once_with(|| rtl::rig(None, false)))
 }
 
-fn request(session: u64, settings: RangeSettings) -> (RangeRequest, RangeEvents) {
+pub(super) fn request(session: u64, settings: RangeSettings) -> (RangeRequest, RangeEvents) {
     RangeRequest::new(
         SourceSelectionId(7),
         session,
@@ -73,7 +73,7 @@ pub(super) fn start(rig: &mut Rig, settings: RangeSettings) -> RangeEvents {
     events
 }
 
-fn stop(rig: &mut Rig, session: u64) {
+pub(super) fn stop(rig: &mut Rig, session: u64) {
     rig.command(UiToDsp::RangeSearch(Command::Stop { session }));
 }
 

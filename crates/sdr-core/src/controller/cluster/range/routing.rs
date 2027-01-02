@@ -83,6 +83,11 @@ impl Output {
             .ok_or("Range Search subscriber disconnected")
     }
 
+    /// The call in progress, with its totals so far.
+    pub(super) fn call(&self) -> Option<RangeProgress> {
+        self.call.as_ref().map(Call::totals)
+    }
+
     pub(super) fn send(&self, visit: Visit, kind: Event) -> Result<(), &'static str> {
         self.events.send(RangeEvent {
             source_id: self.id,

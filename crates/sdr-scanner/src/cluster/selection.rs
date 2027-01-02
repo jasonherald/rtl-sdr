@@ -174,6 +174,8 @@ impl ClusterSelector {
             self.sweep_from = Some(slot + 1);
             self.pinned = false;
             self.phase = Phase::Idle;
+            // The log has the end of this call from the command.
+            self.members[slot].call = Call::None;
             // Restart the dwell timer without clearing earlier skips
             // restored after a replan. Only advance begins a fresh pass.
             self.dwell_until = self.clock.saturating_add(self.dwell);
@@ -343,6 +345,7 @@ impl ClusterSelector {
                     && gates.is_some_and(|g| g.confirms(&self.members[slot]))
                 {
                     self.phase = Phase::Listening(slot);
+                    self.note(slot, PathState::Listening, ChangeReason::Opened);
                 }
             }
             Phase::Listening(slot) | Phase::Hanging { slot, .. } => {
@@ -432,6 +435,7 @@ impl ClusterSelector {
 
     fn finish_hang(&mut self, slot: usize, rejected: bool) {
         if self.pinned {
+            self.note(slot, PathState::Held, ChangeReason::HangOver);
             self.phase = Phase::Pinned(slot);
             return;
         }

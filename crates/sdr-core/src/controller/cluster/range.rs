@@ -1,14 +1,15 @@
 //! Receiver side of Range Search. Plan only against confirmed DSP state.
 //! The source applies converter correction exactly once, at tune time.
 use super::super::transcription;
+use super::log::{CLIENT_GONE, PLAN_REJECTED, RECEIVE_FAILED};
 use super::{
-    ClusterEvent, Continuity, DspState, DspToUi, SWITCHED_OFF, Scan, Session, SourceType, audio,
-    bias, full_rate, log, mpsc, plan,
+    ClusterEvent, Continuity, DspState, DspToUi, SWITCHED_OFF, Scan, Session, SourceType,
+    StopReason, audio, bias, full_rate, mpsc, plan,
 };
-use crate::messages::{
-    RangeEventKind as Event, RangePreflightError as Preflight, RangeReceiver, RangeRequest,
-};
+use crate::controller::scanner::log::SOURCE_STOPPED;
+use crate::messages::{RangeEventKind as Event, RangePreflightError as Preflight, RangeReceiver};
 use sdr_scanner::{
+    ChangeReason,
     cluster::{ClusterConfig, ClusterReceiver},
     range::{
         FrequencyGrid,
@@ -17,8 +18,13 @@ use sdr_scanner::{
     },
 };
 
+mod log;
 mod routing;
+mod start;
+use log::SearchLog;
 use routing::Output;
+use start::Refusal;
+pub(in crate::controller) use start::start_range;
 
 pub(super) struct Search {
     grid: FrequencyGrid,
@@ -29,6 +35,7 @@ pub(super) struct Search {
     sweep: RangeSweep,
     settling: Option<ClusterReceiver>,
     output: Output,
+    log: SearchLog,
 }
 
 type Tx = mpsc::Sender<DspToUi>;
@@ -69,157 +76,75 @@ fn geometry(state: &DspState) -> Result<ReceiverGeometry, Preflight> {
 
 /// Cheap enough to obtain while streaming. Constructing the full preview
 /// plan and its FFT belongs on a worker, never on the receiver or GTK thread.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(in crate::controller) fn inspect_range(state: &DspState) -> Result<RangeReceiver, Preflight> {
+    inspect(state).map(|(receiver, _)| receiver)
+}
+
+/// Also says for the log why the receiver is unavailable, if it is.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn inspect(state: &DspState) -> Result<(RangeReceiver, Option<StopReason>), Preflight> {
     let geometry = geometry(state)?;
     let center_hz = state.center_freq as u64;
     let unavailable = match plan::check_source(state, state.source_id, center_hz) {
-        Err(plan::StartError::NoiseReduction) => {
-            Some("Turn off FM IF noise reduction to search".into())
+        Err(error) => {
+            let text = match error {
+                plan::StartError::NoiseReduction => {
+                    "Turn off FM IF noise reduction to search".into()
+                }
+                plan::StartError::Busy => {
+                    "Stop the active scanner, decoder or satellite capture first".into()
+                }
+                _ => error.to_string(),
+            };
+            Some((error.name(), text))
         }
-        Err(plan::StartError::Busy) => {
-            Some("Stop the active scanner, decoder or satellite capture first".into())
-        }
-        Err(error) => Some(error.to_string()),
-        Ok(()) if !state.radio.any_squelch_preference() => {
-            Some("Enable manual or automatic squelch before starting Range Search".into())
-        }
+        Ok(()) if !state.radio.any_squelch_preference() => Some((
+            log::SQUELCH_OFF,
+            "Enable manual or automatic squelch before starting Range Search".into(),
+        )),
         Ok(()) => None,
     };
+    let (reason, unavailable) = unavailable.unzip();
     let bands = state
         .source
         .as_ref()
         .ok_or(Preflight::Unavailable)?
         .tuner_bands()
         .to_vec();
-    Ok(RangeReceiver {
+    let receiver = RangeReceiver {
         geometry,
         center_hz,
         bands,
         unavailable,
-    })
-}
-
-fn prepare(
-    state: &mut DspState,
-    request: &mut RangeRequest,
-) -> Result<(ReceiverGeometry, ClusterConfig, RangePlan), String> {
-    if state
-        .scan
-        .last_range_session
-        .is_some_and(|id| id >= request.session)
-    {
-        return Err("Range Search request expired. Start a new session".into());
-    }
-    state.scan.last_range_session = Some(request.session);
-    let receiver = inspect_range(state).map_err(|e| e.to_string())?;
-    if let Some(reason) = receiver.unavailable {
-        return Err(reason);
-    }
-    if receiver.geometry.source_id != request.source_id.0
-        || receiver.center_hz != request.center_hz
-        || request
-            .preview
-            .as_ref()
-            .is_some_and(|old| old.receiver != receiver)
-    {
-        return Err("Receiver changed. Check the updated preview and start again".into());
-    }
-    let geometry = receiver.geometry;
-    let plan = if let Some(preview) = request.preview.take() {
-        preview
-            .plan
-            .validate(request.grid, geometry, &request.locked)
-            .map_err(|e| e.to_string())?;
-        preview.plan
-    } else {
-        // Direct controller clients may start without an interactive preview.
-        receiver
-            .plan(request.grid, &request.locked)
-            .map_err(|e| e.to_string())?
-            .plan
     };
-    Ok((geometry, plan::profile(state, false), plan))
-}
-
-pub(in crate::controller) fn start_range(state: &mut DspState, tx: &Tx, mut request: RangeRequest) {
-    let prepared = prepare(state, &mut request);
-    let visit = Visit {
-        session: request.session,
-        serial: 0,
-        window: 0,
-    };
-    let output = Output::new(
-        request.source_id,
-        request.events,
-        request.grid.settings().bandwidth_hz,
-    );
-    let (geometry, config, plan) = match prepared {
-        Ok(p) => p,
-        Err(reason) => {
-            let _ = output.send(visit, Event::Rejected(reason));
-            return;
-        }
-    };
-    if plan.windows().is_empty() {
-        let _ = output.send(visit, Event::Empty);
-        return;
-    }
-    let sweep = match RangeSweep::new(
-        request.session,
-        request.grid,
-        plan.windows().iter().map(SearchWindow::channels_hz),
-        &request.locked,
-    ) {
-        Ok(sweep) => sweep,
-        Err(error) => {
-            let _ = output.send(visit, Event::Rejected(error.to_string()));
-            return;
-        }
-    };
-    let search = Box::new(Search {
-        grid: request.grid,
-        geometry,
-        config,
-        identify_ctcss: request.identify_ctcss,
-        plan,
-        sweep,
-        settling: None,
-        output,
-    });
-    begin(state, tx, search);
+    Ok((receiver, reason))
 }
 
 /// The panel's status line when the receiver ends the search.
 pub(super) const RECEIVER_LOST: &str = "Range Search lost the receiver";
 
-fn begin(state: &mut DspState, tx: &Tx, mut search: Box<Search>) {
-    let visit = search.sweep.status().visit;
-    let home = state.center_freq;
-    match search.enter(state, tx, None) {
-        Ok(continuity) => {
-            super::handoff(state, tx);
-            state.scan.cluster = Some(Session {
-                home,
-                parked: None,
-                continuity,
-                scan: Scan::Range(search),
-                settle: super::settle_samples(state.frontend.effective_sample_rate()),
-            });
-        }
-        Err(error) => {
-            let mut reason = super::restore(state, tx, home).err().unwrap_or(error);
-            if bias::lost_told(state) {
-                reason = RECEIVER_LOST.into();
-            }
-            let _ = search.output.send(visit, Event::Rejected(reason));
-        }
-    }
-}
-
 impl Search {
     pub(super) fn center(&self) -> u64 {
         self.plan.windows()[self.sweep.status().visit.window].center_hz
+    }
+
+    /// A receiver for the window of `visit`, if the plan still holds.
+    fn receiver(&self, state: &DspState, visit: Visit) -> Result<ClusterReceiver, Refusal> {
+        self.plan
+            .validate(
+                self.grid,
+                geometry(state).map_err(Refusal::of(log::RECEIVER_CHANGED))?,
+                self.sweep.lockouts(),
+            )
+            .map_err(Refusal::of(log::RECEIVER_CHANGED))?;
+        let mut receiver = self
+            .plan
+            .receiver(visit.window, self.config)
+            .map_err(Refusal::of(PLAN_REJECTED))?;
+        if self.identify_ctcss {
+            receiver.enable_ctcss_tap();
+        }
+        Ok(receiver)
     }
 
     #[allow(clippy::cast_precision_loss, reason = "panel centers fit in u32")]
@@ -228,44 +153,38 @@ impl Search {
         state: &mut DspState,
         tx: &Tx,
         current: Option<Continuity>,
-    ) -> Result<Continuity, String> {
+    ) -> Result<Continuity, Refusal> {
         let visit = self.sweep.status().visit;
-        self.plan
-            .validate(
-                self.grid,
-                geometry(state).map_err(|e| e.to_string())?,
-                self.sweep.lockouts(),
-            )
-            .map_err(|e| e.to_string())?;
-        let window = &self.plan.windows()[visit.window];
-        let mut receiver = self
-            .plan
-            .receiver(visit.window, self.config)
-            .map_err(|e| e.to_string())?;
-        if self.identify_ctcss {
-            receiver.enable_ctcss_tap();
-        }
+        let receiver = self.receiver(state, visit)?;
         state.bufs.audio.clear();
         state
             .bufs
             .audio
             .reserve(receiver.max_frames_per_read(state.bufs.iq.len()));
-        self.output.check()?;
+        self.output.check().map_err(Refusal::of(CLIENT_GONE))?;
+        let window = &self.plan.windows()[visit.window];
         let center = window.center_hz as f64;
         let marker = match current {
             Some(marker) if center.to_bits() == state.center_freq.to_bits() => marker,
-            _ => super::confirm_stream(state, tx, center, true).map_err(|e| e.to_string())?,
+            _ => super::confirm_stream(state, tx, center, true).map_err(|e| {
+                let reason = self.log.hop_failed(state, window.center_hz);
+                Refusal::of(reason)(e)
+            })?,
         };
-        if geometry(state).map_err(|e| e.to_string())? != self.geometry {
-            return Err("Receiver changed during Range Search tune".into());
+        let changed = Refusal::of(log::RECEIVER_CHANGED);
+        if geometry(state).map_err(|e| changed(e.to_string()))? != self.geometry {
+            return Err(changed("Receiver changed during Range Search tune".into()));
         }
         self.settling = Some(receiver);
-        self.output.window(
-            visit,
-            window,
-            self.plan.windows().len(),
-            state.frontend.effective_sample_rate(),
-        )?;
+        self.output
+            .window(
+                visit,
+                window,
+                self.plan.windows().len(),
+                state.frontend.effective_sample_rate(),
+            )
+            .map_err(Refusal::of(RECEIVE_FAILED))?;
+        self.log_arrived();
         Ok(marker)
     }
 
@@ -275,6 +194,7 @@ impl Search {
         tx: &Tx,
         input: &[sdr_types::Complex],
     ) -> Result<Option<Continuity>, String> {
+        self.log.tick(state);
         self.output.check()?;
         let visit = self.sweep.status().visit;
         if let Some(receiver) = self.settling.take() {
@@ -288,6 +208,7 @@ impl Search {
             .sweep
             .push(visit, input, |update, block| {
                 if result.is_ok() {
+                    self.log.heard(state, update, &block, &self.output);
                     result = self.output.route(state, update.status, &block);
                 }
             })
@@ -297,7 +218,9 @@ impl Search {
             audio::play(state, tx, state.bufs.audio.len());
         }
         if status.phase == Phase::Tuning {
-            return self.enter(state, tx, None).map(Some);
+            self.log.hop(state);
+            let entered = self.enter(state, tx, None);
+            return entered.map(Some).map_err(|e| self.log.fail(e));
         }
         Ok(None)
     }
@@ -315,6 +238,26 @@ impl Search {
         }
     }
 
+    /// Plan the windows without what is locked out.
+    fn replan(&mut self, state: &DspState, visit: Visit) -> Result<(), String> {
+        let lockouts = self.sweep.lockouts().clone();
+        self.plan = RangePlan::new(self.grid, self.geometry, &lockouts, self.center())
+            .map_err(|e| e.to_string())?;
+        let bands = state
+            .source
+            .as_ref()
+            .ok_or("Receiver unavailable")?
+            .tuner_bands();
+        crate::messages::validate_bands(bands, &self.plan).map_err(|e| e.to_string())?;
+        self.sweep
+            .replan(
+                visit,
+                self.plan.windows().iter().map(SearchWindow::channels_hz),
+                &lockouts,
+            )
+            .map_err(|e| e.to_string())
+    }
+
     fn control(
         &mut self,
         state: &mut DspState,
@@ -323,7 +266,9 @@ impl Search {
         marker: &mut Continuity,
         settle: &mut usize,
     ) -> Result<(), String> {
-        let Some(update) = self.sweep.command(command) else {
+        let update = self.sweep.command(command);
+        self.log_command(command, update);
+        let Some(update) = update else {
             return Ok(());
         };
         if update.retired.is_some() {
@@ -337,23 +282,11 @@ impl Search {
         }
         match status.phase {
             Phase::NeedsPlan => {
-                let lockouts = self.sweep.lockouts().clone();
-                self.plan = RangePlan::new(self.grid, self.geometry, &lockouts, self.center())
-                    .map_err(|e| e.to_string())?;
-                let bands = state
-                    .source
-                    .as_ref()
-                    .ok_or("Receiver unavailable")?
-                    .tuner_bands();
-                crate::messages::validate_bands(bands, &self.plan).map_err(|e| e.to_string())?;
-                self.sweep
-                    .replan(
-                        status.visit,
-                        self.plan.windows().iter().map(SearchWindow::channels_hz),
-                        &lockouts,
-                    )
-                    .map_err(|e| e.to_string())?;
-                *marker = self.enter(state, tx, Some(*marker))?;
+                let replanned = self.replan(state, status.visit);
+                replanned.map_err(|e| self.log.fail(Refusal::of(PLAN_REJECTED)(e)))?;
+                self.log_replanned(state);
+                let entered = self.enter(state, tx, Some(*marker));
+                *marker = entered.map_err(|e| self.log.fail(e))?;
                 *settle = super::settle_samples(state.frontend.effective_sample_rate());
             }
             Phase::Empty | Phase::Stopped => (),
@@ -378,19 +311,23 @@ pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, comman
         &mut session.continuity,
         &mut session.settle,
     );
-    let terminal = matches!(search.sweep.status().phase, Phase::Stopped | Phase::Empty);
+    let terminal = match search.sweep.status().phase {
+        Phase::Stopped => Some(SWITCHED_OFF),
+        Phase::Empty => Some(ChangeReason::LockedOut.name()),
+        _ => None,
+    };
     state.scan.cluster = Some(session);
     if let Err(error) = result {
-        let _ = super::finish(state, tx, ClusterEvent::Failed(error), log::RECEIVE_FAILED);
-    } else if terminal {
-        let _ = super::stop(state, tx, SWITCHED_OFF);
+        let _ = super::finish(state, tx, ClusterEvent::Failed(error), RECEIVE_FAILED);
+    } else if let Some(reason) = terminal {
+        let _ = super::stop(state, tx, reason);
     }
 }
 
 pub(in crate::controller) fn range_lost(state: &mut DspState, tx: &Tx) {
     if super::range_active(state) {
         let event = ClusterEvent::Failed(RECEIVER_LOST.into());
-        super::abandon(state, tx, event, log::RECEIVE_FAILED);
+        super::abandon(state, tx, event, SOURCE_STOPPED);
     }
 }
 
@@ -412,15 +349,12 @@ pub(in crate::controller) fn ready_to_read(state: &mut DspState, tx: &Tx) -> boo
         }
     });
     if let Err(message) = result {
+        let mut reason = log::RECEIVER_CHANGED;
         if search.output.check().is_err() {
             let _ = tx.send(DspToUi::Error(message.clone()));
+            reason = CLIENT_GONE;
         }
-        let _ = super::finish(
-            state,
-            tx,
-            ClusterEvent::Failed(message),
-            log::RECEIVE_FAILED,
-        );
+        let _ = super::finish(state, tx, ClusterEvent::Failed(message), reason);
         return false;
     }
     true

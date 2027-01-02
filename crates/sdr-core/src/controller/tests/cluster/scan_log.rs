@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 mod ends;
 mod limits;
 mod restarts;
+mod search;
 
 /// The distance between two windows.
 const STEP: i32 = 1_000_000;
