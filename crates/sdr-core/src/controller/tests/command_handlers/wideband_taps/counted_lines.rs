@@ -100,6 +100,26 @@ fn a_pass_that_ends_unseen_is_not_taken_from_the_next_one() {
     assert_eq!(line.field("lines"), Some("3"));
 }
 
+/// The counts of a decoder that began in the middle of a period do not claim
+/// the time of the one before it.
+#[test]
+fn a_decoder_that_begins_again_is_timed_from_there() {
+    const BEFORE: Duration = Duration::from_secs(2);
+    let (mut state, tx, _rx) = logging();
+    wait(BEFORE);
+    let end = lines(DECODER, || {
+        handle_command(&mut state, &tx, UiToDsp::ResetImagingDecoders);
+    });
+    assert!(end.is_empty(), "{end:?}");
+    state.wefax.lines += 4;
+    wait(HEALTH_SUMMARY_INTERVAL.saturating_sub(BEFORE));
+    let line = only(lines(DECODER, || read_block(&mut state, &tx)));
+    assert_fields(&line, &[("period_ms", Some("3000")), ("lines", Some("4"))]);
+    state.wefax.lines += 4;
+    let line = only(period(&mut state, &tx, DECODER));
+    assert_eq!(line.field("period_ms"), Some("5000"));
+}
+
 /// Nothing was seen of what a decoder counted before the log was on.
 #[test]
 fn an_end_before_the_first_block_has_no_summary() {

@@ -23,7 +23,8 @@
 //!   - `wefax`: `lines` and `charts`.
 //! - `WEFAX decoder state changed` and `WEFAX signal`, as soon as they do.
 //!
-//! `period_ms` is how long the counts took. `reason` is there only in a last
+//! `period_ms` is how long the counts took, from the last summaries or from
+//! the end of the decoder before this one. `reason` is there only in a last
 //! summary:
 //!
 //! - `source_stopped`, `source_switch`: the receiver stopped, or gave way to
@@ -87,6 +88,8 @@ pub(super) struct Log {
     /// The start of the period. `None` before the first block that is logged.
     since: Option<Instant>,
     told: Totals,
+    /// When each part last ended, in the order of [`Part`].
+    ended: [Option<Instant>; ALL.len()],
 }
 
 impl Log {
@@ -101,6 +104,7 @@ impl Log {
                 sstv: [0; 6],
                 wefax: [0; 2],
             },
+            ended: [None; ALL.len()],
         }
     }
 
@@ -112,10 +116,14 @@ impl Log {
         now: Instant,
         reason: Option<&'static str>,
     ) {
+        let ended = &mut self.ended[part as usize];
         let period = Period {
-            ms: self.since.map_or(0, |since| millis(now, since)),
+            ms: self.since.max(*ended).map_or(0, |since| millis(now, since)),
             reason,
         };
+        if reason.is_some() {
+            *ended = Some(now);
+        }
         let told = &mut self.told;
         match part {
             Part::Acars => untold(&mut told.acars, totals.acars, |new| period.acars(new)),
