@@ -6,24 +6,42 @@ use super::{
     Selection, SelectionError,
 };
 use crate::ScannerChannel;
-use sdr_dsp::channel::RxVfo;
+use crate::quiet_levels::QuietLevels;
 use sdr_dsp::tone_detect::CTCSS_DEFAULT_THRESHOLD;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
-use sdr_radio::{DeemphasisMode, RadioError, RadioModule, af_chain::CtcssMode};
-use sdr_types::{Complex, DemodMode, DspError, Stereo};
+use sdr_radio::{DeemphasisMode, RadioError};
+use sdr_types::{Complex, DspError, Stereo};
 use std::sync::Arc;
 
+mod clock;
+mod levels;
 mod onset;
+mod path;
+use clock::AudioClock;
+use levels::Levels;
 use onset::{Decision, PreRoll};
+use path::{Path, output_len};
 
 const AUDIO_RATE: f64 = sdr_dsp::tone_detect::CTCSS_SAMPLE_RATE_HZ as f64;
-const RESAMPLER_MARGIN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClusterSquelch {
     Disabled,
     Manual(f32),
-    Auto,
+    Auto(AutoStart),
+}
+
+/// What auto-squelch starts from on a channel that has just been found, which
+/// is while a call is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoStart {
+    /// It settles on what it hears. For a receiver that controls its gain by
+    /// itself: a level from before is of another gain. Range Search does so in
+    /// either case.
+    Settle,
+    /// It knows how loud the channel was before the call, as the detector
+    /// measured it. Until that is known, it settles.
+    Remember,
 }
 
 /// Immutable receive settings for a single scan snapshot. Voice overrides
@@ -102,6 +120,8 @@ pub struct ClusterReceiver {
     center_hz: u64,
     current: Selection,
     path: Option<Path>,
+    /// Only if auto-squelch is to start with them.
+    levels: Option<Levels>,
     input: Vec<Complex>,
     audio: Vec<Stereo>,
     clock: AudioClock,
@@ -114,6 +134,10 @@ pub struct ClusterReceiver {
 impl ClusterReceiver {
     /// Use a confirmed center and effective sample rate. Discard this
     /// receiver on a geometry, profile or membership change.
+    ///
+    /// It has no levels from before: those belong to a scan of several
+    /// windows, [`ClusterRotation`](super::ClusterRotation). So
+    /// auto-squelch settles here, also with [`AutoStart::Remember`].
     pub fn new(
         channels: &[ScannerChannel],
         window: &ScanCluster,
@@ -172,6 +196,7 @@ impl ClusterReceiver {
             center_hz,
             current: Selection::default(),
             path: Some(path),
+            levels: None,
             input,
             audio: vec![Stereo::default(); frames],
             clock: AudioClock {
@@ -183,6 +208,16 @@ impl ClusterReceiver {
             capture_tones: false,
             changes: Changes::new_const(),
         })
+    }
+
+    /// Learn how loud the channels of this window are in `table`, which the
+    /// scan carries from window to window.
+    pub(super) fn set_levels(&mut self, table: QuietLevels) {
+        self.levels = Some(Levels::new(table, &self.channels, &self.detector));
+    }
+
+    pub(super) fn take_levels(&mut self) -> Option<QuietLevels> {
+        self.levels.take().map(Levels::into_table)
     }
 
     // A read can finish a partially filled interval with its first
@@ -294,8 +329,8 @@ impl ClusterReceiver {
     }
 
     /// Process any number of intervals from a contiguous, settled stream.
-    /// During a fresh manual-squelch probe up to three intervals can
-    /// be deferred. They are released together on confirmation, or as
+    /// During a fresh probe with a squelch that knows its level, up to three
+    /// intervals can be deferred. They are released together on confirmation, or as
     /// silence on rejection. A closing interval always remains muted.
     /// On error the receiver is reset. Discard any earlier queued output
     /// at a stream boundary before accepting a new generation.
@@ -358,12 +393,7 @@ impl ClusterReceiver {
                 gates = Some(GateReport::from_radio(path.index, &path.radio));
             }
         }
-        let mut frame = None;
-        self.detector.push(&self.input, |end, activity| {
-            frame = Some((end, self.selector.update(end, activity, gates)));
-        })?;
-        let (end_sample, selection) = frame.ok_or(SelectionError::StaleFrame)?;
-        let selection = selection?;
+        let (end_sample, selection) = self.look(gates)?;
         let decision = self.onset.check(&self.detector, &mut self.selector, gates);
         let confirmed = decision.confirmed();
         self.note_changes(gates.is_some());
@@ -395,6 +425,19 @@ impl ClusterReceiver {
         }))
     }
 
+    /// Give the interval to the detector, and take its channels from there.
+    fn look(&mut self, gates: Option<GateReport>) -> Result<(u64, Selection), ReceiveError> {
+        let mut frame = None;
+        self.detector.push(&self.input, |end, activity| {
+            frame = Some((end, self.selector.update(end, activity, gates)));
+        })?;
+        if let Some(levels) = &mut self.levels {
+            levels.observe(&self.detector);
+        }
+        let (end_sample, selection) = frame.ok_or(SelectionError::StaleFrame)?;
+        Ok((end_sample, selection?))
+    }
+
     /// Call before the path changes: the squelch is still that of the
     /// channel that a change is about, if the path had samples of it.
     fn note_changes(&mut self, processed: bool) {
@@ -407,6 +450,7 @@ impl ClusterReceiver {
                 reason: change.reason,
                 was_heard: change.was_heard,
                 gate: path.map(|path| path.radio.if_chain().squelch_diagnostic()),
+                remembered: path.is_some_and(|path| path.remembered),
             };
             // For the log alone, so one too many is not an error.
             let _ = self.changes.try_push(change);
@@ -421,144 +465,37 @@ impl ClusterReceiver {
     }
 
     fn select_path(&mut self, selection: Selection) -> Result<(), ReceiveError> {
-        if self.current.selected.is_none()
-            && let Some(index) = selection.selected
-            && matches!(self.config.squelch, ClusterSquelch::Manual(_))
-        {
-            self.onset.start(&self.detector, index);
+        if selection.selected != self.current.selected {
+            self.change_path(selection.selected)?;
         }
-        if selection.selected != self.current.selected
-            && self.path.as_ref().map(|p| p.index) != selection.selected
+        if self.current.selected.is_none()
+            && let Some(path) = &self.path
+            && selection.selected.is_some()
+            // A squelch that has to settle first cannot confirm an onset.
+            && path.radio.if_chain().squelch_ready()
         {
-            self.path = selection
-                .selected
-                .map(|index| {
-                    Path::new(
-                        index,
-                        &self.channels[index],
-                        self.center_hz,
-                        &self.detector,
-                        self.config,
-                    )
-                })
-                .transpose()?;
-            if self.capture_tones {
-                self.enable_ctcss_tap();
-            }
+            self.onset.start(&self.detector, path.index);
         }
         self.current = selection;
         Ok(())
     }
-}
 
-// Advance once per released interval, including rejected pre-roll.
-// Deferred intervals always span one full detector stride.
-struct AudioClock {
-    phase: f64,
-    rate: f64,
-    frames: usize,
-}
-
-impl AudioClock {
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    fn advance(&mut self, pairs: usize, audible_frames: Option<usize>) -> usize {
-        self.phase += pairs as f64 * AUDIO_RATE;
-        // An IF decimator can defer a sample across a block boundary.
-        // Count actual PCM during a call and reconcile any remainder in
-        // silence, even if a handoff discards that decimator's history.
-        let frames = audible_frames.unwrap_or_else(|| {
-            let due = (self.phase / self.rate).floor() as usize;
-            due.min(self.frames)
-        });
-        self.phase -= frames as f64 * self.rate;
-        frames
-    }
-}
-
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
-fn output_len(n: usize, out_rate: f64, in_rate: f64) -> usize {
-    (n as f64 * out_rate / in_rate).ceil() as usize + RESAMPLER_MARGIN
-}
-
-struct Path {
-    index: usize,
-    vfo: RxVfo,
-    radio: RadioModule,
-    baseband: Vec<Complex>,
-}
-
-impl Path {
-    fn new(
-        index: usize,
-        ch: &ScannerChannel,
-        center_hz: u64,
-        detector: &ClusterDetector,
-        config: ClusterConfig,
-    ) -> Result<Self, ReceiveError> {
-        // Subtract before conversion for RF precision.
-        let delta = i128::from(ch.frequency_hz()) - i128::from(center_hz);
-        let offset =
-            i32::try_from(delta).map_err(|_| DetectorError::UnsupportedChannel { index })?;
-        let mut radio = RadioModule::new(AUDIO_RATE)?;
-        radio.set_mode(DemodMode::Nfm)?;
-        let rate = detector.sample_rate_hz;
-        let if_rate = radio.demod_config().if_sample_rate;
-        radio.set_input_sample_rate(if_rate)?;
-        radio.set_bandwidth(ch.bandwidth);
-        match config.squelch {
-            ClusterSquelch::Disabled => radio.set_squelch_enabled(false),
-            ClusterSquelch::Manual(level) => {
-                radio.set_squelch(level);
-                radio.set_squelch_enabled(true);
+    fn change_path(&mut self, selected: Option<usize>) -> Result<(), ReceiveError> {
+        if let (Some(path), Some(levels)) = (&mut self.path, &mut self.levels) {
+            path.end_visit(&mut levels.table);
+        }
+        // The untouched first path can be the one that is wanted.
+        if self.path.as_ref().map(|p| p.index) != selected {
+            let (center, config) = (self.center_hz, self.config);
+            let new = |i: usize| Path::new(i, &self.channels[i], center, &self.detector, config);
+            self.path = selected.map(new).transpose()?;
+            if self.capture_tones {
+                self.enable_ctcss_tap();
             }
-            ClusterSquelch::Auto => radio.set_auto_squelch_enabled(true),
         }
-        radio.set_software_agc_enabled(config.software_agc);
-        radio.set_high_pass_enabled(config.high_pass);
-        radio.set_deemp_mode(config.deemphasis)?;
-        if let Some(hz) = config.notch_hz {
-            radio.set_notch_frequency(hz);
-            radio.set_notch_enabled(true);
+        if let (Some(path), Some(levels)) = (&mut self.path, &self.levels) {
+            path.begin_visit(&levels.table);
         }
-        radio.set_ctcss_threshold(config.ctcss_threshold)?;
-        radio.set_ctcss_mode(ch.ctcss.unwrap_or(CtcssMode::Off))?;
-        radio.set_voice_squelch_mode(ch.voice_squelch.unwrap_or(config.device_voice))?;
-        Ok(Self {
-            index,
-            vfo: RxVfo::new(rate, if_rate, ch.bandwidth, f64::from(offset))?,
-            radio,
-            baseband: vec![Complex::default(); output_len(detector.stride, if_rate, rate)],
-        })
-    }
-
-    #[allow(clippy::cast_precision_loss, reason = "one bounded NFM IF interval")]
-    fn process(
-        &mut self,
-        iq: &[Complex],
-        audio: &mut [Stereo],
-    ) -> Result<(usize, f32), ReceiveError> {
-        let n = self.vfo.process(iq, &mut self.baseband)?;
-        if n == 0 {
-            return Ok((0, 0.0));
-        }
-        let power = self.baseband[..n]
-            .iter()
-            .map(|s| s.re.mul_add(s.re, s.im * s.im))
-            .sum::<f32>()
-            / n as f32;
-        let count = self.radio.process(&self.baseband[..n], audio)?;
-        let gate = self.radio.if_chain();
-        if gate.squelch_ready() && !gate.squelch_open() {
-            self.radio.af_chain_mut().reset_squelch_history();
-        }
-        Ok((count, power))
+        Ok(())
     }
 }

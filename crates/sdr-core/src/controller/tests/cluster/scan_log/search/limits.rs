@@ -95,7 +95,7 @@ fn an_hour_of_a_fast_search_stays_under_its_size() {
     const MS_PER_HOUR: usize = 3_600_000;
     const SECONDS_PER_HOUR: usize = 3_600;
     const FINDS_PER_SECOND: usize = 2;
-    const MOST: usize = 12_500_000;
+    const MOST: usize = 12_600_000;
     let settings = RangeSettings {
         dwell_ms: sdr_scanner::DWELL_MIN_MS,
         ..wide()

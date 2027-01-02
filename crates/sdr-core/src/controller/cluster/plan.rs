@@ -1,12 +1,21 @@
 //! Build a complete plan against the live source before touching hardware.
 use super::{ClusterSpeech, ClusterWindowRequest, DspState, SourceType, StopReason, audio};
-use sdr_scanner::cluster::{ClusterConfig, ClusterLimits, ClusterRotation, ClusterSquelch};
+use crate::controller::scanner::quiet_levels::has_agc;
+use sdr_scanner::cluster::{
+    AutoStart, ClusterConfig, ClusterLimits, ClusterRotation, ClusterSquelch,
+};
 use std::ops::RangeInclusive;
 
 pub(super) fn profile(state: &DspState, priority_interruption: bool) -> ClusterConfig {
     let radio = &state.radio;
     let squelch = if radio.auto_squelch_preference() {
-        ClusterSquelch::Auto
+        // Any change of the gain or of another setting that scales the signal
+        // ends the scan, and the levels with it.
+        ClusterSquelch::Auto(if has_agc(state) {
+            AutoStart::Settle
+        } else {
+            AutoStart::Remember
+        })
     } else if radio.squelch_preference() {
         ClusterSquelch::Manual(radio.if_chain().squelch_level())
     } else {
@@ -238,8 +247,8 @@ mod tests {
     fn a_cluster_plan_made_in_a_mode_without_squelch_carries_the_users_squelch() {
         for (manual, auto, expected) in [
             (true, false, ClusterSquelch::Manual(USER_LEVEL_DB)),
-            (false, true, ClusterSquelch::Auto),
-            (true, true, ClusterSquelch::Auto),
+            (false, true, ClusterSquelch::Auto(AutoStart::Remember)),
+            (true, true, ClusterSquelch::Auto(AutoStart::Remember)),
             (false, false, ClusterSquelch::Disabled),
         ] {
             let (tx, _rx) = std::sync::mpsc::channel();

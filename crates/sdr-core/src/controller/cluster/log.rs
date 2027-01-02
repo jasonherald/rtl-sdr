@@ -53,6 +53,10 @@
 //! - `measured_db`, `threshold_db` and `noise_floor_db` are those of the
 //!   channel in the line, from the block that made the change. They are not
 //!   there if the block had no samples of that channel yet.
+//! - `squelch` is there when a channel is confirmed with auto-squelch. It is
+//!   `remembered` if it started with the quiet level from before the call, as
+//!   the spectrum of the window had it, and `settled` if it had to take the
+//!   level from the call itself.
 //! - `suppressed` is as for the sequential scanner. In a `scan started` it
 //!   is the number of edits without lines.
 
@@ -354,19 +358,26 @@ pub(super) fn squelch_name(squelch: ClusterSquelch) -> &'static str {
     match squelch {
         ClusterSquelch::Disabled => "off",
         ClusterSquelch::Manual(_) => "manual",
-        ClusterSquelch::Auto => "auto",
+        ClusterSquelch::Auto(_) => "auto",
     }
 }
 
 fn write_state(scan: &'static str, change: &PathChange, suppressed: u64) {
     let levels = change.gate.as_ref().map(Channel::levels);
     let levels = levels.unwrap_or_default();
+    let auto = change.gate.as_ref().is_some_and(|gate| gate.auto_squelch);
+    let squelch = (auto && change.to == PathState::Listening).then_some(if change.remembered {
+        "remembered"
+    } else {
+        "settled"
+    });
     tracing::debug!(
         target: diag::SCAN,
         scan,
         freq_hz = change.freq_hz,
         state = change.to.name(),
         reason = change.reason.name(),
+        squelch,
         measured_db = levels.measured_db.map(hundredths),
         threshold_db = levels.threshold_db.map(hundredths),
         noise_floor_db = levels.noise_floor_db.map(hundredths),

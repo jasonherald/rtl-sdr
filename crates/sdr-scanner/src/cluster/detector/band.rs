@@ -115,6 +115,12 @@ impl Gate {
         }
         self.candidate
     }
+
+    /// Whether nothing but the background is in a look that [`Self::update`]
+    /// has just had. A call that is too weak for the gate can still pass.
+    fn is_quiet(&self, signal: f64) -> bool {
+        signal <= self.noise * HOLD_RATIO
+    }
 }
 
 /// RF geometry checked once before sizing the FFT or computing bin indices.
@@ -250,6 +256,8 @@ pub(super) struct Band {
     references: Vec<usize>,
     contrast: Option<Contrast>,
     gate: Gate,
+    /// The power between the edges in the last look, if it was quiet.
+    quiet_power: Option<f64>,
 }
 
 impl Band {
@@ -291,6 +299,7 @@ impl Band {
             references,
             contrast,
             gate: Gate::default(),
+            quiet_power: None,
         })
     }
 
@@ -304,8 +313,20 @@ impl Band {
         self.gate.candidate && self.gate.streak == 0
     }
 
+    pub(super) fn quiet_power(&self) -> Option<f64> {
+        self.quiet_power
+    }
+
+    /// Whether the passband has any of the bin `middle`, which is 0 Hz, in it.
+    pub(super) fn covers(&self, middle: usize) -> bool {
+        let within =
+            self.high.bin > middle || (self.high.bin == middle && self.high.fraction > 0.0);
+        self.low.bin <= middle && within
+    }
+
     pub(super) fn reset(&mut self) {
         self.gate = Gate::default();
+        self.quiet_power = None;
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -335,7 +356,9 @@ impl Band {
         let floor = (prefix[right] - prefix[left]) * MIN_REFERENCE_FRACTION
             + prefix[prefix.len() - 2] * 1e-13;
         let reference = (median / STRIP_BINS as f64).max(floor);
-        self.gate.update(signal, reference, localized)
+        let candidate = self.gate.update(signal, reference, localized);
+        self.quiet_power = self.gate.is_quiet(signal).then_some(high - low);
+        candidate
     }
 }
 
@@ -352,6 +375,22 @@ mod tests {
         assert!(!available(52_249).contains(&24));
         assert!(available(51_750).contains(&224));
         assert!(!available(51_749).contains(&224));
+    }
+
+    #[test]
+    fn a_passband_that_ends_at_0_hz_does_not_cover_it() {
+        const MIDDLE: usize = 512;
+        let covers = |low, high| {
+            let strips = [400, 408, 416, 424];
+            let band = Band::new(0, low, high, &strips, None).expect("local references");
+            band.covers(MIDDLE)
+        };
+        // 12.5 kHz at 250 Hz per bin: below 0 Hz, with a part of its bin,
+        // and above it.
+        assert!(!covers(462.0, 512.0));
+        assert!(covers(462.25, 512.25));
+        assert!(covers(512.0, 562.0));
+        assert!(!covers(513.0, 563.0));
     }
 
     #[test]

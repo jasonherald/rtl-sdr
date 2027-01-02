@@ -19,7 +19,9 @@ mod split;
 pub use change::{PathChange, PathState};
 pub use detector::{ChannelActivity, ClusterDetector, DetectorError};
 pub use geometry::panel_geometry;
-pub use receiver::{ClusterBlock, ClusterConfig, ClusterReceiver, ClusterSquelch, ReceiveError};
+pub use receiver::{
+    AutoStart, ClusterBlock, ClusterConfig, ClusterReceiver, ClusterSquelch, ReceiveError,
+};
 pub use rotation::{ClusterRotation, RotationError};
 pub use selection::{ClusterSelector, GateReport, Selection, SelectionError};
 

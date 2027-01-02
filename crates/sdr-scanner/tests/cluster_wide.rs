@@ -11,7 +11,7 @@ mod signal;
 use common::{CENTER, channel};
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_scanner::cluster::{
-    ClusterConfig, ClusterDetector, ClusterReceiver, ClusterSquelch, ScanCluster,
+    AutoStart, ClusterConfig, ClusterDetector, ClusterReceiver, ClusterSquelch, ScanCluster,
 };
 use sdr_types::{Complex, Stereo};
 use std::f64::consts::TAU;
@@ -173,7 +173,10 @@ fn a_channel_has_the_same_level_and_sound_in_a_narrow_and_a_wide_window() {
         (offset, iq)
     };
     let (near, edges) = (call(NEAR).1, [EDGE, -EDGE].map(call));
-    for squelch in [ClusterSquelch::Manual(-40.0), ClusterSquelch::Auto] {
+    for squelch in [
+        ClusterSquelch::Manual(-40.0),
+        ClusterSquelch::Auto(AutoStart::Settle),
+    ] {
         let narrow = hear(&near, NARROW, NEAR, squelch).expect("audible in the narrow window");
         let wide = hear(&near, WIDE, NEAR, squelch).expect("audible in the wide window");
         assert_alike(&narrow, &wide);

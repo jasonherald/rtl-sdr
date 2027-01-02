@@ -31,10 +31,41 @@ const SILENCE_DB: f32 = -130.0;
 pub struct ChannelLevel {
     quiet: QuietLevel,
     check: Check,
+    corrected: bool,
     background_rose: bool,
 }
 
 impl ChannelLevel {
+    /// Of a channel that is measured while no gate listens to it, before the
+    /// first reading. See [`Self::observe`].
+    #[must_use]
+    pub fn unknown() -> Self {
+        Self {
+            // So that the first check is a fall, and is taken at once.
+            quiet: QuietLevel::starting_from(f32::INFINITY),
+            check: Check::new(),
+            corrected: false,
+            background_rose: false,
+        }
+    }
+
+    /// Whether there were enough readings for a level.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        self.quiet.level_db().is_finite()
+    }
+
+    /// Learn from a reading of the quiet channel, by the same rules as the
+    /// gate. `level_db` has to be what [`PowerSquelch`] would measure: the
+    /// mean amplitude behind the channel's filter. The level is known after
+    /// three pieces of 40 ms.
+    pub fn observe(&mut self, level_db: f32, duration: Duration) {
+        if level_db > SILENCE_DB {
+            self.quiet.observe(level_db, duration);
+            self.check.catch_fall(&mut self.quiet, level_db, duration);
+        }
+    }
+
     /// A visit has to leave this much for the channel to teach anything. What
     /// is shorter is not kept for the next one.
     pub const SHORTEST_READING: Duration = PIECE;
@@ -42,6 +73,13 @@ impl ChannelLevel {
     #[must_use]
     pub fn level_db(&self) -> f32 {
         self.quiet.level_db()
+    }
+
+    /// Whether the gate was open by mistake in the last visit, and has given
+    /// the channel a new level.
+    #[must_use]
+    pub fn was_corrected(&self) -> bool {
+        self.corrected
     }
 
     /// Whether the last visit found the gate open on the background alone.
@@ -74,6 +112,17 @@ impl Check {
         }
     }
 
+    /// Compare the level with a reading that has just entered it. A fall is
+    /// taken at once, since a level that is too high mutes calls. A rise has
+    /// to wait for the tracker: it can be a weak call.
+    fn catch_fall(&mut self, quiet: &mut QuietLevel, level_db: f32, duration: Duration) {
+        self.observe(level_db, duration, |typical_db| {
+            if typical_db < quiet.level_db() - FALL_DB {
+                quiet.take_early(typical_db);
+            }
+        });
+    }
+
     /// Passes the typical level after each piece to `finished`.
     fn observe(&mut self, level_db: f32, duration: Duration, mut finished: impl FnMut(f32)) {
         let Self {
@@ -96,6 +145,7 @@ pub(super) struct Visit {
     /// How much is still to come of what can be from the channel before.
     stale: Duration,
     check: Check,
+    corrected: bool,
     background_rose: bool,
 }
 
@@ -104,6 +154,7 @@ impl Visit {
         Self {
             stale,
             check: known.map_or_else(Check::new, |known| known.check.clone()),
+            corrected: false,
             background_rose: false,
         }
     }
@@ -111,6 +162,7 @@ impl Visit {
     /// The gate was open by mistake and has a new level: `background_rose`,
     /// unless it was a carrier. What was heard before is not a fall from it.
     pub(super) fn corrected(&mut self, background_rose: bool) {
+        self.corrected = true;
         self.background_rose |= background_rose;
         self.check = Check::new();
     }
@@ -123,15 +175,9 @@ impl Visit {
         !stale && level_db > SILENCE_DB
     }
 
-    /// Compare the level with a reading that has just entered it. A fall is
-    /// taken at once, since a level that is too high mutes calls. A rise has
-    /// to wait for the tracker: it can be a weak call.
+    /// See [`Check::catch_fall`].
     pub(super) fn check(&mut self, quiet: &mut QuietLevel, level_db: f32, duration: Duration) {
-        self.check.observe(level_db, duration, |typical_db| {
-            if typical_db < quiet.level_db() - FALL_DB {
-                quiet.take_early(typical_db);
-            }
-        });
+        self.check.catch_fall(quiet, level_db, duration);
     }
 
     /// What to keep for the next visit.
@@ -141,6 +187,7 @@ impl Visit {
         (quiet.level_db() > SILENCE_DB).then_some(ChannelLevel {
             quiet,
             check: self.check,
+            corrected: self.corrected,
             background_rose: self.background_rose,
         })
     }
@@ -158,6 +205,7 @@ impl PowerSquelch {
     /// them.
     pub fn begin_visit(&mut self, known: Option<&ChannelLevel>, stale: Duration) {
         if self.auto_squelch {
+            let known = known.filter(|known| known.is_known());
             self.auto.begin_visit(known, stale);
             // Not the margin for a gate that a call has opened.
             self.open = false;

@@ -7,11 +7,16 @@ use crate::ScannerChannel;
 use sdr_dsp::fft::{FftEngine, RustFftEngine};
 use sdr_dsp::window;
 use sdr_types::{Complex, DspError};
+use std::time::Duration;
 
 mod band;
 use band::Band;
 
 const LOOKS_PER_SECOND: f64 = 100.0;
+
+/// The square of the mean amplitude of noise, as a part of its mean power. Its
+/// amplitude has a Rayleigh distribution.
+const MEAN_AMPLITUDE_OF_NOISE: f64 = std::f64::consts::FRAC_PI_4;
 
 /// Why this window needs replanning or a sequential fallback.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +53,10 @@ pub struct ClusterDetector {
     frame: Vec<Complex>,
     window: Vec<f32>,
     window_sum: f64,
+    /// Turns a sum of bins into the power of the samples in that band.
+    power_scale: f64,
+    /// The power of the constant part that the last look took away.
+    dc_power: f64,
     prefix: Vec<f64>,
     bands: Vec<Band>,
     // Selection consumes the same ordered membership and timing used
@@ -116,15 +125,18 @@ impl ClusterDetector {
             })
             .collect();
 
-        #[allow(clippy::cast_possible_truncation)]
         let window: Vec<_> = (0..len)
-            .map(|i| window::blackman_harris(f64::from(i), f64::from(len)) as f32)
+            .map(|i| single(window::blackman_harris(f64::from(i), f64::from(len))))
             .collect();
+        let window_power: f64 = window.iter().map(|&w| f64::from(w).powi(2)).sum();
+        let power_scale = 1.0 / (f64::from(len) * window_power);
         let len = len as usize;
         Ok(Self {
             fft: RustFftEngine::new(len)?,
             frame: vec![Complex::default(); len],
             window_sum: window.iter().copied().map(f64::from).sum(),
+            power_scale,
+            dc_power: 0.0,
             window,
             prefix: vec![0.0; len + 2],
             bands,
@@ -159,6 +171,31 @@ impl ClusterDetector {
 
     pub(super) fn sustained(&self, slot: usize) -> bool {
         self.bands[slot].sustained()
+    }
+
+    /// How loud the channel was in the last look, as [`PowerSquelch`] would
+    /// measure it behind a filter of the channel's width. None while there is
+    /// a call, or something else well above the spectrum beside it.
+    ///
+    /// The filter passes as much noise as an ideal one of that width, and the
+    /// bins are one. What differs is the measure: the squelch takes the mean
+    /// amplitude, which for noise is less than the root of the mean power.
+    ///
+    /// [`PowerSquelch`]: sdr_dsp::noise::PowerSquelch
+    pub(super) fn quiet_level_db(&self, slot: usize) -> Option<f32> {
+        let band = &self.bands[slot];
+        let mut power = band.quiet_power()? * self.power_scale;
+        if band.covers(self.frame.len() / 2) {
+            // The receive path still has it.
+            power += self.dc_power;
+        }
+        Some(single(10.0 * (power * MEAN_AMPLITUDE_OF_NOISE).log10()))
+    }
+
+    /// How much time one look stands for.
+    pub(super) fn look(&self) -> Duration {
+        let samples = f64::from(u32::try_from(self.stride).unwrap_or(u32::MAX));
+        Duration::try_from_secs_f64(samples / self.sample_rate_hz).unwrap_or_default()
     }
 
     /// The first FFT completes before the first full stride. This is
@@ -228,7 +265,7 @@ impl ClusterDetector {
     }
 
     fn analyze(&mut self) -> Result<(), DspError> {
-        remove_dc_and_window(&mut self.frame, &self.window, self.window_sum);
+        self.dc_power = remove_dc_and_window(&mut self.frame, &self.window, self.window_sum);
         self.fft.forward(&mut self.frame)?;
         // Signed RF order, with the Nyquist bin repeated at the right
         // edge so both edge passbands can include half of it.
@@ -256,20 +293,28 @@ impl ClusterDetector {
     }
 }
 
+/// Samples and levels need no more than single precision.
+#[allow(clippy::cast_possible_truncation)]
+fn single(value: f64) -> f32 {
+    value as f32
+}
+
 // Remove the weighted mean so a constant tuner spur cannot leak into
 // neighboring channels through the window. Preserve modulated sidebands.
-#[allow(clippy::cast_possible_truncation)]
-fn remove_dc_and_window(frame: &mut [Complex], window: &[f32], weight: f64) {
+// Returns the power of what it removed.
+fn remove_dc_and_window(frame: &mut [Complex], window: &[f32], weight: f64) -> f64 {
     let mut re = 0.0;
     let mut im = 0.0;
     for (sample, &w) in frame.iter().zip(window) {
         re += f64::from(sample.re) * f64::from(w);
         im += f64::from(sample.im) * f64::from(w);
     }
-    let dc = Complex::new((re / weight) as f32, (im / weight) as f32);
+    let (re, im) = (re / weight, im / weight);
+    let dc = Complex::new(single(re), single(im));
     for (sample, &w) in frame.iter_mut().zip(window) {
         *sample = (*sample - dc) * w;
     }
+    re * re + im * im
 }
 
 #[cfg(test)]

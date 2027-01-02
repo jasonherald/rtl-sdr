@@ -43,6 +43,13 @@ const MAX_PROBE_READS: usize = 40;
 /// Why an Airspy and an RTL-SDR refuse a tune, in the order of `receivers`.
 const HOP_CAUSES: [&str; 2] = ["147.000 MHz: endpoint stalled", "USB error: Pipe error"];
 
+/// Far below a call, and above what counts as no samples.
+const NOISE_PEAK: f32 = 1e-3;
+// A linear congruential generator, so that the noise is the same in each run.
+const NOISE_MULTIPLIER: u32 = 1_664_525;
+const NOISE_INCREMENT: u32 = 1_013_904_223;
+const I16_FULL_SCALE: f32 = 32_768.0;
+
 #[derive(Clone, Copy)]
 enum Input {
     Upper,
@@ -50,6 +57,7 @@ enum Input {
     Lower,
     Both,
     Quiet,
+    Noise,
     Gap,
     Disconnected,
     End,
@@ -73,6 +81,8 @@ struct LocalReceiver {
     confirm: Option<mpsc::Receiver<()>>,
     bands: &'static [std::ops::RangeInclusive<u32>],
     signal: Vec<Complex>,
+    /// The state of the generator for `Input::Noise`.
+    noise: u32,
     rates: [f64; 1],
     input: mpsc::Receiver<Input>,
     tunes: mpsc::Sender<f64>,
@@ -163,6 +173,15 @@ impl Source for LocalReceiver {
             Input::Disconnected => return Err(SourceError::NotRunning),
             Input::End => return Ok(ReadOutcome::EndOfStream),
             Input::Quiet => block.fill(Complex::default()),
+            Input::Noise => block.fill_with(|| {
+                let mut part = || {
+                    let next = self.noise.wrapping_mul(NOISE_MULTIPLIER);
+                    self.noise = next.wrapping_add(NOISE_INCREMENT);
+                    let [a, b, ..] = self.noise.to_be_bytes();
+                    f32::from(i16::from_be_bytes([a, b])) / I16_FULL_SCALE * NOISE_PEAK
+                };
+                Complex::new(part(), part())
+            }),
             Input::Upper | Input::Gap => block.copy_from_slice(&self.signal),
             Input::Both => {
                 for (dst, src) in block.iter_mut().zip(&self.signal) {
@@ -249,6 +268,7 @@ impl Rig {
             confirm: None,
             bands: &[TUNER_BAND],
             signal: upper_iq(),
+            noise: 1,
             rates: [f64::from(RATE)],
             input: rx,
             tunes: log,

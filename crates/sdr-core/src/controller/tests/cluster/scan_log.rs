@@ -12,6 +12,7 @@ mod ends;
 mod limits;
 mod restarts;
 mod search;
+mod squelch_start;
 
 /// The distance between two windows.
 const STEP: i32 = 1_000_000;
