@@ -321,7 +321,7 @@ fn live_tune(
         }
         return Err(error.into());
     }
-    super::cluster::retire(state, super::scanner::log::LIVE_TUNE);
+    super::cluster::retire(state, dsp_tx, super::scanner::log::LIVE_TUNE);
     // Manual WEFAX can coexist with an already active scanner. Stop
     // its dwell timer before another hop can supersede the pass tune.
     if state.scan.scanner.is_enabled() {

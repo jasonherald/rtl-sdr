@@ -147,7 +147,7 @@ fn read_block(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Iq
         }
         Ok(ReadOutcome::EndOfStream) => {
             tracing::info!("source reached EOF");
-            cluster::range_lost(state);
+            cluster::range_lost(state, dsp_tx);
             stop_source(state, dsp_tx);
             None
         }
@@ -225,7 +225,7 @@ fn read_failed(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, e: &sdr_typ
         return;
     }
     tracing::error!("fatal source error: {e}");
-    cluster::range_lost(state);
+    cluster::range_lost(state, dsp_tx);
     if !bias::report_if_lost(state, dsp_tx, e) {
         let message = format!("Source error: {}", e.cause());
         let _ = dsp_tx.send(if state.source_type == SourceType::Airspy {

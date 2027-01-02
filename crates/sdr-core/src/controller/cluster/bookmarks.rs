@@ -155,12 +155,13 @@ fn try_start(
 ) -> Result<(), StartError> {
     let center = state.center_freq as u64;
     super::check_source(state, source_id, center)?;
-    let (range, guard) = sdr_scanner::cluster::panel_geometry(
+    let (range, panel_guard) = sdr_scanner::cluster::panel_geometry(
         state.converter_offset_hz,
         state.sample_rate,
         0..=u32::MAX,
     )
     .ok_or(StartError::Converter)?;
+    let guard = super::even_span::guard_hz(state.source_type, state.sample_rate, panel_guard);
     let channels: Vec<_> = state
         .scan
         .channels

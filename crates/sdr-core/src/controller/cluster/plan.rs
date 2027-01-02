@@ -204,11 +204,14 @@ pub(super) fn prepare(
         Some(range) => legal_centers(state.converter_offset_hz, range)?,
         None => center_hz..=center_hz,
     };
-    let rate = state.frontend.effective_sample_rate();
+    // Not the front end's rate, which has the decimation of the manual mode.
+    // The scan works without one (see `full_rate`).
+    let rate = state.sample_rate;
+    let capture_rate_hz = rate.floor() as u32;
     let limits = ClusterLimits {
-        capture_rate_hz: state.sample_rate.floor() as u32,
+        capture_rate_hz,
         edge_guard_hz,
-        vfo_span_hz: rate.floor() as u32,
+        vfo_span_hz: capture_rate_hz,
         min_center_hz: *centers.start(),
         max_center_hz: *centers.end(),
     };

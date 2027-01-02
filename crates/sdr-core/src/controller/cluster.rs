@@ -10,6 +10,8 @@ use std::ops::RangeInclusive;
 
 mod bookmarks;
 mod continuity;
+mod even_span;
+mod full_rate;
 mod log;
 mod plan;
 mod range;
@@ -18,6 +20,7 @@ use bookmarks::Subscriber;
 pub(super) use bookmarks::start_bookmarks;
 pub(super) use continuity::accept_read;
 use continuity::{Continuity, confirm_stream};
+use full_rate::Parked;
 use log::Log;
 pub(super) use log::{ENABLED, Restart};
 use plan::{check_source, prepare};
@@ -27,6 +30,7 @@ use visits::Bookmarks;
 pub(super) struct Session {
     scan: Scan,
     home: f64,
+    parked: Parked,
     settle: usize,
     continuity: Continuity,
 }
@@ -122,8 +126,10 @@ fn begin(
 ) {
     let home = state.center_freq;
     let mut log = Log::new(state);
-    let (continuity, visit) = match enter(state, tx, &rotation) {
-        Ok(info) => info,
+    let entered = enter(state, tx, &rotation)
+        .and_then(|info| full_rate::take(state, tx).map(|parked| (info, parked)));
+    let ((continuity, visit), parked) = match entered {
+        Ok(entered) => entered,
         Err(error) => {
             log.hop_failed(state, &rotation);
             let reason = restore(state, tx, home).err().unwrap_or(error);
@@ -141,19 +147,19 @@ fn begin(
     };
     if events.send(started).is_err() || (announce && events.send(visit).is_err()) {
         log.client_gone_at_start(state);
+        full_rate::give_back(state, tx, parked);
         let _ = restore(state, tx, home);
         reset_manual_path(state);
         return;
     }
     log.started(state, &rotation, events.is_panel(), reason);
     state.bufs.audio.clear();
-    state
-        .bufs
-        .audio
-        .reserve(rotation.max_frames_per_read(state.bufs.iq.len()));
+    let frames = rotation.max_frames_per_read(state.bufs.iq.len());
+    state.bufs.audio.reserve(frames);
     state.scan.cluster = Some(Session {
         scan: Scan::Bookmarks(Box::new(Bookmarks::new(rotation, events, speech, log))),
         home,
+        parked,
         settle: settle_samples(rate),
         continuity,
     });
@@ -167,13 +173,19 @@ fn handoff(state: &mut DspState, tx: &mpsc::Sender<DspToUi>) {
 
 // An outgoing source or a confirmed satellite takeover has no use for
 // another hardware write. Retain the manual center for the next Play.
-pub(super) fn retire(state: &mut DspState, reason: StopReason) {
-    abandon(state, ClusterEvent::Stopped, reason);
+pub(super) fn retire(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, reason: StopReason) {
+    abandon(state, tx, ClusterEvent::Stopped, reason);
 }
 
-fn abandon(state: &mut DspState, event: ClusterEvent, reason: StopReason) {
+fn abandon(
+    state: &mut DspState,
+    tx: &mpsc::Sender<DspToUi>,
+    event: ClusterEvent,
+    reason: StopReason,
+) {
     if let Some(mut session) = state.scan.cluster.take() {
         session.log_stop(state, reason);
+        full_rate::give_back(state, tx, session.parked);
         state.center_freq = session.home;
         session.finish(state, event);
         reset_manual_path(state);
@@ -229,7 +241,7 @@ pub(super) fn interrupted(
             | SourceError::TuneRestoreFailed { .. }
     ) {
         bias::report_if_lost(state, tx, error);
-        abandon(state, event, log::LIVE_TUNE_FAILED);
+        abandon(state, tx, event, log::LIVE_TUNE_FAILED);
         return Ok(());
     }
     // A failed restore has a text of its own, so the reply keeps the cause
@@ -267,6 +279,7 @@ fn finish(
 ) -> Result<(), String> {
     if let Some(mut session) = state.scan.cluster.take() {
         session.log_stop(state, reason);
+        full_rate::give_back(state, tx, session.parked);
         let result = restore(state, tx, session.home);
         session.finish(
             state,
@@ -309,7 +322,7 @@ pub(super) fn manual_tune(
     state.scan.cluster = session;
     match result {
         Ok(_) => {
-            retire(state, log::TUNED);
+            retire(state, tx, log::TUNED);
             source::commit_center_tune(state, freq);
             Ok(())
         }

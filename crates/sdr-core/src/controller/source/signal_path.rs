@@ -135,9 +135,9 @@ pub(in crate::controller) fn rebuild_vfo_echoing(
 /// Tell the UI the effective rate (the source rate after the frontend's
 /// decimation) and the span the spectrum now covers. Call it after every
 /// change to the source rate or the frontend decimation, once the frontend
-/// is rebuilt, and after every start. A scanner hop to another mode is the
-/// one exception: it changes only the decimation, and reports only the
-/// rate.
+/// is rebuilt, and after every start. A scanner hop to another mode is an
+/// exception, and so are the start and the end of a cluster scan: they
+/// change only the decimation, and report only the rate.
 ///
 /// The FFT covers the raw source rate, and each frame is stamped with it.
 /// The UI drops every frame whose span differs from the last
@@ -176,8 +176,8 @@ pub(in crate::controller) fn auto_decimation_ratio(sample_rate: f64, if_rate: f6
 ///
 /// A ratio is a choice for one rate. At another rate it gives another
 /// effective rate, which can lie below the one the demodulator needs. So
-/// a decoder lock that puts back the ratio it saved does so only at the
-/// rate the ratio was chosen for (#1075).
+/// a decoder lock or a cluster scan that puts back the ratio it saved does
+/// so only at the rate the ratio was chosen for (#1075).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::controller) struct PriorDecimation {
     pub(in crate::controller) ratio: u32,

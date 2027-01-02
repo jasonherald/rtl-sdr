@@ -131,7 +131,7 @@ impl Planner {
                 indices,
                 center_hz,
                 self.geometry.effective_rate(),
-                self.span,
+                Some(self.span),
             ) {
                 Ok(()) => return Ok(Some(center_hz)),
                 Err(DetectorError::InsufficientReference { .. }) => (),

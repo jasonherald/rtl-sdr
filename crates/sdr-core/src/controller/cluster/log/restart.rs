@@ -57,6 +57,7 @@ struct Scan {
     channels: usize,
     locked_out: usize,
     windows: usize,
+    span_hz: u32,
     mode: &'static str,
 }
 
@@ -70,6 +71,7 @@ impl Scan {
             channels: rotation.channels() + locked_out,
             locked_out,
             windows: rotation.visit().1,
+            span_hz: rotation.span_hz(),
             mode: match rotation.squelch() {
                 ClusterSquelch::Disabled => "off",
                 ClusterSquelch::Manual(_) => "manual",
@@ -86,6 +88,7 @@ impl Scan {
             channels = self.channels,
             locked_out = self.locked_out,
             windows = self.windows,
+            span_hz = self.span_hz,
             mode = self.mode,
             suppressed,
             "{message}"

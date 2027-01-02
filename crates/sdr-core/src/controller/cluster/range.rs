@@ -3,7 +3,7 @@
 use super::super::transcription;
 use super::{
     ClusterEvent, Continuity, DspState, DspToUi, SWITCHED_OFF, Scan, Session, SourceType, audio,
-    bias, log, mpsc, plan,
+    bias, full_rate, log, mpsc, plan,
 };
 use crate::messages::{
     RangeEventKind as Event, RangePreflightError as Preflight, RangeReceiver, RangeRequest,
@@ -63,7 +63,7 @@ fn geometry(state: &DspState) -> Result<ReceiverGeometry, Preflight> {
         max_tuner_hz: *last.end(),
         converter_offset_hz: state.converter_offset_hz,
         capture_rate_hz: rate as u32,
-        decimation: state.frontend.decim_ratio(),
+        decimation: full_rate::of_manual_channel(state),
     })
 }
 
@@ -201,6 +201,7 @@ fn begin(state: &mut DspState, tx: &Tx, mut search: Box<Search>) {
             super::handoff(state, tx);
             state.scan.cluster = Some(Session {
                 home,
+                parked: None,
                 continuity,
                 scan: Scan::Range(search),
                 settle: super::settle_samples(state.frontend.effective_sample_rate()),
@@ -386,10 +387,10 @@ pub(in crate::controller) fn range_command(state: &mut DspState, tx: &Tx, comman
     }
 }
 
-pub(in crate::controller) fn range_lost(state: &mut DspState) {
+pub(in crate::controller) fn range_lost(state: &mut DspState, tx: &Tx) {
     if super::range_active(state) {
         let event = ClusterEvent::Failed(RECEIVER_LOST.into());
-        super::abandon(state, event, log::RECEIVE_FAILED);
+        super::abandon(state, tx, event, log::RECEIVE_FAILED);
     }
 }
 

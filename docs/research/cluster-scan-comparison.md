@@ -56,6 +56,8 @@ Time to first audio runs from RF onset to the end of the first input read produc
 | RTL-SDR | 2.88 | 90.67 / 56.53 | 221.51 / 56.53 | 4.76 / 3.82 | 21.44 / 27.02 |
 | RTL-SDR | 3.2 | 88.96 / 58.24 | 222.08 / 58.24 | 4.01 / 3.07 | 25.13 / 32.43 |
 
+These cases ran before #1258. Cluster then took the decimation of the manual mode. It now always works at the receiver's full rate, as the **Wide** cases below do, and puts the decimation back when it ends. [cluster_cost.rs](../../crates/sdr-scanner/tests/cluster_cost.rs) has the cost at each decimation. Sequential and Range Search still use the decimation they find.
+
 ## Does channel analysis need more cores?
 
 The **Wide** cases hold decimation at 1, with one 12.5 kHz channel every 25 kHz, symmetric around the manual center. Only the channel 12.5 kHz above center transmits. Every run used one tune. CPU is the median percentage of one core needed to process the signal in real time.

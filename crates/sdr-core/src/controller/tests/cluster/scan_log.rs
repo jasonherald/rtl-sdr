@@ -152,7 +152,8 @@ fn the_start_and_the_stop_say_what_is_scanned_and_with_which_squelch() {
         });
         let scan = |what, reason| {
             format!(
-                "{what} scan=cluster reason={reason} channels=4 locked_out=1 windows=2 mode={mode}"
+                "{what} scan=cluster reason={reason} channels=4 locked_out=1 windows=2 \
+                 span_hz=160000 mode={mode}"
             )
         };
         let text = whole(&lines);

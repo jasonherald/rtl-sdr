@@ -2,6 +2,8 @@
 //! inversion, even when the display FFT skips samples or is suspended.
 
 mod common;
+#[path = "common/signal.rs"]
+mod signal;
 use common::{CENTER, channel};
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_scanner::cluster::{ClusterDetector, ClusterLimits, plan_clusters};
@@ -30,14 +32,12 @@ fn detector(frontend: &IqFrontend) -> ClusterDetector {
     .expect("valid decimated capture")
 }
 
-#[allow(clippy::cast_possible_truncation, reason = "unit amplitude IQ samples")]
 fn burst() -> Vec<Complex> {
     // 40 ms quiet, a 100 ms off-bin carrier, then 80 ms for release.
     let mut iq = vec![Complex::default(); 110_000];
     let step = std::f64::consts::TAU * 40_313.0 / f64::from(LIMITS.capture_rate_hz);
     for (sample, i) in iq[20_000..70_000].iter_mut().zip(0_u32..) {
-        let (sin, cos) = (step * f64::from(i)).sin_cos();
-        *sample = Complex::new(cos as f32, sin as f32);
+        *sample = signal::carrier(step * f64::from(i));
     }
     iq
 }
