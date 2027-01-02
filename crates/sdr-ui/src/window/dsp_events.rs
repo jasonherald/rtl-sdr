@@ -17,6 +17,8 @@ mod apt_tests;
 mod cluster_events;
 #[cfg(test)]
 mod inversion_tests;
+#[cfg(test)]
+mod misrouted_tests;
 mod orbcomm_events;
 #[cfg(test)]
 mod pass_log_tests;
