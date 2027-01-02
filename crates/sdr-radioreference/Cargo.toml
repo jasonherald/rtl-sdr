@@ -13,5 +13,8 @@ quick-xml.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+sdr-types = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

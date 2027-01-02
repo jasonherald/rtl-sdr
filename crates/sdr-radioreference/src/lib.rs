@@ -2,6 +2,9 @@
 //!
 //! Provides `RrClient` for querying the `RadioReference` frequency database.
 //! All methods are blocking — call from a background thread when used with GTK.
+//!
+//! The log has no ZIP code, and no name or number of a county or of anything
+//! in it: they tell where the user lives.
 
 pub mod mode_map;
 pub mod soap;
@@ -60,13 +63,13 @@ impl RrClient {
 
     /// Look up county/state info for a US zip code.
     pub fn get_zip_info(&self, zipcode: &str) -> Result<ZipInfo, SoapError> {
-        tracing::debug!(zipcode, "querying RadioReference zip info");
+        tracing::debug!("querying RadioReference zip info");
         soap::get_zipcode_info(&self.http, &self.auth, zipcode)
     }
 
     /// Get detailed county info including categories and subcategories.
     pub fn get_county_info(&self, county_id: u32) -> Result<CountyInfo, SoapError> {
-        tracing::debug!(county_id, "querying RadioReference county info");
+        tracing::debug!("querying RadioReference county info");
         soap::get_county_info(&self.http, &self.auth, county_id)
     }
 
@@ -83,29 +86,25 @@ impl RrClient {
         let county_name = info.county_name.clone();
 
         tracing::info!(
-            county = %info.county_name,
             categories = info.categories.len(),
-            subcategories = info.categories.iter().map(|c| c.subcategories.len()).sum::<usize>(),
+            subcategories = info
+                .categories
+                .iter()
+                .map(|c| c.subcategories.len())
+                .sum::<usize>(),
             "county structure loaded"
         );
 
         let mut all_freqs: Vec<RrFrequency> = Vec::new();
         for cat in &info.categories {
             tracing::debug!(
-                category = %cat.name,
                 subcategories = cat.subcategories.len(),
                 "processing category"
             );
             for subcat in &cat.subcategories {
                 match soap::get_subcat_freqs(&self.http, &self.auth, subcat.scid) {
                     Ok(mut freqs) => {
-                        tracing::debug!(
-                            scid = subcat.scid,
-                            name = %subcat.name,
-                            category = %cat.name,
-                            count = freqs.len(),
-                            "fetched subcategory frequencies"
-                        );
+                        tracing::debug!(count = freqs.len(), "fetched subcategory frequencies");
                         // Always set the category tag from the county hierarchy
                         // we fetched — the API's own tags are often empty strings.
                         let cat_tag = RrTag {
@@ -124,23 +123,14 @@ impl RrClient {
                         all_freqs.extend(freqs);
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            scid = subcat.scid,
-                            name = %subcat.name,
-                            "failed to fetch subcategory: {e}"
-                        );
+                        tracing::warn!("failed to fetch subcategory: {e}");
                         // Continue with other subcategories
                     }
                 }
             }
         }
 
-        tracing::info!(
-            county_id,
-            county = %info.county_name,
-            total = all_freqs.len(),
-            "fetched county frequencies"
-        );
+        tracing::info!(total = all_freqs.len(), "fetched county frequencies");
 
         Ok((county_name, all_freqs))
     }

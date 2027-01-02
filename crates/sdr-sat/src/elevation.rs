@@ -55,6 +55,19 @@ pub enum ElevationLookupError {
     NoData,
 }
 
+impl ElevationLookupError {
+    /// What went wrong, for the log: without the coordinates.
+    #[must_use]
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::InvalidCoords { .. } => "invalid coordinates",
+            Self::Http(error) => error,
+            Self::Parse(_) => "unexpected answer",
+            Self::NoData => "no data for the point",
+        }
+    }
+}
+
 /// Look up ground elevation in metres at `(lat_deg, lon_deg)`.
 ///
 /// # Errors
@@ -76,14 +89,7 @@ pub fn lookup_elevation_m(lat_deg: f64, lon_deg: f64) -> Result<f64, ElevationLo
     let url =
         format!("https://api.open-elevation.com/api/v1/lookup?locations={lat_deg:.6},{lon_deg:.6}");
     let client = client()?;
-    let body = client
-        .get(&url)
-        .send()
-        .map_err(|e| ElevationLookupError::Http(format!("GET {url}: {e}")))?
-        .error_for_status()
-        .map_err(|e| ElevationLookupError::Http(format!("HTTP status: {e}")))?
-        .text()
-        .map_err(|e| ElevationLookupError::Http(format!("response body: {e}")))?;
+    let body = crate::get_text(&client, &url).map_err(ElevationLookupError::Http)?;
 
     parse_response(&body)
 }
@@ -147,6 +153,13 @@ mod tests {
         assert!(!is_valid_coords(91.0, 0.0));
         assert!(!is_valid_coords(0.0, 181.0));
         assert!(!is_valid_coords(-91.0, 0.0));
+    }
+
+    #[test]
+    fn the_reason_for_the_log_has_no_coordinates() {
+        let error = lookup_elevation_m(91.25, 0.5).unwrap_err();
+        assert!(error.to_string().contains("91.25"));
+        assert_eq!(error.reason(), "invalid coordinates");
     }
 
     #[test]

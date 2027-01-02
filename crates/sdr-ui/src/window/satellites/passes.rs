@@ -307,11 +307,9 @@ fn on_zip_lookup_requested(
         match result {
             Ok(Ok((loc, elevation))) => apply_zip_result(&panel, loc, elevation),
             Ok(Err(e)) => {
-                // Don't include the ZIP in the log — user
-                // location data, already surfaced inline in
-                // the status row. Provider error alone is
-                // enough.
-                tracing::warn!("ZIP lookup failed: {e}");
+                // The ZIP is where the user lives: it is in the
+                // status row, and not in the log.
+                tracing::warn!("ZIP lookup failed: {}", e.reason());
                 panel.zip_status_row.set_title(&e.to_string());
             }
             Err(_) => {
@@ -338,7 +336,7 @@ fn lookup_zip_and_elevation(
     let elevation = match sdr_sat::lookup_elevation_m(loc.lat_deg, loc.lon_deg) {
         Ok(m) => Ok(m),
         Err(e) => {
-            tracing::warn!("elevation lookup failed: {e}");
+            tracing::warn!("elevation lookup failed: {}", e.reason());
             Err(e.to_string())
         }
     };

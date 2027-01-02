@@ -174,6 +174,18 @@ const COUNTY_ENTITY_RESPONSE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"
   </SOAP-ENV:Body>
 </SOAP-ENV:Envelope>"#;
 
+/// A county tells where the user lives.
+#[test]
+fn the_log_does_not_name_the_county() {
+    let (info, lines) = sdr_types::log_capture::capture("debug", || {
+        parse_county_info(COUNTY_ENTITY_RESPONSE_XML, 1234).expect("parses")
+    });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let text = format!("{lines:?}");
+    assert!(!text.contains(&info.county_name), "{text}");
+    assert!(!text.contains("1234"), "{text}");
+}
+
 #[test]
 fn county_info_reassembles_entity_split_text() {
     let info = parse_county_info(COUNTY_ENTITY_RESPONSE_XML, 1234).expect("parses");

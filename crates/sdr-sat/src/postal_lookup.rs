@@ -74,6 +74,19 @@ pub enum PostalLookupError {
     NotFound(String),
 }
 
+impl PostalLookupError {
+    /// What went wrong, for the log: without the ZIP code or a coordinate.
+    #[must_use]
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::InvalidZip(_) => "invalid ZIP code",
+            Self::Http(error) => error,
+            Self::Parse(_) => "unexpected answer",
+            Self::NotFound(_) => "ZIP code not in the database",
+        }
+    }
+}
+
 /// Look up the centroid of a US ZIP code. Trims surrounding whitespace
 /// and validates "5 digits" before making the network call.
 ///
@@ -93,14 +106,7 @@ pub fn lookup_us_zip(zip: &str) -> Result<PostalLocation, PostalLookupError> {
 
     let url = format!("https://api.zippopotam.us/us/{zip}");
     let client = client()?;
-    let body = client
-        .get(&url)
-        .send()
-        .map_err(|e| PostalLookupError::Http(format!("GET {url}: {e}")))?
-        .error_for_status()
-        .map_err(|e| PostalLookupError::Http(format!("HTTP status: {e}")))?
-        .text()
-        .map_err(|e| PostalLookupError::Http(format!("response body: {e}")))?;
+    let body = crate::get_text(&client, &url).map_err(PostalLookupError::Http)?;
 
     parse_response(zip, &body)
 }
@@ -194,6 +200,19 @@ mod tests {
     fn is_us_zip_accepts_five_digits() {
         assert!(is_us_zip("24068"));
         assert!(is_us_zip("00501")); // smallest real ZIP
+    }
+
+    #[test]
+    fn the_reason_for_the_log_has_no_zip_code() {
+        for error in [
+            lookup_us_zip("1234X").unwrap_err(),
+            parse_response("00000", r#"{"places":[]}"#).unwrap_err(),
+        ] {
+            let text = error.to_string();
+            assert!(text.contains("1234X") || text.contains("00000"), "{text}");
+            let reason = error.reason();
+            assert!(!reason.contains("1234X") && !reason.contains("00000"));
+        }
     }
 
     #[test]

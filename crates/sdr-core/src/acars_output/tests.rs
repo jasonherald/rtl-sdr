@@ -104,6 +104,12 @@ fn udp_feeder_round_trip() {
 }
 
 #[test]
+fn an_address_that_is_not_found_is_named_without_its_login() {
+    let error = unresolved("user:secret@feed.example:5550").to_string();
+    assert_eq!(error, "no address resolved for feed.example:5550");
+}
+
+#[test]
 fn udp_feeder_open_invalid_addr_errors() {
     // Missing port.
     assert!(UdpFeeder::open("not-a-host").is_err());
