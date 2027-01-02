@@ -44,8 +44,10 @@ fn a_lost_connection_is_told_from_a_stop_and_its_outage_is_measured() {
             let state = shared.state.lock().unwrap();
             matches!(*state, ConnectionState::Connected { .. })
         };
-        assert!(wait_until(RTLX_TEST_STATE_DEADLINE, connected));
+        let in_time = wait_until(RTLX_TEST_STATE_DEADLINE, connected);
+        // First, or a failure would leave the client running for good.
         shared.shutdown.store(true, Ordering::Relaxed);
+        assert!(in_time);
     });
     let lines = managed(&source);
     join_server(server);
@@ -76,8 +78,9 @@ fn a_failed_attempt_says_when_the_next_one_comes() {
             let state = shared.state.lock().unwrap();
             matches!(*state, ConnectionState::Retrying { .. })
         };
-        assert!(wait_until(RTLX_TEST_STATE_DEADLINE, retrying));
+        let in_time = wait_until(RTLX_TEST_STATE_DEADLINE, retrying);
         shared.shutdown.store(true, Ordering::Relaxed);
+        assert!(in_time);
     });
     let lines = managed(&source);
     stopper.join().expect("the client retries");

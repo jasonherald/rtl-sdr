@@ -341,8 +341,10 @@ fn log_answer(
     enabled: bool,
     taken: Option<bool>,
 ) {
-    let power = antenna_power(state).filter(|_| taken.is_some());
     let idle = state.source_type == SourceType::Airspy && state.source.is_none();
+    let power = antenna_power(state).filter(|_| taken.is_some());
+    // With no receiver open, this is only what the next one will get.
+    let in_force = power.filter(|_| !idle);
     let outcome = match taken {
         None => "receiver_changed",
         Some(true) if idle => log::STORED,
@@ -353,7 +355,7 @@ fn log_answer(
     let line = log::Setting {
         name: "bias_tee",
         requested: &enabled,
-        in_force: power.as_ref().map(|power| power as &dyn tracing::Value),
+        in_force: in_force.as_ref().map(|power| power as &dyn tracing::Value),
         outcome,
         cause: None,
     };

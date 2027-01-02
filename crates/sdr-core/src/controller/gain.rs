@@ -131,8 +131,8 @@ fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: Update) 
 }
 
 /// The line of an Airspy gain edit. `in_force` is the whole profile, as an
-/// edit writes it as a whole. A refused one can have left another gain on the
-/// receiver, so then there is none.
+/// edit writes it as a whole. There is none with no receiver open, nor after
+/// a refused edit, which can have left another gain on the receiver.
 fn log_edit(
     state: &DspState,
     asked: Option<std::time::Instant>,
@@ -148,8 +148,7 @@ fn log_edit(
         Update::Profile(GainEdit::Profile(profile)) => ("gain_profile", profile_text(profile)),
         Update::Hardware(enabled) => ("tuner_agc", enabled.to_string()),
     };
-    let known = [log::ACCEPTED, log::STORED].contains(&outcome);
-    let in_force = known.then(|| profile_text(state.gain.airspy));
+    let in_force = (outcome == log::ACCEPTED).then(|| profile_text(state.gain.airspy));
     let line = log::Setting {
         name: setting,
         requested: &requested,

@@ -81,6 +81,7 @@ fn the_outcome_says_who_answered() {
         let mut stopped = Session::stopped(kind);
         let line = setting(&mut stopped, UiToDsp::SetGain(20.0));
         assert_eq!(line.field("outcome"), Some("stored"), "{kind:?}");
+        assert_eq!(line.field("in_force"), None, "{kind:?}");
         let mut playing = Session::playing(kind);
         let line = setting(&mut playing, UiToDsp::SetGain(20.0));
         assert_eq!(line.field("outcome"), Some(outcome), "{kind:?}");
@@ -127,6 +128,10 @@ fn an_airspy_gain_edit_says_the_whole_profile_in_force() {
     assert_fields(&line, &[("outcome", Some("refused")), ("in_force", None)]);
     let line = setting(&mut session, edit(GainEdit::Step(3)));
     assert_eq!(line.field("outcome"), Some("reopen_required"));
+
+    let mut session = Session::stopped(SourceType::Airspy);
+    let line = setting(&mut session, edit(GainEdit::Step(9)));
+    assert_fields(&line, &[("outcome", Some("stored")), ("in_force", None)]);
 }
 
 /// The bias-T request for the receiver that the switch names now.
@@ -199,6 +204,7 @@ fn an_antenna_power_request_with_no_airspy_open_is_stored_or_refused() {
         let request = bias_request(&session, false);
         let line = setting(&mut session, request());
         assert_eq!(line.field("outcome"), Some(outcome), "{unit:?}");
+        assert_eq!(line.field("in_force"), None, "{unit:?}");
     }
 }
 
