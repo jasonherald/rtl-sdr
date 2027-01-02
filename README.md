@@ -99,7 +99,7 @@ With **voice squelch** enabled, both modes wait for the SNR or Syllabic detector
 
 Cluster listens for replies throughout the configured hang time. If the carrier drops and returns just before hang expires, Cluster can stay on the bookmark to finish checking the reply. For voice alone, that extra wait ends 350 ms after the returning carrier was detected. With CTCSS enabled, both checks share the tone deadline. A transmitter that stays keyed after speech ends gets only the configured hang time once the voice gate closes.
 
-Cluster groups nearby NFM bookmarks into receiver windows. The panel shows the tuned window and highlights the confirmed channel. The speaker and transcript follow one call at a time. **Priority interruption** is off by default. Turn it on to let a confirmed higher-priority channel in the same window interrupt a call. Calls in other windows can be missed.
+Cluster groups nearby NFM bookmarks into receiver windows. A window is as wide as the receiver's sample rate without a tenth at each edge, about 2 MHz at 2.5 MS/s, whatever mode you used before. A higher rate can mean fewer windows. The panel shows the tuned window and highlights the confirmed channel. The speaker and transcript follow one call at a time. **Priority interruption** is off by default. Turn it on to let a confirmed higher-priority channel in the same window interrupt a call. Calls in other windows can be missed.
 
 For short calls, use manual squelch. When a new NFM signal starts after a quiet period, Cluster can save about 30 ms of opening audio and play it once the call is confirmed. Automatic squelch, CTCSS, voice filtering and priority interruptions keep their usual checks.
 

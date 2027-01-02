@@ -9,6 +9,7 @@ use std::f64::consts::TAU;
 mod bookmarks;
 mod comparison;
 mod onset;
+mod parked_rate;
 use bookmarks::bookmark;
 mod handoffs;
 mod health;
@@ -51,6 +52,7 @@ enum Input {
     Quiet,
     Gap,
     Disconnected,
+    End,
 }
 
 // Both frequencies complete an integer number of cycles per read.
@@ -151,7 +153,7 @@ impl Source for LocalReceiver {
         _max_wait: std::time::Duration,
     ) -> Result<ReadOutcome, SourceError> {
         let input = self.input.try_recv().unwrap();
-        if !matches!(input, Input::Disconnected) {
+        if !matches!(input, Input::Disconnected | Input::End) {
             // A nonempty read shows the loss counted before its samples.
             self.loss.live.bridge += u64::from(matches!(input, Input::Gap));
             self.loss.read = self.loss.live;
@@ -159,6 +161,7 @@ impl Source for LocalReceiver {
         let block = &mut output[..READ_LEN];
         match input {
             Input::Disconnected => return Err(SourceError::NotRunning),
+            Input::End => return Ok(ReadOutcome::EndOfStream),
             Input::Quiet => block.fill(Complex::default()),
             Input::Upper | Input::Gap => block.copy_from_slice(&self.signal),
             Input::Both => {

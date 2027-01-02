@@ -458,7 +458,7 @@ fn recording_writer(
     let scanning = state.scanner_active();
     let writer = if super::cluster::on_manual_center(state) {
         let writer = WavWriter::new(path, rate, channels)?;
-        super::cluster::retire(state, super::scanner::log::RECORDING);
+        super::cluster::retire(state, dsp_tx, super::scanner::log::RECORDING);
         writer
     } else {
         let Some(writer) = WavWriter::after_handoff(path, rate, channels, || {

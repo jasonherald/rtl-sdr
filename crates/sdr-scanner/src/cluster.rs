@@ -13,6 +13,7 @@ pub(crate) mod geometry;
 mod receiver;
 mod rotation;
 mod selection;
+mod split;
 
 pub use change::{PathChange, PathState};
 pub use detector::{ChannelActivity, ClusterDetector, DetectorError};

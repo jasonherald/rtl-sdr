@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod auto_squelch;
 mod ctcss;
+mod full_span;
 mod grid;
 #[cfg(target_os = "linux")]
 mod live;

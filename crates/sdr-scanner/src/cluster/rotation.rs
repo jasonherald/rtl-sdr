@@ -2,7 +2,7 @@
 //! to the controller. A change of bookmark within a visit never tunes.
 use super::{
     ClusterBlock, ClusterConfig, ClusterLimits, ClusterPlanError, ClusterReceiver, ClusterSquelch,
-    ReceiveError, ScanCluster, plan_clusters,
+    ReceiveError, ScanCluster, geometry, plan_clusters, split,
 };
 use crate::{PRIORITY_CHECK_INTERVAL, Pick, ScannerChannel};
 use sdr_types::Complex;
@@ -85,6 +85,7 @@ impl Schedule {
 pub struct ClusterRotation {
     channels: Arc<[ScannerChannel]>,
     windows: Vec<ScanCluster>,
+    span_hz: u32,
     schedule: Schedule,
     rate: f64,
     config: ClusterConfig,
@@ -95,6 +96,8 @@ pub struct ClusterRotation {
 impl ClusterRotation {
     /// The preferred center is the current display frequency. Keep it if
     /// usable, particularly for a single window. Fixed bounds pin a visit.
+    /// A window in which the detector finds too little free spectrum is cut
+    /// in two.
     pub fn new(
         channels: Vec<ScannerChannel>,
         limits: ClusterLimits,
@@ -102,33 +105,38 @@ impl ClusterRotation {
         rate: f64,
         config: ClusterConfig,
     ) -> Result<Self, RotationError> {
-        let mut windows = plan_clusters(&channels, limits)?;
+        let span_hz = geometry::usable_span(limits)?;
+        let mut pending = plan_clusters(&channels, limits)?;
+        pending.reverse();
         let channels: Arc<[_]> = channels.into();
-        for window in &mut windows {
-            window.center_hz = choose_center(window, &channels, preferred);
-        }
-        let (first, rest) = windows.split_first().ok_or(RotationError::Empty)?;
-        let prepare = |window: &ScanCluster| {
-            ClusterReceiver::from_snapshot(
-                Arc::clone(&channels),
-                window,
-                window.center_hz,
-                rate,
-                config,
-            )
-        };
-        let receiver = prepare(first)?;
-        let mut max_frames = receiver.max_audio_frames();
-        for window in rest {
-            max_frames = max_frames.max(prepare(window)?.max_audio_frames());
+        let mut windows = Vec::with_capacity(pending.len());
+        let mut first = None;
+        let mut max_frames = 0;
+        while let Some(mut window) = pending.pop() {
+            window.center_hz = choose_center(&window, &channels, preferred);
+            let center_hz = window.center_hz;
+            let snapshot = Arc::clone(&channels);
+            match ClusterReceiver::from_snapshot(snapshot, &window, center_hz, rate, config) {
+                Ok(receiver) => {
+                    max_frames = max_frames.max(receiver.max_audio_frames());
+                    first.get_or_insert(receiver);
+                    windows.push(window);
+                }
+                // Each cut leaves fewer channels in a window, so this ends.
+                Err(error) => match split::split(&window, &channels, limits, &error) {
+                    Some([lower, upper]) => pending.extend([upper, lower]),
+                    None => return Err(error.into()),
+                },
+            }
         }
         Ok(Self {
+            receiver: first.ok_or(RotationError::Empty)?,
             schedule: Schedule::new(&windows, &channels),
             channels,
             windows,
+            span_hz,
             rate,
             config,
-            receiver,
             max_frames,
         })
     }
@@ -156,6 +164,12 @@ impl ClusterRotation {
     #[must_use]
     pub fn channels(&self) -> usize {
         self.channels.len()
+    }
+
+    /// The widest that a window of this plan can be, in Hz.
+    #[must_use]
+    pub fn span_hz(&self) -> u32 {
+        self.span_hz
     }
 
     #[must_use]

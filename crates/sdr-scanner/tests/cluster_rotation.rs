@@ -173,3 +173,64 @@ fn avoid_dc_when_possible_and_honor_fixed_bounds_when_it_is_not() {
         Err(RotationError::Empty)
     ));
 }
+
+const WIDE_RATE: u32 = 2_500_000;
+const WIDE: ClusterLimits = ClusterLimits {
+    capture_rate_hz: WIDE_RATE,
+    edge_guard_hz: WIDE_RATE / 10,
+    vfo_span_hz: WIDE_RATE,
+    ..LIMITS
+};
+
+/// Wide filters on a raster, with narrow ones halfway between them. All of
+/// them overlap, over about 190 kHz.
+fn overlapping_run() -> Vec<ScannerChannel> {
+    let member = |n: i32| {
+        let mut channel = channel("run", n * 12_500);
+        if n % 2 == 0 {
+            channel.bandwidth = 20_000.0;
+        }
+        channel
+    };
+    (0..15).map(member).collect()
+}
+
+fn rotation(
+    channels: Vec<ScannerChannel>,
+    limits: ClusterLimits,
+) -> Result<ClusterRotation, RotationError> {
+    let config = ClusterConfig::default();
+    ClusterRotation::new(channels, limits, CENTER, f64::from(WIDE_RATE), config)
+}
+
+/// The channels in the middle of the run have no free spectrum near them, so
+/// one window cannot tell their noise. Two can.
+#[test]
+fn a_window_with_too_few_noise_references_is_split_and_loses_no_channel() {
+    let mut channels = overlapping_run();
+    channels.push(channel("apart", 1_000_000));
+    let count = channels.len();
+    let mut scan = rotation(channels, WIDE).expect("two windows");
+    let samples = vec![Complex::default(); WIDE_RATE as usize / 2];
+    let mut watched = 0;
+    for window in 0..2 {
+        let (index, windows, center) = scan.visit();
+        assert_eq!((index, windows), (window, 2));
+        assert!((WIDE.min_center_hz..=WIDE.max_center_hz).contains(&center));
+        watched += scan.watched();
+        assert!(scan.push(&samples, |_| {}).expect("one visit"));
+    }
+    assert_eq!(watched, count);
+}
+
+/// A client that asks for one tune does not get two visits.
+#[test]
+fn a_window_at_a_fixed_center_is_not_split() {
+    let middle = CENTER + 100_000;
+    let fixed = ClusterLimits {
+        min_center_hz: middle,
+        max_center_hz: middle,
+        ..WIDE
+    };
+    assert!(rotation(overlapping_run(), fixed).is_err());
+}
