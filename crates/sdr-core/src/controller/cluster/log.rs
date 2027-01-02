@@ -1,8 +1,9 @@
 //! What a cluster scan does, in the log. It hears several channels at once in
 //! one window, and has as many windows as its channels need. The lines have
 //! the names and fields of the sequential scanner's (`scanner/log.rs`) where
-//! they mean the same, and `scan="cluster"` in each. Range Search has none
-//! yet.
+//! they mean the same, and `scan="cluster"` in each. Range Search also writes
+//! its `visit`, `state`, `hop failed` and `rotation` from here. What is
+//! different there is in `range/log.rs`.
 //!
 //! - `scan started`, `scan stopped`: with the channels in the list, how many
 //!   of them are locked out, the windows, and the `mode` of the squelch. With
@@ -57,7 +58,7 @@
 
 use std::time::Instant;
 
-use sdr_scanner::cluster::{ClusterBlock, ClusterRotation, PathChange, PathState};
+use sdr_scanner::cluster::{ClusterBlock, ClusterRotation, ClusterSquelch, PathChange, PathState};
 use sdr_scanner::{ChangeReason, Pick};
 use sdr_types::diag::{self, hundredths};
 
@@ -69,7 +70,7 @@ use crate::controller::{DspState, UiToDsp, bias};
 mod restart;
 pub(in crate::controller) use restart::Restart;
 use restart::{End, Limits};
-pub(super) use restart::{not_started, nothing_to_scan};
+pub(super) use restart::{not_started, nothing_to_scan, write_not_started};
 
 /// The `scan` of each line, as in a health line.
 const SCAN: &str = "cluster";
@@ -117,49 +118,73 @@ pub(super) struct Log {
     cause: Option<StopReason>,
 }
 
+/// The window that is tuned.
+pub(super) struct Window {
+    pub(super) center_hz: u64,
+    pub(super) pick: Pick,
+    pub(super) channels: usize,
+}
+
+impl Window {
+    fn of(rotation: &ClusterRotation) -> Self {
+        Self {
+            center_hz: rotation.visit().2,
+            pick: rotation.pick(),
+            channels: rotation.watched(),
+        }
+    }
+}
+
 struct Visit {
-    center_hz: u64,
+    window: Window,
     since: Instant,
-    pick: Pick,
-    channels: usize,
     stops: u32,
     failed_checks: u32,
 }
 
 impl Log {
-    const fn empty() -> Self {
+    const fn empty(scan: &'static str) -> Self {
         Self {
             hop: None,
             visit: None,
-            limits: Limits::new(),
+            limits: Limits::of(scan),
             edited: None,
             gave_up: None,
             cause: None,
         }
     }
 
+    /// For a `scan` that starts now. Call before the tune to the first window,
+    /// which is part of its visit.
+    pub(super) fn of(scan: &'static str, state: &DspState) -> Self {
+        let mut log = Self::empty(scan);
+        log.hop = log.time_or_clear(state);
+        log
+    }
+
     /// The time for the next line, if somebody listens. Otherwise this clears
     /// the log: what it knows would be wrong by the time that somebody does.
-    fn time_or_clear(&mut self, state: &DspState) -> Option<Instant> {
+    pub(super) fn time_or_clear(&mut self, state: &DspState) -> Option<Instant> {
         if is_on() {
             return Some((state.clock)());
         }
-        *self = Self::empty();
+        *self = Self::empty(self.limits.scan);
         None
     }
 
     /// Call once the window of `rotation` is tuned.
     pub(super) fn arrived(&mut self, rotation: &ClusterRotation) {
+        self.arrived_at(Window::of(rotation));
+    }
+
+    pub(super) fn arrived_at(&mut self, window: Window) {
         let Some(since) = self.hop.take() else {
             return;
         };
-        let pick = rotation.pick();
-        self.limits.rotations.arrived(pick, since);
+        self.limits.rotations.arrived(window.pick, since);
         self.visit = Some(Visit {
-            center_hz: rotation.visit().2,
+            window,
             since,
-            pick,
-            channels: rotation.watched(),
             stops: 0,
             failed_checks: 0,
         });
@@ -183,7 +208,7 @@ impl Log {
                 visit.count(change);
             }
             if let Some((change, suppressed)) = self.limits.states.offer(*change, now) {
-                write_state(&change, suppressed);
+                write_state(self.limits.scan, &change, suppressed);
             }
         }
     }
@@ -200,6 +225,17 @@ impl Log {
     /// Call before the tune to the next window.
     pub(super) fn hop(&mut self, state: &DspState) {
         let reason = self.gave_up.take().unwrap_or(ChangeReason::DwellOver);
+        self.hop_for(state, reason);
+    }
+
+    /// The pass through the windows is cut short. Call before the tune to the
+    /// window that the scan goes on with.
+    pub(super) fn cut_short(&mut self, state: &DspState, reason: ChangeReason) {
+        self.hop_for(state, reason);
+        self.limits.rotations.forget();
+    }
+
+    fn hop_for(&mut self, state: &DspState, reason: ChangeReason) {
         if let Some(now) = self.time_or_clear(state) {
             if let Some(visit) = self.leave(reason.name(), now) {
                 visit.write();
@@ -208,8 +244,19 @@ impl Log {
         }
     }
 
+    /// The path was taken from its channel without a change of its own, so
+    /// the state that was held back is over.
+    pub(super) fn path_taken(&mut self) {
+        self.limits.states.forget();
+    }
+
     /// Call at once when the tune to the window of `rotation` fails.
     pub(super) fn hop_failed(&mut self, state: &DspState, rotation: &ClusterRotation) {
+        self.hop_failed_at(state, rotation.visit().2);
+    }
+
+    /// The same for the window at `center_hz`. Returns why it has failed.
+    pub(super) fn hop_failed_at(&mut self, state: &DspState, center_hz: u64) -> StopReason {
         self.write_end();
         // Losing the tune also stops the source.
         let reason = if bias::lost_told(state) {
@@ -219,22 +266,40 @@ impl Log {
         } else {
             "tune_lost"
         };
-        self.cause = Some(reason);
-        let center_hz = rotation.visit().2;
-        tracing::debug!(target: diag::SCAN, scan = SCAN, center_hz, reason, "hop failed");
+        self.fail(reason);
+        let scan = self.limits.scan;
+        tracing::debug!(target: diag::SCAN, scan, center_hz, reason, "hop failed");
+        reason
+    }
+
+    /// Something in the scan itself ends it. The first cause is the one.
+    pub(super) fn fail(&mut self, cause: StopReason) {
+        self.cause.get_or_insert(cause);
+    }
+
+    /// What has ended the scan. `reason` is what the controller knows, if the
+    /// scan itself has no cause.
+    pub(super) fn cause_or(&mut self, reason: StopReason) -> StopReason {
+        self.cause.take().unwrap_or(reason)
+    }
+
+    /// Whether the scan itself has a cause to end.
+    pub(super) fn has_failed(&self) -> bool {
+        self.cause.is_some()
     }
 
     /// Nobody takes the scan's messages any more, which ends it.
     pub(super) fn client_gone(&mut self) {
-        self.cause = Some(CLIENT_GONE);
+        self.fail(CLIENT_GONE);
     }
 
     /// End the visit.
-    fn leave(&mut self, reason: &'static str, now: Instant) -> Option<VisitEnd> {
+    pub(super) fn leave(&mut self, reason: &'static str, now: Instant) -> Option<VisitEnd> {
         self.limits.states.forget();
         let visit = self.visit.take()?;
-        self.limits.rotations.left(visit.pick, visit.stops);
+        self.limits.rotations.left(visit.window.pick, visit.stops);
         Some(VisitEnd {
+            scan: self.limits.scan,
             visit_ms: millis(now, visit.since),
             visit,
             reason,
@@ -243,25 +308,26 @@ impl Log {
 }
 
 /// A visit that is over, with the values of that moment.
-struct VisitEnd {
+pub(super) struct VisitEnd {
+    scan: &'static str,
     visit: Visit,
     visit_ms: u64,
     reason: &'static str,
 }
 
 impl VisitEnd {
-    fn write(&self) {
-        let visit = &self.visit;
+    pub(super) fn write(&self) {
+        let Visit { window, .. } = &self.visit;
         tracing::debug!(
             target: diag::SCAN,
-            scan = SCAN,
-            center_hz = visit.center_hz,
+            scan = self.scan,
+            center_hz = window.center_hz,
             visit_ms = self.visit_ms,
             reason = self.reason,
-            channels = visit.channels,
-            stops = visit.stops,
-            failed_checks = visit.failed_checks,
-            priority_check = (visit.pick == Pick::PriorityCheck).then_some(true),
+            channels = window.channels,
+            stops = self.visit.stops,
+            failed_checks = self.visit.failed_checks,
+            priority_check = (window.pick == Pick::PriorityCheck).then_some(true),
             "visit"
         );
     }
@@ -274,21 +340,30 @@ impl Visit {
             _ if change.was_heard => {}
             PathState::Listening => self.stops += 1,
             PathState::Searching => self.failed_checks += 1,
-            PathState::Checking | PathState::Hanging => {}
+            PathState::Checking | PathState::Hanging | PathState::Held => {}
         }
     }
 }
 
-fn is_on() -> bool {
+pub(super) fn is_on() -> bool {
     tracing::enabled!(target: diag::SCAN, tracing::Level::DEBUG)
 }
 
-fn write_state(change: &PathChange, suppressed: u64) {
+/// The `mode` of a scan.
+pub(super) fn squelch_name(squelch: ClusterSquelch) -> &'static str {
+    match squelch {
+        ClusterSquelch::Disabled => "off",
+        ClusterSquelch::Manual(_) => "manual",
+        ClusterSquelch::Auto => "auto",
+    }
+}
+
+fn write_state(scan: &'static str, change: &PathChange, suppressed: u64) {
     let levels = change.gate.as_ref().map(Channel::levels);
     let levels = levels.unwrap_or_default();
     tracing::debug!(
         target: diag::SCAN,
-        scan = SCAN,
+        scan,
         freq_hz = change.freq_hz,
         state = change.to.name(),
         reason = change.reason.name(),

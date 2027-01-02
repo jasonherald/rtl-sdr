@@ -440,3 +440,24 @@ fn a_direct_handoff_retires_the_old_target_and_rejects_its_commands() {
             .held
     );
 }
+
+/// Also if the channel that is locked out was the first of the grid.
+#[test]
+fn a_pass_starts_with_the_first_window_but_not_after_a_lockout() {
+    let g = grid(Direction::Up, C);
+    let mut s = RangeSweep::new(SESSION, g, [A, B, C].chunks(1), &BTreeSet::new()).expect("plan");
+    assert!(s.starts_pass());
+    settle(&mut s);
+    let first = confirm(&mut s);
+    s.command(Command::Lockout(first)).expect("lock out first");
+    let locked = BTreeSet::from([A]);
+    s.replan(first.visit, [B, C].chunks(1), &locked)
+        .expect("plan");
+    assert_eq!(s.status().visit.window, 0);
+    assert!(!s.starts_pass());
+    for starts in [false, true] {
+        settle(&mut s);
+        frame(&mut s, 100, [false], None);
+        assert_eq!(s.starts_pass(), starts);
+    }
+}

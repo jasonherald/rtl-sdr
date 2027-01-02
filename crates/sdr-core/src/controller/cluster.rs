@@ -423,9 +423,9 @@ fn preserves_scan(cmd: &UiToDsp) -> bool {
 impl Session {
     /// Call before the receiver is tuned back, which takes time.
     fn log_stop(&mut self, state: &mut DspState, reason: StopReason) {
-        // Range Search has no lines yet.
-        if let Scan::Bookmarks(b) = &mut self.scan {
-            b.log_stop(state, reason);
+        match &mut self.scan {
+            Scan::Bookmarks(b) => b.log_stop(state, reason),
+            Scan::Range(search) => search.log_stop(state, reason),
         }
     }
 

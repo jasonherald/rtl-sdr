@@ -155,3 +155,38 @@ fn a_call_that_is_confirmed_by_its_onset_is_told_once() {
     assert!(s.verify_onset(0, OPEN, true).is_some());
     assert_eq!(change(&mut s), Some((0, "listening", "opened")));
 }
+
+/// Only a Range Search holds a channel. Each call on it is one of its own.
+#[test]
+fn a_held_channel_is_told_after_the_hang_and_its_next_call_is_a_new_one() {
+    let mut s = with_call(selector(&[0, 0]));
+    s.set_pin(true);
+    for (ms, gate, expected) in [
+        (60, CLOSED, Some((0, "hanging", "carrier_ended"))),
+        (110, CLOSED, Some((0, "held", "hang_over"))),
+        (500, CLOSED, None),
+    ] {
+        frame(&mut s, ms, [false, false], Some(gate));
+        assert_eq!(change(&mut s), expected, "{ms}");
+    }
+    frame(&mut s, 510, [true, false], Some(OPEN));
+    let told = s.take_changes();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].to.name(), "listening");
+    assert_eq!(told[0].reason.name(), "opened");
+    assert!(!told[0].was_heard);
+}
+
+/// The command is the end of the call, so the next one does not return.
+#[test]
+fn a_call_after_a_skip_is_a_new_one() {
+    let mut s = with_call(selector(&[0, 0]));
+    s.skip();
+    assert_eq!(change(&mut s), None);
+    // The directed order of a search would leave the channel out.
+    s.sweep_from = None;
+    frame(&mut s, 400, [false, false], None);
+    frame(&mut s, 410, [true, false], None);
+    frame(&mut s, 450, [true, false], Some(OPEN));
+    assert_eq!(change(&mut s), Some((0, "listening", "opened")));
+}

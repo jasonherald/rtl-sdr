@@ -15,7 +15,7 @@ impl ClusterSelector {
         let was_heard = member.call == Call::Heard;
         match to {
             PathState::Listening => member.call = Call::Heard,
-            PathState::Searching => member.call = Call::None,
+            PathState::Searching | PathState::Held => member.call = Call::None,
             PathState::Checking | PathState::Hanging => {}
         }
         let change = Change {

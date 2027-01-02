@@ -291,18 +291,3 @@ fn a_scan_that_nobody_listens_to_any_more_does_not_start() {
         ]
     );
 }
-
-/// The lines of a cluster scan do not cover it.
-#[test]
-fn range_search_has_no_scan_lines_yet() {
-    let mut rig = rig();
-    let lines = logged(|| {
-        let events = range::start(&mut rig, range::wide());
-        rig.blocks(Input::Quiet, SECOND);
-        rig.blocks(Input::Lower, SECOND);
-        rig.command(UiToDsp::SetScannerEnabled(false));
-        assert!(rig.state.scan.cluster.is_none());
-        assert!(events.try_iter().count() > 1, "it ran");
-    });
-    assert_eq!(whole(&lines), [""; 0]);
-}

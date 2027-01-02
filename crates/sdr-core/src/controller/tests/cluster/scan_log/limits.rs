@@ -4,10 +4,10 @@ use super::*;
 use crate::controller::scanner::log::MAX_STATE_LINES;
 
 thread_local! {
-    static READS: Cell<usize> = const { Cell::new(0) };
+    pub(super) static READS: Cell<usize> = const { Cell::new(0) };
 }
 
-fn counting_clock() -> Instant {
+pub(super) fn counting_clock() -> Instant {
     READS.set(READS.get() + 1);
     clock()
 }
@@ -42,7 +42,7 @@ fn a_log_that_is_switched_on_during_a_scan_starts_with_the_next_visit() {
 }
 
 /// A call that fades and comes back `replies` times, and then fades again.
-fn flicker(rig: &mut Rig, replies: usize) {
+pub(super) fn flicker(rig: &mut Rig, replies: usize) {
     for _ in 0..replies {
         rig.blocks(Input::Quiet, 2);
         rig.blocks(Input::Upper, 2);

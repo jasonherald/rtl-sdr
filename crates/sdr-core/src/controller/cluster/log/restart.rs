@@ -6,10 +6,10 @@
 
 use std::time::Instant;
 
-use sdr_scanner::cluster::{ClusterRotation, ClusterSquelch, PathChange};
+use sdr_scanner::cluster::{ClusterRotation, PathChange};
 use sdr_types::diag;
 
-use super::{CLIENT_GONE, Log, SCAN, VisitEnd, write_state};
+use super::{CLIENT_GONE, Log, SCAN, VisitEnd, squelch_name, write_state};
 use crate::controller::DspState;
 use crate::controller::scanner::log::shared::{Limited, Rotations};
 use crate::controller::scanner::log::{MAX_STATE_LINES, StopReason, locked_out};
@@ -19,6 +19,8 @@ const MAX_RESTARTS: u32 = 1;
 
 /// The lines with a limit. An edit hands them on to the next scan.
 pub(super) struct Limits {
+    /// The `scan` of each line.
+    pub(super) scan: &'static str,
     pub(super) rotations: Rotations,
     pub(super) states: Limited<PathChange>,
     /// The stop and the start of each edit.
@@ -26,9 +28,10 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    pub(super) const fn new() -> Self {
+    pub(super) const fn of(scan: &'static str) -> Self {
         Self {
-            rotations: Rotations::of(Some(SCAN)),
+            scan,
+            rotations: Rotations::of(Some(scan)),
             states: Limited::per_window(MAX_STATE_LINES),
             restarts: Limited::per_window(MAX_RESTARTS),
         }
@@ -46,7 +49,7 @@ impl Limits {
             started.write("scan started", Some(suppressed));
         }
         if let Some((change, suppressed)) = self.states.release(now) {
-            write_state(&change, suppressed);
+            write_state(self.scan, &change, suppressed);
         }
     }
 }
@@ -72,11 +75,7 @@ impl Scan {
             locked_out,
             windows: rotation.visit().1,
             span_hz: rotation.span_hz(),
-            mode: match rotation.squelch() {
-                ClusterSquelch::Disabled => "off",
-                ClusterSquelch::Manual(_) => "manual",
-                ClusterSquelch::Auto => "auto",
-            },
+            mode: squelch_name(rotation.squelch()),
         }
     }
 
@@ -121,7 +120,7 @@ pub(in crate::controller) struct Restart {
 impl Log {
     /// Call before the tune to the first window, which is part of its visit.
     pub(in crate::controller::cluster) fn new(state: &mut DspState) -> Self {
-        let mut log = Self::empty();
+        let mut log = Self::empty(SCAN);
         if let Some(restart) = state.scan.cluster_restart.take() {
             log.limits = restart.limits;
             log.edited = Some(restart.end);
@@ -165,7 +164,7 @@ impl Log {
         reason: StopReason,
         edit: bool,
     ) {
-        let reason = self.cause.take().unwrap_or(reason);
+        let reason = self.cause_or(reason);
         let Some(now) = self.time_or_clear(state) else {
             return;
         };
@@ -174,7 +173,7 @@ impl Log {
             stopped: Scan::of(state, rotation, panel, reason),
         };
         if edit {
-            let mut limits = std::mem::replace(&mut self.limits, Limits::new());
+            let mut limits = std::mem::replace(&mut self.limits, Limits::of(SCAN));
             limits.rotations.forget();
             state.scan.cluster_restart = Some(Restart { end, limits });
         } else {
@@ -207,7 +206,11 @@ fn write_end(state: &mut DspState) {
 /// The scan does not start, or not again after an edit.
 pub(in crate::controller::cluster) fn not_started(state: &mut DspState, reason: StopReason) {
     write_end(state);
-    tracing::debug!(target: diag::SCAN, scan = SCAN, reason, "scan not started");
+    write_not_started(SCAN, reason);
+}
+
+pub(in crate::controller::cluster) fn write_not_started(scan: &'static str, reason: StopReason) {
+    tracing::debug!(target: diag::SCAN, scan, reason, "scan not started");
 }
 
 /// The list of the panel is empty, or all of it is locked out.
