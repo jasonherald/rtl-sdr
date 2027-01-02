@@ -1,8 +1,8 @@
 //! Change the source type, and restart playback on the new one.
 
 use super::{
-    AcarsHandlerOutcome, DspState, DspToUi, RtlTcpConnectionState, SourceType,
-    apply_rate_to_frontend, bias, cleanup, handle_set_acars_enabled, mpsc, open_source,
+    AcarsHandlerOutcome, DspState, DspToUi, Ended, RtlTcpConnectionState, SourceType,
+    apply_rate_to_frontend, bias, cleanup, handle_set_acars_enabled, log, mpsc, open_source,
     send_start_epilogue, start_audio_sink, stop_source,
 };
 
@@ -17,7 +17,7 @@ pub(in crate::controller) fn handle_set_source_type(
     let acars_outcome = auto_disable_acars_for_source_switch(state, dsp_tx, source_type);
     let was_running = state.running;
     if was_running {
-        cleanup(state, dsp_tx);
+        cleanup(state, dsp_tx, Ended::SourceSwitch);
         state.running = false;
     }
     // Honor TeardownNeeded from the auto-disable: if the
@@ -30,7 +30,7 @@ pub(in crate::controller) fn handle_set_source_type(
     // happen in practice). CR round 18.
     if matches!(acars_outcome, AcarsHandlerOutcome::TeardownNeeded) && !was_running {
         tracing::error!("ACARS auto-disable double-failure with !running; tearing down source");
-        stop_source(state, dsp_tx);
+        stop_source(state, dsp_tx, Ended::AcarsFailed);
     }
     // Live switches release the previous source's decimation lock in
     // cleanup. A stopped receiver can also have Orbcomm armed. Release
@@ -151,6 +151,7 @@ fn auto_disable_acars_for_source_switch(
 /// [`start_audio_sink`]), and refresh the UI's capability info.
 /// Split out per the 50-NLOC gate (#816 PR B).
 fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+    log::opening(state, log::SOURCE_SWITCH);
     match open_source(state, dsp_tx) {
         Ok(()) => {
             // Clear the audio-sink offline latch on
@@ -178,7 +179,7 @@ fn restart_after_source_switch(state: &mut DspState, dsp_tx: &mpsc::Sender<DspTo
             send_start_epilogue(state, dsp_tx);
         }
         Err(e) => {
-            tracing::warn!("source switch failed: {e}");
+            log::switch_failed(state, &e);
             if !bias::lost_told(state) {
                 let _ = dsp_tx.send(DspToUi::Error(format!("Source switch failed: {e}")));
             }

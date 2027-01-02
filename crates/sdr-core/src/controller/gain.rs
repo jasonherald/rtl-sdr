@@ -1,7 +1,7 @@
 //! Source-specific gain preferences. Airspy edits include the whole analog
 //! profile in one write and only change software AGC after that succeeds.
 
-use super::source::{refusal, sentence};
+use super::source::{log, refusal, send, sentence};
 use super::{DspState, DspToUi, Source, SourceType, bias, mpsc};
 use crate::messages::{AgcType, AirspyGain, GainEdit, GainEditId, GainOutcome};
 use sdr_source_airspy::{LINEARITY_GAIN_STEPS, TENTHS_PER_LINEARITY_STEP};
@@ -91,10 +91,19 @@ enum Update {
 }
 
 fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: Update) -> GainOutcome {
+    let asked = log::ask(state);
     if state.gain.reopen_required {
+        log_edit(state, asked, change, log::REOPEN_REQUIRED);
         return GainOutcome::ReopenRequired;
     }
-    match try_edit(state, change) {
+    let result = try_edit(state, change);
+    let outcome = match &result {
+        Err(_) => log::REFUSED,
+        Ok(()) if state.source.is_none() => log::STORED,
+        Ok(()) => log::ACCEPTED,
+    };
+    log_edit(state, asked, change, outcome);
+    match result {
         Ok(()) => GainOutcome::Accepted,
         Err(
             error @ (SourceError::GainRestoreFailed { .. }
@@ -118,6 +127,48 @@ fn apply_edit(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, change: Update) 
             let _ = tx.send(DspToUi::Error(refusal("Airspy gain change", &error)));
             GainOutcome::Rejected
         }
+    }
+}
+
+/// The line of an Airspy gain edit. `in_force` is the whole profile, as an
+/// edit writes it as a whole. A refused one can have left another gain on the
+/// receiver, so then there is none.
+fn log_edit(
+    state: &DspState,
+    asked: Option<std::time::Instant>,
+    change: Update,
+    outcome: &'static str,
+) {
+    if asked.is_none() {
+        return;
+    }
+    let (setting, requested) = match change {
+        Update::Profile(GainEdit::Step(step)) => ("gain_step", step.to_string()),
+        Update::Profile(GainEdit::Agc(agc)) => ("agc", agc_name(agc).to_owned()),
+        Update::Profile(GainEdit::Profile(profile)) => ("gain_profile", profile_text(profile)),
+        Update::Hardware(enabled) => ("tuner_agc", enabled.to_string()),
+    };
+    let known = [log::ACCEPTED, log::STORED].contains(&outcome);
+    let in_force = known.then(|| profile_text(state.gain.airspy));
+    let line = log::Setting {
+        name: setting,
+        requested: &requested,
+        in_force: in_force.as_ref().map(|text| text as &dyn tracing::Value),
+        outcome,
+        cause: None,
+    };
+    log::answered(state, asked, &line);
+}
+
+fn profile_text(gain: AirspyGain) -> String {
+    format!("step {}, agc {}", gain.step, agc_name(gain.agc))
+}
+
+fn agc_name(agc: AgcType) -> &'static str {
+    match agc {
+        AgcType::Off => "off",
+        AgcType::Hardware => "hardware",
+        AgcType::Software => "software",
     }
 }
 
@@ -190,9 +241,9 @@ pub(super) fn set_hardware_agc(state: &mut DspState, tx: &mpsc::Sender<DspToUi>,
         return;
     }
     state.rtl.tuner_agc_auto = enabled;
-    if let Some(source) = &mut state.source
-        && let Err(error) = source.set_gain_mode(!enabled)
-    {
+    if let Err(error) = send(state, "tuner_agc", &enabled, |source| {
+        source.set_gain_mode(!enabled)
+    }) {
         super::source::change_failed(state, tx, "AGC", &error);
     }
 }

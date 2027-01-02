@@ -288,7 +288,7 @@ fn lrpt_empty_restart_preserves_the_last_manual_pass_until_clear() {
     let image = sdr_radio::lrpt_image::LrptImage::new();
     state.lrpt.image = Some(image.clone());
     image.push_line(APID, &[GREY; LINE_WIDTH]);
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     let first = rx
         .try_iter()
         .find_map(|msg| match msg {
@@ -304,7 +304,7 @@ fn lrpt_empty_restart_preserves_the_last_manual_pass_until_clear() {
         state.lrpt.decoder = with_decoder.then(|| {
             sdr_radio::lrpt_decoder::LrptDecoder::new(image.clone(), state.lrpt.downlink).unwrap()
         });
-        stop_source(&mut state, &tx);
+        stop_source(&mut state, &tx, Ended::StopCommand);
         assert!(
             rx.try_iter()
                 .any(|message| matches!(message, DspToUi::SourceStopped(None)))
@@ -419,7 +419,7 @@ fn check_scheduled_stop(handoff: Option<WefaxHandoff>) {
         handle_command(&mut state, &tx, command);
     }
     image.push_line(APID, &[GREY; LINE_WIDTH]);
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     let stopped = rx
         .try_iter()
         .find_map(|msg| match msg {

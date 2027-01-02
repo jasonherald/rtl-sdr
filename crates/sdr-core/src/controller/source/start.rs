@@ -1,8 +1,8 @@
 //! Play and Stop.
 
 use super::{
-    AudioSinkType, DspState, DspToUi, LockDecimation, NetworkSinkStatus, Source,
-    acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, bias, mpsc, open_source,
+    AudioSinkType, DspState, DspToUi, Ended, LockDecimation, NetworkSinkStatus, Source,
+    acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, bias, log, mpsc, open_source,
     report_rate_and_span, restore_pre_lock_geometry, stop_source,
 };
 
@@ -17,6 +17,7 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
     state.diag.audio_frames_written = 0;
     state.diag.iq_samples_read = 0;
     state.diag.log_at = std::time::Instant::now();
+    log::opening(state, log::PLAY);
     match open_source(state, dsp_tx) {
         Ok(()) => {
             start_audio_sink(state, dsp_tx);
@@ -32,7 +33,7 @@ pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::S
             send_start_epilogue(state, dsp_tx);
         }
         Err(e) => {
-            tracing::error!("failed to start source: {e}");
+            log::start_failed(state, &e);
             // A direct scheduled pass can be armed before opening the
             // source. This failure skips normal source-stop cleanup.
             if let Some(image) = &state.lrpt.image
@@ -245,7 +246,7 @@ fn acars_reassert_failed(
         // (no infinite recursion through
         // handle_set_acars_enabled).
         tracing::error!("tearing down source after unrecoverable ACARS reassert failure");
-        stop_source(state, dsp_tx);
+        stop_source(state, dsp_tx, Ended::AcarsFailed);
         // Signal the caller to skip the Start
         // success epilogue (DisplayBandwidth /
         // DeviceInfo / GainList) on a controller
@@ -309,8 +310,12 @@ fn send_gain_list(
 }
 
 /// Handler for `UiToDsp::Stop`, extracted from `handle_command`
-/// (#816 PR B).
-pub(in crate::controller) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+/// (#816 PR B). The end of the app stops a source that plays in the same way.
+pub(in crate::controller) fn handle_stop(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    reason: Ended,
+) {
     if !state.running {
         tracing::warn!("stop requested but not running");
         return;
@@ -326,5 +331,5 @@ pub(in crate::controller) fn handle_stop(state: &mut DspState, dsp_tx: &mpsc::Se
     // when the active sink was Network — same path used by the
     // file-EOF, fatal-source-error, and source-type restart
     // sites so every real stop transition reports Inactive.
-    stop_source(state, dsp_tx);
+    stop_source(state, dsp_tx, reason);
 }

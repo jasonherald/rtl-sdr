@@ -18,7 +18,7 @@ fn rejected_bias_write_is_unconfirmed_and_off_still_revokes_replay() {
         rx.try_iter()
             .any(|msg| matches!(msg, DspToUi::Error(e) if e.contains("GPIO stalled")))
     );
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     assert!(state.source.is_none());
     assert!(
         rx.try_iter()
@@ -103,7 +103,7 @@ fn bias_off_unconfirmed_still_reports_unknown() {
             "{enabled}"
         );
     }
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     let warnings: Vec<_> = rx
         .try_iter()
         .filter_map(|msg| match msg {

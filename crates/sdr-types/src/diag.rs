@@ -21,6 +21,10 @@ pub const HEALTH: &str = "diag::health";
 /// What a scan does: each visit to a channel, each stop, and why.
 pub const SCAN: &str = "diag::scan";
 
+/// The life of the source: each setting it takes, and each loss and return
+/// of its stream.
+pub const SOURCE: &str = "diag::source";
+
 /// The most lines that one gate writes in one window of a [`RateLimit`].
 /// Two windows can meet, so nearly twice as many can come close together.
 pub const MAX_GATE_LINES_PER_WINDOW: u32 = 5;
@@ -34,6 +38,13 @@ const LIMIT_WINDOW: Duration = Duration::from_secs(1);
 pub fn hundredths(value: f32) -> f64 {
     const STEPS: f64 = 100.0;
     (f64::from(value) * STEPS).round() / STEPS
+}
+
+/// The host of a network address as the user typed it, without what stands
+/// before an `@`: that can be a user name and a password.
+#[must_use]
+pub fn address_host(address: &str) -> &str {
+    address.rsplit_once('@').map_or(address, |(_, host)| host)
 }
 
 /// The `transition` and `suppressed` of a gate line.
@@ -222,6 +233,19 @@ mod tests {
         assert_eq!(names(true, false), [Some("gating_on"), None]);
     }
 
+    #[test]
+    fn an_address_is_logged_without_what_stands_before_the_host() {
+        for (address, host) in [
+            ("radio.local", "radio.local"),
+            ("::1", "::1"),
+            ("jo@radio.local", "radio.local"),
+            ("jo:p@ss@radio.local", "radio.local"),
+            ("jo:pass@", ""),
+        ] {
+            assert_eq!(address_host(address), host);
+        }
+    }
+
     /// The filter that the documentation names, against the real targets.
     #[test]
     fn one_filter_turns_on_the_diagnostic_lines_and_no_other_debug_line() {
@@ -229,6 +253,7 @@ mod tests {
             tracing::debug!(target: GATE, "gate");
             tracing::debug!(target: HEALTH, "health");
             tracing::debug!(target: SCAN, "scan");
+            tracing::debug!(target: SOURCE, "source");
             tracing::trace!(target: GATE, "too fine");
             tracing::debug!("another module's debug line");
             tracing::info!("another module's info line");
@@ -239,7 +264,13 @@ mod tests {
         };
         assert_eq!(
             messages("info,diag=debug"),
-            ["gate", "health", "scan", "another module's info line"]
+            [
+                "gate",
+                "health",
+                "scan",
+                "source",
+                "another module's info line"
+            ]
         );
         assert_eq!(messages("info"), ["another module's info line"]);
     }

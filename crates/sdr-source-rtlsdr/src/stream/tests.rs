@@ -439,3 +439,5 @@ fn usb_read_waits_for_data_and_wakes_on_unplug() {
     );
     source.stop_reader().expect("join");
 }
+
+mod gap_lines;

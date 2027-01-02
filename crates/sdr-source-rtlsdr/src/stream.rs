@@ -5,6 +5,9 @@ use super::{
     RtlSdrSource, Source, SourceError, UsbRingBuffer, classify_read, log_buffer_stats,
 };
 
+mod log;
+use log::Gap;
+
 /// Why the reader thread ended by itself.
 #[derive(Debug, Clone)]
 pub(super) struct ReaderFailure {
@@ -199,7 +202,7 @@ impl RtlSdrSource {
 fn next_slot<'a>(
     ring: &'a UsbRingBuffer,
     running: &AtomicBool,
-    gap: &mut bool,
+    gap: &mut Gap,
     wait: &mut impl FnMut(),
 ) -> Option<&'a RingSlot> {
     let idx = ring.write_idx.load(Ordering::Relaxed) % ring.slots.len();
@@ -207,7 +210,7 @@ fn next_slot<'a>(
     while slot.state.load(Ordering::Acquire) != RING_SLOT_EMPTY {
         // USB continues to produce samples while the host has nowhere to
         // read them. Conservatively split the stream after backpressure.
-        *gap = true;
+        gap.open(log::RING_FULL);
         if !running.load(Ordering::Acquire) {
             return None;
         }
@@ -228,7 +231,7 @@ fn run_reader_thread(
 
     let mut stats = ReaderStats::new();
     let mut retry_budget = ReadRetryBudget::default();
-    let mut gap = false;
+    let mut gap = Gap::new();
 
     while cancel.load(Ordering::Acquire) {
         let Some(slot) = next_slot(ring_writer, cancel, &mut gap, &mut wait) else {
@@ -245,13 +248,14 @@ fn run_reader_thread(
         // Read directly into the slot.
         let result = read(&mut data);
         let odd = result.as_ref().is_ok_and(|n| n % IQ_PAIR_BYTES != 0);
+        let empty = result.is_ok();
         let unplugged = result
             .as_ref()
             .is_err_and(librtlsdr_rs::RtlSdrError::is_disconnected);
         let n = match classify_read(result, &mut retry_budget) {
             ReadOutcome::Data(n) => n,
             ReadOutcome::Retry => {
-                gap = true;
+                gap.read_failed(if empty { log::EMPTY } else { log::TIMEOUT });
                 continue;
             }
             ReadOutcome::Fatal(cause) => {
@@ -265,8 +269,7 @@ fn run_reader_thread(
         drop(data);
         // An incomplete pair makes alignment uncertain. Fail closed for
         // cluster users, while sequential reception keeps whole pairs.
-        slot.discontinuity.store(gap || odd, Ordering::Relaxed);
-        gap = false;
+        slot.discontinuity.store(gap.close(odd), Ordering::Relaxed);
         slot.len.store(n, Ordering::Relaxed);
         slot.state.store(RING_SLOT_FULL, Ordering::Release);
         ring_writer.write_idx.fetch_add(1, Ordering::Relaxed);

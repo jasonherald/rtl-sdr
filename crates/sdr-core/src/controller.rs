@@ -184,9 +184,9 @@ fn run_controller(
     }
 
     if state.running {
-        source::handle_stop(state, dsp_tx);
+        source::handle_stop(state, dsp_tx, source::Ended::AppQuit);
     } else if state.source.is_some() {
-        cleanup(state, dsp_tx);
+        cleanup(state, dsp_tx, source::Ended::AppQuit);
     }
     if let Some(reply) = state.shutdown_reply.take() {
         let mut report = state.bias.take_shutdown_report();
@@ -310,6 +310,8 @@ struct DspState {
     // Source type and configuration
     /// The sample rate of the next open, and the rate chosen for each kind of receiver.
     rates: source::Rates,
+    /// When the source was opened, for its log lines.
+    session: source::log::Session,
     source_id: crate::messages::SourceSelectionId,
     #[cfg(test)]
     source_factory: Option<fn(SourceType) -> Box<dyn Source>>,
@@ -402,6 +404,7 @@ impl DspState {
             center_freq: DEFAULT_CENTER_FREQ,
             sample_rate: DEFAULT_SAMPLE_RATE,
             rates: source::Rates::new(),
+            session: source::log::Session::default(),
             source_id: crate::messages::SourceSelectionId::default(),
             #[cfg(test)]
             source_factory: None,

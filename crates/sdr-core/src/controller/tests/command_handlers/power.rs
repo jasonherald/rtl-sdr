@@ -53,7 +53,7 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
         },
     );
     assert_eq!(*first.lock().unwrap(), [false, true]);
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     handle_command(&mut state, &tx, select_source(1, SourceType::Airspy));
     handle_command(
         &mut state,
@@ -71,7 +71,7 @@ fn rtl_power_cannot_follow_a_switch_to_airspy() {
     );
     assert_eq!(*second.lock().unwrap(), [false]);
     assert_eq!(status(&rx).enabled, Some(false));
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn rtl_replay_requires_a_matching_nonempty_serial() {
             },
         );
         assert_eq!(*writes.lock().unwrap(), [expected]);
-        stop_source(&mut state, &tx);
+        stop_source(&mut state, &tx, Ended::StopCommand);
     }
 }
 
@@ -117,7 +117,7 @@ fn airspy_authorization_is_per_serial_and_never_replayed_for_first_available() {
         assert_eq!(status(&rx).enabled, Some(on));
         let writes = attach(&mut state, &tx, RecordingSource::default());
         assert_eq!(*writes.lock().unwrap(), [on]);
-        stop_source(&mut state, &tx);
+        stop_source(&mut state, &tx, Ended::StopCommand);
     }
     // The other invalid selection was a zero serial. `AirspyUnit::Serial`
     // cannot hold one any more.
@@ -139,7 +139,7 @@ fn first_available_requires_the_current_live_session_and_rejects_queued_toggles(
     bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(*first.lock().unwrap(), [false, true]);
     assert!(state.bias.preferences.airspy.is_empty());
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     let next = attach(&mut state, &tx, RecordingSource::default());
     bias::toggle(&mut state, &tx, &receiver, true);
     assert_eq!(*next.lock().unwrap(), [false]);
@@ -197,7 +197,7 @@ fn queued_unit_change_cannot_power_the_still_open_board() {
     bias::toggle(&mut state, &tx, &current, true);
     assert_eq!(*writes.lock().unwrap(), [false]);
     assert!(state.bias.preferences.airspy.is_empty());
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     assert_eq!(status(&rx).unit, AirspyUnit::Serial(airspy_serial(22)));
 }
 
@@ -251,7 +251,7 @@ fn changing_rtl_bias_only_updates_the_authorized_dongle() {
         assert_eq!(current.rtl_serial.as_deref(), sn);
         bias::toggle(&mut state, &tx, &current, enabled);
         assert_eq!(writes.lock().unwrap().last(), Some(&enabled));
-        stop_source(&mut state, &tx);
+        stop_source(&mut state, &tx, Ended::StopCommand);
         if sn.is_none() {
             assert_eq!(writes.lock().unwrap().last(), Some(&false));
         }
@@ -352,7 +352,7 @@ fn live_rtl_losing_its_unique_serial_cannot_replay_a_previous_grant() {
     let unidentified = status(&rx);
     assert!(unidentified.rtl_serial.is_none());
     bias::toggle(&mut state, &tx, &unidentified, false);
-    stop_source(&mut state, &tx);
+    stop_source(&mut state, &tx, Ended::StopCommand);
     let writes = attach(&mut state, &tx, named());
     assert_eq!(*writes.lock().unwrap(), [false]);
 }

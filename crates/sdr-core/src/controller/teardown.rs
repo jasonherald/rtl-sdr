@@ -3,7 +3,7 @@
 
 use super::{
     AudioSinkType, DspState, DspToUi, NetworkSinkStatus, SstvPassStats, WefaxHandoff, bias,
-    cluster, handle_set_acars_enabled, handle_set_orbcomm_enabled, health, mpsc,
+    cluster, handle_set_acars_enabled, handle_set_orbcomm_enabled, health, mpsc, source,
     stop_any_recording,
 };
 
@@ -22,15 +22,19 @@ pub(super) fn finish_lrpt_image(state: &mut DspState) -> Option<sdr_radio::lrpt_
         .and_then(sdr_radio::lrpt_image::LrptImage::take_for_export)
 }
 
-pub(super) fn stop_source(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+pub(super) fn stop_source(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    reason: source::Ended,
+) {
     let image = finish_lrpt_image(state);
-    cleanup(state, dsp_tx);
+    cleanup(state, dsp_tx, reason);
     state.running = false;
     let _ = dsp_tx.send(DspToUi::SourceStopped(image));
 }
 
 /// Stop the source and release resources.
-pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reason: source::Ended) {
     // The end of a session, however it stopped: this also clears what the
     // next one must not be compared with.
     health::stop(state);
@@ -63,6 +67,7 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     bias::release_unidentified_rtl(state, dsp_tx);
     let receiver = bias::receiver_label(state);
     let lost = bias::Lost::of(state);
+    let stopping = (state.clock)();
     if let Some(source) = &mut state.source {
         bias::stop(&mut state.bias, source.as_mut(), dsp_tx, &receiver, lost);
     }
@@ -108,7 +113,7 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     // synthetic-disengage path, BEFORE source.stop, so the live
     // retune can run while the source is still active.)
 
-    tracing::info!("source closed");
+    source::log::closed(state, reason, stopping, now);
 }
 
 /// Disengage ACARS while the source is still open, then clear its session.

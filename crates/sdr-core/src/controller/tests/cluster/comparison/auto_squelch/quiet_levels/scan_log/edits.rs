@@ -102,7 +102,7 @@ fn a_source_that_stops_during_a_scan_has_a_line_and_the_pause_does_not_count() {
         wait(&scan, 1);
         scan.rig.command(UiToDsp::Stop);
         // As after a start that fails.
-        crate::controller::stop_source(&mut scan.rig.state, &scan.rig.tx);
+        crate::controller::stop_source(&mut scan.rig.state, &scan.rig.tx, Ended::StopCommand);
         wait(&scan, 100);
         // A hop in the pause ends one visit and starts the next.
         scan.lock_out(OFFSET);

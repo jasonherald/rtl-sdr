@@ -197,7 +197,7 @@ fn finish_hop(
 /// Stop the scan and the source after a hop that left no usable stream.
 fn end_scan(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reason: log::StopReason) {
     stop_scan(state, dsp_tx, reason);
-    super::stop_source(state, dsp_tx);
+    super::stop_source(state, dsp_tx, super::source::Ended::ChangeFailed);
 }
 
 fn report_hop(

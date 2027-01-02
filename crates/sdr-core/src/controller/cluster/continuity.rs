@@ -3,7 +3,7 @@
 
 use super::{
     ClusterEvent, DspState, DspToUi, IQ_GAP, IqLoss, SourceError, SourceType, bias, finish, log,
-    mpsc, stop_source,
+    mpsc, source, stop_source,
 };
 use sdr_pipeline::source_manager::Source;
 
@@ -68,7 +68,7 @@ pub(super) fn confirm_stream(
         // A successful write to a different center invalidates the previous
         // tune. Without a fresh boundary neither center is safe to play.
         if center.to_bits() != state.center_freq.to_bits() {
-            stop_source(state, tx);
+            stop_source(state, tx, source::Ended::ChangeFailed);
         }
     })?;
     state.center_freq = center;
