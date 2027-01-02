@@ -81,6 +81,17 @@ fn seed_rocm_env() -> Result<(), String> {
     Ok(())
 }
 
+/// Start the standard output with `RUST_LOG`, and the log file. Panics go
+/// there too.
+fn start_log(log: &sdr_log::LogControl) -> Option<sdr_log::LogGuard> {
+    let guard = sdr_log::install(log).inspect_err(|e| eprintln!("sdr-rs: {e}"));
+    tracing::info!("sdr-rs starting");
+    if let Ok(guard) = &guard {
+        guard.log_panics();
+    }
+    guard.ok()
+}
+
 fn main() -> glib::ExitCode {
     #[cfg(feature = "sherpa-rocm")]
     if let Err(msg) = seed_rocm_env() {
@@ -117,13 +128,20 @@ fn main() -> glib::ExitCode {
         mallopt(M_ARENA_MAX, 4) != 0
     };
 
-    tracing_subscriber::fmt::init();
+    let log = sdr_ui::saved_log_control();
+    let log_file = start_log(&log);
     #[cfg(target_env = "gnu")]
     if !arena_ok {
         tracing::warn!("mallopt(M_ARENA_MAX, 4) failed — arena cap not applied");
     }
-    tracing::info!("sdr-rs starting");
 
+    let exit_code = run_app(start_hidden, log);
+    // Last, so that the file has the end of the app too.
+    drop(log_file);
+    exit_code
+}
+
+fn run_app(start_hidden: bool, log: sdr_log::LogControl) -> glib::ExitCode {
     // Single-instance enforcement. Build the AdwApplication and
     // register it on the session bus BEFORE doing any expensive
     // startup work (sherpa bundle download, splash subprocess, DSP
@@ -132,7 +150,7 @@ fn main() -> glib::ExitCode {
     // so the existing window raises, and exit 0 cleanly. This avoids
     // two processes racing on the RTL-SDR USB device, config file
     // writes, and sherpa model downloads.
-    let app = sdr_ui::build_app_with_options(start_hidden);
+    let app = sdr_ui::build_app_with_options(start_hidden, log);
     if !sdr_ui::register_and_check_primary(&app) {
         return glib::ExitCode::SUCCESS;
     }
@@ -142,101 +160,107 @@ fn main() -> glib::ExitCode {
     // channel disconnects, which means the worker died unexpectedly).
     // A SplashController shows the user live progress for the duration.
     #[cfg(feature = "sherpa")]
-    {
-        use sdr_splash::SplashController;
-        use sdr_transcription::{InitEvent, SherpaModel};
-
-        // Read the persisted sherpa model selection from the user's
-        // config so we initialize the recognizer they actually want.
-        // Without this, init_sherpa_host always built Zipformer and
-        // any other selection in the dropdown only took effect after
-        // the user manually round-tripped the dropdown to trigger
-        // the runtime reload from PR 5. Confusing UX — the dropdown
-        // would show e.g. Parakeet but the recognizer was Zipformer
-        // until the user clicked away and back.
-        let saved_model = {
-            let config_path = gtk4::glib::user_config_dir()
-                .join("sdr-rs")
-                .join("config.json");
-            let defaults = serde_json::json!({});
-            let mgr =
-                sdr_config::ConfigManager::load(&config_path, &defaults).unwrap_or_else(|e| {
-                    tracing::warn!(
-                        "config load failed for sherpa model selection, using default: {e}"
-                    );
-                    sdr_config::ConfigManager::in_memory(&defaults)
-                });
-            let saved_idx = mgr.read(|v| {
-                v.get("transcription_sherpa_model")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|idx| usize::try_from(idx).ok())
-                    .unwrap_or(0)
-            });
-            SherpaModel::ALL
-                .get(saved_idx)
-                .copied()
-                .unwrap_or(SherpaModel::StreamingZipformerEn)
-        };
-        tracing::info!(
-            ?saved_model,
-            "initializing sherpa host with persisted model"
-        );
-
-        // Spawn the splash subprocess BEFORE init_sherpa_host. If the
-        // model is already cached, the recognizer creation takes ~1-2
-        // seconds and the splash flickers briefly; if it has to
-        // download (~30 seconds for the 256 MB bundle), the splash
-        // shows live progress for the duration. Falls back to a no-op
-        // controller if the subprocess can't spawn — see
-        // SplashController::try_spawn for the failure modes.
-        let mut splash = SplashController::try_spawn("Initializing sherpa-onnx...");
-
-        let event_rx = sdr_transcription::init_sherpa_host(saved_model);
-
-        let mut current_component: &'static str = "sherpa-onnx";
-        loop {
-            match event_rx.recv() {
-                Ok(InitEvent::DownloadStart { component }) => {
-                    tracing::info!(%component, "sherpa download starting");
-                    current_component = component;
-                    splash.update_text(&format!("Downloading {component}..."));
-                }
-                Ok(InitEvent::DownloadProgress { pct }) => {
-                    tracing::info!(progress_pct = pct, "sherpa download progress");
-                    splash.update_text(&format!("Downloading {current_component}... {pct}%"));
-                }
-                Ok(InitEvent::Extracting { component }) => {
-                    tracing::info!(%component, "sherpa extracting archive");
-                    current_component = component;
-                    splash.update_text(&format!("Extracting {component}..."));
-                }
-                Ok(InitEvent::CreatingRecognizer) => {
-                    tracing::info!("sherpa creating recognizer");
-                    splash.update_text("Loading sherpa-onnx recognizer...");
-                }
-                Ok(InitEvent::Ready) => {
-                    tracing::info!("sherpa ready");
-                    break;
-                }
-                Ok(InitEvent::Failed { message }) => {
-                    tracing::warn!(%message, "sherpa init failed");
-                    // Don't update splash text — we're about to drop it.
-                    // The error will surface in status_label when the
-                    // user toggles Sherpa transcription.
-                    break;
-                }
-                Err(_) => {
-                    tracing::warn!("sherpa init event channel disconnected");
-                    break;
-                }
-            }
-        }
-
-        // Drop the splash controller — closes the subprocess.
-        drop(splash);
-    }
+    init_sherpa();
 
     app.run()
+}
+
+/// Read the persisted sherpa model selection from the user's
+/// config so we initialize the recognizer they actually want.
+/// Without this, `init_sherpa_host` always built Zipformer and
+/// any other selection in the dropdown only took effect after
+/// the user manually round-tripped the dropdown to trigger
+/// the runtime reload from PR 5. Confusing UX — the dropdown
+/// would show e.g. Parakeet but the recognizer was Zipformer
+/// until the user clicked away and back.
+#[cfg(feature = "sherpa")]
+fn saved_sherpa_model() -> sdr_transcription::SherpaModel {
+    use sdr_transcription::SherpaModel;
+
+    let config_path = gtk4::glib::user_config_dir()
+        .join("sdr-rs")
+        .join("config.json");
+    let defaults = serde_json::json!({});
+    let mgr = sdr_config::ConfigManager::load(&config_path, &defaults).unwrap_or_else(|e| {
+        tracing::warn!("config load failed for sherpa model selection, using default: {e}");
+        sdr_config::ConfigManager::in_memory(&defaults)
+    });
+    let saved_idx = mgr.read(|v| {
+        v.get("transcription_sherpa_model")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|idx| usize::try_from(idx).ok())
+            .unwrap_or(0)
+    });
+    SherpaModel::ALL
+        .get(saved_idx)
+        .copied()
+        .unwrap_or(SherpaModel::StreamingZipformerEn)
+}
+
+/// Create the sherpa-onnx host, and show its progress in the splash.
+#[cfg(feature = "sherpa")]
+fn init_sherpa() {
+    use sdr_splash::SplashController;
+    use sdr_transcription::InitEvent;
+
+    let saved_model = saved_sherpa_model();
+    tracing::info!(
+        ?saved_model,
+        "initializing sherpa host with persisted model"
+    );
+
+    // Spawn the splash subprocess BEFORE init_sherpa_host. If the
+    // model is already cached, the recognizer creation takes ~1-2
+    // seconds and the splash flickers briefly; if it has to
+    // download (~30 seconds for the 256 MB bundle), the splash
+    // shows live progress for the duration. Falls back to a no-op
+    // controller if the subprocess can't spawn — see
+    // SplashController::try_spawn for the failure modes.
+    let mut splash = SplashController::try_spawn("Initializing sherpa-onnx...");
+
+    let event_rx = sdr_transcription::init_sherpa_host(saved_model);
+
+    let mut current_component: &'static str = "sherpa-onnx";
+    loop {
+        match event_rx.recv() {
+            Ok(InitEvent::DownloadStart { component }) => {
+                tracing::info!(%component, "sherpa download starting");
+                current_component = component;
+                splash.update_text(&format!("Downloading {component}..."));
+            }
+            Ok(InitEvent::DownloadProgress { pct }) => {
+                tracing::info!(progress_pct = pct, "sherpa download progress");
+                splash.update_text(&format!("Downloading {current_component}... {pct}%"));
+            }
+            Ok(InitEvent::Extracting { component }) => {
+                tracing::info!(%component, "sherpa extracting archive");
+                current_component = component;
+                splash.update_text(&format!("Extracting {component}..."));
+            }
+            Ok(InitEvent::CreatingRecognizer) => {
+                tracing::info!("sherpa creating recognizer");
+                splash.update_text("Loading sherpa-onnx recognizer...");
+            }
+            Ok(InitEvent::Ready) => {
+                tracing::info!("sherpa ready");
+                break;
+            }
+            Ok(InitEvent::Failed { message }) => {
+                tracing::warn!(%message, "sherpa init failed");
+                // Don't update splash text — we're about to drop it.
+                // The error will surface in status_label when the
+                // user toggles Sherpa transcription.
+                break;
+            }
+            Err(_) => {
+                tracing::warn!("sherpa init event channel disconnected");
+                break;
+            }
+        }
+    }
+
+    // Drop the splash controller — closes the subprocess.
+    drop(splash);
 }
 
 #[cfg(any(not(target_os = "linux"), not(feature = "gtk-frontend")))]

@@ -56,3 +56,25 @@ fn a_source_that_does_not_open_leaves_nothing_for_the_next_play() {
     assert_eq!(reasons(&lines), ["summary", "stop", "summary"]);
     assert_level(&lines[2], "wideband_min_db", LOUD_DB);
 }
+
+/// What was known when the lines were switched off is not true later.
+#[test]
+fn a_log_that_is_switched_on_again_starts_with_a_summary_of_its_own() {
+    const AWHILE: Duration = Duration::from_secs(3600);
+    let mut session = Session::quiet();
+    health_lines(|| {
+        session.block();
+        session.next(LOUD);
+        session.next(LOUD);
+    });
+    capture("info", || session.next(QUIET));
+    wait(AWHILE);
+    let lines = health_lines(|| {
+        session.next(QUIET);
+        session.next(QUIET);
+    });
+    assert_eq!(reasons(&lines), ["summary"]);
+    for name in ["wideband_db", "wideband_peak_db", "wideband_max_db"] {
+        assert_level(&lines[0], name, QUIET_DB);
+    }
+}

@@ -191,6 +191,7 @@ impl Log {
 pub(super) fn tick(state: &mut DspState) {
     if !enabled() {
         state.diag.activity.since = None;
+        state.diag.activity.writes.forget();
         return;
     }
     let now = (state.clock)();

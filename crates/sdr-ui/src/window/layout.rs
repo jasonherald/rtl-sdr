@@ -88,6 +88,7 @@ pub(super) struct LayoutHandles {
 pub(super) fn build_layout(
     state: &Rc<AppState>,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
+    log: &sdr_log::LogControl,
 ) -> LayoutHandles {
     // Sidebar panels — constructed flat; each lives in its own
     // activity stack child (no shared scroll wrapper). The
@@ -99,7 +100,9 @@ pub(super) fn build_layout(
     let panels = sidebar::build_panels();
     sidebar::server_panel::connect_server_panel_persistence(&panels.server, config);
 
-    let general_panel = sidebar::build_general_panel(&panels.navigation, &panels.source);
+    let log_group = sidebar::log_group::build_log_group(log, config);
+    let general_panel =
+        sidebar::build_general_panel(&panels.navigation, &panels.source, &log_group);
 
     // Spectrum display (FFT + waterfall) + status bar.
     let (spectrum_view, spectrum_handle) = spectrum::build_spectrum_view(state.ui_tx.clone());

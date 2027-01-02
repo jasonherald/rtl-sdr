@@ -12,6 +12,9 @@ pub use health::{
     HealthLine, HealthLog, MAX_JUMP_LINES_PER_WINDOW,
 };
 
+/// What every target here starts with.
+pub const ROOT: &str = "diag";
+
 /// A squelch gate opens or closes, or starts or stops gating.
 pub const GATE: &str = "diag::gate";
 
@@ -118,6 +121,7 @@ impl GateLog {
             return [None; 2];
         }
         let Some(now) = now() else {
+            self.limit.forget();
             return [None; 2];
         };
         let mut admit = |due, name| {
@@ -171,7 +175,8 @@ impl RateLimit {
     }
 
     /// Whether lines were suppressed since the last one that was written.
-    fn is_pending(&self) -> bool {
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
         self.suppressed > 0
     }
 
@@ -196,6 +201,12 @@ impl RateLimit {
         }
         self.admitted += 1;
         Some(self.take_suppressed())
+    }
+
+    /// Nobody listens. What was suppressed is old news by the time that
+    /// somebody does again.
+    pub fn forget(&mut self) {
+        self.take_suppressed();
     }
 
     /// How many lines were suppressed since the last one that was written,
@@ -242,6 +253,22 @@ mod tests {
         assert_eq!(names(true, true), [Some("gating_on"), Some("open")]);
         assert_eq!(names(false, true), [Some("gating_off"), None]);
         assert_eq!(names(true, false), [Some("gating_on"), None]);
+    }
+
+    /// Otherwise the first line after a switch of the log to `debug` would
+    /// tell of a burst from before it was switched off.
+    #[test]
+    fn a_burst_is_forgotten_while_nobody_listens() {
+        let start = Instant::now();
+        let mut log = GateLog::not_gating();
+        let mut observe = |open, now: Option<Instant>| log.observe(true, open, || now);
+        for open in [true, false, true, false, true, false] {
+            observe(open, Some(start));
+        }
+        assert_eq!(observe(false, None), [None; 2]);
+        let later = Some(start + LIMIT_WINDOW);
+        assert_eq!(observe(false, later), [None; 2]);
+        assert_eq!(observe(true, later), [None, Some(("open", 0))]);
     }
 
     #[test]

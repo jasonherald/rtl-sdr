@@ -72,7 +72,7 @@ These examples take demodulated **audio**. To replay a capture in the desktop ap
 
 For a remote radio, select **RTL-TCP (network)** and pick a discovered server or enter its host and port. Choose **Network** for a raw TCP or UDP IQ stream.
 
-The [getting started guide](docs/guides/getting-started.md) walks through reception, and [SDR concepts](docs/guides/sdr-concepts.md) explains IQ, sample rate, decimation and bandwidth.
+The [getting started guide](docs/guides/getting-started.md) walks through reception, and [SDR concepts](docs/guides/sdr-concepts.md) explains IQ, sample rate, decimation and bandwidth. If something goes wrong, the app has kept a log: see [trace a fault](docs/guides/troubleshooting-logs.md).
 
 ## Features
 

@@ -51,21 +51,18 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 
-/// Build the `AdwApplication` without running it.
-///
-/// Separated from [`run`] so `main.rs` can perform an early
-/// single-instance D-Bus probe (see [`register_and_check_primary`])
-/// before doing any expensive startup work like the sherpa-onnx init.
-pub fn build_app() -> adw::Application {
-    app::build_app()
-}
+pub use sidebar::log_group::saved_log_control;
 
-/// Build the `AdwApplication`, optionally suppressing the initial
+/// Build the `AdwApplication` without running it, so `main.rs` can
+/// perform an early single-instance D-Bus probe (see
+/// [`register_and_check_primary`]) before doing any expensive startup
+/// work like the sherpa-onnx init. Optionally suppressing the initial
 /// `window.present()` so the app launches into the tray. Used by
 /// `main.rs` to forward the `--start-hidden` CLI flag through to
-/// [`app::build_app_with_options`]. Per #512.
-pub fn build_app_with_options(start_hidden: bool) -> adw::Application {
-    app::build_app_with_options(start_hidden)
+/// [`app::build_app_with_options`]. Per #512. `log` is the log of this
+/// process, for its switch.
+pub fn build_app_with_options(start_hidden: bool, log: sdr_log::LogControl) -> adw::Application {
+    app::build_app_with_options(start_hidden, log)
 }
 
 /// Register the application on the session bus and determine whether
@@ -100,8 +97,8 @@ pub fn register_and_check_primary(app: &adw::Application) -> bool {
 /// `start_hidden` skips the initial `window.present()` so the app
 /// launches with only the tray icon visible — used by the autostart
 /// `.desktop` Exec line.
-pub fn run(start_hidden: bool) -> glib::ExitCode {
-    let app = app::build_app_with_options(start_hidden);
+pub fn run(start_hidden: bool, log: sdr_log::LogControl) -> glib::ExitCode {
+    let app = app::build_app_with_options(start_hidden, log);
     if !register_and_check_primary(&app) {
         return glib::ExitCode::SUCCESS;
     }

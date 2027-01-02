@@ -245,7 +245,7 @@ fn apply_tune_target(
     }
     let state = &ctx.state;
     // Verification logging: print the entire tune request as a
-    // single structured line so a `grep tune_to_target ~/.cache/sdr-rs/sdr.log`
+    // single structured line so a `grep tune_to_target ~/.cache/sdr-rs/logs/sdr-rs.log`
     // gives a complete picture of every retune (manual or auto-record).
     // Paired with the DSP-side `SetDemodMode`/`SetBandwidth` info logs,
     // this makes silent-fail demod regressions diagnosable from log
@@ -337,6 +337,7 @@ fn dispatch_target_filter(ctx: &TuneCtx, mode: sdr_types::DemodMode, bw_hz: f64)
 pub fn build_window(
     app: &adw::Application,
     config: &std::sync::Arc<sdr_config::ConfigManager>,
+    log: &sdr_log::LogControl,
 ) -> Option<std::rc::Rc<crate::state::AppState>> {
     // --- Engine bootstrap ---
     //
@@ -400,7 +401,7 @@ pub fn build_window(
         status_bar,
         transcript_panel,
         general_panel: _general_panel,
-    } = build_layout(&state, config);
+    } = build_layout(&state, config, log);
     let spectrum_handle = Rc::new(spectrum_handle_raw);
     let sidebar_toggle = build_sidebar_toggle(&left_split_view);
     let layout::HeaderBarHandles {

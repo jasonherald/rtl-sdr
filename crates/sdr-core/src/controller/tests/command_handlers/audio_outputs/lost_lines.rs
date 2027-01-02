@@ -5,6 +5,7 @@ use super::*;
 use crate::controller::activity_log::{Log, Part, Totals, sound};
 use crate::controller::tests::source_lines::{assert_fields, clock, lines, only, wait};
 use sdr_sink_audio::Losses;
+use sdr_types::log_capture::capture;
 use tracing::Level;
 
 const AUDIO: &str = "audio summary";
@@ -176,6 +177,22 @@ fn a_sink_that_refuses_blocks_says_so_at_a_limit() {
     assert!(second.is_empty(), "{second:?}");
     wait(Duration::from_secs(1));
     assert_eq!(only(fail()).field("suppressed"), Some("1"));
+}
+
+/// The switch of the log file can be off in between for a day.
+#[test]
+fn refused_blocks_from_before_a_pause_of_the_log_are_not_told() {
+    let (mut state, tx, _rx) = logging();
+    let error = sdr_types::SinkError::InvalidParameter("test".into());
+    let fail = |state: &mut DspState| {
+        lines("audio write failed", || {
+            audio::handle_sink_error(state, &tx, &error);
+        })
+    };
+    assert_eq!(fail(&mut state).len() + fail(&mut state).len(), 1);
+    capture("info", || read_block(&mut state, &tx));
+    wait(Duration::from_secs(1));
+    assert_eq!(only(fail(&mut state)).field("suppressed"), Some("0"));
 }
 
 /// The counts of a sink end with it.
