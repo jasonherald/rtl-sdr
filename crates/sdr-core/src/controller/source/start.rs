@@ -5,7 +5,7 @@ use super::{
     acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, bias, log, mpsc, open_source,
     report_rate_and_span, restore_pre_lock_geometry, stop_source,
 };
-use crate::controller::{lock_log, refused};
+use crate::controller::{activity_log, lock_log, refused, transcription};
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
 /// (#816 PR B).
@@ -320,7 +320,7 @@ pub(in crate::controller) fn handle_stop(
     }
     tracing::info!("stopping DSP pipeline");
     // Disconnect transcription tap so the worker stops receiving audio.
-    super::stop_transcription(state);
+    transcription::cut(state, activity_log::SOURCE_STOPPED);
     // Same treatment for the generic audio tap — the DSP pipeline
     // is tearing down and any registered FFI consumer is about to
     // see a `Disconnected` on their next pull regardless.

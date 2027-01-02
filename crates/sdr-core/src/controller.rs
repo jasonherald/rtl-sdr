@@ -259,7 +259,6 @@ use sstv::{SstvPassStats, sstv_decode_tap};
 use teardown::{
     cleanup, finish_lrpt_image, reset_imaging_decoders, reset_wefax_decoder, stop_source,
 };
-use transcription::stop_transcription;
 use wefax::wefax_decode_tap;
 
 // Only the unit tests drive these helpers from the controller-root scope;

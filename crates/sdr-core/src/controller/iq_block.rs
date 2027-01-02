@@ -51,7 +51,8 @@ pub(super) struct Diagnostics {
     pub(super) iq_samples_read: u64,
     /// Next wall-clock deadline for the periodic diagnostic log.
     pub(super) log_at: std::time::Instant,
-    /// What the decoders counted, and what of it was logged.
+    /// What the decoders and the audio path counted, and what of it was
+    /// logged.
     pub(super) activity: activity_log::Log,
 }
 

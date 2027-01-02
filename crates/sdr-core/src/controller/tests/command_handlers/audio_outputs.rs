@@ -2,6 +2,8 @@
 //! the audio recording, and what each one does when its consumer fails.
 use super::*;
 
+mod lost_lines;
+
 /// Blocks to run where one block may not be enough to show the effect.
 const BLOCKS: usize = 32;
 /// Room for every block these tests run.

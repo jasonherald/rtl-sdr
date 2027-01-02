@@ -1,5 +1,6 @@
-//! What the decoders did, in the log: sums at a fixed interval while the
-//! receiver plays, and the rest of them when a decoder ends.
+//! What the decoders and the audio path did, in the log: sums at a fixed
+//! interval while the receiver plays, and the rest of them when a decoder
+//! or a sink ends.
 //!
 //! A period in which nothing was counted gets no line. So a decoder that is
 //! on and hears nothing is silent here. Look for its start: `bank
@@ -22,9 +23,28 @@
 //!     were not saved. The sums of a whole pass are in `SSTV pass summary`.
 //!   - `wefax`: `lines` and `charts`.
 //! - `WEFAX decoder state changed` and `WEFAX signal`, as soon as they do.
+//! - `audio summary`: what was lost on the way to the speaker, and what the
+//!   taps got. The audio that flows is in `pipeline rates`.
+//!   - `overrun_samples`: the sink's buffer was full, and lost its oldest.
+//!   - `silence_samples`: the audio server asked for more than there was, and
+//!     silence was played instead. `silence_gaps` is how many stretches of it
+//!     began, so many short clicks differ from one long gap. A closed squelch
+//!     and a muted scanner send silence of their own, which is not counted.
+//!     With one tuned channel there should be next to none once Play has
+//!     begun. A cluster scan or a Range Search with several windows sends
+//!     nothing while a window settles, so there each hop is a gap, and the
+//!     scan is healthy.
+//!   - The samples count a stereo pair as two. Only the local sink has these
+//!     three.
+//!   - `transcript_blocks`, `transcript_dropped`: blocks that the
+//!     transcription took, and those for which its queue had no room.
+//!   - `tap_blocks`, `tap_dropped`: the same for the generic audio tap.
+//! - `audio write failed`: the sink refused a block, but lives.
+//! - `transcription stopped`: the engine took the audio away from it, with a
+//!   `reason`. Its own switch has a line at `info`.
 //!
 //! `period_ms` is how long the counts took, from the last summaries or from
-//! the end of the decoder before this one. `reason` is there only in a last
+//! the end of the decoder or sink before this one. `reason` is there only in a last
 //! summary:
 //!
 //! - `source_stopped`, `source_switch`: the receiver stopped, or gave way to
@@ -33,16 +53,18 @@
 //! - `command`: the lock of ACARS or Orbcomm was released.
 //! - `retuned`: an Orbcomm bank was built again for another rate or center.
 //! - `downlink_changed`, `pass_begun`: a new LRPT decoder follows.
+//! - `sink_stopped`, `sink_changed`, `sink_failed`: of the audio sink.
 
 use std::time::Instant;
 
-use sdr_types::diag::{self, HEALTH_SUMMARY_INTERVAL};
-
 use sdr_radio::lrpt_decoder::FecStats;
+use sdr_sink_audio::Losses;
+use sdr_types::SinkError;
+use sdr_types::diag::{self, HEALTH_SUMMARY_INTERVAL, RateLimit};
 
-use super::DspState;
 use super::scanner::log::shared::millis;
 use super::source::Ended;
+use super::{DspState, audio, transcription};
 
 pub(super) const COMMAND: &str = "command";
 pub(super) const SOURCE_STOPPED: &str = "source_stopped";
@@ -51,6 +73,14 @@ pub(super) const BETWEEN_PASSES: &str = "between_passes";
 pub(super) const RETUNED: &str = "retuned";
 pub(super) const DOWNLINK_CHANGED: &str = "downlink_changed";
 pub(super) const PASS_BEGUN: &str = "pass_begun";
+pub(super) const SINK_STOPPED: &str = "sink_stopped";
+pub(super) const SINK_CHANGED: &str = "sink_changed";
+pub(super) const SINK_FAILED: &str = "sink_failed";
+pub(super) const MODE_CHANGED: &str = "mode_changed";
+pub(super) const RECORDING: &str = "recording";
+
+/// The most `audio write failed` lines in one window of the limit.
+const MAX_WRITE_LINES: u32 = 1;
 
 /// Who has counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,18 +91,20 @@ pub(super) enum Part {
     Lrpt,
     Sstv,
     Wefax,
+    Audio,
 }
 
-const ALL: [Part; 6] = [
+const ALL: [Part; 7] = [
     Part::Acars,
     Part::Orbcomm,
     Part::Apt,
     Part::Lrpt,
     Part::Sstv,
     Part::Wefax,
+    Part::Audio,
 ];
 
-/// What was counted since each decoder started, in the order of the
+/// What was counted since each decoder or sink started, in the order of the
 /// fields of its line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Totals {
@@ -82,6 +114,7 @@ pub(super) struct Totals {
     pub(super) lrpt: [u64; 6],
     pub(super) sstv: [u64; 6],
     pub(super) wefax: [u64; 2],
+    pub(super) audio: [u64; 7],
 }
 
 pub(super) struct Log {
@@ -90,6 +123,7 @@ pub(super) struct Log {
     told: Totals,
     /// When each part last ended, in the order of [`Part`].
     ended: [Option<Instant>; ALL.len()],
+    writes: RateLimit,
 }
 
 impl Log {
@@ -103,8 +137,10 @@ impl Log {
                 lrpt: [0; 6],
                 sstv: [0; 6],
                 wefax: [0; 2],
+                audio: [0; 7],
             },
             ended: [None; ALL.len()],
+            writes: RateLimit::per_window(MAX_WRITE_LINES),
         }
     }
 
@@ -132,10 +168,11 @@ impl Log {
             Part::Lrpt => untold(&mut told.lrpt, totals.lrpt, |new| period.lrpt(new)),
             Part::Sstv => untold(&mut told.sstv, totals.sstv, |new| period.sstv(new)),
             Part::Wefax => untold(&mut told.wefax, totals.wefax, |new| period.wefax(new)),
+            Part::Audio => untold(&mut told.audio, totals.audio, |new| period.audio(new)),
         }
     }
 
-    /// The counters that go with the decoder start at zero again.
+    /// The counters that go with the decoder or the sink start at zero again.
     pub(super) fn forget(&mut self, part: Part) {
         let told = &mut self.told;
         match part {
@@ -143,6 +180,7 @@ impl Log {
             Part::Orbcomm => told.orbcomm = [0; 3],
             Part::Lrpt => told.lrpt = [0; 6],
             Part::Sstv => told.sstv = [0; 6],
+            Part::Audio => told.audio[..3].fill(0),
             Part::Apt | Part::Wefax => {}
         }
     }
@@ -198,8 +236,24 @@ pub(super) fn images_ended(state: &mut DspState, reason: &'static str) {
     }
 }
 
+/// The sink refused a block, and the next one can succeed. That can come
+/// with every block.
+pub(super) fn write_failed(state: &mut DspState, error: &SinkError) {
+    if enabled()
+        && let Some(suppressed) = state.diag.activity.writes.admit((state.clock)())
+    {
+        tracing::debug!(target: diag::AUDIO, cause = %error, suppressed, "audio write failed");
+    }
+}
+
+/// The engine took the audio away from the transcription.
+pub(super) fn transcription_stopped(reason: &'static str) {
+    tracing::debug!(target: diag::AUDIO, reason, "transcription stopped");
+}
+
 fn enabled() -> bool {
     tracing::enabled!(target: diag::DECODE, tracing::Level::DEBUG)
+        || tracing::enabled!(target: diag::AUDIO, tracing::Level::DEBUG)
 }
 
 /// Hand what is new in `now` to `write`, if anything is.
@@ -240,7 +294,25 @@ fn totals(state: &DspState) -> Totals {
             sstv.noise_images_dropped.into(),
         ],
         wefax: [state.wefax.lines, state.wefax.charts],
+        audio: sound(
+            state.sink.slot.losses(),
+            &state.transcription,
+            &state.audio_tap,
+        ),
     }
+}
+
+/// What the audio path counts, in the order of its fields.
+pub(super) fn sound(losses: Losses, heard: &transcription::State, tap: &audio::Tap) -> [u64; 7] {
+    [
+        losses.overrun_samples,
+        losses.silence_samples,
+        losses.silence_gaps,
+        heard.blocks_sent,
+        heard.blocks_dropped,
+        tap.blocks_sent,
+        tap.blocks_dropped,
+    ]
 }
 
 /// The messages of all ACARS channels.
@@ -364,6 +436,23 @@ impl Period {
             charts,
             reason = self.reason,
             "decoder summary"
+        );
+    }
+
+    fn audio(&self, counts: [u64; 7]) {
+        let [overrun, silence, gaps, heard, unheard, tapped, untapped] = counts;
+        tracing::debug!(
+            target: diag::AUDIO,
+            period_ms = self.ms,
+            overrun_samples = overrun,
+            silence_samples = silence,
+            silence_gaps = gaps,
+            transcript_blocks = heard,
+            transcript_dropped = unheard,
+            tap_blocks = tapped,
+            tap_dropped = untapped,
+            reason = self.reason,
+            "audio summary"
         );
     }
 }

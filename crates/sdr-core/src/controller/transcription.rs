@@ -1,6 +1,6 @@
 //! Transcription tap helpers.
 
-use super::{DspToUi, mpsc, stop_any_recording};
+use super::{DspToUi, activity_log, mpsc, stop_any_recording};
 
 use super::{DspState, TRANSCRIPTION_FULL_WARN_INTERVAL};
 use sdr_transcription::{TranscriptChannel, TranscriptionInput};
@@ -30,6 +30,10 @@ pub(super) struct State {
     /// rather than "one per second forever" obscuring the
     /// magnitude.
     pub(super) full_suppressed: u32,
+    /// Blocks that the worker took since the app started, and those for
+    /// which its queue had no room. For the log.
+    pub(super) blocks_sent: u64,
+    pub(super) blocks_dropped: u64,
 }
 
 impl State {
@@ -43,6 +47,8 @@ impl State {
             squelch_was_open: false,
             full_warn_at: std::time::Instant::now(),
             full_suppressed: 0,
+            blocks_sent: 0,
+            blocks_dropped: 0,
         }
     }
 }
@@ -53,6 +59,13 @@ pub(super) fn stop_transcription(state: &mut DspState) -> bool {
     state.transcription.pcm_sent = false;
     state.transcription.squelch_was_open = false;
     state.transcription.tx.take().is_some()
+}
+
+/// Stop the tap for another command than its own. `reason` is for the log.
+pub(super) fn cut(state: &mut DspState, reason: &'static str) {
+    if stop_transcription(state) {
+        activity_log::transcription_stopped(reason);
+    }
 }
 
 /// Handler for `UiToDsp::EnableTranscription`, extracted from `handle_command`
@@ -153,15 +166,21 @@ fn try_send(state: &mut DspState, input: TranscriptionInput) -> bool {
     let Some(tx) = &state.transcription.tx else {
         return false;
     };
+    let is_audio = matches!(input, TranscriptionInput::Samples(_));
     match tx.try_send(input) {
-        Ok(()) => true,
+        Ok(()) => {
+            state.transcription.blocks_sent += u64::from(is_audio);
+            true
+        }
         Err(mpsc::TrySendError::Disconnected(_)) => {
             stop_transcription(state);
             tracing::info!("transcription receiver disconnected, disabling tap");
             false
         }
-        Err(mpsc::TrySendError::Full(input)) => {
-            if !matches!(input, TranscriptionInput::Samples(_)) {
+        Err(mpsc::TrySendError::Full(_)) => {
+            if is_audio {
+                state.transcription.blocks_dropped += 1;
+            } else {
                 warn_full(state);
             }
             false
@@ -179,6 +198,13 @@ fn warn_full(state: &mut DspState) {
         state.transcription.full_warn_at = std::time::Instant::now();
     } else {
         state.transcription.full_suppressed = state.transcription.full_suppressed.saturating_add(1);
+    }
+}
+
+/// A boundary or an edge found no room, so the audio behind it is not sent.
+fn held_back(state: &mut DspState) {
+    if state.transcription.tx.is_some() {
+        state.transcription.blocks_dropped += 1;
     }
 }
 
@@ -212,6 +238,8 @@ pub(super) fn send_cluster(state: &mut DspState, audible: bool, audio: &[sdr_typ
             state.transcription.pcm_sent = true;
             return;
         }
+    } else if audible {
+        held_back(state);
     }
     // Never splice speech across a queue overrun. Before the first
     // successful packet there is nothing to split. Repeating the owner
@@ -224,16 +252,21 @@ pub(super) fn send_cluster(state: &mut DspState, audible: bool, audio: &[sdr_typ
 
 pub(super) fn send_block(state: &mut DspState, open: bool, count: usize) {
     let open = open && !state.scan.muted && !state.scan.retune_failed;
+    // Keep the real post-close tail for Auto Break on the same channel.
+    // Never feed settle transients, idle dwell or a rejected tune to ASR.
+    let wanted =
+        !state.scan.retune_failed && (!state.scan.muted || state.scan.scanner.is_transcript_tail());
     if !ready(
         state,
         open,
         state.radio.current_mode() == sdr_types::DemodMode::Nfm,
     ) {
+        if wanted {
+            held_back(state);
+        }
         return;
     }
-    // Keep the real post-close tail for Auto Break on the same channel.
-    // Never feed settle transients, idle dwell or a rejected tune to ASR.
-    if state.scan.retune_failed || (state.scan.muted && !state.scan.scanner.is_transcript_tail()) {
+    if !wanted {
         return;
     }
     let samples = state.bufs.audio[..count]
