@@ -46,6 +46,9 @@ pub struct PathChange {
     /// The power squelch of that channel after the interval that made the
     /// change. `None` if the path had no samples of the channel then.
     pub gate: Option<PowerSquelchDiagnostic>,
+    /// Whether the auto-squelch in `gate` started with the quiet level from
+    /// before the call. Otherwise it settled, or there is none.
+    pub remembered: bool,
 }
 
 /// The most changes of one interval: the calls that waited, of which there

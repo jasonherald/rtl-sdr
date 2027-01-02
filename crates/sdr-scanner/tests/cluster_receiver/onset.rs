@@ -1,6 +1,7 @@
 //! Check the chronology and contents of a short, verified call.
 use super::*;
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
+use sdr_scanner::cluster::AutoStart;
 
 const START: usize = 80 * MS;
 const FIRST_LOOK: usize = 1_024;
@@ -101,7 +102,7 @@ fn cold_start_auto_and_restricted_gates_cannot_use_fast_confirmation() {
     voice.voice_squelch = Some(VoiceSquelchMode::Snr { threshold_db: 6.0 });
     for (profile, threshold, cold_start) in [
         (ch.clone(), MANUAL, true),
-        (ch.clone(), ClusterSquelch::Auto, false),
+        (ch.clone(), ClusterSquelch::Auto(AutoStart::Settle), false),
         (ch, ClusterSquelch::Manual(-1.0), false),
         (tone, MANUAL, false),
         (voice, MANUAL, false),

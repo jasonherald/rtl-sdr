@@ -1,9 +1,10 @@
 //! Sample-clocked window visits. Hardware confirmation and settling belong
 //! to the controller. A change of bookmark within a visit never tunes.
 use super::{
-    ClusterBlock, ClusterConfig, ClusterLimits, ClusterPlanError, ClusterReceiver, ClusterSquelch,
-    ReceiveError, ScanCluster, candidates, geometry, split::Planner,
+    AutoStart, ClusterBlock, ClusterConfig, ClusterLimits, ClusterPlanError, ClusterReceiver,
+    ClusterSquelch, ReceiveError, ScanCluster, candidates, geometry, split::Planner,
 };
+use crate::quiet_levels::QuietLevels;
 use crate::{PRIORITY_CHECK_INTERVAL, Pick, ScannerChannel};
 use sdr_types::Complex;
 use std::sync::Arc;
@@ -126,8 +127,12 @@ impl ClusterRotation {
             max_frames = max_frames.max(receiver.max_audio_frames());
             first.get_or_insert(receiver);
         }
+        let mut receiver = first.ok_or(RotationError::Empty)?;
+        if config.squelch == ClusterSquelch::Auto(AutoStart::Remember) {
+            receiver.set_levels(QuietLevels::default());
+        }
         Ok(Self {
-            receiver: first.ok_or(RotationError::Empty)?,
+            receiver,
             schedule: Schedule::new(&windows, &channels),
             channels,
             windows,
@@ -204,6 +209,7 @@ impl ClusterRotation {
         if advance {
             self.schedule.advance();
             let next = &self.windows[self.schedule.current];
+            let levels = self.receiver.take_levels();
             self.receiver = ClusterReceiver::from_snapshot(
                 Arc::clone(&self.channels),
                 next,
@@ -211,6 +217,9 @@ impl ClusterRotation {
                 self.rate,
                 self.config,
             )?;
+            if let Some(levels) = levels {
+                self.receiver.set_levels(levels);
+            }
         }
         Ok(advance)
     }

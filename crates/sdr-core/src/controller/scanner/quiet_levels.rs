@@ -175,7 +175,7 @@ pub(super) fn leave(state: &mut DspState) {
 /// Whether the receiver in use controls its gain by itself. After a strong
 /// call the noise is then low for a moment, and the level from that time would
 /// open the gate on static.
-fn has_agc(state: &DspState) -> bool {
+pub(in crate::controller) fn has_agc(state: &DspState) -> bool {
     match state.source_type {
         SourceType::Airspy => state.gain.airspy.agc == AgcType::Hardware,
         SourceType::RtlSdr | SourceType::RtlTcp => {

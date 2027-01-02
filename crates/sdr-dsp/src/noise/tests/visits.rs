@@ -334,6 +334,33 @@ fn a_carrier_that_never_goes_away_holds_one_visit_only_and_then_heals() {
     assert!(all(&channel.hear(1, call(WEAK_CALL_DB)), true));
 }
 
+/// It is there before the channel was ever quiet, so the gate settles on a
+/// part of it.
+#[test]
+fn a_level_that_settled_low_says_so_once_it_is_corrected() {
+    const SETTLED_BLOCKS: usize = NOISE_FLOOR_SETTLE_BLOCKS as usize + 1;
+    let mut channel = Channel::new(USUAL);
+    channel.land(None);
+    channel.hear_blocks(SETTLED_BLOCKS, noise(QUIET_DB));
+    let corrected = |channel: &mut Channel, seconds| {
+        assert!(all(&channel.hear(seconds, call(CALL_DB)), true));
+        let level = channel.gate.end_visit().unwrap();
+        channel.land(Some(&level));
+        level.was_corrected()
+    };
+    // However long a call is, up to where it is taken for stuck.
+    assert!(!corrected(&mut channel, STUCK_SECONDS));
+    channel.hear(STUCK_SECONDS, call(CALL_DB));
+    channel.hear_blocks(1, call(CALL_DB));
+    let level = channel.gate.end_visit().unwrap();
+    assert!(level.was_corrected() && !level.background_rose());
+    assert_level(&level, QUIET_DB + CALL_DB);
+    // Of one visit only.
+    channel.land(Some(&level));
+    channel.hear(1, call(CALL_DB));
+    assert!(!channel.gate.end_visit().unwrap().was_corrected());
+}
+
 #[test]
 fn visits_give_the_same_result_at_any_block_rate() {
     const SAME_LEVEL_DB: f32 = 0.5;
@@ -365,4 +392,56 @@ fn visits_give_the_same_result_at_any_block_rate() {
             );
         }
     }
+}
+
+// --- A channel that is measured from outside ---
+
+const PIECE: Duration = Duration::from_millis(40);
+
+fn observed(readings: impl IntoIterator<Item = f32>) -> ChannelLevel {
+    let mut level = ChannelLevel::unknown();
+    for db in readings {
+        level.observe(db, PIECE);
+    }
+    level
+}
+
+#[test]
+fn a_level_from_outside_is_known_after_three_pieces() {
+    assert!(!observed([QUIET_DB; 2]).is_known());
+    let level = observed([QUIET_DB; 3]);
+    assert!(level.is_known());
+    assert_level(&level, QUIET_DB);
+}
+
+#[test]
+fn a_visit_with_an_unknown_level_settles() {
+    let mut channel = Channel::new(BLOCK_RATES[0]);
+    channel.land(Some(&observed([QUIET_DB; 2])));
+    assert!(!channel.gate.is_ready());
+    channel.land(Some(&observed([QUIET_DB; 3])));
+    assert!(channel.gate.is_ready());
+}
+
+/// Louder for half a minute, as by the skirt of a strong neighbor, then
+/// quieter by more and by less than what counts as a fall at once.
+#[test]
+fn a_level_from_outside_follows_a_fall_and_not_a_passing_rise() {
+    let seconds = |seconds: usize, db: f32| std::iter::repeat_n(db, 25 * seconds);
+    let mut level = observed(seconds(5, QUIET_DB).chain(seconds(30, QUIET_DB + 5.0)));
+    assert_level(&level, QUIET_DB);
+    for _ in 0..3 {
+        level.observe(QUIETER_DB, PIECE);
+    }
+    assert_level(&level, QUIETER_DB);
+    for db in seconds(61, QUIETER_DB + 2.0) {
+        level.observe(db, PIECE);
+    }
+    assert_level(&level, QUIETER_DB + 2.0);
+}
+
+#[test]
+fn nothing_is_learned_from_outside_while_there_are_no_samples() {
+    let nothing = [f32::NEG_INFINITY, f32::NAN, -140.0];
+    assert!(!observed(nothing.into_iter().cycle().take(100)).is_known());
 }

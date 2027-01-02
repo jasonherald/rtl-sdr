@@ -87,6 +87,19 @@ fn a_louder_background_forgets_the_others_once_for_each_channel_in_turn() {
     assert_eq!(table.len(), 1);
 }
 
+/// A channel that only hisses now and then is quiet again in between.
+#[test]
+fn a_second_rise_that_the_same_channel_finds_forgets_the_others_too() {
+    let mut table = QuietLevels::default();
+    let [a, b] = [at(VHF_HZ), at(VHF_HZ + 25_000)];
+    for (before_db, left) in [(-60.0, 1), (-40.0, 1), (-35.0, 2)] {
+        table.remember(a, heard(before_db, false));
+        table.remember(b, heard(before_db, false));
+        table.remember(a, heard(before_db, true));
+        assert_eq!(table.len(), left, "{before_db}");
+    }
+}
+
 #[test]
 fn the_table_is_bounded_and_drops_the_channel_visited_longest_ago() {
     let mut table = QuietLevels::default();
@@ -102,4 +115,22 @@ fn the_table_is_bounded_and_drops_the_channel_visited_longest_ago() {
     assert!(known(0) && !known(1) && known(2) && known(MAX_CHANNELS));
     table.clear();
     assert!(table.is_empty());
+}
+
+const LOOK: Duration = Duration::from_millis(40);
+
+#[test]
+fn a_full_table_keeps_the_channels_that_it_measures() {
+    let mut table = QuietLevels::default();
+    let channel = |n: usize| at(VHF_HZ + 12_500 * u64::try_from(n).expect("a small number"));
+    for _ in 0..3 {
+        for n in 0..=MAX_CHANNELS {
+            table.observe(channel(n), -60.0, LOOK);
+        }
+    }
+    assert_eq!(table.len(), MAX_CHANNELS);
+    assert!(table.get(&channel(MAX_CHANNELS)).is_none());
+    for n in [0, MAX_CHANNELS - 1] {
+        assert!(table.get(&channel(n)).is_some_and(ChannelLevel::is_known));
+    }
 }

@@ -115,6 +115,12 @@ impl Gate {
         }
         self.candidate
     }
+
+    /// Whether nothing but the background is in a look that [`Self::update`]
+    /// has just had. A call that is too weak for the gate can still pass.
+    fn is_quiet(&self, signal: f64) -> bool {
+        signal <= self.noise * HOLD_RATIO
+    }
 }
 
 /// RF geometry checked once before sizing the FFT or computing bin indices.
@@ -250,6 +256,8 @@ pub(super) struct Band {
     references: Vec<usize>,
     contrast: Option<Contrast>,
     gate: Gate,
+    /// The power between the edges in the last look, if it was quiet.
+    quiet_power: Option<f64>,
 }
 
 impl Band {
@@ -291,6 +299,7 @@ impl Band {
             references,
             contrast,
             gate: Gate::default(),
+            quiet_power: None,
         })
     }
 
@@ -304,8 +313,18 @@ impl Band {
         self.gate.candidate && self.gate.streak == 0
     }
 
+    pub(super) fn quiet_power(&self) -> Option<f64> {
+        self.quiet_power
+    }
+
+    /// Whether the passband has the bin `middle`, which is 0 Hz, in it.
+    pub(super) fn covers(&self, middle: usize) -> bool {
+        (self.low.bin..=self.high.bin).contains(&middle)
+    }
+
     pub(super) fn reset(&mut self) {
         self.gate = Gate::default();
+        self.quiet_power = None;
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -335,7 +354,9 @@ impl Band {
         let floor = (prefix[right] - prefix[left]) * MIN_REFERENCE_FRACTION
             + prefix[prefix.len() - 2] * 1e-13;
         let reference = (median / STRIP_BINS as f64).max(floor);
-        self.gate.update(signal, reference, localized)
+        let candidate = self.gate.update(signal, reference, localized);
+        self.quiet_power = self.gate.is_quiet(signal).then_some(high - low);
+        candidate
     }
 }
 
