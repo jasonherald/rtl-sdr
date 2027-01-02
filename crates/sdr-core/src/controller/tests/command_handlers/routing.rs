@@ -1,6 +1,8 @@
 use super::*;
 use crate::acars_airband_lock::AcarsRegion;
 
+mod refused_lines;
+
 /// Volume that differs from the default, so the assertion proves the
 /// command arrived.
 const ROUTED_VOLUME: f32 = 0.25;

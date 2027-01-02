@@ -5,12 +5,13 @@ use super::{
     acars_lock_rate_hz, apply_acars_geometry, auto_decimation_ratio, bias, log, mpsc, open_source,
     report_rate_and_span, restore_pre_lock_geometry, stop_source,
 };
+use crate::controller::{lock_log, refused};
 
 /// Handler for `UiToDsp::Start`, extracted from `handle_command`
 /// (#816 PR B).
 pub(in crate::controller) fn handle_start(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     if state.running {
-        tracing::warn!("start requested but already running");
+        refused::warn("Start", refused::ALREADY_RUNNING);
         return;
     }
     tracing::info!("starting DSP pipeline");
@@ -136,6 +137,7 @@ fn reassert_acars_geometry_post_start(
         // retune to the wrong source center and
         // desynchronize channel geometry. Issue
         // #581 / CR round 1 on PR #593.
+        let opened = lock_log::Geometry::of(state);
         let acars_center = state.acars.region.center_hz();
         // The receiver is open now, so its rate table is known. A lock
         // armed before Play could not see it and held the fixed rate.
@@ -155,11 +157,7 @@ fn reassert_acars_geometry_post_start(
                 // on the next message based on the
                 // config lock; no per-Start reopen
                 // needed. Issue #596.
-                tracing::debug!(
-                    sample_rate = state.sample_rate,
-                    center_freq = state.center_freq,
-                    "ACARS geometry reasserted post-Start; bank lazy-rebuild pending"
-                );
+                lock_log::set_again(state, opened);
             }
             Err(err) => {
                 return acars_reassert_failed(state, dsp_tx, err);
@@ -317,7 +315,7 @@ pub(in crate::controller) fn handle_stop(
     reason: Ended,
 ) {
     if !state.running {
-        tracing::warn!("stop requested but not running");
+        refused::warn("Stop", refused::NOT_RUNNING);
         return;
     }
     tracing::info!("stopping DSP pipeline");

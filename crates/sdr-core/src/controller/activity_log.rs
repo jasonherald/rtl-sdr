@@ -1,0 +1,361 @@
+//! What the decoders did, in the log: sums at a fixed interval while the
+//! receiver plays, and the rest of them when a decoder ends.
+//!
+//! A period in which nothing was counted gets no line. So a decoder that is
+//! on and hears nothing is silent here. Look for its start: `bank
+//! initialised` for ACARS and Orbcomm, `decoder initialised` for the others.
+//! The health lines tell the level at that time.
+//!
+//! The lines:
+//!
+//! - `decoder summary`, with the `decoder` and its counts:
+//!   - `acars`: `messages`, and `outputs_dropped` for those that the file
+//!     and the network feed did not get.
+//!   - `orbcomm`: `packets` that were good, `repaired` of them, and
+//!     `checksum_failed`.
+//!   - `apt`: `clear_lines`. The decoder runs on every NFM channel and gives
+//!     lines from noise too, so only those with a clear sync count.
+//!   - `lrpt`: `lines` of all channels, `frames_decoded`, `frames_failed`,
+//!     `rotation_locks`, `rotation_rehunts` and `sync_timeouts`.
+//!   - `sstv`: `headers`, the images without one in `fallback_starts` and
+//!     `sync_starts`, `lines`, `images`, and `noise_images` of them that
+//!     were not saved. The sums of a whole pass are in `SSTV pass summary`.
+//!   - `wefax`: `lines` and `charts`.
+//! - `WEFAX decoder state changed` and `WEFAX signal`, as soon as they do.
+//!
+//! `period_ms` is how long the counts took. `reason` is there only in a last
+//! summary:
+//!
+//! - `source_stopped`, `source_switch`: the receiver stopped, or gave way to
+//!   another kind of source. Every decoder ends.
+//! - `between_passes`: all image decoders start afresh.
+//! - `command`: the lock of ACARS or Orbcomm was released.
+//! - `retuned`: an Orbcomm bank was built again for another rate or center.
+//! - `downlink_changed`, `pass_begun`: a new LRPT decoder follows.
+
+use std::time::Instant;
+
+use sdr_types::diag::{self, HEALTH_SUMMARY_INTERVAL};
+
+use sdr_radio::lrpt_decoder::FecStats;
+
+use super::DspState;
+use super::scanner::log::shared::millis;
+use super::source::Ended;
+
+pub(super) const COMMAND: &str = "command";
+pub(super) const SOURCE_STOPPED: &str = "source_stopped";
+pub(super) const SOURCE_SWITCH: &str = "source_switch";
+pub(super) const BETWEEN_PASSES: &str = "between_passes";
+pub(super) const RETUNED: &str = "retuned";
+pub(super) const DOWNLINK_CHANGED: &str = "downlink_changed";
+pub(super) const PASS_BEGUN: &str = "pass_begun";
+
+/// Who has counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Acars,
+    Orbcomm,
+    Apt,
+    Lrpt,
+    Sstv,
+    Wefax,
+}
+
+const ALL: [Part; 6] = [
+    Part::Acars,
+    Part::Orbcomm,
+    Part::Apt,
+    Part::Lrpt,
+    Part::Sstv,
+    Part::Wefax,
+];
+
+/// What was counted since each decoder started, in the order of the
+/// fields of its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Totals {
+    pub(super) acars: [u64; 2],
+    pub(super) orbcomm: [u64; 3],
+    pub(super) apt: [u64; 1],
+    pub(super) lrpt: [u64; 6],
+    pub(super) sstv: [u64; 6],
+    pub(super) wefax: [u64; 2],
+}
+
+pub(super) struct Log {
+    /// The start of the period. `None` before the first block that is logged.
+    since: Option<Instant>,
+    told: Totals,
+}
+
+impl Log {
+    pub(super) const fn new() -> Self {
+        Self {
+            since: None,
+            told: Totals {
+                acars: [0; 2],
+                orbcomm: [0; 3],
+                apt: [0; 1],
+                lrpt: [0; 6],
+                sstv: [0; 6],
+                wefax: [0; 2],
+            },
+        }
+    }
+
+    /// Write what `part` has counted since its last line, if anything.
+    pub(super) fn report(
+        &mut self,
+        part: Part,
+        totals: &Totals,
+        now: Instant,
+        reason: Option<&'static str>,
+    ) {
+        let period = Period {
+            ms: self.since.map_or(0, |since| millis(now, since)),
+            reason,
+        };
+        let told = &mut self.told;
+        match part {
+            Part::Acars => untold(&mut told.acars, totals.acars, |new| period.acars(new)),
+            Part::Orbcomm => untold(&mut told.orbcomm, totals.orbcomm, |new| period.orbcomm(new)),
+            Part::Apt => untold(&mut told.apt, totals.apt, |new| period.apt(new)),
+            Part::Lrpt => untold(&mut told.lrpt, totals.lrpt, |new| period.lrpt(new)),
+            Part::Sstv => untold(&mut told.sstv, totals.sstv, |new| period.sstv(new)),
+            Part::Wefax => untold(&mut told.wefax, totals.wefax, |new| period.wefax(new)),
+        }
+    }
+
+    /// The counters that go with the decoder start at zero again.
+    pub(super) fn forget(&mut self, part: Part) {
+        let told = &mut self.told;
+        match part {
+            Part::Acars => told.acars[0] = 0,
+            Part::Orbcomm => told.orbcomm = [0; 3],
+            Part::Lrpt => told.lrpt = [0; 6],
+            Part::Sstv => told.sstv = [0; 6],
+            Part::Apt | Part::Wefax => {}
+        }
+    }
+}
+
+/// Call before each block. Writes the sums of a period that is over. What was
+/// counted while nobody listened is in none.
+pub(super) fn tick(state: &mut DspState) {
+    if !enabled() {
+        state.diag.activity.since = None;
+        return;
+    }
+    let now = (state.clock)();
+    let since = state.diag.activity.since;
+    if since.is_some_and(|at| now.saturating_duration_since(at) < HEALTH_SUMMARY_INTERVAL) {
+        return;
+    }
+    let totals = totals(state);
+    let log = &mut state.diag.activity;
+    if since.is_some() {
+        for part in ALL {
+            log.report(part, &totals, now, None);
+        }
+    } else {
+        log.told = totals;
+    }
+    log.since = Some(now);
+}
+
+/// Call before the counters of `part` start at zero again.
+pub(super) fn ended(state: &mut DspState, part: Part, reason: &'static str) {
+    if enabled() && state.diag.activity.since.is_some() {
+        let totals = totals(state);
+        let now = (state.clock)();
+        let log = &mut state.diag.activity;
+        log.report(part, &totals, now, Some(reason));
+    }
+    state.diag.activity.forget(part);
+}
+
+/// The `reason` of a decoder that ends with the source.
+pub(super) fn with_source(ended: Ended) -> &'static str {
+    match ended {
+        Ended::SourceSwitch => SOURCE_SWITCH,
+        _ => SOURCE_STOPPED,
+    }
+}
+
+/// Call before the image decoders are reset.
+pub(super) fn images_ended(state: &mut DspState, reason: &'static str) {
+    for part in [Part::Apt, Part::Lrpt, Part::Sstv, Part::Wefax] {
+        ended(state, part, reason);
+    }
+}
+
+fn enabled() -> bool {
+    tracing::enabled!(target: diag::DECODE, tracing::Level::DEBUG)
+}
+
+/// Hand what is new in `now` to `write`, if anything is.
+fn untold<const N: usize>(told: &mut [u64; N], now: [u64; N], write: impl FnOnce([u64; N])) {
+    let new = std::array::from_fn(|i| now[i].saturating_sub(told[i]));
+    *told = now;
+    if new != [0; N] {
+        write(new);
+    }
+}
+
+fn totals(state: &DspState) -> Totals {
+    let sstv = &state.sstv.pass_stats;
+    Totals {
+        acars: [
+            state
+                .acars
+                .bank
+                .as_ref()
+                .map_or(0, |bank| messages(bank.channels())),
+            state.acars.outputs.drop_count(),
+        ],
+        orbcomm: state
+            .orbcomm
+            .bank
+            .as_ref()
+            .map_or([0; 3], |bank| packets(&bank.stats())),
+        apt: [state.apt.clear_lines],
+        lrpt: state.lrpt.decoder.as_ref().map_or([0; 6], |decoder| {
+            frames(decoder.lines_pushed(), &decoder.fec_stats())
+        }),
+        sstv: [
+            sstv.vis_count.into(),
+            sstv.vis_fallback_count.into(),
+            sstv.sync_start_count.into(),
+            sstv.lines_decoded,
+            sstv.image_complete_count.into(),
+            sstv.noise_images_dropped.into(),
+        ],
+        wefax: [state.wefax.lines, state.wefax.charts],
+    }
+}
+
+/// The messages of all ACARS channels.
+pub(super) fn messages(channels: &[sdr_acars::ChannelStats]) -> u64 {
+    channels.iter().map(|one| u64::from(one.msg_count)).sum()
+}
+
+/// The good, repaired and lost packets of all Orbcomm channels.
+pub(super) fn packets(channels: &[sdr_orbcomm::ChannelStats]) -> [u64; 3] {
+    channels.iter().fold([0; 3], |sum, channel| {
+        [
+            sum[0] + channel.packets_ok,
+            sum[1] + channel.repaired,
+            sum[2] + channel.checksum_fail,
+        ]
+    })
+}
+
+/// What the LRPT decoder counts, in the order of its fields.
+pub(super) fn frames(lines: u64, fec: &FecStats) -> [u64; 6] {
+    [
+        lines,
+        fec.cadus_decoded,
+        fec.cadus_failed,
+        fec.rotation_locks,
+        fec.rotation_rehunts,
+        fec.sync_timeouts,
+    ]
+}
+
+/// The part that all summaries have.
+struct Period {
+    ms: u64,
+    reason: Option<&'static str>,
+}
+
+impl Period {
+    fn acars(&self, [messages, outputs_dropped]: [u64; 2]) {
+        tracing::debug!(
+            target: diag::DECODE,
+            decoder = "acars",
+            period_ms = self.ms,
+            messages,
+            outputs_dropped,
+            reason = self.reason,
+            "decoder summary"
+        );
+    }
+
+    fn orbcomm(&self, [packets, repaired, checksum_failed]: [u64; 3]) {
+        tracing::debug!(
+            target: diag::DECODE,
+            decoder = "orbcomm",
+            period_ms = self.ms,
+            packets,
+            repaired,
+            checksum_failed,
+            reason = self.reason,
+            "decoder summary"
+        );
+    }
+
+    fn apt(&self, [clear_lines]: [u64; 1]) {
+        tracing::debug!(
+            target: diag::DECODE,
+            decoder = "apt",
+            period_ms = self.ms,
+            clear_lines,
+            reason = self.reason,
+            "decoder summary"
+        );
+    }
+
+    fn lrpt(&self, counts: [u64; 6]) {
+        let [lines, decoded, failed, locks, rehunts, timeouts] = counts;
+        tracing::debug!(
+            target: diag::DECODE,
+            decoder = "lrpt",
+            period_ms = self.ms,
+            lines,
+            frames_decoded = decoded,
+            frames_failed = failed,
+            rotation_locks = locks,
+            rotation_rehunts = rehunts,
+            sync_timeouts = timeouts,
+            reason = self.reason,
+            "decoder summary"
+        );
+    }
+
+    fn sstv(&self, counts: [u64; 6]) {
+        let [
+            headers,
+            fallback_starts,
+            sync_starts,
+            lines,
+            images,
+            noise_images,
+        ] = counts;
+        tracing::debug!(
+            target: diag::DECODE,
+            decoder = "sstv",
+            period_ms = self.ms,
+            headers,
+            fallback_starts,
+            sync_starts,
+            lines,
+            images,
+            noise_images,
+            reason = self.reason,
+            "decoder summary"
+        );
+    }
+
+    fn wefax(&self, [lines, charts]: [u64; 2]) {
+        tracing::debug!(
+            target: diag::DECODE,
+            decoder = "wefax",
+            period_ms = self.ms,
+            lines,
+            charts,
+            reason = self.reason,
+            "decoder summary"
+        );
+    }
+}

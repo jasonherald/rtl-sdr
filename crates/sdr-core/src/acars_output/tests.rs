@@ -12,7 +12,7 @@ use std::sync::{Arc, RwLock, mpsc};
 
 use super::*;
 
-fn make_msg(channel: u8) -> AcarsMessage {
+pub(crate) fn make_msg(channel: u8) -> AcarsMessage {
     AcarsMessage {
         timestamp: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
         channel_idx: channel,

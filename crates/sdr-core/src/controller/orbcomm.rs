@@ -1,7 +1,11 @@
 //! Orbcomm decode tap and the `SetOrbcomm*` command helper.
 
+use super::health::whole;
 use super::source::PriorDecimation;
-use super::{DspState, DspToUi, mpsc, rebuild_frontend, rebuild_vfo_echoing, report_rate_and_span};
+use super::{
+    DspState, DspToUi, activity_log, lock_log, mpsc, rebuild_frontend, rebuild_vfo_echoing,
+    refused, report_rate_and_span,
+};
 
 /// What the engine keeps for the Orbcomm decode tap.
 #[derive(Default)]
@@ -165,6 +169,18 @@ pub(super) fn orbcomm_decode_tap(
     }
 }
 
+/// What the bank was built for, if the receiver is no longer there.
+pub(super) fn moved_from(
+    built_for: Option<(f64, f64)>,
+    source_rate_hz: f64,
+    center_hz: f64,
+) -> Option<(f64, f64)> {
+    built_for.filter(|(rate_hz, built_center_hz)| {
+        rate_hz.to_bits() != source_rate_hz.to_bits()
+            || built_center_hz.to_bits() != center_hz.to_bits()
+    })
+}
+
 /// Geometry self-check + lazy bank construction, split out of
 /// [`orbcomm_decode_tap`] so the per-block decode path reads as the
 /// three steps it is. Returns `true` when `bank` is ready to process
@@ -182,13 +198,12 @@ fn ensure_orbcomm_bank(
     center_hz: f64,
     dsp_tx: &mpsc::Sender<DspToUi>,
 ) -> bool {
-    let stale = geometry.is_some_and(|(g_rate, g_center)| {
-        g_rate.to_bits() != source_rate_hz.to_bits() || g_center.to_bits() != center_hz.to_bits()
-    });
-    if stale {
+    if let Some((from_rate_hz, from_center_hz)) = moved_from(*geometry, source_rate_hz, center_hz) {
         tracing::info!(
-            source_rate_hz,
-            center_hz,
+            source_rate_hz = whole(source_rate_hz),
+            center_hz = whole(center_hz),
+            from_rate_hz = whole(from_rate_hz),
+            from_center_hz = whole(from_center_hz),
             "Orbcomm geometry changed underneath the tap (manual tune); \
              dropping the stale bank and rebuilding"
         );
@@ -274,10 +289,7 @@ pub(super) fn orbcomm_lock_rejects_geometry_change(
     cmd_label: &str,
 ) -> bool {
     if state.orbcomm.pre_decim.is_some() {
-        tracing::warn!(
-            cmd = cmd_label,
-            "Orbcomm decim lock active: ignoring {cmd_label} command"
-        );
+        refused::warn(cmd_label, refused::ORBCOMM_LOCK);
         let _ = dsp_tx.send(DspToUi::Error(format!(
             "{cmd_label} ignored: Orbcomm decode is active. \
              Disable Orbcomm to change decimation."
@@ -308,22 +320,31 @@ pub(super) fn handle_set_orbcomm_enabled(
     if enable {
         engage_orbcomm(state, dsp_tx);
     } else {
-        disengage_orbcomm(state, dsp_tx);
+        disengage_orbcomm(state, dsp_tx, activity_log::COMMAND);
     }
 }
 
-/// Why Orbcomm cannot engage right now, as the message the user is
-/// shown, or `None` when nothing else holds the receiver. The reasons
+/// Why Orbcomm cannot engage right now, for the log and as the message the
+/// user is shown, or `None` when nothing else holds the receiver. The reasons
 /// are in the docs of [`engage_orbcomm`].
-fn engage_refusal(state: &DspState) -> Option<&'static str> {
+fn engage_refusal(state: &DspState) -> Option<(&'static str, &'static str)> {
     if state.wefax.handoff.is_some() {
-        return Some("Orbcomm cannot engage until the satellite pass returns the receiver");
+        return Some((
+            refused::SATELLITE_PASS,
+            "Orbcomm cannot engage until the satellite pass returns the receiver",
+        ));
     }
     if state.scanner_active() {
-        return Some("Orbcomm enable ignored: the scanner is running. Disable the scanner first.");
+        return Some((
+            refused::SCANNER_RUNNING,
+            "Orbcomm enable ignored: the scanner is running. Disable the scanner first.",
+        ));
     }
     if state.acars.pre_lock.is_some() {
-        return Some("Orbcomm enable ignored: ACARS is on. Turn ACARS off first.");
+        return Some((
+            refused::ACARS_LOCK,
+            "Orbcomm enable ignored: ACARS is on. Turn ACARS off first.",
+        ));
     }
     None
 }
@@ -375,13 +396,14 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
         return;
     }
 
-    if let Some(reason) = engage_refusal(state) {
-        tracing::warn!("Orbcomm engage rejected: {reason}");
-        let _ = dsp_tx.send(DspToUi::Error(reason.to_string()));
+    if let Some((reason, text)) = engage_refusal(state) {
+        refused::warn("SetOrbcommEnabled", reason);
+        let _ = dsp_tx.send(DspToUi::Error(text.to_string()));
         let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(false));
         return;
     }
 
+    let before = lock_log::Geometry::of(state);
     // Saved with the rate it divides, because the ratio is put back only
     // at its own (#1075).
     let prior = PriorDecimation {
@@ -417,10 +439,8 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
     state.orbcomm.bank = None;
     state.orbcomm.init_failed = false;
     state.orbcomm.geometry = None;
-    tracing::info!(
-        prior_decim,
-        "Orbcomm engaged: frontend decimation forced to 1"
-    );
+    let message = "Orbcomm engaged: frontend decimation forced to 1";
+    lock_log::changed(state, before, None, message);
     let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(true));
 }
 
@@ -437,11 +457,19 @@ fn engage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
 /// `source.stop()` for a different reason (it retunes the LIVE
 /// source's rate/center), which doesn't apply here — Orbcomm only
 /// ever forces decimation.
-fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
+///
+/// `reason` is for the log.
+pub(super) fn disengage_orbcomm(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    reason: &'static str,
+) {
+    activity_log::ended(state, activity_log::Part::Orbcomm, reason);
     if let Some(prior) = state.orbcomm.pre_decim.take() {
         // The ratio goes back only at the rate it was chosen for (#1075).
         // Play saved its own choice if it opened the receiver under the
         // lock (#1219).
+        let held = lock_log::Geometry::of(state);
         let if_rate_hz = state.radio.demod_config().if_sample_rate;
         let ratio = prior.restored_at(state.sample_rate, if_rate_hz);
         if let Err(e) = force_orbcomm_decim(state, dsp_tx, ratio) {
@@ -457,12 +485,12 @@ fn disengage_orbcomm(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) {
                 "Orbcomm disable: could not restore the decimation ({ratio}): {e}"
             )));
         }
+        lock_log::changed(state, held, Some(reason), "Orbcomm disengaged");
     }
     state.orbcomm.enabled = false;
     state.orbcomm.bank = None;
     state.orbcomm.init_failed = false;
     state.orbcomm.geometry = None;
-    tracing::info!("Orbcomm disengaged");
     let _ = dsp_tx.send(DspToUi::OrbcommEnabledChanged(false));
 }
 

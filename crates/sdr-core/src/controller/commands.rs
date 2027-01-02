@@ -17,11 +17,12 @@
 )]
 
 use super::{
-    AcarsHandlerOutcome, DspState, DspToUi, SourceType, UiToDsp, acars, audio, bias, cluster, gain,
-    handle_set_acars_enabled, handle_set_acars_jsonl_enabled, handle_set_acars_jsonl_path,
-    handle_set_acars_network_addr, handle_set_acars_network_enabled, handle_set_acars_station_id,
-    handle_set_orbcomm_enabled, lrpt, mpsc, radio, reset_imaging_decoders, reset_wefax_decoder,
-    scanner, source, sstv, stop_source, transcription, wefax,
+    AcarsHandlerOutcome, DspState, DspToUi, SourceType, UiToDsp, acars, activity_log, audio, bias,
+    cluster, gain, handle_set_acars_enabled, handle_set_acars_jsonl_enabled,
+    handle_set_acars_jsonl_path, handle_set_acars_network_addr, handle_set_acars_network_enabled,
+    handle_set_acars_station_id, handle_set_orbcomm_enabled, lrpt, mpsc, radio,
+    reset_imaging_decoders, reset_wefax_decoder, scanner, source, sstv, stop_source, transcription,
+    wefax,
 };
 use crate::messages::SourceSelectionId;
 
@@ -277,6 +278,7 @@ fn reset_between_passes(state: &mut DspState) {
     // factored out into `reset_imaging_decoders` so
     // both call sites stay in lockstep. Per issue #544.
     tracing::info!("auto-record: imaging decoders reset between passes");
+    activity_log::images_ended(state, activity_log::BETWEEN_PASSES);
     reset_imaging_decoders(state);
 }
 

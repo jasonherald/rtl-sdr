@@ -35,7 +35,13 @@ pub(super) struct State {
     /// reset so a fresh source restart always gets one fresh
     /// init attempt.
     pub(super) init_failed_at_rate: Option<u32>,
+    /// Lines with a clear sync since the app started, for the log.
+    pub(super) clear_lines: u64,
 }
+
+/// The sync quality from which a line counts as received. Real ones have
+/// 0.7 to 0.95, and noise reaches 0.6 now and then.
+pub(super) const CLEAR_SYNC_QUALITY: f32 = 0.7;
 
 /// NOAA APT decode tap. Lazy-initialises the decoder at the
 /// `RadioModule`'s current audio sample rate, downmixes the post-
@@ -107,6 +113,7 @@ pub(super) fn apt_decode_tap(
             // line behind is harmless.
             for slot in state.apt.lines_buf.iter_mut().take(produced) {
                 let line = std::mem::take(slot);
+                state.apt.clear_lines += u64::from(line.sync_quality >= CLEAR_SYNC_QUALITY);
                 let _ = dsp_tx.send(DspToUi::AptLine(Box::new(line)));
             }
         }

@@ -2,7 +2,7 @@
 
 use super::{
     AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AudioSinkSlot, AudioSinkType, DspState, DspToUi,
-    IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, iq_loss, mpsc,
+    IQ_CHANNELS, NetworkSinkStatus, ScannerMutexReason, WavWriter, iq_loss, mpsc, refused,
     stop_transcription,
 };
 use crate::sink_slot::{
@@ -140,10 +140,7 @@ pub(super) fn iq_recording_rejects_rate_change(
     cmd_label: &str,
 ) -> bool {
     if state.recording.iq_writer.is_some() {
-        tracing::warn!(
-            cmd = cmd_label,
-            "IQ recording in progress: ignoring {cmd_label} command"
-        );
+        refused::warn(cmd_label, refused::IQ_RECORDING);
         let _ = dsp_tx.send(crate::messages::DspToUi::Error(format!(
             "{cmd_label} ignored: an IQ recording is in progress. \
              Stop the recording to change the sample rate."
@@ -394,7 +391,7 @@ pub(super) fn handle_start_iq_recording(
     // now would get whatever stale rate the last session
     // left behind (#695).
     if state.source.is_none() {
-        tracing::warn!("IQ recording rejected: no source is running");
+        refused::warn("StartIqRecording", refused::NOT_RUNNING);
         let _ = dsp_tx.send(DspToUi::Error(
             "IQ record failed: press Play before recording IQ".to_string(),
         ));
@@ -599,6 +596,8 @@ pub(super) fn handle_start_satellite_audio_recording(
     // Check ownership before opening a file or touching other taps.
     if state.wefax.handoff.is_some() && state.running && state.source.is_some() {
         handle_start_audio_recording(state, dsp_tx, path);
+    } else {
+        refused::debug("StartSatelliteAudioRecording", refused::NO_SATELLITE_PASS);
     }
 }
 

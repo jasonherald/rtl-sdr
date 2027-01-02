@@ -4,6 +4,8 @@ use super::*;
 use crate::acars_airband_lock::ACARS_STATS_EMIT_INTERVAL_MS;
 use crate::controller::orbcomm::ORBCOMM_INIT_ERROR_PREFIX;
 
+pub(super) mod counted_lines;
+
 /// A span centred here holds every Orbcomm downlink channel.
 const ORBCOMM_BAND_CENTER_HZ: f64 = 137_500_000.0;
 const ACARS_STATS_INTERVAL: Duration = Duration::from_millis(ACARS_STATS_EMIT_INTERVAL_MS);

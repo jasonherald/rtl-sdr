@@ -6,6 +6,7 @@ use super::{
     acars_lock_rejects_geometry_change, bias, log, mpsc, on_tune_change, stop_source,
     vfo_reachable_offset_hz,
 };
+use crate::controller::refused;
 use crate::controller::scanner::log::shared::millis;
 use sdr_types::{GainState, SourceError};
 
@@ -175,11 +176,14 @@ pub(in crate::controller) fn handle_wefax_tune(
     id: u64,
     freq_hz: u64,
 ) {
+    const WEFAX_TUNE: &str = "TryWefaxTune";
     let mut lost_tune = false;
     let mut told = false;
     let result = if state.scanner_active() || state.wefax.handoff.is_some() {
+        refused::debug(WEFAX_TUNE, refused::RECEIVER_IN_USE);
         Err("Receiver in use".into())
     } else if matches!(state.source_type, SourceType::File | SourceType::Network) {
+        refused::debug(WEFAX_TUNE, refused::SOURCE_UNSUITABLE);
         Err("Choose a tunable source".into())
     } else {
         try_live_tune(state, dsp_tx, freq_hz as f64).map_err(|error| {
@@ -228,6 +232,7 @@ pub(in crate::controller) fn handle_satellite_restore(
 ) {
     if state.wefax.handoff.is_none() {
         // Source cleanup already retired this pass.
+        refused::debug("RestoreSatelliteTune", refused::NO_SATELLITE_PASS);
         return;
     }
     match try_live_tune(state, dsp_tx, freq) {

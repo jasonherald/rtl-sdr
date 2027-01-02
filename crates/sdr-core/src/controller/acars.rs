@@ -6,8 +6,8 @@ mod state;
 
 use super::source::{LockDecimation, PriorDecimation};
 use super::{
-    AcarsOutputs, DspState, DspToUi, Source, SourceType, mpsc, on_tune_change, rebuild_frontend,
-    rebuild_vfo_echoing, report_rate_and_span,
+    AcarsOutputs, DspState, DspToUi, Source, SourceType, activity_log, lock_log, mpsc,
+    on_tune_change, rebuild_frontend, rebuild_vfo_echoing, refused, report_rate_and_span,
 };
 pub(super) use outputs::{
     handle_set_acars_jsonl_enabled, handle_set_acars_jsonl_path, handle_set_acars_network_addr,
@@ -280,10 +280,7 @@ pub(super) fn acars_lock_rejects_geometry_change(
     cmd_label: &str,
 ) -> bool {
     if state.acars.pre_lock.is_some() {
-        tracing::warn!(
-            cmd = cmd_label,
-            "ACARS airband-lock active: ignoring {cmd_label} command"
-        );
+        refused::warn(cmd_label, refused::ACARS_LOCK);
         let _ = dsp_tx.send(crate::messages::DspToUi::Error(format!(
             "{cmd_label} ignored: ACARS airband lock is active. \
              Disable ACARS to change tuning."
@@ -365,9 +362,12 @@ pub(super) fn handle_set_acars_enabled(
     if enable {
         engage_acars(state, dsp_tx)
     } else {
-        disengage_acars(state, dsp_tx)
+        disengage_acars(state, dsp_tx, activity_log::COMMAND)
     }
 }
+
+/// The command, in the line of a refusal.
+const SET_ENABLED: &str = "SetAcarsEnabled";
 
 /// Engage-refusal guards for [`engage_acars`]: idempotent re-ack,
 /// satellite, scanner, Orbcomm and IQ-recording rejections. Returns
@@ -393,6 +393,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     }
 
     if state.wefax.handoff.is_some() {
+        refused::debug(SET_ENABLED, refused::SATELLITE_PASS);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::SatelliteActive,
         )));
@@ -407,7 +408,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // first — same UI-explainable contract as the source-
     // type gate. CR round 16 on PR #584.
     if state.scanner_active() {
-        tracing::warn!("ACARS engage rejected: scanner is running");
+        refused::warn(SET_ENABLED, refused::SCANNER_RUNNING);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::ScannerActive,
         )));
@@ -420,7 +421,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // ratio, and whichever lock was released first would pull the
     // decimation out from under the other (#1063).
     if state.orbcomm.pre_decim.is_some() {
-        tracing::warn!("ACARS engage rejected: Orbcomm decoding is on");
+        refused::warn(SET_ENABLED, refused::ORBCOMM_LOCK);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::OrbcommActive,
         )));
@@ -431,7 +432,7 @@ fn engage_refusal(state: &DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Option<Ac
     // forces the airband source rate, and the recording's WAV
     // header already committed to the current one (#695).
     if state.recording.iq_writer.is_some() {
-        tracing::warn!("ACARS engage rejected: IQ recording in progress");
+        refused::warn(SET_ENABLED, refused::IQ_RECORDING);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::IqRecordingActive,
         )));
@@ -484,11 +485,12 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
         return outcome;
     }
 
+    let before = lock_log::Geometry::of(state);
     let current = current_source_state(state);
     let plan = match engage(&current, &state.acars.region) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("ACARS engage rejected: {e}");
+            refused::warn_cause(SET_ENABLED, &e);
             let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(e)));
             return AcarsHandlerOutcome::Normal;
         }
@@ -541,7 +543,7 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
             // re-engage requires the user to re-enable
             // outputs (phase-2 follow-up to preserve
             // intent across disengage). Issue #596.
-            tracing::info!("ACARS engaged: airband lock active");
+            lock_log::changed(state, before, None, "ACARS engaged: airband lock active");
             let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(true)));
             AcarsHandlerOutcome::Normal
         }
@@ -556,8 +558,12 @@ fn engage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHa
 /// Disengage half of [`handle_set_acars_enabled`]: takes the
 /// pre-lock snapshot, restores the user geometry, and tears the
 /// bank down only after the restore lands. Split out per CR on
-/// PR #841.
-fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> AcarsHandlerOutcome {
+/// PR #841. `reason` is for the log.
+pub(super) fn disengage_acars(
+    state: &mut DspState,
+    dsp_tx: &mpsc::Sender<DspToUi>,
+    reason: &'static str,
+) -> AcarsHandlerOutcome {
     use crate::acars_airband_lock::AcarsEnableError;
 
     // Refuse a user-initiated disengage while an IQ recording is
@@ -566,7 +572,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // one (#695). `cleanup()` finalizes recordings before it
     // disengages, so the forced teardown path is unaffected.
     if state.acars.pre_lock.is_some() && state.recording.iq_writer.is_some() {
-        tracing::warn!("ACARS disengage rejected: IQ recording in progress");
+        refused::warn(SET_ENABLED, refused::IQ_RECORDING);
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Err(
             AcarsEnableError::IqRecordingActive,
         )));
@@ -577,6 +583,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
         let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(false)));
         return AcarsHandlerOutcome::Normal;
     };
+    let held = lock_log::Geometry::of(state);
     // Try the restore FIRST, BEFORE tearing down the bank.
     // If `apply_acars_geometry` fails mid-flight, the
     // controller may already be partially mutated toward
@@ -587,7 +594,7 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // PR #584: don't drop the bank until the restore
     // path actually succeeds.
     if let Err(err) = restore_pre_lock_geometry(state, dsp_tx, &snapshot) {
-        return disengage_restore_failed(state, dsp_tx, snapshot, err);
+        return disengage_restore_failed(state, dsp_tx, snapshot, err, reason);
     }
 
     // Restore succeeded — NOW it's safe to tear down the
@@ -595,9 +602,11 @@ fn disengage_acars(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>) -> Acar
     // point would still see the bank as Some and process
     // normally; after the assignment, subsequent tap calls
     // see None and short-circuit.
+    activity_log::ended(state, activity_log::Part::Acars, reason);
     state.acars.bank = None;
     state.acars.init_failed = false;
-    tracing::info!("ACARS disengaged: source restored to snapshot");
+    let message = "ACARS disengaged: source restored to snapshot";
+    lock_log::changed(state, held, Some(reason), message);
     let _ = dsp_tx.send(DspToUi::AcarsEnabledChanged(Ok(false)));
     AcarsHandlerOutcome::Normal
 }
@@ -612,6 +621,7 @@ fn disengage_restore_failed(
     dsp_tx: &mpsc::Sender<DspToUi>,
     snapshot: crate::acars_airband_lock::PreLockSnapshot,
     err: crate::acars_airband_lock::AcarsEnableError,
+    reason: &'static str,
 ) -> AcarsHandlerOutcome {
     tracing::error!("ACARS disengage restore failed: {err}");
     // Best-effort: re-engage the airband geometry so the
@@ -647,6 +657,7 @@ fn disengage_restore_failed(
         // Force-clear ACARS session, ack Err + Ok(false)
         // so UI snaps the toggle off. Caller will tear
         // down the source per the TeardownNeeded contract.
+        activity_log::ended(state, activity_log::Part::Acars, reason);
         state.acars.bank = None;
         state.acars.init_failed = false;
         state.acars.pre_lock = None;
@@ -683,10 +694,7 @@ pub(super) fn handle_set_acars_region(
     // engaged-rejection path here is the belt to that
     // suspenders.
     if state.acars.pre_lock.is_some() {
-        tracing::warn!(
-            requested = ?region,
-            "ignoring SetAcarsRegion while ACARS engaged; disengage first",
-        );
+        refused::warn("SetAcarsRegion", refused::ACARS_LOCK);
     } else {
         tracing::info!(
             from = ?state.acars.region,

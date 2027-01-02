@@ -6,6 +6,7 @@ use super::{
     orbcomm_lock_rejects_geometry_change, rebuild_frontend, rebuild_vfo_echoing,
     report_rate_and_span,
 };
+use crate::controller::refused;
 use sdr_types::SourceError;
 
 /// The setting's name in the log.
@@ -210,8 +211,13 @@ pub(in crate::controller) fn handle_restore_sample_rates(
     rtl_hz: f64,
     airspy_hz: u32,
 ) {
-    if !state.running && rtl_hz.is_finite() && rtl_hz > 0.0 && airspy_hz > 0 {
+    const COMMAND: &str = "RestoreSampleRates";
+    if state.running {
+        refused::debug(COMMAND, refused::ALREADY_RUNNING);
+    } else if rtl_hz.is_finite() && rtl_hz > 0.0 && airspy_hz > 0 {
         state.rates.rtl_hz = rtl_hz;
         state.rates.airspy_hz = Some(f64::from(airspy_hz));
+    } else {
+        refused::debug(COMMAND, refused::VALUE_INVALID);
     }
 }

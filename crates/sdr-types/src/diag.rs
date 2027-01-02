@@ -25,6 +25,12 @@ pub const SCAN: &str = "diag::scan";
 /// of its stream.
 pub const SOURCE: &str = "diag::source";
 
+/// The decoders: the locks they put on the receiver, and what came out.
+pub const DECODE: &str = "diag::decode";
+
+/// A command that the engine refuses.
+pub const COMMAND: &str = "diag::command";
+
 /// The most lines that one gate writes in one window of a [`RateLimit`].
 /// Two windows can meet, so nearly twice as many can come close together.
 pub const MAX_GATE_LINES_PER_WINDOW: u32 = 5;
@@ -258,6 +264,8 @@ mod tests {
             tracing::debug!(target: HEALTH, "health");
             tracing::debug!(target: SCAN, "scan");
             tracing::debug!(target: SOURCE, "source");
+            tracing::debug!(target: DECODE, "decode");
+            tracing::debug!(target: COMMAND, "command");
             tracing::trace!(target: GATE, "too fine");
             tracing::debug!("another module's debug line");
             tracing::info!("another module's info line");
@@ -273,6 +281,8 @@ mod tests {
                 "health",
                 "scan",
                 "source",
+                "decode",
+                "command",
                 "another module's info line"
             ]
         );
