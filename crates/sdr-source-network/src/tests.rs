@@ -260,3 +260,30 @@ fn test_carry_buf_cleared_on_start_stop() {
     source.stop().unwrap();
     assert_eq!(source.carry_buf, [] as [u8; 0]);
 }
+
+/// The error goes to the log and to the screen. What stands before the host
+/// can be a name and a password (#1261).
+#[test]
+fn an_address_that_does_not_resolve_is_named_without_credentials() {
+    for protocol in [Protocol::TcpClient, Protocol::Udp] {
+        let mut source = NetworkSource::new("jo:p@ss@radio.local", 7355, protocol);
+        // The answer of a lookup that has ended, so that no name is looked up.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(Vec::new())).unwrap();
+        source.resolver.in_flight = Some(("jo:p@ss@radio.local:7355".into(), rx));
+        let error = source.start().expect_err("no address").to_string();
+        assert_eq!(error, "IO error: no address resolved for radio.local");
+    }
+}
+
+/// So is a lookup that takes too long.
+#[test]
+fn a_lookup_that_takes_too_long_names_no_credentials() {
+    let mut source = NetworkSource::new("jo:pass@radio.local", 7355, Protocol::TcpClient);
+    source.set_timeouts(Duration::ZERO, Duration::ZERO);
+    let (_tx, rx) = std::sync::mpsc::channel();
+    source.resolver.in_flight = Some(("jo:pass@radio.local:7355".into(), rx));
+    let error = source.start().expect_err("too long").to_string();
+    assert!(error.contains("timeout"), "{error}");
+    assert!(!error.contains("jo") && !error.contains("pass"), "{error}");
+}

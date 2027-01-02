@@ -302,7 +302,8 @@ pub(super) fn handle_set_network_sink_config(
     port: u16,
     protocol: Protocol,
 ) {
-    tracing::info!(%hostname, port, ?protocol, "set network sink config");
+    let host = sdr_types::diag::address_host(hostname);
+    tracing::info!(hostname = %host, port, ?protocol, "set network sink config");
     // Persist on state so a future SetAudioSinkType swap
     // picks the new values up.
     hostname.clone_into(&mut state.sink.network_host);

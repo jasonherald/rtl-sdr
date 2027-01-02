@@ -17,6 +17,7 @@
 //! TCP or UDP in int16 format.
 
 use sdr_pipeline::sink_manager::Sink;
+use sdr_types::diag::address_host;
 use sdr_types::{Protocol, SinkError, Stereo};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -169,12 +170,7 @@ impl Sink for NetworkSink {
                     .to_socket_addrs()
                     .map_err(SinkError::Io)?
                     .next()
-                    .ok_or_else(|| {
-                        SinkError::Io(std::io::Error::new(
-                            std::io::ErrorKind::AddrNotAvailable,
-                            format!("could not resolve {}:{}", self.hostname, self.port),
-                        ))
-                    })?;
+                    .ok_or_else(|| unresolved(&self.hostname, self.port))?;
                 self.cached_addr = Some(target);
                 let socket =
                     UdpSocket::bind(format!("0.0.0.0:{}", self.port)).map_err(SinkError::Io)?;
@@ -200,6 +196,14 @@ impl Sink for NetworkSink {
     }
 }
 
+/// An error for the log and the screen, so without a name and a password.
+fn unresolved(host: &str, port: u16) -> SinkError {
+    SinkError::Io(std::io::Error::new(
+        std::io::ErrorKind::AddrNotAvailable,
+        format!("could not resolve {}:{port}", address_host(host)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +214,14 @@ mod tests {
         assert_eq!(sink.name(), "Network");
         assert!((sink.sample_rate() - DEFAULT_SAMPLE_RATE).abs() < f64::EPSILON);
         assert!(sink.cached_addr.is_none());
+    }
+
+    /// The error goes to the log and to the screen. What stands before the
+    /// host can be a name and a password (#1261).
+    #[test]
+    fn an_address_that_does_not_resolve_is_named_without_credentials() {
+        let error = unresolved("jo:p@ss@radio.local", 7355).to_string();
+        assert_eq!(error, "IO error: could not resolve radio.local:7355");
     }
 
     #[test]

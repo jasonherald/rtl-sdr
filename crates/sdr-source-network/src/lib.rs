@@ -29,6 +29,7 @@ pub use rtl_tcp::{
 };
 
 use sdr_pipeline::source_manager::{ReadOutcome, Source};
+use sdr_types::diag::address_host;
 use sdr_types::{Complex, Protocol, SampleFormat, SourceError};
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -216,6 +217,30 @@ impl NetworkSource {
         self.read_timeout = read;
     }
 
+    /// Look up `host`, with the port of this source. There is at least one
+    /// address. The error is for the log and the screen, so the host in it
+    /// has no name and no password.
+    fn addresses(
+        &mut self,
+        host: String,
+        deadline: Instant,
+    ) -> Result<Vec<SocketAddr>, SourceError> {
+        let port = self.port;
+        let target = format!("{host}:{port}");
+        let addrs = self.resolver.resolve(
+            &target,
+            move || Ok((host.as_str(), port).to_socket_addrs()?.collect()),
+            deadline,
+        )?;
+        if addrs.is_empty() {
+            return Err(SourceError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no address resolved for {}", address_host(&self.hostname)),
+            )));
+        }
+        Ok(addrs)
+    }
+
     /// Local address of the open socket, if any.
     #[must_use]
     pub fn local_addr(&self) -> Option<SocketAddr> {
@@ -391,20 +416,7 @@ impl Source for NetworkSource {
                 // One end-to-end deadline covers resolution AND every
                 // connect attempt.
                 let deadline = startup_deadline(self.connect_timeout)?;
-                let target = format!("{}:{}", self.hostname, self.port);
-                let host = self.hostname.clone();
-                let port = self.port;
-                let addrs = self.resolver.resolve(
-                    &target,
-                    move || Ok((host.as_str(), port).to_socket_addrs()?.collect()),
-                    deadline,
-                )?;
-                if addrs.is_empty() {
-                    return Err(SourceError::Io(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        format!("no address resolved for {}", self.hostname),
-                    )));
-                }
+                let addrs = self.addresses(self.hostname.clone(), deadline)?;
                 let stream = connect_any_with_deadline(&addrs, deadline)?;
                 stream.set_read_timeout(Some(self.read_timeout))?;
                 NetworkConnection::Tcp(stream)
@@ -419,19 +431,7 @@ impl Source for NetworkSource {
                 } else {
                     self.hostname.clone()
                 };
-                let target = format!("{bind_host}:{}", self.port);
-                let port = self.port;
-                let addrs = self.resolver.resolve(
-                    &target,
-                    move || Ok((bind_host.as_str(), port).to_socket_addrs()?.collect()),
-                    deadline,
-                )?;
-                if addrs.is_empty() {
-                    return Err(SourceError::Io(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        format!("no address resolved for {}", self.hostname),
-                    )));
-                }
+                let addrs = self.addresses(bind_host, deadline)?;
                 // A slice of addresses binds the first one that works.
                 let socket = UdpSocket::bind(addrs.as_slice())?;
                 socket.set_read_timeout(Some(self.read_timeout))?;

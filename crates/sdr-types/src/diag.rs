@@ -41,7 +41,9 @@ pub fn hundredths(value: f32) -> f64 {
 }
 
 /// The host of a network address as the user typed it, without what stands
-/// before an `@`: that can be a user name and a password.
+/// before the last `@`: that can be a user name and a password. For every
+/// line and every error that names an address. A `%40` is no `@` here: in an
+/// IPv6 address it is a zone.
 #[must_use]
 pub fn address_host(address: &str) -> &str {
     address.rsplit_once('@').map_or(address, |(_, host)| host)
@@ -241,6 +243,8 @@ mod tests {
             ("jo@radio.local", "radio.local"),
             ("jo:p@ss@radio.local", "radio.local"),
             ("jo:pass@", ""),
+            ("fe80::1%40", "fe80::1%40"),
+            ("jo:p%40ss@radio.local", "radio.local"),
         ] {
             assert_eq!(address_host(address), host);
         }
