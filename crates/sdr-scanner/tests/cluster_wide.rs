@@ -137,20 +137,22 @@ fn assert_alike(one: &Heard, other: &Heard) {
 
 #[test]
 fn a_channel_has_the_same_level_and_sound_in_a_narrow_and_a_wide_window() {
+    const AMPLITUDE: f32 = 0.05;
+    let level = 20.0 * f64::from(AMPLITUDE).log10();
+    let call = |offset| {
+        let mut iq = noise(700, 0.002);
+        add_call(&mut iq, 0, offset, AMPLITUDE);
+        (offset, iq)
+    };
+    let (near, edges) = (call(NEAR).1, [EDGE, -EDGE].map(call));
     for squelch in [ClusterSquelch::Manual(-40.0), ClusterSquelch::Auto] {
-        let call = |offset| {
-            let mut iq = noise(1_500, 0.002);
-            add_call(&mut iq, 0, offset, 0.05);
-            iq
-        };
-        let near = call(NEAR);
         let narrow = hear(&near, NARROW, NEAR, squelch).expect("audible in the narrow window");
         let wide = hear(&near, WIDE, NEAR, squelch).expect("audible in the wide window");
         assert_alike(&narrow, &wide);
         // The level of a call of this amplitude, whatever its place.
-        assert!((wide.level - 20.0 * 0.05_f64.log10()).abs() < SAME_DB);
-        for offset in [EDGE, -EDGE] {
-            let edge = hear(&call(offset), WIDE, offset, squelch).expect("audible at the edge");
+        assert!((wide.level - level).abs() < SAME_DB);
+        for (offset, iq) in &edges {
+            let edge = hear(iq, WIDE, *offset, squelch).expect("audible at the edge");
             assert_alike(&narrow, &edge);
         }
     }
@@ -171,27 +173,35 @@ fn a_manual_threshold_means_the_same_in_a_narrow_and_a_wide_window() {
     }
 }
 
-/// The level in decibels at which at least half of the looks find a call.
-fn sensitivity(ratio: u32, offset: i32, step: f32) -> i16 {
+/// The lowest level in decibels, in steps of 1, at which at least half of
+/// the looks find a call. Bisected, as a stronger call is never harder.
+fn sensitivity(ratio: u32, offset: i32) -> i16 {
     const LOOKS: usize = 30;
     let background = noise(10 * LOOKS, 0.1);
-    (0..20_i16)
-        .find(|&level| {
-            let mut iq = background.clone();
-            let amplitude = 0.003 * 10_f32.powf(f32::from(level) * step / 20.0);
-            add_call(&mut iq, 0, offset, amplitude);
-            nominations(&iq, ratio, &[offset])[0] >= LOOKS / 2
-        })
-        .expect("a call far above the noise")
+    let found = |level: i16| {
+        let mut iq = background.clone();
+        let amplitude = 0.003 * 10_f32.powf(f32::from(level) / 20.0);
+        add_call(&mut iq, 0, offset, amplitude);
+        nominations(&iq, ratio, &[offset])[0] >= LOOKS / 2
+    };
+    let (mut missed, mut heard) = (-1, 15);
+    assert!(!found(missed) && found(heard), "the range is off");
+    while heard - missed > 1 {
+        let level = i16::midpoint(missed, heard);
+        if found(level) {
+            heard = level;
+        } else {
+            missed = level;
+        }
+    }
+    heard
 }
 
 #[test]
 fn a_weak_call_is_found_at_the_same_level_in_a_narrow_and_a_wide_window() {
-    const STEP_DB: f32 = 1.0;
-    let narrow = sensitivity(NARROW, NEAR, STEP_DB);
-    assert!(narrow > 0, "even the weakest level was found");
+    let narrow = sensitivity(NARROW, NEAR);
     for offset in [NEAR, EDGE, -EDGE] {
-        let wide = sensitivity(WIDE, offset, STEP_DB);
+        let wide = sensitivity(WIDE, offset);
         assert!(
             wide.abs_diff(narrow) <= 1,
             "{offset}: {wide} against {narrow}"
@@ -199,8 +209,11 @@ fn a_weak_call_is_found_at_the_same_level_in_a_narrow_and_a_wide_window() {
     }
 }
 
-/// The strong signal is about 70 dB over the noise of a channel. Its mirror,
-/// its neighbors and both edges stay quiet, and a weak call is still found.
+/// The strong signal is about 70 dB over the noise of a channel. Its
+/// neighbors, its fractions, its mirror and both edges stay quiet, and a weak
+/// call is still found. The I and Q of this capture are perfectly balanced,
+/// so the mirror shows only that the transform makes none. A real receiver
+/// has an image there, which this test says nothing about.
 #[test]
 fn a_strong_signal_opens_no_other_channel_of_a_wide_window_and_hides_none() {
     const WEAK: i32 = 600_000;

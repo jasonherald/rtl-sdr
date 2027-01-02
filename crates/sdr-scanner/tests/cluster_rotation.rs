@@ -126,7 +126,7 @@ fn a_visit_says_whether_it_starts_a_rotation_or_interrupts_it() {
 }
 
 #[test]
-fn endpoints_can_avoid_dc_when_every_interior_candidate_is_inside_the_passband() {
+fn a_free_end_of_the_range_is_found_when_its_middle_is_inside_the_passband() {
     let limits = ClusterLimits {
         min_center_hz: CENTER - 10_000,
         max_center_hz: CENTER + 10_000,
@@ -140,7 +140,7 @@ fn endpoints_can_avoid_dc_when_every_interior_candidate_is_inside_the_passband()
         ClusterConfig::default(),
     )
     .expect("narrow legal range");
-    assert_eq!(scan.visit().2.abs_diff(CENTER), 10_000);
+    assert!((6_251..=10_000).contains(&scan.visit().2.abs_diff(CENTER)));
 }
 
 #[test]
@@ -221,6 +221,69 @@ fn a_window_with_too_few_noise_references_is_split_and_loses_no_channel() {
         assert!(scan.push(&samples, |_| {}).expect("one visit"));
     }
     assert_eq!(watched, count);
+}
+
+/// The windows of a list, each with how many channels it has.
+fn sizes(channels: Vec<ScannerChannel>) -> Vec<usize> {
+    let count = channels.len();
+    let mut scan = rotation(channels, WIDE).expect("a plan");
+    let samples = vec![Complex::default(); WIDE_RATE as usize / 2];
+    let windows = scan.visit().1;
+    let sizes: Vec<_> = (0..windows)
+        .map(|_| {
+            let watched = scan.watched();
+            assert_eq!(scan.push(&samples, |_| {}).expect("IQ"), windows > 1);
+            watched
+        })
+        .collect();
+    assert_eq!(sizes.iter().sum::<usize>(), count);
+    sizes
+}
+
+/// Each window takes as many channels as the detector can tell apart, and
+/// what a cut leaves over shares the next window with its neighbors.
+#[test]
+fn a_cut_leaves_windows_as_long_as_the_detector_allows() {
+    let alternating = |count: i32| {
+        let wide = |n| if n % 2 == 0 { 20_000.0 } else { 12_500.0 };
+        (0..count)
+            .map(|n| ScannerChannel {
+                bandwidth: wide(n),
+                ..channel("run", n * 12_500)
+            })
+            .collect::<Vec<_>>()
+    };
+    let equal = |n: i32| ScannerChannel {
+        bandwidth: 20_000.0,
+        ..channel("run", n * 12_500)
+    };
+    assert_eq!(sizes(alternating(24)).len(), 2);
+    assert_eq!(sizes((0..80).map(equal).collect()).len(), 4);
+    // The order of the bookmarks does not matter.
+    let mut shuffled = alternating(24);
+    shuffled.sort_by_key(|channel| channel.frequency_hz() / 12_500 % 7);
+    assert_eq!(sizes(shuffled).len(), 2);
+}
+
+/// A carrier in the middle of the list is at the midpoint of the window. In
+/// the center of the capture the detector would remove it with the DC.
+#[test]
+fn the_center_of_an_odd_raster_is_between_two_channels() {
+    for count in [1, 3, 41, 79] {
+        let members: Vec<_> = (0..count).map(|n| channel("raster", n * 25_000)).collect();
+        let hz: Vec<_> = members.iter().map(ScannerChannel::frequency_hz).collect();
+        let far = ClusterLimits {
+            min_center_hz: CENTER - 10_000_000,
+            ..WIDE
+        };
+        // The current tune is out of reach.
+        let config = ClusterConfig::default();
+        let rate = f64::from(WIDE_RATE);
+        let scan = ClusterRotation::new(members, far, 0, rate, config).expect("one window");
+        let (_, windows, center) = scan.visit();
+        assert_eq!(windows, 1);
+        assert!(hz.iter().all(|hz| hz.abs_diff(center) > 6_250), "{count}");
+    }
 }
 
 /// A client that asks for one tune does not get two visits.

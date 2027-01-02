@@ -7,6 +7,7 @@
 use crate::ScannerChannel;
 use std::ops::RangeInclusive;
 
+mod center;
 mod change;
 mod detector;
 pub(crate) mod geometry;
@@ -81,36 +82,60 @@ pub fn plan_clusters(
     channels: &[ScannerChannel],
     limits: ClusterLimits,
 ) -> Result<Vec<ScanCluster>, ClusterPlanError> {
+    let candidates = candidates(channels, limits)?;
+    let mut rest = candidates.as_slice();
+    let mut clusters = Vec::new();
+    while let Some((count, cluster)) = leading(rest) {
+        clusters.push(cluster);
+        rest = &rest[count..];
+    }
+    Ok(clusters)
+}
+
+/// An entry of the list, with the centers that can receive it.
+type Candidate = (usize, RangeInclusive<u64>);
+
+/// Sorted by the first center, since passband widths can differ.
+fn candidates(
+    channels: &[ScannerChannel],
+    limits: ClusterLimits,
+) -> Result<Vec<Candidate>, ClusterPlanError> {
     let span = geometry::usable_span(limits)?;
     let mut candidates = Vec::with_capacity(channels.len());
     for (index, channel) in channels.iter().enumerate() {
         let range = geometry::centers(channel, index, limits, span)?;
         candidates.push((index, range));
     }
+    candidates.sort_unstable_by_key(|(_, range)| (*range.start(), *range.end()));
+    Ok(candidates)
+}
 
-    // Sort by the first feasible center, since passband widths can differ.
-    // When the next interval starts beyond the common upper bound, the
-    // member that set that bound cannot share a tune with any later entry.
-    // Each group therefore requires a distinct tune even in an optimal plan.
-    candidates.sort_unstable_by_key(|(_, range)| *range.start());
-    let mut pending = candidates.into_iter().peekable();
-    let mut clusters = Vec::new();
-    while let Some((first, range)) = pending.next() {
-        let (mut low, mut high) = range.into_inner();
-        let mut indices = vec![first];
-        while let Some((index, next)) = pending.next_if(|(_, r)| *r.start() <= high) {
-            low = *next.start();
-            high = high.min(*next.end());
-            indices.push(index);
+/// The window with as many of the first candidates as fit, and their number.
+///
+/// When the next interval starts beyond the common upper bound, the member
+/// that set that bound cannot share a tune with any later entry. Each group
+/// therefore requires a distinct tune even in an optimal plan.
+fn leading(candidates: &[Candidate]) -> Option<(usize, ScanCluster)> {
+    let (_, range) = candidates.first()?;
+    let (mut low, mut high) = range.clone().into_inner();
+    let mut indices = Vec::new();
+    for (index, next) in candidates {
+        if *next.start() > high {
+            break;
         }
-        indices.sort_unstable();
-        clusters.push(ScanCluster {
+        low = *next.start();
+        high = high.min(*next.end());
+        indices.push(*index);
+    }
+    indices.sort_unstable();
+    Some((
+        indices.len(),
+        ScanCluster {
             center_hz: u64::midpoint(low, high),
             center_range_hz: low..=high,
             channel_indices: indices,
-        });
-    }
-    Ok(clusters)
+        },
+    ))
 }
 
 #[cfg(test)]

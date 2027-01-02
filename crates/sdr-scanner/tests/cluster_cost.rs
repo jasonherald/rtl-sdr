@@ -18,7 +18,8 @@
 use sdr_pipeline::iq_frontend::{FftWindow, IqFrontend};
 use sdr_scanner::ScannerChannel;
 use sdr_scanner::cluster::{
-    ClusterConfig, ClusterDetector, ClusterReceiver, ClusterSquelch, ScanCluster,
+    ClusterConfig, ClusterDetector, ClusterLimits, ClusterReceiver, ClusterRotation,
+    ClusterSquelch, ScanCluster,
 };
 use sdr_types::Complex;
 use std::time::Instant;
@@ -163,5 +164,45 @@ fn the_cost_of_a_second_by_decimation() {
                 corrected - frontend,
             );
         }
+    }
+}
+
+/// Every channel overlaps the next, so that each window has to be cut. The
+/// plan runs once for each start and each edit of the list.
+#[test]
+#[ignore = "release-mode time to plan a long list"]
+fn the_time_to_plan_a_long_list() {
+    eprintln!("MS/s channels windows | ms");
+    for (rate, count) in [
+        (2_500_000, 80),
+        (2_500_000, 500),
+        (2_500_000, 1_000),
+        (10_000_000, 80),
+        (10_000_000, 500),
+        (10_000_000, 1_000),
+    ] {
+        let channels: Vec<_> = (0..count)
+            .map(|n| ScannerChannel {
+                bandwidth: 20_000.0,
+                ..channel("run", n * 12_500)
+            })
+            .collect();
+        let limits = ClusterLimits {
+            capture_rate_hz: rate,
+            edge_guard_hz: rate / 10,
+            vfo_span_hz: rate,
+            min_center_hz: 0,
+            max_center_hz: u64::from(u32::MAX),
+        };
+        let plan = || {
+            let (channels, config) = (channels.clone(), ClusterConfig::default());
+            ClusterRotation::new(channels, limits, CENTER, f64::from(rate), config).expect("a plan")
+        };
+        let ms = load(|| drop(plan())) / 100.0 * SECONDS * 1_000.0;
+        let windows = plan().visit().1;
+        eprintln!(
+            "{:4.1} {count:8} {windows:7} | {ms:.1}",
+            f64::from(rate) / 1e6
+        );
     }
 }

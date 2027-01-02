@@ -35,7 +35,9 @@
 //! What the values are:
 //!
 //! - `span_hz` is how wide a window can be: the receiver's rate without the
-//!   guards at its edges, whatever the mode was before the scan.
+//!   guards at its edges, whatever the mode was before the scan. The edges
+//!   of a wide window can lie where the filter of the tuner already falls
+//!   off, so a call there can measure lower than one in the middle.
 //! - `center_hz` is the center of a window, `freq_hz` a channel in it.
 //! - `visit_ms` and `rotation_ms` are times of the clock, and have the tune
 //!   in them. There is no pause to leave out: without a source there is no

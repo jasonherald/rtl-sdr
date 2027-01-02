@@ -61,16 +61,20 @@ pub(super) fn centers(
         return Err(ClusterPlanError::InvalidBandwidth { index });
     }
 
-    // 2 * |offset| + bandwidth <= span. Only bandwidth can be fractional,
-    // so rounding it up before integer subtraction preserves every legal Hz.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the validated NFM bandwidth rounds up to at most 50,000 Hz"
-    )]
-    let width = channel.bandwidth.ceil() as u32;
+    let width = width_hz(channel);
     nfm_centers(channel.frequency_hz(), width, limits, span_hz)
         .ok_or(ClusterPlanError::Unreachable { index })
+}
+
+// 2 * |offset| + bandwidth <= span. Only bandwidth can be fractional,
+// so rounding it up before integer subtraction preserves every legal Hz.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the validated NFM bandwidth rounds up to at most 50,000 Hz"
+)]
+pub(super) fn width_hz(channel: &ScannerChannel) -> u32 {
+    channel.bandwidth.ceil() as u32
 }
 
 // Uniform Range Search grids already have integral, validated NFM widths.
