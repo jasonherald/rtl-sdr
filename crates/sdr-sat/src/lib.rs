@@ -86,6 +86,69 @@ pub(crate) fn ensure_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// The body of the answer to a GET, or what went wrong. The text of the error
+/// leaves the address out: it can hold where the user lives.
+pub(crate) fn get_text(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
+    client
+        .get(url)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(reqwest::blocking::Response::text)
+        .map_err(|e| e.without_url().to_string())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod get_text_tests {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+
+    const PRIVATE: &str = "12.345678";
+
+    fn error_of(answer: Option<&'static str>) -> String {
+        super::ensure_tls_provider();
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = answer.map(|answer| {
+            std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let _ = stream.read(&mut [0; 1024]).unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+            })
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let url = format!("http://{address}/lookup?locations={PRIVATE}");
+        let error = super::get_text(&client, &url).unwrap_err();
+        if let Some(worker) = worker {
+            worker.join().unwrap();
+        }
+        error
+    }
+
+    /// No server, a server that refuses, and an answer that breaks off.
+    #[test]
+    fn an_error_does_not_tell_the_address() {
+        for (answer, says) in [
+            (None, "sending request"),
+            (
+                Some("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
+                "404",
+            ),
+            (
+                Some("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort"),
+                "body",
+            ),
+        ] {
+            let error = error_of(answer);
+            assert!(error.contains(says), "{error}");
+            assert!(!error.contains(PRIVATE), "{error}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tls_provider_tests {
     #[test]

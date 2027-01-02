@@ -138,7 +138,10 @@ impl UdpFeeder {
         let addr = addr_str.to_socket_addrs()?.next().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
-                format!("no address resolved for {addr_str}"),
+                format!(
+                    "no address resolved for {}",
+                    sdr_types::diag::address_host(addr_str)
+                ),
             )
         })?;
         let bind_addr: SocketAddr = if addr.is_ipv6() {
