@@ -88,24 +88,14 @@ pub(super) fn start(
 ) {
     let announce = range.is_some();
     let planned = plan::check_engine(state, &request)
-        .map_err(|e| e.to_string())
+        .map_err(|e| (e.name(), e.to_string()))
         .and_then(|()| {
-            let rotation = prepare(
-                state,
-                request.channels,
-                request.center_hz,
-                request.edge_guard_hz,
-                request.priority_interruption,
-                range,
-            )?;
-            if request.speech.is_some() && rotation.max_audio_frames() > ClusterSpeech::MAX_FRAMES {
-                return Err("Cluster interval exceeds speech packet capacity".into());
-            }
-            Ok(rotation)
+            plan::prepare_engine(state, &request, range).map_err(|e| (log::PLAN_REJECTED, e))
         });
     let rotation = match planned {
         Ok(rotation) => rotation,
-        Err(error) => {
+        Err((reason, error)) => {
+            log::not_started(state, reason);
             let _ = request.events.send(ClusterEvent::Rejected(error));
             return;
         }

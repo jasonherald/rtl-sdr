@@ -39,7 +39,8 @@ pub enum ChangeReason {
     ClosedOnArrival,
     /// Auto-squelch was started anew during a call.
     SquelchRestarted,
-    /// Also before a cluster scan had confirmed the channel.
+    /// The carrier is gone. In a cluster scan, this can be before the channel
+    /// was confirmed.
     CarrierEnded,
     /// The tone is gone, and the carrier is still there.
     ToneLost,

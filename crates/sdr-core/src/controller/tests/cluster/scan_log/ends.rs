@@ -143,3 +143,25 @@ fn a_client_that_is_gone_ends_its_scan_with_that_reason() {
         ["visit client_gone", "scan stopped client_gone"]
     );
 }
+
+#[test]
+fn a_scan_that_is_refused_to_a_client_says_why() {
+    type Refuse = fn(&mut ClusterWindowRequest);
+    let refusals: [(Refuse, _); 3] = [
+        (|request| request.source_id.0 += 1, "source_changed"),
+        (|request| request.center_hz += 1, "center_changed"),
+        (|request| request.channels.clear(), "plan_rejected"),
+    ];
+    for (refuse, reason) in refusals {
+        let mut rig = rig();
+        let lines = logged(|| {
+            let output = rig.request(refuse);
+            assert!(matches!(
+                output.events.try_recv().unwrap(),
+                ClusterEvent::Rejected(_)
+            ));
+        });
+        let expected = format!("scan not started scan=cluster reason={reason}");
+        assert_eq!(whole(&lines), [expected]);
+    }
+}

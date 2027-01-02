@@ -14,7 +14,8 @@
 //!   the burst, its `scan stopped` is enough.
 //! - `scan not started`: the receiver or the list does not allow it. After an
 //!   edit this, `nothing to scan` or `hop failed` stands in place of `scan
-//!   started`. With `plan_rejected` the sequential scanner takes the list.
+//!   started`. With `plan_rejected` the sequential scanner takes the list of
+//!   the panel.
 //! - `nothing to scan`: the list is empty, or all of it is locked out.
 //! - `visit`: one line for each window, written when the scan leaves it. A
 //!   scan with one window never leaves it, so its only visit ends with the
