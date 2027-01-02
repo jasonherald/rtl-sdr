@@ -10,7 +10,7 @@
 //! transmit, a channel near the cut is compared with them instead of noise,
 //! and a weak call on it can be missed. The same holds for the channels just
 //! outside any window. They cannot be kept out of the comparison, as then
-//! the cut would gain nothing. One strong call does little harm, since the
+//! the cut would gain nothing. One call usually does little harm, since the
 //! detector takes the median.
 
 use super::center::choose_center;

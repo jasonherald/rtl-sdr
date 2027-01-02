@@ -75,7 +75,8 @@ fn gaps(window: &ScanCluster, members: &[&ScannerChannel]) -> Vec<u64> {
     gaps
 }
 
-/// For `members` in the order of their frequencies. That is halfway between two neighbors, or an end of the range.
+/// For `members` in the order of their frequencies. That is halfway between
+/// two neighbors, or an end of the range.
 fn furthest_from_carriers(window: &ScanCluster, members: &[&ScannerChannel], middle: u64) -> u64 {
     let range = &window.center_range_hz;
     let between = members.windows(2).map(|pair| {

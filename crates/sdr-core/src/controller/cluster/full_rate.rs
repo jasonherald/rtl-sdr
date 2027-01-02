@@ -2,9 +2,9 @@
 //! channel its decimation back.
 //!
 //! The ratio is always 1, for any list and any rate. That gives the widest
-//! windows, so a list needs few of them. It is also cheaper than a small ratio: the first
-//! filter of a decimation runs at the full rate, over the whole capture, and
-//! costs more than it saves the detector. Only a ratio as high as the one
+//! windows, so a list needs few of them. It is also cheaper than a small
+//! ratio: the first filter of a decimation runs at the full rate, over the
+//! whole capture, and costs more than it saves the detector. Only a ratio as high as the one
 //! for NFM is cheaper, and its windows hold one channel or two. Numbers:
 //! `crates/sdr-scanner/tests/cluster_cost.rs`.
 //!
