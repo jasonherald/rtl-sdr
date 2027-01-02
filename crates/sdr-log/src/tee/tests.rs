@@ -4,7 +4,7 @@ use crate::queue::Lines;
 use crate::queue::Message;
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use tracing::{debug, enabled, error, info, info_span, trace, warn};
 use tracing_log::log;
 use tracing_subscriber::EnvFilter;
@@ -66,6 +66,16 @@ impl Logs {
     }
 }
 
+/// Run `events` with `subscriber`, one test at a time. `tracing` keeps for each
+/// line whether anybody wants it. While only one subscriber is alive, the first
+/// use of a line sets that without a lock, and can undo the answer of a
+/// subscriber that another thread has made meanwhile.
+fn listen(subscriber: impl Subscriber + Send + Sync + 'static, events: impl FnOnce()) {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    tracing::subscriber::with_default(subscriber, events);
+}
+
 fn run(rust_log: &str, debug: bool, run: impl FnOnce(&Logs)) {
     let control = LogControl::new(Path::new("unused"), debug);
     let shown = Shown::default();
@@ -77,7 +87,7 @@ fn run(rust_log: &str, debug: bool, run: impl FnOnce(&Logs)) {
         lines,
         shown,
     };
-    tracing::subscriber::with_default(tee, || run(&logs));
+    listen(tee, || run(&logs));
 }
 
 fn of_log_crate(level: log::Level, target: &str) {
@@ -122,7 +132,7 @@ fn the_standard_output_is_what_it_was_without_the_file() {
     ];
     for rust_log in filters {
         let before = Shown::default();
-        tracing::subscriber::with_default(console(rust_log, &before), everything);
+        listen(console(rust_log, &before), everything);
         for debug in [false, true] {
             run(rust_log, debug, |logs| {
                 everything();
