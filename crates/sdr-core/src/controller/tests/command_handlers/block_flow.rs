@@ -1,5 +1,7 @@
 use super::*;
+use crate::controller::tests::source_lines::{clock, only, wait};
 use sdr_scanner::ScannerState;
+use sdr_types::log_capture::capture;
 
 mod iq_inversion;
 
@@ -84,4 +86,43 @@ fn a_vfo_failure_skips_the_scanner_tick() {
     }
 
     assert_eq!(state.scan.scanner.state(), ScannerState::Retuning);
+}
+
+/// Blocks come some 20 to 100 times in a second, and the log file has a
+/// limit: a line for each would push everything else out of it.
+#[test]
+fn an_error_in_every_block_has_one_line_in_a_second() {
+    type Break = fn(&mut DspState);
+    let rows: [(&str, Break); 3] = [
+        ("frontend processing error: ", |state| {
+            state.bufs.fft.clear();
+        }),
+        ("VFO processing error: ", |state| {
+            state.channel.vfo = Some(oversized_vfo(state));
+        }),
+        ("scanner sample tick skipped: ", |state| {
+            state.sample_rate = 0.0;
+        }),
+    ];
+    for (message, break_it) in rows {
+        let (tx, _rx) = mpsc::channel();
+        let mut state = DspState::new(tx.clone()).unwrap();
+        state.running = true;
+        state.clock = clock;
+        let mut blocks = || {
+            let run = || {
+                for _ in 0..READS {
+                    break_it(&mut state);
+                    read_block(&mut state, &tx);
+                }
+            };
+            let mut lines = capture("warn", run).1;
+            lines.retain(|line| line.message.starts_with(message));
+            only(lines)
+        };
+        assert_eq!(blocks().field("suppressed"), Some("0"), "{message}");
+        wait(Duration::from_secs(1));
+        let told = (READS - 1).to_string();
+        assert_eq!(blocks().field("suppressed"), Some(&*told), "{message}");
+    }
 }

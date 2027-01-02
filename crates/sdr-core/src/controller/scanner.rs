@@ -661,9 +661,7 @@ pub(super) fn sample_tick(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, 
             });
         apply_scanner_commands(state, dsp_tx, tick_cmds);
     } else {
-        tracing::warn!(
-            sample_rate = state.sample_rate,
-            "scanner sample tick skipped: source sample rate is 0 after u32 cast"
-        );
+        let error = format_args!("the sample rate is {} Hz", state.sample_rate);
+        state.diag.faults.scanner_tick.warn((state.clock)(), error);
     }
 }
