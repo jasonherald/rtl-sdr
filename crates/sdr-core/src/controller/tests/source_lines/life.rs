@@ -147,6 +147,19 @@ fn a_close_that_was_not_planned_says_why() {
 }
 
 #[test]
+fn there_is_no_close_where_nothing_was_open() {
+    let mut session = Session::playing(SourceType::RtlTcp);
+    let mut closes = |command| session.lines(command, CLOSED).len();
+    assert_eq!(closes(UiToDsp::DisconnectRtlTcp), 1);
+    assert_eq!(closes(UiToDsp::DisconnectRtlTcp), 0);
+    assert_eq!(closes(UiToDsp::Stop), 0);
+
+    FAILS.set(Some((Call::Start, stalled)));
+    assert_eq!(closes(UiToDsp::Start), 0);
+    assert_eq!(closes(UiToDsp::DisconnectRtlTcp), 0);
+}
+
+#[test]
 fn a_close_says_how_long_it_played_and_how_long_the_stop_took() {
     let mut session = Session::playing(SourceType::RtlSdr);
     wait(Duration::from_secs(5));

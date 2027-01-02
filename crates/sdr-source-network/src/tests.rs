@@ -276,6 +276,17 @@ fn an_address_that_does_not_resolve_is_named_without_credentials() {
     }
 }
 
+/// So is a lookup that the system refuses. A zero byte is in no host name, so
+/// nobody is asked for it.
+#[test]
+fn a_lookup_that_fails_names_no_credentials() {
+    for protocol in [Protocol::TcpClient, Protocol::Udp] {
+        let mut source = NetworkSource::new("jo:pass@radio\0.local", 7355, protocol);
+        let error = source.start().expect_err("no such name").to_string();
+        assert!(!error.contains("jo") && !error.contains("pass"), "{error}");
+    }
+}
+
 /// So is a lookup that takes too long.
 #[test]
 fn a_lookup_that_takes_too_long_names_no_credentials() {

@@ -213,19 +213,22 @@ pub(super) fn switch_failed(state: &DspState, error: &str) {
 }
 
 /// Call once the source is closed. `stopping` is when its stop began, and
-/// `stopped` when it returned.
+/// `stopped` when it returned. There is no line if no source was in use, as
+/// on a second Disconnect.
 pub(in crate::controller) fn closed(
     state: &mut DspState,
     reason: Ended,
     stopping: Instant,
     stopped: Instant,
 ) {
-    let opened = std::mem::take(&mut state.session).opened;
+    let Some(opened) = std::mem::take(&mut state.session).opened else {
+        return;
+    };
     tracing::info!(
         source = name(state),
         reason = reason.name(),
         connection_lost = connection_lost(state),
-        played_ms = opened.map(|opened| millis(stopping, opened)),
+        played_ms = millis(stopping, opened),
         stop_ms = millis(stopped, stopping),
         "source closed"
     );
