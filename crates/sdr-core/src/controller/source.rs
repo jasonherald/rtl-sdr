@@ -7,7 +7,7 @@ use super::{
     RtlTcpConnectionState, RxVfo, Source, SourceType, WefaxHandoff, acars_lock_rate_hz,
     acars_lock_rejects_geometry_change, apply_acars_geometry, bias, cleanup, cluster, gain,
     iq_recording_rejects_rate_change, mpsc, orbcomm_lock_rejects_geometry_change, radio,
-    reset_wefax_decoder, restore_pre_lock_geometry, scanner, stop_source, stop_transcription,
+    reset_wefax_decoder, restore_pre_lock_geometry, scanner, stop_source,
 };
 use crate::messages::{AirspyUnit, SatelliteTuneError};
 

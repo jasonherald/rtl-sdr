@@ -5,6 +5,7 @@ use super::{
     on_tune_change, orbcomm_lock_rejects_geometry_change, rebuild_vfo_echoing,
     report_rate_and_span,
 };
+use super::{activity_log, transcription};
 use sdr_dsp::voice_squelch::VoiceSquelchMode;
 use sdr_radio::af_chain::CtcssMode;
 use sdr_types::DemodMode;
@@ -228,7 +229,7 @@ fn reset_mode_session_boundaries(
     dsp_tx: &mpsc::Sender<DspToUi>,
     mode: DemodMode,
 ) {
-    super::stop_transcription(state);
+    transcription::cut(state, activity_log::MODE_CHANGED);
     // Same hard-boundary treatment for the generic
     // audio tap. A recognizer session downstream
     // treats every mode change as an utterance

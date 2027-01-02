@@ -124,11 +124,11 @@ fn feed_audio_tap(state: &mut DspState, audio_count: usize) {
                     // no-op
                 } else {
                     match tx.try_send(mono) {
-                        Ok(()) => {}
+                        Ok(()) => state.audio_tap.blocks_sent += 1,
+                        // A slow consumer must not hold up the block
+                        // loop, so its chunk is dropped and counted.
                         Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                            // Consumer is lagging; drop
-                            // this chunk and carry on.
-                            tracing::debug!("audio tap channel full; dropping chunk");
+                            state.audio_tap.blocks_dropped += 1;
                         }
                         Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                             state.audio_tap.tx = None;

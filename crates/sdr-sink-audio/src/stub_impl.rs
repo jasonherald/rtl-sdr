@@ -29,6 +29,12 @@ impl AudioSink {
         Ok(())
     }
 
+    /// The stub plays nothing, and so loses nothing.
+    #[must_use]
+    pub fn losses(&self) -> crate::Losses {
+        crate::Losses::default()
+    }
+
     /// Stub — drops samples with periodic debug logging.
     ///
     /// Logs once every 1000 calls so operators can confirm audio data

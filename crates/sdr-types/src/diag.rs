@@ -28,6 +28,9 @@ pub const SOURCE: &str = "diag::source";
 /// The decoders: the locks they put on the receiver, and what came out.
 pub const DECODE: &str = "diag::decode";
 
+/// What was lost on the way to the speaker, the transcription and the taps.
+pub const AUDIO: &str = "diag::audio";
+
 /// A command that the engine refuses.
 pub const COMMAND: &str = "diag::command";
 
@@ -265,6 +268,7 @@ mod tests {
             tracing::debug!(target: SCAN, "scan");
             tracing::debug!(target: SOURCE, "source");
             tracing::debug!(target: DECODE, "decode");
+            tracing::debug!(target: AUDIO, "audio");
             tracing::debug!(target: COMMAND, "command");
             tracing::trace!(target: GATE, "too fine");
             tracing::debug!("another module's debug line");
@@ -282,6 +286,7 @@ mod tests {
                 "scan",
                 "source",
                 "decode",
+                "audio",
                 "command",
                 "another module's info line"
             ]

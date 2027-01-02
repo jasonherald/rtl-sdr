@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sdr_pipeline::sink_manager::Sink;
 use sdr_types::{SinkError, Stereo};
 
-use crate::ring::AudioRingBuffer;
+use crate::ring::{AudioRingBuffer, Losses};
 
 /// Audio sample rate in Hz.
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
@@ -355,6 +355,14 @@ impl AudioSink {
     }
 }
 
+impl AudioSink {
+    /// What was lost since the sink started.
+    #[must_use]
+    pub fn losses(&self) -> Losses {
+        self.ring.losses()
+    }
+}
+
 impl Default for AudioSink {
     fn default() -> Self {
         Self::new()
@@ -505,6 +513,7 @@ fn pipewire_thread(
 
     let _listener = stream
         .add_local_listener_with_user_data(AudioCallbackData::new(ring))
+        .state_changed(|_, _, from, to| crate::log::stream_changed(&from, &to))
         .process(process_callback)
         .register()
         .map_err(|e| SinkError::OpenFailed(format!("stream listener: {e}")))?;

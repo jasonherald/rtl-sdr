@@ -85,6 +85,7 @@ pub(super) fn cleanup(state: &mut DspState, dsp_tx: &mpsc::Sender<DspToUi>, reas
     // `CodeRabbit` round 6 on PR #351.
     let was_network_sink = matches!(state.sink.kind, AudioSinkType::Network);
 
+    activity_log::ended(state, activity_log::Part::Audio, activity_log::SINK_STOPPED);
     // Stop the audio sink so it doesn't try to read stale data.
     if let Err(e) = state.sink.slot.stop() {
         tracing::debug!("audio sink stop: {e}");

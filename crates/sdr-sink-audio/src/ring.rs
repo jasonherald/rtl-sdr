@@ -21,12 +21,38 @@
 //! This module is `pub(crate)` — it's an internal primitive shared by
 //! the two backends, not part of the crate's public surface.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 /// Lock-based SPSC ring buffer for interleaved audio samples.
 ///
 /// Pre-allocated at startup — zero allocation during streaming.
 /// The mutex is held only for memcpy duration.
 pub(crate) struct AudioRingBuffer {
     buf: std::sync::Mutex<AudioRingInner>,
+    /// The losses are atomic, so that a read that finds the lock taken can
+    /// count as well.
+    overrun: AtomicU64,
+    silence: AtomicU64,
+    gaps: AtomicU64,
+    /// The last sample that the server got was silence for want of audio.
+    silent: AtomicBool,
+    /// Audio came since the last clear. The server asks before the first
+    /// block is there, and that silence does not count.
+    fed: AtomicBool,
+}
+
+/// What went missing between the engine and the speaker since the sink
+/// started. In samples, a stereo pair is two.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Losses {
+    /// Dropped because the buffer was full.
+    pub overrun_samples: u64,
+    /// Silence that was played because the audio server asked for more than
+    /// there was. That is no fault by itself: an engine that sends nothing,
+    /// as between two windows of a scan, has it too.
+    pub silence_samples: u64,
+    /// The stretches of that silence, however many requests each one took.
+    pub silence_gaps: u64,
 }
 
 struct AudioRingInner {
@@ -60,6 +86,20 @@ impl AudioRingBuffer {
                 count: 0,
                 capacity,
             }),
+            overrun: AtomicU64::new(0),
+            silence: AtomicU64::new(0),
+            gaps: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
+            fed: AtomicBool::new(false),
+        }
+    }
+
+    /// The losses since the last [`Self::clear`].
+    pub(crate) fn losses(&self) -> Losses {
+        Losses {
+            overrun_samples: self.overrun.load(Ordering::Relaxed),
+            silence_samples: self.silence.load(Ordering::Relaxed),
+            silence_gaps: self.gaps.load(Ordering::Relaxed),
         }
     }
 
@@ -78,6 +118,7 @@ impl AudioRingBuffer {
         let mut wp = inner.write_pos;
         let mut rp = inner.read_pos;
         let mut cnt = inner.count;
+        let overrun = (cnt + samples.len()).saturating_sub(cap);
         for &s in samples {
             inner.data[wp] = s;
             wp = (wp + 1) % cap;
@@ -90,6 +131,10 @@ impl AudioRingBuffer {
         inner.write_pos = wp;
         inner.read_pos = rp;
         inner.count = cnt;
+        self.overrun.fetch_add(overrun as u64, Ordering::Relaxed);
+        if !samples.is_empty() {
+            self.fed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Clear the ring buffer (used on start/stop to avoid replaying stale audio).
@@ -103,6 +148,11 @@ impl AudioRingBuffer {
         inner.read_pos = 0;
         inner.write_pos = 0;
         inner.count = 0;
+        self.fed.store(false, Ordering::Relaxed);
+        self.overrun.store(0, Ordering::Relaxed);
+        self.silence.store(0, Ordering::Relaxed);
+        self.gaps.store(0, Ordering::Relaxed);
+        self.silent.store(false, Ordering::Relaxed);
     }
 
     /// Read up to `output.len()` samples. Returns count read.
@@ -113,6 +163,27 @@ impl AudioRingBuffer {
     /// Mutex poisoning is recovered via `into_inner()` so a previous
     /// panic does not permanently mute the audio path.
     pub(crate) fn read(&self, output: &mut [f32]) -> usize {
+        let copied = self.copy_into(output);
+        if self.fed.load(Ordering::Relaxed) {
+            self.count_silence(copied, output.len() - copied);
+        }
+        copied
+    }
+
+    /// The server gets `copied` samples of audio and then `missing` of silence.
+    fn count_silence(&self, copied: usize, missing: usize) {
+        if copied > 0 {
+            self.silent.store(false, Ordering::Relaxed);
+        }
+        if missing > 0 {
+            self.silence.fetch_add(missing as u64, Ordering::Relaxed);
+            if !self.silent.swap(true, Ordering::Relaxed) {
+                self.gaps.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn copy_into(&self, output: &mut [f32]) -> usize {
         use std::sync::TryLockError;
 
         let mut inner = match self.buf.try_lock() {
@@ -235,11 +306,76 @@ mod tests {
     }
 
     #[test]
+    fn a_full_buffer_counts_what_it_dropped() {
+        let ring = AudioRingBuffer::new(4);
+        ring.write(&[0.0; 4]);
+        assert_eq!(ring.losses(), Losses::default());
+        ring.write(&[0.0; 3]);
+        assert_eq!(ring.losses().overrun_samples, 3);
+    }
+
+    /// The server asks before the first block is there. That does not count.
+    #[test]
+    fn a_read_counts_what_was_missing_once_audio_has_come() {
+        let ring = AudioRingBuffer::new(4);
+        let mut out = [0.0_f32; 4];
+        ring.read(&mut out);
+        assert_eq!(ring.losses(), Losses::default());
+        ring.write(&[0.0; 3]);
+        ring.read(&mut out);
+        assert_eq!(ring.losses().silence_samples, 1);
+        {
+            let _taken = ring.buf.lock().unwrap();
+            assert_eq!(ring.read(&mut out), 0);
+        }
+        assert_eq!(ring.losses().silence_samples, 5);
+        ring.clear();
+        ring.read(&mut out);
+        assert_eq!(ring.losses(), Losses::default());
+    }
+
+    #[test]
+    fn a_stretch_of_silence_is_one_gap_however_often_the_server_asks() {
+        let ring = AudioRingBuffer::new(4);
+        let gaps = |fed: usize, asks: usize| {
+            ring.write(&[0.0; 4][..fed]);
+            for _ in 0..asks {
+                ring.read(&mut [0.0; 2]);
+            }
+            ring.losses().silence_gaps
+        };
+        assert_eq!(gaps(4, 2), 0);
+        assert_eq!(gaps(0, 3), 1);
+        // A request that gets some audio and then silence begins a new one.
+        assert_eq!(gaps(1, 3), 2);
+        assert_eq!(gaps(2, 1), 2);
+        assert_eq!(gaps(0, 1), 3);
+        assert_eq!(ring.losses().silence_samples, 6 + 5 + 2);
+        // A request for nothing ends no stretch.
+        ring.read(&mut []);
+        assert_eq!(gaps(0, 1), 3);
+        ring.clear();
+        assert_eq!(ring.losses(), Losses::default());
+        // The first silence after a start is a gap of its own.
+        assert_eq!(gaps(2, 2), 1);
+    }
+
+    #[test]
     #[should_panic(expected = "capacity must be non-zero")]
     fn zero_capacity_panics_at_construction() {
         // Surfaces the bug at the call site instead of letting an
         // invalid ring survive until the first write tries to do
         // `% 0` on the audio I/O thread.
         let _ = AudioRingBuffer::new(0);
+    }
+
+    /// Nothing was sent yet, so nothing can be missing.
+    #[test]
+    fn an_empty_write_does_not_begin_the_audio() {
+        let ring = AudioRingBuffer::new(16);
+        ring.write(&[]);
+        let mut out = [0.0_f32; 4];
+        ring.read(&mut out);
+        assert_eq!(ring.losses(), Losses::default());
     }
 }

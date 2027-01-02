@@ -179,8 +179,9 @@ fn every_count_has_its_field() {
         lrpt: [41, 42, 43, 44, 45, 46],
         sstv: [51, 52, 53, 54, 55, 56],
         wefax: [61, 62],
+        audio: [71, 72, 73, 74, 75, 76, 77],
     };
-    let cases: [(Part, &str); 6] = [
+    let cases: [(Part, &str); 7] = [
         (Part::Acars, "messages outputs_dropped"),
         (Part::Orbcomm, "packets repaired checksum_failed"),
         (Part::Apt, "clear_lines"),
@@ -193,6 +194,11 @@ fn every_count_has_its_field() {
             "headers fallback_starts sync_starts lines images noise_images",
         ),
         (Part::Wefax, "lines charts"),
+        (
+            Part::Audio,
+            "overrun_samples silence_samples silence_gaps transcript_blocks transcript_dropped tap_blocks \
+             tap_dropped",
+        ),
     ];
     for (tens, (part, names)) in (1_u32..).zip(cases) {
         let line = only(lines("", || {

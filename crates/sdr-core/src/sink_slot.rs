@@ -24,7 +24,7 @@
 //! method that does the right thing.
 
 use sdr_pipeline::sink_manager::Sink;
-use sdr_sink_audio::AudioSink;
+use sdr_sink_audio::{AudioSink, Losses};
 use sdr_sink_network::NetworkSink;
 use sdr_types::{Protocol, SinkError, Stereo};
 
@@ -137,6 +137,15 @@ impl AudioSinkSlot {
         match self {
             Self::Local(s) => s.stop(),
             Self::Network(s) => Sink::stop(s),
+        }
+    }
+
+    /// What the local sink dropped and where it had to play silence, since
+    /// it started. The network sink does not count.
+    pub fn losses(&self) -> Losses {
+        match self {
+            Self::Local(s) => s.losses(),
+            Self::Network(_) => Losses::default(),
         }
     }
 

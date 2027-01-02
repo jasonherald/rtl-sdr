@@ -12,6 +12,7 @@
 // doesn't need it, but it's cheap to compile in unconditionally — about
 // 200 lines of plain Rust with no external deps.
 mod ring;
+pub use ring::Losses;
 
 // ---------------------------------------------------------------------
 //  Backend dispatch
@@ -29,6 +30,8 @@ mod ring;
 // was removed along with the macOS port surface (#838; see the
 // `mac-archive` branch).
 
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+mod log;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod pw_impl;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
