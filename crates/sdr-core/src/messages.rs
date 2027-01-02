@@ -515,6 +515,18 @@ pub enum DspToUi {
     WefaxPresence(bool),
 }
 
+impl DspToUi {
+    /// The name of the variant, for the log: what an event holds, such as the
+    /// name of a channel, stays out of there.
+    #[must_use]
+    pub fn kind(&self) -> String {
+        let mut text = format!("{self:?}");
+        let end = text.find(|c: char| !c.is_alphanumeric());
+        text.truncate(end.unwrap_or(text.len()));
+        text
+    }
+}
+
 /// AGC type for the source panel's three-way selector. Users pick
 /// between the tuner's hardware AGC (overshoots on strong signals,
 /// see #332), the pure-DSP software AGC on the IQ stream (well-

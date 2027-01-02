@@ -363,7 +363,7 @@ fn on_device_capability_event(ctx: &DspEventCtx, msg: DspToUi) {
         // Log unexpected routing without disrupting the GTK event loop. Only
         // the kind: an event can hold the name of a channel.
         other => tracing::warn!(
-            event = ?std::mem::discriminant(&other),
+            event = %other.kind(),
             "non-capability event routed to on_device_capability_event"
         ),
     }

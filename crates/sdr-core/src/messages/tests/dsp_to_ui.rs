@@ -205,3 +205,22 @@ fn satellite_tune_error_names_the_tune_only_in_its_whole_text() {
     let locked = SatelliteTuneError::Locked;
     assert_eq!(locked.cause(), "Receiver is locked by another decoder");
 }
+
+#[test]
+fn the_kind_of_an_event_is_its_name_alone() {
+    const SECRET: &str = "Fire Dispatch";
+    let unit = DspToUi::SatelliteTuneRestored;
+    let tuple = DspToUi::Error(SECRET.to_owned());
+    let fields = DspToUi::ScannerActiveChannelChanged {
+        key: None,
+        freq_hz: 1,
+        demod_mode: sdr_types::DemodMode::Nfm,
+        bandwidth: TEST_BANDWIDTH_HZ,
+        name: SECRET.to_owned(),
+        ctcss: None,
+        voice_squelch: None,
+    };
+    assert_eq!(unit.kind(), "SatelliteTuneRestored");
+    assert_eq!(tuple.kind(), "Error");
+    assert_eq!(fields.kind(), "ScannerActiveChannelChanged");
+}

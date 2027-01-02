@@ -6,6 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The home folder of this test binary, the same one at every call. It does
 /// not exist until a test writes into it, so most runs leave nothing behind.
+/// It is in the build folder of the workspace: nobody else can put files
+/// there first, as they could in the temporary folder that all users share.
 #[must_use]
 pub fn path() -> &'static Path {
     static HOME: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -16,7 +18,9 @@ pub fn path() -> &'static Path {
             std::process::id(),
             started.unwrap_or_default().as_nanos()
         );
-        std::env::temp_dir().join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-homes")
+            .join(name)
     });
     &HOME
 }

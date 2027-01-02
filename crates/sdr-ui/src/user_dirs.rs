@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn a_test_gets_no_folder_of_the_user() {
         let home = home();
-        assert!(home.starts_with(std::env::temp_dir()), "{home:?}");
+        assert_eq!(home, sdr_types::test_home::path());
         for folder in [Some(config()), Some(autostart_config()), pictures()] {
             assert!(folder.is_some_and(|folder| folder.starts_with(&home)));
         }
