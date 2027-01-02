@@ -13,7 +13,7 @@
 //! the cut would gain nothing. One call usually does little harm, since the
 //! detector takes the median.
 
-use super::center::choose_center;
+use super::center::{choose_center, shifted};
 use super::{Candidate, ClusterDetector, ClusterLimits, DetectorError, ScanCluster, leading};
 use crate::ScannerChannel;
 
@@ -37,7 +37,7 @@ impl Planner<'_> {
     pub(super) fn windows(&self, mut rest: &[Candidate]) -> Vec<ScanCluster> {
         let mut windows = Vec::new();
         while let Some((mut count, mut window)) = self.first(rest) {
-            if self.may_cut() && !self.has_references(&window) {
+            if self.may_cut() && !self.settle(&mut window) {
                 (count, window) = self.longest(rest, window, count);
             }
             windows.push(window);
@@ -83,10 +83,75 @@ impl Planner<'_> {
         accepted
     }
 
+    /// Whether the detector accepts the window, if need be with its center
+    /// moved a little. Noise comes from whole strips of the spectrum, and
+    /// these stay where they are when the channels move. So in a tight window
+    /// a small move can free one more strip.
+    ///
+    /// Only the longest window gets this. At every step of the bisection it
+    /// takes several times as long, for hardly fewer windows.
+    fn settle(&self, window: &mut ScanCluster) -> bool {
+        let chosen = window.center_hz;
+        let moved = shifted(window, self.channels);
+        for center_hz in std::iter::once(chosen).chain(moved) {
+            window.center_hz = center_hz;
+            if self.has_references(window) {
+                return true;
+            }
+        }
+        window.center_hz = chosen;
+        false
+    }
+
     fn has_references(&self, window: &ScanCluster) -> bool {
         let indices = &window.channel_indices;
         let (center_hz, rate) = (window.center_hz, self.rate);
         let checked = ClusterDetector::check_bands(self.channels, indices, center_hz, rate, None);
         !matches!(checked, Err(DetectorError::InsufficientReference { .. }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::candidates;
+    use super::super::tests::nfm;
+    use super::*;
+
+    const RATE: u32 = 1_024_000;
+    /// One strip short at this center, and not 500 Hz below it.
+    const TIGHT: u64 = 146_199_071;
+
+    #[test]
+    fn a_window_moves_a_little_before_it_is_cut() {
+        let wide = ScannerChannel {
+            bandwidth: 50_000.0,
+            ..nfm(146_000_000)
+        };
+        let narrow = ScannerChannel {
+            bandwidth: 2_500.0,
+            ..nfm(146_012_500)
+        };
+        let channels = [wide, narrow];
+        let limits = ClusterLimits {
+            capture_rate_hz: RATE,
+            edge_guard_hz: RATE / 10,
+            vfo_span_hz: RATE,
+            min_center_hz: 24_000_000,
+            max_center_hz: 1_700_000_000,
+        };
+        let planner = Planner {
+            channels: &channels,
+            limits,
+            preferred: TIGHT,
+            rate: f64::from(RATE),
+        };
+        let all = candidates(&channels, limits).expect("a valid list");
+        let (_, chosen) = planner.first(&all).expect("a window");
+        assert_eq!(chosen.center_hz, TIGHT);
+        assert!(!planner.has_references(&chosen), "the case itself");
+
+        let windows = planner.windows(&all);
+        assert_eq!(windows.len(), 1);
+        assert!(planner.has_references(&windows[0]));
     }
 }

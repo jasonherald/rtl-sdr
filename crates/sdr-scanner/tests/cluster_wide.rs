@@ -26,9 +26,15 @@ const VOICE_HZ: f64 = 1_000.0;
 const DEVIATION_HZ: f64 = 1_500.0;
 /// In both windows, and clear of their centers.
 const NEAR: i32 = 20_000;
+/// Half of the filter of each channel here, which is 12.5 kHz wide.
+const HALF_CHANNEL: i32 = 6_250;
 /// The last channel that fits the wide window: its guards are a tenth of the
-/// capture each, and the filter is 12.5 kHz wide.
-const EDGE: i32 = 1_000_000 - 6_250;
+/// capture each.
+const EDGE: i32 = 1_000_000 - HALF_CHANNEL;
+const AUDIO_RATE: u32 = 48_000;
+/// The audio that is measured, in whole periods of the voice.
+const MEASURED_MS: usize = 100;
+const MEASURED_FRAMES: usize = AUDIO_RATE as usize / 1_000 * MEASURED_MS;
 const SAME_DB: f64 = 0.5;
 
 fn noise(ms: usize, peak: f32) -> Vec<Complex> {
@@ -97,7 +103,17 @@ struct Heard {
     intervals: u32,
 }
 
-fn hear(iq: &[Complex], ratio: u32, offset: i32, squelch: ClusterSquelch) -> Option<Heard> {
+/// What a receiver makes of a capture.
+struct Output {
+    /// Of each audible interval.
+    powers: Vec<f64>,
+    /// Of the audible intervals.
+    audio: Vec<Stereo>,
+    /// No interval at all had a sample that is not zero.
+    silent: bool,
+}
+
+fn receive(iq: &[Complex], ratio: u32, offset: i32, squelch: ClusterSquelch) -> Output {
     let channels = [channel("call", offset)];
     let config = ClusterConfig {
         squelch,
@@ -105,22 +121,32 @@ fn hear(iq: &[Complex], ratio: u32, offset: i32, squelch: ClusterSquelch) -> Opt
     };
     let mut receiver =
         ClusterReceiver::new(&channels, &window(1), CENTER, rate(ratio), config).expect("receiver");
-    let mut powers = Vec::new();
-    let mut audio: Vec<Stereo> = Vec::new();
+    let mut output = Output {
+        powers: Vec::new(),
+        audio: Vec::new(),
+        silent: true,
+    };
     receiver
         .push(&decimated(iq, ratio), |block| {
+            output.silent &= block.audio.iter().all(|s| *s == Stereo::default());
             if block.audible.is_some() {
-                powers.extend(block.if_power.map(f64::from));
-                audio.extend_from_slice(block.audio);
+                output.powers.extend(block.if_power.map(f64::from));
+                output.audio.extend_from_slice(block.audio);
             }
         })
         .expect("IQ");
+    output
+}
+
+/// None if there is too little audio to measure, which is not yet silence.
+fn hear(iq: &[Complex], ratio: u32, offset: i32, squelch: ClusterSquelch) -> Option<Heard> {
+    let Output { powers, audio, .. } = receive(iq, ratio, offset, squelch);
     let intervals = u32::try_from(powers.len()).expect("a short capture");
-    // Whole periods of the voice, and none of the beginning.
-    let audio = audio.get(audio.len().checked_sub(4_800)?..)?;
+    // None of the beginning.
+    let audio = audio.get(audio.len().checked_sub(MEASURED_FRAMES)?..)?;
     let (mut re, mut im) = (0.0, 0.0);
     for (sample, n) in audio.iter().zip(0_u32..) {
-        let (sin, cos) = (TAU * VOICE_HZ * f64::from(n) / 48_000.0).sin_cos();
+        let (sin, cos) = (TAU * VOICE_HZ * f64::from(n) / f64::from(AUDIO_RATE)).sin_cos();
         re += f64::from(sample.l) * cos;
         im += f64::from(sample.l) * sin;
     }
@@ -169,9 +195,12 @@ fn a_manual_threshold_means_the_same_in_a_narrow_and_a_wide_window() {
     let mut iq = noise(400, 1e-4);
     add_call(&mut iq, 0, NEAR, AMPLITUDE);
     for ratio in [NARROW, WIDE] {
-        let heard = |threshold| hear(&iq, ratio, NEAR, ClusterSquelch::Manual(threshold));
-        assert!(heard(level - 0.5).is_some(), "{ratio}");
-        assert!(heard(level + 0.5).is_none(), "{ratio}");
+        let output = |threshold| receive(&iq, ratio, NEAR, ClusterSquelch::Manual(threshold));
+        let below = output(level - 0.5);
+        assert!(!below.silent, "{ratio}");
+        assert!(below.audio.len() >= MEASURED_FRAMES, "{ratio}");
+        let above = output(level + 0.5);
+        assert!(above.silent && above.audio.is_empty(), "{ratio}");
     }
 }
 

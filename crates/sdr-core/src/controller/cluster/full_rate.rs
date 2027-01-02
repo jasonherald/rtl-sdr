@@ -4,9 +4,9 @@
 //! The ratio is always 1, for any list and any rate. That gives the widest
 //! windows, so a list needs few of them. It is also cheaper than a small
 //! ratio: the first filter of a decimation runs at the full rate, over the
-//! whole capture, and costs more than it saves the detector. Only a ratio as high as the one
-//! for NFM is cheaper, and its windows hold one channel or two. Numbers:
-//! `crates/sdr-scanner/tests/cluster_cost.rs`.
+//! whole capture, and costs more than it saves the detector. Only a ratio as
+//! high as the one for NFM is cheaper, and its windows hold one channel or
+//! two. Numbers: `crates/sdr-scanner/tests/cluster_cost.rs`.
 //!
 //! The manual channel's filter stays as it is during the scan, built for the
 //! decimation that comes back. Nothing feeds it until then.
@@ -38,12 +38,13 @@ pub(super) fn give_back(state: &mut DspState, tx: &mpsc::Sender<DspToUi>, parked
         return;
     };
     let ratio = back_at(state, prior);
-    let mut result = apply(state, tx, ratio);
+    let changed = apply(state, tx, ratio);
+    let mut rebuilt = Ok(());
     let filter_rate = prior.of_rate_hz / f64::from(prior.ratio);
     if state.frontend.effective_sample_rate().to_bits() != filter_rate.to_bits() {
-        result = result.and(rebuild_vfo_echoing(state, tx));
+        rebuilt = rebuild_vfo_echoing(state, tx);
     }
-    if let Err(error) = result {
+    for error in [changed, rebuilt].into_iter().filter_map(Result::err) {
         tracing::warn!(ratio, error, "decimation after a cluster scan failed");
         let _ = tx.send(DspToUi::Error(format!("Decimation failed: {error}")));
     }

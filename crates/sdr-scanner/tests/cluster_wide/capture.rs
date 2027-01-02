@@ -35,8 +35,10 @@ const OFFSETS: [i32; 9] = [
     0, -350_000, 350_000, -600_000, 600_000, -690_000, 690_000, -825_000, 825_000,
 ];
 /// The even part of the capture, without half a channel.
-const EVEN: i32 = 700_000 - 6_250;
+const EVEN: i32 = 700_000 - HALF_CHANNEL;
 const RASTER: i32 = 25_000;
+/// From one raster to the next, for channels between those of the first.
+const RASTER_SHIFT: usize = 6_250;
 const STEPS_PER_DB: i32 = 4;
 const SEGMENTS: usize = 15;
 const SEGMENT_MS: usize = 300;
@@ -255,9 +257,10 @@ fn nominated(these: &Starts, others: &Starts) -> [usize; 2] {
         let mut from = 0_usize;
         for run in looks.chunk_by(|a, b| a == b) {
             if run[0] {
+                let near = from.saturating_sub(TOGETHER)..from + run.len() + TOGETHER;
                 let near = |other: &Vec<bool>| {
-                    let other = other.iter().skip(from.saturating_sub(TOGETHER));
-                    other.take(run.len() + 2 * TOGETHER).any(|&found| found)
+                    let other = other.iter().take(near.end).skip(near.start);
+                    other.into_iter().any(|&found| found)
                 };
                 all += 1;
                 alone += usize::from(!others.iter().any(near));
@@ -266,6 +269,20 @@ fn nominated(these: &Starts, others: &Starts) -> [usize; 2] {
         }
     }
     [all, alone]
+}
+
+#[test]
+fn a_nomination_is_alone_if_no_other_is_within_reach_on_either_side() {
+    const LOOKS: usize = 40;
+    let one = |from: usize, to: usize| vec![(0..LOOKS).map(|n| (from..to).contains(&n)).collect()];
+    for (from, to) in [(0, 3), (2, 5), (20, 23), (37, 40)] {
+        let these = one(from, to);
+        for n in 0..LOOKS {
+            let together = n + TOGETHER >= from && n < to + TOGETHER;
+            let alone = usize::from(!together);
+            assert_eq!(nominated(&these, &one(n, n + 1)), [1, alone], "{from} {n}");
+        }
+    }
 }
 
 /// Most nominations are of real signals. A false one is in one of the two
@@ -279,11 +296,11 @@ fn real_noise_opens_no_more_channels_in_a_wide_window() {
     let pieces = STARTS.map(|start| recording[start..].chunks(PIECE_MS * MS).collect::<Vec<_>>());
     let mut totals = [[0; 2]; 2];
     let mut watched = 0;
-    for first in (0..RASTER).step_by(6_250) {
+    for first in (0..RASTER).step_by(RASTER_SHIFT) {
         // None at the center, which the planner keeps free.
         let raster: Vec<_> = (-60..60)
             .map(|n| n * RASTER + first)
-            .filter(|hz| (6_250..=EVEN).contains(&hz.abs()))
+            .filter(|hz| (HALF_CHANNEL..=EVEN).contains(&hz.abs()))
             .collect();
         watched += raster.len();
         let all = Window::wide(raster.clone());

@@ -320,6 +320,40 @@ fn another_sample_rate_gets_the_decimation_that_fits_it() {
     );
 }
 
+/// No filter exists for the ratio that such a rate would need.
+const ABSURD_RATE: f64 = 1e12;
+
+fn decimation_errors(rig: &Rig) -> usize {
+    let failed =
+        |event: &DspToUi| matches!(event, DspToUi::Error(text) if text.contains("Decimation"));
+    rig.ui.try_iter().filter(failed).count()
+}
+
+/// The front end stays at the full rate then, and the manual channel must
+/// work with that.
+#[test]
+fn a_decimation_that_cannot_be_put_back_is_reported_and_the_filter_fits_what_stayed() {
+    let mut rig = parked(Rig::new(None));
+    rig.bookmarks(list());
+    rig.state.sample_rate = ABSURD_RATE;
+    rig.command(UiToDsp::SetScannerEnabled(false));
+    assert!(rig.state.running);
+    assert_eq!(rig.state.frontend.decim_ratio(), 1);
+    assert_eq!(decimation_errors(&rig), 1);
+    rig.state.sample_rate = f64::from(RATE);
+    assert_vfo_fits(&mut rig, "decimation refused");
+}
+
+#[test]
+fn a_filter_that_cannot_be_rebuilt_either_is_reported_too() {
+    let mut rig = parked(Rig::new(None));
+    rig.bookmarks(list());
+    rig.state.sample_rate = ABSURD_RATE;
+    rig.state.channel.bandwidth = 0.0;
+    rig.command(UiToDsp::SetScannerEnabled(false));
+    assert_eq!(decimation_errors(&rig), 2);
+}
+
 /// A preview that the panel asks for meanwhile is still good afterwards.
 #[test]
 fn range_search_sees_and_uses_the_manual_decimation() {

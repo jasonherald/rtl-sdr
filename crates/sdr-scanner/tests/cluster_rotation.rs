@@ -182,17 +182,28 @@ const WIDE: ClusterLimits = ClusterLimits {
     ..LIMITS
 };
 
+/// Channels this far apart touch with a filter of the same width, and overlap
+/// with a wide one.
+const SPACING_HZ: i32 = 12_500;
+const NARROW_FILTER_HZ: f64 = 12_500.0;
+const WIDE_FILTER_HZ: f64 = 20_000.0;
+
 /// Wide filters on a raster, with narrow ones halfway between them. All of
 /// them overlap, over about 190 kHz.
 fn overlapping_run() -> Vec<ScannerChannel> {
-    let member = |n: i32| {
-        let mut channel = channel("run", n * 12_500);
-        if n % 2 == 0 {
-            channel.bandwidth = 20_000.0;
-        }
-        channel
-    };
-    (0..15).map(member).collect()
+    alternating(15)
+}
+
+fn run_member(n: i32, bandwidth: f64) -> ScannerChannel {
+    ScannerChannel {
+        bandwidth,
+        ..channel("run", n * SPACING_HZ)
+    }
+}
+
+fn alternating(count: i32) -> Vec<ScannerChannel> {
+    let filter = |n| [WIDE_FILTER_HZ, NARROW_FILTER_HZ][usize::from(n % 2 != 0)];
+    (0..count).map(|n| run_member(n, filter(n))).collect()
 }
 
 fn rotation(
@@ -244,24 +255,13 @@ fn sizes(channels: Vec<ScannerChannel>) -> Vec<usize> {
 /// what a cut leaves over shares the next window with its neighbors.
 #[test]
 fn a_cut_leaves_windows_as_long_as_the_detector_allows() {
-    let alternating = |count: i32| {
-        let wide = |n| if n % 2 == 0 { 20_000.0 } else { 12_500.0 };
-        (0..count)
-            .map(|n| ScannerChannel {
-                bandwidth: wide(n),
-                ..channel("run", n * 12_500)
-            })
-            .collect::<Vec<_>>()
-    };
-    let equal = |n: i32| ScannerChannel {
-        bandwidth: 20_000.0,
-        ..channel("run", n * 12_500)
-    };
+    let equal = |n| run_member(n, WIDE_FILTER_HZ);
     assert_eq!(sizes(alternating(24)).len(), 2);
     assert_eq!(sizes((0..80).map(equal).collect()).len(), 4);
     // The order of the bookmarks does not matter.
     let mut shuffled = alternating(24);
-    shuffled.sort_by_key(|channel| channel.frequency_hz() / 12_500 % 7);
+    shuffled
+        .sort_by_key(|channel| channel.frequency_hz() / u64::from(SPACING_HZ.unsigned_abs()) % 7);
     assert_eq!(sizes(shuffled).len(), 2);
 }
 
